@@ -578,11 +578,68 @@ async def get_instance_status(instance_id: str):
         "startup_percent": startup_percent
     }
 
+def repair_compose_service(instance_path: str) -> List[str]:
+    """Restore the keys a server can't run without, if its docker-compose.yml lost them.
+
+    Older versions could save a half-read compose file, dropping the image and whatever
+    sorted after it (#255). Compose then refuses every command, including stop.
+    Returns the keys that were put back.
+    """
+    compose_path = os.path.join(instance_path, "docker-compose.yml")
+    try:
+        with open(compose_path, "r") as f:
+            config = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    service = (config.get("services") or {}).get("mc")
+    # The image sorts first of the keys a torn save drops, so a file that still has one is
+    # whole, and anything else it lacks was left out on purpose.
+    if not isinstance(service, dict) or service.get("build") or str(service.get("image") or "").strip():
+        return []
+
+    env = env_as_dict(service.get("environment"))
+    is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
+    version = env.get("VERSION", "")
+    if is_bedrock_server:
+        image = bedrock.BEDROCK_IMAGE
+    elif version and version.lower() != "latest":
+        # The same tag a new server for this version gets
+        image = f"itzg/minecraft-server:{get_java_tag_for_mc_version(version) or 'java21'}"
+    else:
+        image = "itzg/minecraft-server"
+    defaults = {
+        "image": image,
+        "container_name": f"isopod_{os.path.basename(instance_path)}",
+        "volumes": ["./data:/data"],
+        "dns": ["8.8.8.8", "1.1.1.1"],
+        "restart": "unless-stopped",
+    }
+    if is_bedrock_server:
+        defaults.update({"stdin_open": True, "tty": True})
+
+    restored = []
+    for key, value in defaults.items():
+        if not service.get(key) or (key == "image" and not str(service[key]).strip()):
+            service[key] = value
+            restored.append(key)
+    if not service.get("ports"):
+        port = game_ports(is_bedrock_server)["port"]
+        if port is not None:
+            target = f"{bedrock.BEDROCK_CONTAINER_PORT}/udp" if is_bedrock_server else "25565"
+            service["ports"] = [f"{port}:{target}"]
+            restored.append("ports")
+    if restored:
+        instance_compose.write_yaml(compose_path, config)
+        print(f"Repaired docker-compose.yml for {os.path.basename(instance_path)}: restored {', '.join(restored)}")
+    return restored
+
+
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
     path = get_instance_path(instance_id)
     compose_path = os.path.join(path, "docker-compose.yml")
-    
+    repair_compose_service(path)
+
     with open(compose_path, "r") as f:
         config = yaml.safe_load(f)
     
@@ -617,8 +674,7 @@ async def start_instance(instance_id: str):
         else:
             services[first_service]["environment"] = env
             
-        with open(compose_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False)
+        instance_compose.write_yaml(compose_path, config)
 
     mc_version = env.get("VERSION", "1.20.4")
     
@@ -660,8 +716,7 @@ async def start_instance(instance_id: str):
                             env["RESOURCE_PACK_ID"] = "" # Clear legacy
                             # Save back to compose so it persists
                             config['services'][first_service]['environment'] = env
-                            with open(compose_path, "w") as f:
-                                yaml.dump(config, f, default_flow_style=False)
+                            instance_compose.write_yaml(compose_path, config)
                             # Update cache key
                             with open(hash_file, "w") as f: f.write(pack_list_key)
             except Exception as e:
@@ -715,8 +770,9 @@ def stop_instance(instance_id: str):
     path = get_instance_path(instance_id)
     # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
     autopause.wake(path)
+    repair_compose_service(path)
     # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
-    result = subprocess.run(instance_compose.command(path, "down"), cwd=path, capture_output=True, text=True)
+    result =subprocess.run(instance_compose.command(path, "down"), cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -727,6 +783,7 @@ def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
     # A killed container exits non-zero; this keeps it from showing as crashed
     save_instance_meta(path, {"manual_stop_at": time.time()})
+    repair_compose_service(path)
     result = subprocess.run(instance_compose.command(path, "kill"), cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
@@ -860,7 +917,9 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             if any(bedrock.host_port(mapping) == new_config.port for mapping in mappings[1:]):
                 raise HTTPException(409, "Another listener on this instance already uses that port.")
             mappings[0] = f"{new_config.port}:{str(mappings[0]).split(':', 1)[-1]}"
-        config['services'][first_service_name]['image'] = new_config.image
+        # A blank image leaves Compose unable to start or stop the server (#255)
+        if new_config.image.strip():
+            service['image'] = new_config.image.strip()
         if new_config.restart_policy is not None:
             if new_config.restart_policy not in crashes.RESTART_POLICIES:
                 raise HTTPException(status_code=400, detail="Restart policy must be always, on-failure, or never.")
@@ -884,8 +943,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             autopause.apply_settings(env)
         config['services'][first_service_name]['environment'] = env
 
-    with open(compose_path, "w") as f:
-        yaml.dump(config, f, default_flow_style=False)
+    instance_compose.write_yaml(compose_path, config)
 
     # Synchronize configured mods directly to data/mods/ immediately upon saving
     sync_result = {}
@@ -1330,8 +1388,7 @@ def update_instance_users(
                         env["ENABLE_WHITELIST"] = wl_val
                     service["environment"] = env
                     
-            with open(compose_path, "w") as f:
-                yaml.dump(config, f, default_flow_style=False)
+            instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error syncing environment variables to docker-compose.yml: {e}")
             
@@ -2235,8 +2292,7 @@ async def _create_instance(req):
             slug, req.name, req.port, req.version, req.seed, req.level_type,
             req.difficulty, req.gamemode, bool(w_enabled), w_users or [],
         )
-        with open(os.path.join(path, "docker-compose.yml"), "w") as f:
-            yaml.dump({"services": {"mc": service}}, f, default_flow_style=False)
+        instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
         save_instance_meta(path, {"group": req.group or "No group"})
         return {"id": slug, "message": "Instance created"}
 
@@ -2435,8 +2491,7 @@ async def _create_instance(req):
                 env[i] = f"VERSION={mc_version}"
                 break
     
-    with open(os.path.join(path, "docker-compose.yml"), "w") as f:
-        yaml.dump(compose_content, f, default_flow_style=False)
+    instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), compose_content)
     
     # Pre-initialize users.json and whitelist.json if whitelist users are provided
     if w_users:
@@ -2585,8 +2640,7 @@ def rename_instance(instance_id: str, req: RenameInstanceRequest):
                         if key in env:
                             env[key] = f"{req.name} Hosted by Isopod"
             
-            with open(compose_path, "w") as f:
-                yaml.dump(config, f, default_flow_style=False)
+            instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             # Revert folder name if compose update radically fails?
             # Or just continue since directory rename is the main thing
@@ -2657,8 +2711,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
                         if key in env:
                             env[key] = f"{new_display_name} Hosted by Isopod"
             
-            with open(compose_path, "w") as f:
-                yaml.dump(config, f, default_flow_style=False)
+            instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error updating compose after duplication: {e}")
             
@@ -2875,8 +2928,7 @@ async def import_instance(
                             if generate_structures is not None: env["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
                             if memory: env["MEMORY"] = memory
                     
-                    with open(compose_path, "w") as f:
-                        yaml.dump(config, f, default_flow_style=False)
+                    instance_compose.write_yaml(compose_path, config)
                 except Exception as e:
                     print(f"Error updating compose after import: {e}")
         else:
@@ -2924,8 +2976,7 @@ async def import_instance(
                     }
                 }
             }
-            with open(os.path.join(target_path, "docker-compose.yml"), "w") as f:
-                yaml.dump(compose_content, f, default_flow_style=False)
+            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
                 
             save_instance_meta(target_path, {"group": "No group"})
 
@@ -3616,8 +3667,7 @@ def set_compose_env(instance_path: str, values: dict) -> None:
         env = [item for item in env if str(item).split("=", 1)[0] not in values]
         env += [f"{k}={v}" for k, v in values.items()]
     service["environment"] = env
-    with open(compose_path, "w") as f:
-        yaml.dump(cdata, f, default_flow_style=False)
+    instance_compose.write_yaml(compose_path, cdata)
 
 def read_compose_env(instance_path: str) -> dict:
     """The mc service's environment from docker-compose.yml, as a dict ({} if unreadable)."""
@@ -4047,8 +4097,7 @@ def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded
     env_map["MODRINTH_FORCE_SYNCHRONIZE"] = "true"
 
     service["environment"] = [f"{k}={v}" for k, v in env_map.items()] if isinstance(env, list) else env_map
-    with open(compose_path, 'w') as f:
-        yaml.dump(cdata, f, default_flow_style=False, sort_keys=False)
+    instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
     return True
 
 
@@ -4180,8 +4229,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
                 move_in_env("MODRINTH_PROJECTS", "MODRINTH_DISABLED", target_identifier)
                 move_in_env("CURSEFORGE_FILES", "CURSEFORGE_DISABLED", target_identifier)
 
-            with open(compose_path, 'w') as f:
-                yaml.dump(cdata, f, default_flow_style=False, sort_keys=False)
+            instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
     except Exception as e:
         print(f"Error updating compose for mod toggle: {e}")
 
@@ -4261,8 +4309,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             else:
                 service["environment"] = env_map
 
-            with open(compose_path, 'w') as f:
-                yaml.dump(cdata, f, default_flow_style=False, sort_keys=False)
+            instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
             deleted = True
 
             cf_records = cf_installed_files(base_path)
