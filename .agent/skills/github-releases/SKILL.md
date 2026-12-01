@@ -85,7 +85,7 @@ Whenever tickets are closed with new features or fixed bugs, ensure repository d
 ---
 
 ### Step 5: Pass the Security Audit (required)
-Do not run `gh release create` until both checks below pass. Details and triage steps are in [`docs/security-audit.md`](../../../docs/security-audit.md).
+Do not run `gh release create` until all three checks below pass. Details and triage steps are in [`docs/security-audit.md`](../../../docs/security-audit.md).
 1. **Run the Security Audit workflow on `main` and wait for it to go green:**
    ```bash
    gh workflow run security-audit.yml --ref main
@@ -93,7 +93,8 @@ Do not run `gh release create` until both checks below pass. Details and triage 
    ```
    If any job fails, fix the finding (or record a justified, expiring exception in `.trivyignore.yaml`) and run it again. Never publish over a red run.
 2. **Review the release diff:** run a security-focused review of `git diff <LAST_TAG>..main` (in Claude Code: `/security-review`), and work through the checklist in `docs/security-audit.md`. Report anything that isn't fixed to the user before continuing.
-3. **Record the result** in the release notes, e.g. `Security audit: passed (0 high/critical; release diff reviewed).`
+3. **Run the BugHunter hunt** against a local instance built from the release commit (Claude Code: `/hunt localhost:8000 --source-code .`, using the `claude-bughunter` plugin enabled in `.claude/settings.json`). Follow "3. BugHunter hunt" in `docs/security-audit.md` for scope, the skills to cover, and triage. Only ever hunt `localhost`. A confirmed critical or high finding blocks the release; medium and low ones are fixed or get a `security` issue. Add a row to the hunt log in `docs/security-audit.md`.
+4. **Record the results** in the release notes, e.g. `Security audit: passed (0 high/critical; release diff reviewed). BugHunter hunt: passed (0 high/critical).`
 
 ---
 
