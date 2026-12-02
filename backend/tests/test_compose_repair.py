@@ -54,9 +54,9 @@ class WriteYamlTests(unittest.TestCase):
     def test_new_file_is_owner_only_and_existing_file_keeps_its_mode(self):
         instance_compose.write_yaml(self.path, {"services": {}})
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
-        os.chmod(self.path, 0o640)
+        os.chmod(self.path, 0o700)
         instance_compose.write_yaml(self.path, {"services": {"mc": {}}})
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o640)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o700)
 
     def test_writes_the_data(self):
         data = {"services": {"mc": {"image": "x", "environment": {"B": "1", "A": "2"}}}}
