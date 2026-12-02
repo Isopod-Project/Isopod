@@ -638,7 +638,8 @@ async def start_instance(instance_id: str):
             
         if pack_list_key != last_key:
             print(f"--- Bundling Needed for {instance_id} ---")
-            m_ids = [i.strip() for i in m_ids_str.split(",") if i.strip()]
+            # IDs become URL path segments and cache file names, so skip anything else
+            m_ids = [i.strip() for i in m_ids_str.split(",") if URL_SEGMENT_RE.fullmatch(i.strip())]
             
             try:
                 async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:

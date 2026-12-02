@@ -80,6 +80,13 @@ async def download_file(client: httpx.AsyncClient, url: str, dest_path: str):
     return False
 
 
+def _inside(root: str, rel_path: str) -> Optional[str]:
+    """root/rel_path, or None when the path would land outside root (zip slip)."""
+    base = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(base, rel_path.replace("\\", "/").lstrip("/")))
+    return target if target.startswith(base + os.sep) else None
+
+
 def merge_resource_packs(zip_paths, output_path):
     """Merge multiple resource pack ZIPs into a single bundle."""
     print(f"  Merging {len(zip_paths)} packs...")
@@ -105,7 +112,10 @@ def merge_resource_packs(zip_paths, output_path):
                             if member.filename.startswith(assets_root):
                                 rel_path = member.filename[len(assets_root):]
                                 if not rel_path: continue
-                                target = os.path.join(temp_dir, rel_path)
+                                target = _inside(temp_dir, rel_path)
+                                if target is None:
+                                    print(f"    -> Skipping unsafe path {member.filename!r} in {base_name}")
+                                    continue
                                 if member.is_dir():
                                     os.makedirs(target, exist_ok=True)
                                 else:
