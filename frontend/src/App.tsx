@@ -4179,7 +4179,7 @@ export default function App() {
                                        <button
                                           type="button"
                                           onClick={() => setModalWhitelistEnabled(!modalWhitelistEnabled)}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${modalWhitelistEnabled ? 'bg-amber-500' : 'bg-[#333]'}`}
+                                          className={`switch-track w-12 h-6 rounded-full transition-all relative ${modalWhitelistEnabled ? 'bg-amber-500' : 'bg-[#333]'}`}
                                        >
                                           <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${modalWhitelistEnabled ? 'left-7' : 'left-1'}`} />
                                        </button>
@@ -4839,7 +4839,7 @@ export default function App() {
                                           type="button"
                                           onClick={() => setUsersWhitelistOn(on => !on)}
                                           aria-label={editingBedrock ? "Toggle Allowlist" : "Toggle Whitelist"}
-                                          className={`w-12 h-6 rounded-full transition-all relative outline-none focus:ring-2 focus:ring-[#3E8ED0]/40 ${usersWhitelistOn ? 'bg-amber-500 shadow-md shadow-amber-500/25' : 'bg-neutral-800 border border-neutral-700'
+                                          className={`switch-track w-12 h-6 rounded-full transition-all relative outline-none focus:ring-2 focus:ring-[#3E8ED0]/40 ${usersWhitelistOn ? 'bg-amber-500 shadow-md shadow-amber-500/25' : 'bg-neutral-800 border border-neutral-700'
                                              }`}
                                        >
                                           <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all shadow ${usersWhitelistOn ? 'left-7' : 'left-1'
@@ -7515,7 +7515,7 @@ export default function App() {
                                     </div>
                                     <button
                                        onClick={() => setGlobalSettings({ ...globalSettings, autoRefresh: !globalSettings.autoRefresh })}
-                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.autoRefresh ? 'bg-emerald-500' : 'bg-[#333]'}`}
+                                       className={`switch-track w-12 h-6 rounded-full transition-all relative ${globalSettings.autoRefresh ? 'bg-emerald-500' : 'bg-[#333]'}`}
                                     >
                                        <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.autoRefresh ? 'left-7' : 'left-1'}`} />
                                     </button>
@@ -7527,7 +7527,7 @@ export default function App() {
                                     </div>
                                     <button
                                        onClick={() => setGlobalSettings({ ...globalSettings, showSnapshots: !globalSettings.showSnapshots })}
-                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.showSnapshots ? 'bg-[#3E8ED0]' : 'bg-[#333]'}`}
+                                       className={`switch-track w-12 h-6 rounded-full transition-all relative ${globalSettings.showSnapshots ? 'bg-[#3E8ED0]' : 'bg-[#333]'}`}
                                     >
                                        <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.showSnapshots ? 'left-7' : 'left-1'}`} />
                                     </button>
@@ -7661,7 +7661,7 @@ export default function App() {
                                        </div>
                                        <button
                                           onClick={() => setGlobalSettings({ ...globalSettings, defaultWhitelistEnabled: !globalSettings.defaultWhitelistEnabled })}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.defaultWhitelistEnabled ? 'bg-amber-500' : 'bg-[#333]'}`}
+                                          className={`switch-track w-12 h-6 rounded-full transition-all relative ${globalSettings.defaultWhitelistEnabled ? 'bg-amber-500' : 'bg-[#333]'}`}
                                        >
                                           <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.defaultWhitelistEnabled ? 'left-7' : 'left-1'}`} />
                                        </button>

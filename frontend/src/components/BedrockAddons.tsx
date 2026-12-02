@@ -210,7 +210,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                      aria-checked={!!packRequired}
                      aria-label="Require pack"
                      onClick={() => onPackRequiredChange(!packRequired)}
-                     className={`w-10 h-5 rounded-full transition-all relative flex-shrink-0 ${packRequired ? "bg-[#3E8ED0]" : "bg-[#333]"}`}
+                     className={`switch-track w-10 h-5 rounded-full transition-all relative flex-shrink-0 ${packRequired ? "bg-[#3E8ED0]" : "bg-[#333]"}`}
                   >
                      <div className={`absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all ${packRequired ? "left-5" : "left-0.5"}`} />
                   </button>
@@ -246,7 +246,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                            aria-label={`Enable ${addon.name}`}
                            disabled={!addon.uuid || busyId === addon.uuid}
                            onClick={() => toggle(addon)}
-                           className={`w-10 h-5 rounded-full transition-all relative flex-shrink-0 disabled:opacity-40 ${addon.enabled ? "bg-[#3E8ED0]" : "bg-[#333]"}`}
+                           className={`switch-track w-10 h-5 rounded-full transition-all relative flex-shrink-0 disabled:opacity-40 ${addon.enabled ? "bg-[#3E8ED0]" : "bg-[#333]"}`}
                         >
                            <div className={`absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all ${addon.enabled ? "left-5" : "left-0.5"}`} />
                         </button>

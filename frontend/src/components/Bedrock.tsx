@@ -64,7 +64,7 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
                aria-label="Bedrock cross-play"
                disabled={!supported && !enabled}
                onClick={toggle}
-               className={`w-12 h-6 rounded-full transition-all relative flex-shrink-0 ${enabled ? "bg-[#3E8ED0]" : "bg-[#333]"} ${!supported && !enabled ? "opacity-40 cursor-not-allowed" : ""}`}
+               className={`switch-track w-12 h-6 rounded-full transition-all relative flex-shrink-0 ${enabled ? "bg-[#3E8ED0]" : "bg-[#333]"} ${!supported && !enabled ? "opacity-40 cursor-not-allowed" : ""}`}
             >
                <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${enabled ? "left-7" : "left-1"}`} />
             </button>

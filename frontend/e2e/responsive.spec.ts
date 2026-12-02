@@ -18,6 +18,20 @@ for (const width of [768, 900, 1366]) {
 
 test.describe("phone", () => {
   test.use({ hasTouch: true, isMobile: true })
+  test("settings switch keeps its shape and responds outside the painted track", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.goto("/")
+    await page.getByRole("button", { name: "Settings", exact: true }).tap()
+    const track = page.getByText("Automatic Refresh", { exact: true }).locator("../..").getByRole("button")
+    const thumb = track.locator(":scope > div")
+    await expect(track).toHaveCSS("height", "24px")
+    await expect(track).toHaveCSS("width", "48px")
+    await expect(thumb).toHaveCSS("left", "4px")
+    const box = (await track.boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y - 8)
+    await expect(thumb).toHaveCSS("left", "28px")
+  })
+
   for (const width of [360, 390, 430]) {
     test("server details, tile menu and console at " + width + "px", async ({ page }) => {
       await page.setViewportSize({ width, height: 800 })
