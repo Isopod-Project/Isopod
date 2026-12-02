@@ -126,6 +126,7 @@ Add the result to the release notes, for example: `BugHunter hunt: passed (0 hig
 | Date | Commit | Result |
 | --- | --- | --- |
 | 2026-12-01 | `d94f4ac` (first hunt, source review plus local reproduction; Docker wasn't available, so nothing was run against a live instance) | **High, fixed in #257:** resource pack merging could write outside its temp folder (zip slip), so a malicious pack on Modrinth could overwrite Isopod's files when a server started. Pack IDs used as cache file names are now checked too. **High, open:** importing a server export runs the export's own `docker-compose.yml` (image, mounts, privileges); tracked privately as a draft security advisory. Auth, origin checks, file manager paths, backup restore, add-on and import extraction, and self-update held up. |
+| 2026-12-02 | `d204f82` (live hunt against a local throwaway instance) | **High, open:** imported exports keep their own compose image, mounts and command (#259). **Medium, open:** list/read file routes follow symlinks out of a server folder (#221); failed logins lock the admin out for every client, since all requests arrive from Docker's gateway address (#260). **Low, open:** no browser security headers (#261). Shared RCON password already tracked in #237. Held up: auth on every `/api` path variant, first-run setup after setup, origin guard (`null`, look-alike hosts), CORS, file writes/uploads/downloads through symlinks and `..`, backup names, icon handling. |
 
 ## Known risks
 
