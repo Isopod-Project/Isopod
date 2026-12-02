@@ -43,10 +43,10 @@ def write_yaml(path: str, data, sort_keys: bool = True) -> None:
             yaml.dump(data, f, default_flow_style=False, sort_keys=sort_keys)
             f.flush()
             os.fsync(f.fileno())
+        # A new file keeps mkstemp's owner-only mode: it holds the RCON password, and only
+        # the backend (root) runs Compose on it. A replaced file keeps the mode it had.
         if os.path.exists(path):
             shutil.copymode(path, tmp)
-        else:
-            os.chmod(tmp, 0o644)
         os.replace(tmp, path)
     except BaseException:
         try:
