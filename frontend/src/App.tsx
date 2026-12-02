@@ -144,6 +144,7 @@ export default function App() {
 
 
    // Selected Instance for the right sidebar
+   const [panelInstanceId, setPanelInstanceId] = useState<string | null>(null);
    const [selectedId, setSelectedId] = useState<string | null>(null);
 
    // Context Menu state
@@ -470,6 +471,11 @@ export default function App() {
       window.addEventListener('click', handleClick);
       return () => window.removeEventListener('click', handleClick);
    }, []);
+
+   const selectTile = (id: string) => {
+      setSelectedId(id);
+      setPanelInstanceId(id);
+   };
 
    const handleContextMenu = (e: React.MouseEvent, id: string) => {
       e.preventDefault();
@@ -3013,7 +3019,7 @@ export default function App() {
 
    return (
       <div
-         className="flex h-screen bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden"
+         className="flex h-dvh bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden"
          style={catMode ? { backgroundImage: MEOW_BACKGROUND } : undefined}
       >
          <div className="min-w-0 flex-1 flex flex-col">
@@ -3152,7 +3158,7 @@ export default function App() {
                                     return (
                                        <div
                                           key={inst.id}
-                                          onClick={() => setSelectedId(inst.id)}
+                                          onClick={() => selectTile(inst.id)}
                                           onContextMenu={(e) => handleContextMenu(e, inst.id)}
                                           className={`flex flex-col items-center justify-center p-3 rounded cursor-pointer transition-all w-[110px] select-none ${isSelected
                                                 ? 'bg-[#3E8ED0]/20 outline outline-2 outline-[#3E8ED0] shadow-sm'
@@ -3236,7 +3242,7 @@ export default function App() {
                                     return (
                                        <div
                                           key={inst.id}
-                                          onClick={() => setSelectedId(inst.id)}
+                                          onClick={() => selectTile(inst.id)}
                                           onContextMenu={(e) => handleContextMenu(e, inst.id)}
                                           className={`flex flex-col items-center justify-center p-3 rounded cursor-pointer transition-all w-[110px] select-none ${isSelected
                                                 ? 'bg-[#3E8ED0]/20 outline outline-2 outline-[#3E8ED0] shadow-sm'
@@ -3280,12 +3286,13 @@ export default function App() {
             </main>
          </div>
 
-         <aside className={`instance-panel w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-[#242424]"} border-l border-[#1E1E1E] flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
+         <aside data-open={!!selectedInstance && panelInstanceId === selectedId} className={`instance-panel w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-[#242424]"} border-l border-[#1E1E1E] flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
             {selectedInstance ? (
                <>
                   <div className="p-6 flex flex-col items-center border-b border-[#323232] relative group">
                      <button
-                        onClick={() => setSelectedId(null)}
+                        aria-label="Close instance details"
+                        onClick={() => { setPanelInstanceId(null); setSelectedId(null); }}
                         className="absolute top-4 right-4 p-1 rounded-full bg-[#1E1E1E] border border-[#333] text-neutral-500 hover:text-white hover:bg-[#333] transition opacity-0 group-hover:opacity-100 shadow-lg"
                      >
                         <X className="w-3.5 h-3.5" />
@@ -3439,7 +3446,11 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-4 flex flex-col gap-1.5 flex-1 overflow-auto">
+                  <div className="instance-actions p-4 flex flex-col gap-1.5 flex-1 overflow-auto">
+                     <button className="phone-only px-3 text-left rounded bg-[#323232]"
+                        onClick={e => { e.stopPropagation(); handleContextMenu(e, selectedInstance.id); }}>
+                        More actions
+                     </button>
                      {selectedStatus?.is_running ? (
                         <div className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">
@@ -3588,7 +3599,7 @@ export default function App() {
 
          {isAddModalOpen && (
             <div className="absolute inset-0 z-[100] flex items-center justify-center bg-black/70 p-6">
-               <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+               <div className="bg-[#242424] border border-[#3A3A3A] dashboard-dialog rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
 
                   {/* Top Bar: Name, Icon, Group, Port */}
                   <div className="px-6 py-5 border-b border-[#323232] bg-[#2B2B2B] flex items-center gap-6">
@@ -4362,7 +4373,7 @@ export default function App() {
 
          {isEditModalOpen && (selectedInstance || isGlobalBrowser) && (
             <div onMouseDown={onBackdrop(closeEditModal)} className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-6">
-               <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+               <div className="bg-[#242424] border border-[#3A3A3A] dashboard-dialog rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
                   {/* Header */}
                   <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center gap-4 bg-[#2B2B2B]">
                      <div className="flex items-center gap-3 min-w-0">
@@ -4522,9 +4533,9 @@ export default function App() {
                         )}
 
                         {editTab === "logs" && logView === "console" && (
-                           <div className="flex flex-col h-full bg-[#181818] overflow-hidden">
+                           <div className="console-view flex flex-col h-full bg-[#181818] overflow-hidden">
                               {/* Header with Title, Checkboxes, and Actions */}
-                              <div className="flex flex-wrap justify-between items-center gap-3 px-5 py-3 border-b border-[#2C2C2C] bg-[#222222]">
+                              <div className="console-options flex flex-wrap justify-between items-center gap-3 px-5 py-3 border-b border-[#2C2C2C] bg-[#222222]">
                                  <div className="flex flex-wrap items-center gap-5">
                                     <div className="flex items-center gap-2">
                                        <Terminal className="w-5 h-5 text-[#3E8ED0]" />
@@ -7190,7 +7201,7 @@ export default function App() {
                            {/* Status Bar Controls & Metadata */}
                            <div className="flex items-center justify-between flex-wrap gap-3">
                               {/* Left: Server Status & Metadata */}
-                              <div className="flex items-center gap-3">
+                              <div className="flex flex-wrap items-center gap-3">
                                  {/* Status Badge */}
                                  <div className={`flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold transition-colors ${isPaused
                                        ? 'bg-sky-500/10 border-sky-500/30 text-sky-400'
@@ -7254,7 +7265,7 @@ export default function App() {
                               </div>
 
                               {/* Right: Quick Action Controls */}
-                              <div className="flex items-center gap-2 ml-auto">
+                              <div className="flex flex-wrap items-center gap-2 ml-auto">
                                  {editTab !== "logs" && (
                                     <button
                                        onClick={() => setEditTab("logs")}
@@ -7424,7 +7435,7 @@ export default function App() {
 
          {isSettingsModalOpen && (
             <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-black/75 p-6">
-               <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-[#E0E0E0]">
+               <div className="bg-[#242424] border border-[#3A3A3A] dashboard-dialog rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-[#E0E0E0]">
                   {/* Header */}
                   <div className="px-6 py-5 border-b border-[#323232] bg-[#2B2B2B] flex justify-between items-center">
                      <div className="flex items-center gap-3">
@@ -7993,13 +8004,14 @@ export default function App() {
          )}
          {contextMenu && (
             <div
-               className="fixed z-[1000] w-[220px] bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
+               className="tile-menu fixed z-[1000] w-[220px] bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
                style={{
                   top: contextMenu.y + 400 > window.innerHeight ? contextMenu.y - 400 : contextMenu.y,
                   left: contextMenu.x + 220 > window.innerWidth ? contextMenu.x - 220 : contextMenu.x
                }}
                onClick={(e) => e.stopPropagation()}
             >
+               <button className="phone-only w-full px-3 text-right" onClick={() => setContextMenu(null)}>Close menu</button>
                <div className="px-3 py-1.5 text-[10px] font-bold text-neutral-500 uppercase tracking-widest border-b border-[#3A3A3A] mb-1 truncate">
                   {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
                </div>
