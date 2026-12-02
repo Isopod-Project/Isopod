@@ -1,6 +1,6 @@
 # Security audit
 
-Every release gets three checks. The [`github-releases`](../.agent/skills/github-releases/SKILL.md) skill won't publish a release until all three pass.
+Every release gets three checks. The maintainer's `github-releases` agent skill won't publish a release until all three pass.
 
 ## 1. Security Audit workflow
 
