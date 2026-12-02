@@ -3016,13 +3016,13 @@ export default function App() {
          className="flex h-screen bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden"
          style={catMode ? { backgroundImage: MEOW_BACKGROUND } : undefined}
       >
-         <div className="flex-1 flex flex-col">
-            <header className={`h-[52px] min-h-[52px] ${catMode ? "bg-transparent" : "bg-[#3B3B3B]"} border-b border-[#1E1E1E] flex items-center px-4 gap-4 flex-shrink-0 shadow-sm z-10`}>
+         <div className="min-w-0 flex-1 flex flex-col">
+            <header className={`dashboard-toolbar whitespace-nowrap h-[52px] min-h-[52px] ${catMode ? "bg-transparent" : "bg-[#3B3B3B]"} border-b border-[#1E1E1E] flex items-center px-4 gap-4 flex-shrink-0 shadow-sm z-10`}>
                <div className="flex items-center gap-2 mr-4 border-r border-[#4A4A4A] pr-4 py-1">
                   <img src="/logo.png" className="w-8 h-8 rounded" alt="Isopod Logo" />
                   <span className="text-xl font-bold tracking-tight text-white">Isopod</span>
                </div>
-               <button
+               <button title="Add Instance" aria-label="Add Instance"
                   onClick={() => {
                      setIsAddModalOpen(true);
                      setNewIconFile(null);
@@ -3049,9 +3049,9 @@ export default function App() {
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
                   <Plus className="w-4 h-4 text-emerald-400" />
-                  Add Instance
+                  <span className="toolbar-label">Add Instance</span>
                </button>
-               <button
+               <button title="Folders" aria-label="Folders"
                   onClick={() => {
                      setIsGlobalBrowser(true);
                      setEditTab("files");
@@ -3061,14 +3061,14 @@ export default function App() {
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
                   <Folder className="w-4 h-4 text-yellow-500" />
-                  Folders
+                  <span className="toolbar-label">Folders</span>
                </button>
-               <button
+               <button title="Settings" aria-label="Settings"
                   onClick={openSettings}
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium relative"
                >
                   <Settings className="w-4 h-4 text-neutral-300" />
-                  Settings
+                  <span className="toolbar-label">Settings</span>
                   {updateInfo?.has_update && (
                      <span className="absolute -top-1 -right-1 flex h-2 w-2">
                         <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
@@ -3096,12 +3096,12 @@ export default function App() {
                   >
                      <Cat className="w-4 h-4 text-orange-300" />
                   </button>
-                  <button
+                  <button title="Refresh" aria-label="Refresh"
                      onClick={fetchInstances}
                      className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
                   >
                      <RefreshCw className="w-4 h-4 text-sky-400" />
-                     Refresh
+                     <span className="toolbar-label">Refresh</span>
                   </button>
                </div>
             </header>
@@ -3280,7 +3280,7 @@ export default function App() {
             </main>
          </div>
 
-         <aside className={`w-[280px] min-w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-[#242424]"} border-l border-[#1E1E1E] flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
+         <aside className={`instance-panel w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-[#242424]"} border-l border-[#1E1E1E] flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
             {selectedInstance ? (
                <>
                   <div className="p-6 flex flex-col items-center border-b border-[#323232] relative group">
@@ -3655,7 +3655,7 @@ export default function App() {
                   <div className="flex-1 flex overflow-hidden">
                      {/* Sidebar - Only show in Step 1 */}
                      {addStep === 1 && (
-                        <div className="w-48 bg-[#1E1E1E] border-r border-[#323232] p-2 flex flex-col gap-1">
+                        <div className="modal-nav w-48 bg-[#1E1E1E] border-r border-[#323232] p-2 flex flex-col gap-1">
                            <div className="px-3 py-2 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1">Server Type</div>
                            {[
                               { id: "custom", name: "Custom", icon: Gamepad2 },
@@ -3682,7 +3682,7 @@ export default function App() {
 
                      {/* Step Indicator Sidebar for Step 2 */}
                      {addStep === 2 && (
-                        <div className="w-48 bg-[#1E1E1E] border-r border-[#323232] p-2 flex flex-col gap-1">
+                        <div className="modal-nav w-48 bg-[#1E1E1E] border-r border-[#323232] p-2 flex flex-col gap-1">
                            <div className="px-3 py-2 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1">Configuration</div>
                            <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium text-neutral-500 opacity-60">
                               <Check className="w-4 h-4 text-emerald-500" />
@@ -3715,13 +3715,13 @@ export default function App() {
                                     </div>
                                     ) : (
                                     <div className="flex-1 flex flex-col p-4 overflow-hidden border-b border-[#323232]">
-                                       <div className="flex items-center justify-between mb-3">
+                                       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                                           <h4 className="text-sm font-bold text-neutral-300 flex items-center gap-2">
                                              <Layers className="w-4 h-4 text-[#3E8ED0]" />
                                              Minecraft Version
                                           </h4>
-                                          <div className="flex items-center gap-4">
-                                             <div className="flex items-center gap-4 mr-2">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                             <div className="flex flex-wrap items-center gap-3">
                                                 {(['Releases', 'Snapshots', 'Betas', 'Alphas'] as const).map(f => (
                                                    <label key={f} className="flex items-center gap-2 text-xs text-neutral-400 hover:text-white cursor-pointer">
                                                       <input
@@ -3808,7 +3808,7 @@ export default function App() {
 
                                     {/* Bottom Half: Mod Loader selection */}
                                     <div className="flex-1 flex flex-col p-4 bg-[#141414] overflow-hidden">
-                                       <div className="flex items-center justify-between mb-3">
+                                       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                                           <h4 className="text-sm font-bold text-neutral-300 flex items-center gap-2">
                                              <Cpu className="w-4 h-4 text-[#3E8ED0]" />
                                              Mod Loader
@@ -4409,7 +4409,7 @@ export default function App() {
 
                   <div className="flex flex-1 overflow-hidden">
                      {/* Left Sidebar Tabs */}
-                     <div className="w-56 bg-[#1E1E1E] border-r border-[#3A3A3A] p-4 flex flex-col justify-between min-h-0">
+                     <div className="modal-nav w-56 bg-[#1E1E1E] border-r border-[#3A3A3A] p-4 flex flex-col justify-between min-h-0">
                         {/* Tabs scroll on short windows so Save Changes below always stays visible */}
                         <div className="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
                            <button
@@ -7450,7 +7450,7 @@ export default function App() {
 
                   <div className="flex-1 flex overflow-hidden">
                      {/* Sidebar */}
-                     <div className="w-56 bg-[#1E1E1E] border-r border-[#323232] p-3 flex flex-col gap-1.5">
+                     <div className="modal-nav w-56 bg-[#1E1E1E] border-r border-[#323232] p-3 flex flex-col gap-1.5">
                         <h5 className="px-3 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1 mt-2">Preferences</h5>
                         {[
                            { id: "general", name: "General", icon: Monitor },

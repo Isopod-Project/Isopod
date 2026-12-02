@@ -31,8 +31,7 @@ function UsageBar({ percent, color, warn = false }: { percent: number; color: st
    );
 }
 
-/** Compact CPU / RAM totals across every running server, for the top bar. Hidden below
- * 1366px, where the top bar has no room left and its buttons start wrapping. */
+/** Compact CPU / RAM totals across every running server, for the top bar. */
 export function ResourceTotals({ usage }: { usage: ResourceUsage | null }) {
    if (!usage) return null;
    const { total } = usage;
@@ -42,7 +41,7 @@ export function ResourceTotals({ usage }: { usage: ResourceUsage | null }) {
       (total.memory_allocated ? ` (${formatBytes(total.memory_allocated)} of Java heap configured)` : "");
 
    return (
-      <div className="hidden min-[1366px]:flex items-center gap-3" data-testid="resource-totals">
+      <div className="flex items-center gap-3" data-testid="resource-totals">
          <div className="flex flex-col items-end w-12" title={`CPU used by ${running} running ${running === 1 ? "server" : "servers"}, as a share of ${total.host_cpus ?? "all"} host cores`}>
             <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                <Cpu className="w-2.5 h-2.5" /> CPU

@@ -83,11 +83,12 @@ export function HelpButton({ topic, label, className, iconClassName }: HelpButto
       <button
          type="button"
          onClick={openHelp}
+         aria-label={label}
          title="Open help for this section in the Isopod wiki"
          className={cn("flex items-center gap-2 text-neutral-500 hover:text-white transition-colors", className)}
       >
          <HelpCircle className={cn("w-4 h-4", iconClassName)} />
-         {label}
+         {label && <span className="toolbar-label">{label}</span>}
       </button>
    );
 }

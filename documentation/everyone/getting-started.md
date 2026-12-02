@@ -205,7 +205,7 @@ In a server's **Mods** tab you can select several mods and enable, disable, or r
 
 ## 📊 Resource Usage
 Live usage updates every few seconds while **Automatic Refresh** is on in Settings, and whenever you press **Refresh**.
-- **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). It is hidden on screens narrower than 1366px to keep the top bar from wrapping.
+- **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). In narrow windows the toolbar switches to icons and keeps the totals visible. Hover over an icon to see its action.
 - **One server**: Select a running server to see its CPU and RAM in the side panel. Running servers also show their RAM under their tile.
 - **CPU** is a share of your whole machine: 100% means every core is busy. Minecraft mostly runs on one core, so a busy server on an 8-core machine shows around 12%.
 - **RAM** is shown as `2.2 GB used · 2.0 GB heap`. The heap is the memory set aside for Minecraft's world data: **Default RAM Allocation** in Settings when the server was created, or `MEMORY` in its raw environment config. Java needs extra memory on top of it, so using 10–30% more than the heap is normal and not a sign the server is over its limit.
