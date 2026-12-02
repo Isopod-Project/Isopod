@@ -6378,7 +6378,7 @@ export default function App() {
                                  </div>
 
                                  {/* Toolbar Actions */}
-                                 <div className="flex items-center gap-1.5 flex-wrap">
+                                 <div className="file-actions flex items-center gap-1.5 flex-wrap">
                                     {currentFilePath !== "." && (
                                        <button
                                           onClick={() => {

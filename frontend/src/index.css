@@ -401,6 +401,7 @@ html[data-theme="light"] .bg-black\/75 {
 
 @media (max-width: 1023px) {
   .instance-panel { width: 14rem; }
+  .file-actions button { font-size: 0; gap: 0; }
   .dashboard-toolbar > div:first-child span { display: none; }
   .dashboard-toolbar > div:last-child { gap: .5rem; }
   .modal-nav { width: 10rem; padding-inline: .5rem; flex-shrink: 0; }
