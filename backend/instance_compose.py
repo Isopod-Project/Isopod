@@ -1,5 +1,9 @@
 import os
 import re
+import shutil
+import tempfile
+
+import yaml
 
 
 def uses_host_docker() -> bool:
@@ -23,3 +27,30 @@ def command(instance_path: str, *args: str) -> list[str]:
     if uses_host_docker():
         cmd += ["--project-name", project_name(os.path.basename(instance_path)), "-f", "docker-compose.yml"]
     return cmd + list(args)
+
+
+def write_yaml(path: str, data, sort_keys: bool = True) -> None:
+    """Replace a compose file in one step, so a reader never sees it half-written.
+
+    Writing in place truncates the file first. A request that read it meanwhile got only
+    the first part, and saving that back dropped everything after the cut, including the
+    image key that sorts after a modpack's long environment (#255).
+    """
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".docker-compose.", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w") as f:
+            yaml.dump(data, f, default_flow_style=False, sort_keys=sort_keys)
+            f.flush()
+            os.fsync(f.fileno())
+        # A new file keeps mkstemp's owner-only mode: it holds the RCON password, and only
+        # the backend (root) runs Compose on it. A replaced file keeps the mode it had.
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
