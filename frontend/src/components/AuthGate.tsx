@@ -104,6 +104,7 @@ function Screen({ children }: { children: React.ReactNode }) {
 const inputClass = "w-full bg-[#1A1A1A] border border-[#3A3A3A] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#3E8ED0]";
 
 function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
+   const [setupCode, setSetupCode] = useState("");
    const [username, setUsername] = useState("");
    const [password, setPassword] = useState("");
    const [confirm, setConfirm] = useState("");
@@ -122,7 +123,7 @@ function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
          const res = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username, password }),
+            body: JSON.stringify(setup ? { username, password, setup_code: setupCode.trim() } : { username, password }),
          });
          if (!res.ok) {
             setError(await errorDetail(res, setup ? "Couldn't create the account." : "Couldn't log in."));
@@ -142,11 +143,23 @@ function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
             <div className="flex flex-col items-center gap-2 mb-2 text-center">
                <IsopodLogo />
                <h1 className="text-xl font-bold text-white">{setup ? "Set up Isopod" : "Log in to Isopod"}</h1>
-               {setup && <p className="text-sm text-neutral-400">Create the admin account. You'll use it to log in to this dashboard.</p>}
+               {setup && <p className="text-sm text-neutral-400">Enter the setup code, then create the admin account. You'll use it to log in to this dashboard.</p>}
             </div>
+            {setup && (
+               <div className="flex flex-col gap-1">
+                  <label className="flex flex-col gap-1 text-sm">
+                     <span className="font-bold text-neutral-300">Setup code</span>
+                     <input className={inputClass} type="text" required autoFocus autoComplete="off" spellCheck={false} autoCapitalize="characters"
+                        placeholder="XXXX-XXXX-XXXX" aria-describedby="setup-code-help" value={setupCode} onChange={(e) => setSetupCode(e.target.value)} />
+                  </label>
+                  <p id="setup-code-help" className="text-sm text-neutral-400">
+                     Isopod printed a one-time setup code when it started. On the machine running Isopod, run <code>docker logs isopod</code> to see it, or open the <code>.isopod_setup_code</code> file in Isopod's servers folder.
+                  </p>
+               </div>
+            )}
             <label className="flex flex-col gap-1 text-sm">
                <span className="font-bold text-neutral-300">Username</span>
-               <input className={inputClass} autoComplete="username" autoFocus required value={username} onChange={(e) => setUsername(e.target.value)} />
+               <input className={inputClass} autoComplete="username" autoFocus={!setup} required value={username} onChange={(e) => setUsername(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-sm">
                <span className="font-bold text-neutral-300">Password</span>
