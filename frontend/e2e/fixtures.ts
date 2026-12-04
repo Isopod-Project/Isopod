@@ -70,6 +70,23 @@ export class ErrorCollector {
   }
 }
 
+const field = (key: string, env: string, label: string, type: string, def: string, options: string[] | null = null, min: number | null = null, max: number | null = null) =>
+  ({ key, env, label, type, default: def, help: "", options, min, max })
+
+const DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
+
+/** Mocks the Server Settings tab's fields (#89), a subset of backend/server_properties.py. */
+export async function routeServerProperties(page: Page, bedrock = false, current: Record<string, string> = {}) {
+  const fields = bedrock
+    ? [field("max-players", "MAX_PLAYERS", "Max players", "number", "10", null, 1, 10000),
+       field("difficulty", "DIFFICULTY", "Difficulty", "select", "easy", DIFFICULTIES),
+       field("gamemode", "GAMEMODE", "Game mode", "select", "survival", ["survival", "creative", "adventure"])]
+    : [field("max-players", "MAX_PLAYERS", "Max players", "number", "20", null, 1, 10000),
+       field("difficulty", "DIFFICULTY", "Difficulty", "select", "easy", DIFFICULTIES),
+       field("gamemode", "MODE", "Game mode", "select", "survival", ["survival", "creative", "adventure", "spectator"])]
+  await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock, fields, current } }))
+}
+
 type Fixtures = {
   mockApi: void
   errors: ErrorCollector
