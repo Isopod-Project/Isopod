@@ -89,11 +89,11 @@ class InstanceTests(unittest.TestCase):
         target = os.path.join(self.folder, "srv", "data", "ops.json")
         with open(target, "w") as f:
             f.write("[]")
-        os.chmod(target, 0o640)
+        os.chmod(target, 0o700)
         result = self.save("data/ops.json", '[{"name": "Steve"}]')
         with open(target) as f:
             self.assertEqual(json.load(f), [{"name": "Steve"}])
-        self.assertEqual(os.stat(target).st_mode & 0o777, 0o640)
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
         self.assertEqual(result, {"message": "Saved", "restart_required": False, "synced_env": []})
 
     def test_refuses_paths_outside_the_instance(self):
