@@ -1,5 +1,14 @@
 # Isopod Agent Guidelines
 
+## Running locally
+
+Run these from the repo root. [Getting started](documentation/everyone/getting-started.md) has the full details.
+- **macOS (the maintainer's machine):** `docker compose -f isopod-compose.yml -f docker/isopod-compose.macos.yml up -d --build`. Plain `isopod-compose.yml` fails with `mounts denied`, because its `/DATA/AppData` paths only exist on CasaOS. The overlay also sets the storage driver Docker Desktop needs. Server data lands in `data/servers`.
+- **Windows:** `scripts\start-isopod.ps1`. **Linux:** `docker compose up -d --build`, which uses `compose.yml` and the host's Docker.
+- **Stop:** `down`, with the same `-f` files. Add `-v` only on a throwaway instance.
+- **Backend tests, the way CI runs them:** `docker build -t isopod:backend-test . && docker run --rm -v "$PWD/frontend/src:/app/frontend/src:ro" --entrypoint python isopod:backend-test -m unittest discover backend/tests`
+- **Before working around a setup problem,** search closed issues and PRs (`gh issue list --state all --search "<error>"`). It may already be fixed.
+
 ## Agent skills
 
 ### Issue tracker
@@ -11,7 +20,7 @@ GitHub Issues via `gh` CLI. Linked with Isopod-Project GitHub Project #1. See [i
 ### Pull requests
 
 Every PR includes a manual test script in its description, so the user can check the feature or fix in the real running app themselves. Give it in the reply that reports the PR too. The script covers:
-- How to run the branch's code (for example `scripts\start-isopod.ps1` from the branch's checkout).
+- How to run the branch's code, using the start command for the tester's platform from [Running locally](#running-locally). The maintainer tests on macOS.
 - Exact steps: what to click or type, with the expected result after each one.
 - The edge cases and failure cases from the issue's acceptance criteria.
 - Helper commands or scripts when the scenario is hard to set up by hand (a crash, a slow network, an old version).
