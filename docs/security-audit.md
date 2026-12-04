@@ -82,9 +82,9 @@ Leave the HackerOne username and token blank; the hunt doesn't use them. Burp is
 
 ### Scope
 
-Only hunt your own local instance: `http://localhost:8000`, started from the release commit with `scripts/start-isopod.ps1` (or `docker compose -f isopod-compose.yml up -d --build`). Never point it at someone else's server, a user's instance, or the third-party APIs Isopod calls (Mojang, Modrinth, CurseForge, PaperMC, Purpur, GitHub). Those are out of scope: when a finding involves them, test only how Isopod handles a response, using a mock.
+Only hunt your own local instance: `http://localhost:8000`, started from the release commit the way [Getting started](../documentation/everyone/getting-started.md) describes for your platform: `scripts/start-isopod.ps1` on Windows, or on macOS `docker compose -f isopod-compose.yml -f docker/isopod-compose.macos.yml up -d --build` (the base file's `/DATA/AppData` paths only exist on CasaOS). Never point it at someone else's server, a user's instance, or the third-party APIs Isopod calls (Mojang, Modrinth, CurseForge, PaperMC, Purpur, GitHub). Those are out of scope: when a finding involves them, test only how Isopod handles a response, using a mock.
 
-Use a throwaway instance with no real worlds or passwords. Some tests create servers, upload files and try to break out of the container. Tear it down afterwards with `docker compose -f isopod-compose.yml down -v`.
+Use a throwaway instance with no real worlds or passwords. Some tests create servers, upload files and try to break out of the container. Tear it down afterwards with `down -v`, using the same `-f` files you started it with.
 
 ### Run it
 
