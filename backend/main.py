@@ -22,6 +22,8 @@ import json
 import time
 from . import resource_packs as rp
 from . import backups
+from . import instance_compose
+from . import exported_compose
 from . import resource_usage
 from . import players
 from . import modpacks
@@ -35,6 +37,7 @@ from . import autopause
 from . import auth
 from . import banner
 from . import self_update
+from . import server_properties
 import threading
 
 load_dotenv()
@@ -149,7 +152,7 @@ def get_docker_client():
         try:
             settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
             socket_path = None
-            if os.path.exists(settings_path):
+            if not instance_compose.uses_host_docker() and os.path.exists(settings_path):
                 try:
                     with open(settings_path, "r") as f:
                         cfg = json.load(f)
@@ -169,6 +172,7 @@ class InstanceConfig(BaseModel):
     image: str
     environment: Dict[str, str]
     # always | on-failure | never; left unchanged when omitted
+    port: Optional[int] = None
     restart_policy: Optional[str] = None
 
 class ModResponse(BaseModel):
@@ -205,6 +209,12 @@ class CreateInstanceRequest(BaseModel):
     generate_structures: Optional[bool] = True
     whitelist_enabled: Optional[bool] = None
     whitelist_users: Optional[List[str]] = None
+    # The user ticked "I accept the Minecraft EULA"; a server can't be created without it
+    eula_accepted: bool = False
+    # server.properties settings from the form's Advanced section, as itzg env vars (#89)
+    properties: Optional[Dict[str, str]] = None
+
+EULA_REQUIRED = "You must accept the Minecraft EULA to create a server."
 
 
 class RenameInstanceRequest(BaseModel):
@@ -409,14 +419,11 @@ async def get_instance_status(instance_id: str):
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
 
-    project_label_value = "".join(c for c in instance_id if c.isalnum() or c in ('-', '_')).lower()
-    
-    filters = {"label": f"com.docker.compose.project={project_label_value}"}
-    containers = client.containers.list(all=True, filters=filters)
-    
-    if not containers:
-        filters = {"label": f"com.docker.compose.project={instance_id}"}
+    for project in instance_compose.project_names(instance_id):
+        filters = {"label": f"com.docker.compose.project={project}"}
         containers = client.containers.list(all=True, filters=filters)
+        if containers:
+            break
 
     is_running = any(c.status == "running" for c in containers)
     
@@ -431,7 +438,7 @@ async def get_instance_status(instance_id: str):
         try:
             # Check most recent logs for Minecraft heartbeats
             log_result = subprocess.run(
-                ["docker", "compose", "logs", "--tail=200", "mc"],
+                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", "mc"),
                 cwd=get_instance_path(instance_id),
                 capture_output=True, text=True, timeout=5
             )
@@ -575,11 +582,70 @@ async def get_instance_status(instance_id: str):
         "startup_percent": startup_percent
     }
 
+def default_java_image(env: dict) -> str:
+    """The itzg image a Java server with this environment gets when it has none."""
+    version = env.get("VERSION", "")
+    if version and version.lower() != "latest":
+        # The same tag a new server for this version gets
+        return f"itzg/minecraft-server:{get_java_tag_for_mc_version(version) or 'java21'}"
+    return "itzg/minecraft-server"
+
+
+def repair_compose_service(instance_path: str) -> List[str]:
+    """Restore the keys a server can't run without, if its docker-compose.yml lost them.
+
+    Older versions could save a half-read compose file, dropping the image and whatever
+    sorted after it (#255). Compose then refuses every command, including stop.
+    Returns the keys that were put back.
+    """
+    compose_path = os.path.join(instance_path, "docker-compose.yml")
+    try:
+        with open(compose_path, "r") as f:
+            config = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    service = (config.get("services") or {}).get("mc")
+    # The image sorts first of the keys a torn save drops, so a file that still has one is
+    # whole, and anything else it lacks was left out on purpose.
+    if not isinstance(service, dict) or service.get("build") or str(service.get("image") or "").strip():
+        return []
+
+    env = env_as_dict(service.get("environment"))
+    is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
+    image = bedrock.BEDROCK_IMAGE if is_bedrock_server else default_java_image(env)
+    defaults = {
+        "image": image,
+        "container_name": f"isopod_{os.path.basename(instance_path)}",
+        "volumes": ["./data:/data"],
+        "dns": ["8.8.8.8", "1.1.1.1"],
+        "restart": "unless-stopped",
+    }
+    if is_bedrock_server:
+        defaults.update({"stdin_open": True, "tty": True})
+
+    restored = []
+    for key, value in defaults.items():
+        if not service.get(key) or (key == "image" and not str(service[key]).strip()):
+            service[key] = value
+            restored.append(key)
+    if not service.get("ports"):
+        port = game_ports(is_bedrock_server)["port"]
+        if port is not None:
+            target = f"{bedrock.BEDROCK_CONTAINER_PORT}/udp" if is_bedrock_server else "25565"
+            service["ports"] = [f"{port}:{target}"]
+            restored.append("ports")
+    if restored:
+        instance_compose.write_yaml(compose_path, config)
+        print(f"Repaired docker-compose.yml for {os.path.basename(instance_path)}: restored {', '.join(restored)}")
+    return restored
+
+
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
     path = get_instance_path(instance_id)
     compose_path = os.path.join(path, "docker-compose.yml")
-    
+    repair_compose_service(path)
+
     with open(compose_path, "r") as f:
         config = yaml.safe_load(f)
     
@@ -600,9 +666,10 @@ async def start_instance(instance_id: str):
     else:
         env = dict(raw_env)
         
-    # Ensure EULA is accepted
+    # Servers from before the EULA checkbox never stored the key; they count as accepted.
+    # One that says anything else was set by the user, so it's left alone.
     changed = False
-    if env.get("EULA") != "TRUE":
+    if "EULA" not in env:
         env["EULA"] = "TRUE"
         changed = True
     
@@ -613,8 +680,7 @@ async def start_instance(instance_id: str):
         else:
             services[first_service]["environment"] = env
             
-        with open(compose_path, "w") as f:
-            yaml.dump(config, f, default_flow_style=False)
+        instance_compose.write_yaml(compose_path, config)
 
     mc_version = env.get("VERSION", "1.20.4")
     
@@ -634,7 +700,8 @@ async def start_instance(instance_id: str):
             
         if pack_list_key != last_key:
             print(f"--- Bundling Needed for {instance_id} ---")
-            m_ids = [i.strip() for i in m_ids_str.split(",") if i.strip()]
+            # IDs become URL path segments and cache file names, so skip anything else
+            m_ids = [i.strip() for i in m_ids_str.split(",") if URL_SEGMENT_RE.fullmatch(i.strip())]
             
             try:
                 async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
@@ -656,8 +723,7 @@ async def start_instance(instance_id: str):
                             env["RESOURCE_PACK_ID"] = "" # Clear legacy
                             # Save back to compose so it persists
                             config['services'][first_service]['environment'] = env
-                            with open(compose_path, "w") as f:
-                                yaml.dump(config, f, default_flow_style=False)
+                            instance_compose.write_yaml(compose_path, config)
                             # Update cache key
                             with open(hash_file, "w") as f: f.write(pack_list_key)
             except Exception as e:
@@ -698,7 +764,7 @@ async def start_instance(instance_id: str):
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
 
     # Start all services
-    result = subprocess.run(["docker", "compose", "up", "-d"], cwd=path, capture_output=True, text=True)
+    result = subprocess.run(instance_compose.command(path, "up", "-d"), cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
@@ -711,8 +777,9 @@ def stop_instance(instance_id: str):
     path = get_instance_path(instance_id)
     # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
     autopause.wake(path)
+    repair_compose_service(path)
     # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
-    result = subprocess.run(["docker", "compose", "down"], cwd=path, capture_output=True, text=True)
+    result =subprocess.run(instance_compose.command(path, "down"), cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -723,7 +790,8 @@ def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
     # A killed container exits non-zero; this keeps it from showing as crashed
     save_instance_meta(path, {"manual_stop_at": time.time()})
-    result = subprocess.run(["docker", "compose", "kill"], cwd=path, capture_output=True, text=True)
+    repair_compose_service(path)
+    result = subprocess.run(instance_compose.command(path, "kill"), cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -759,8 +827,72 @@ def get_config(instance_id: str):
     return {
         "image": service.get("image", ""),
         "environment": env,
+        "port": bedrock.host_port((service.get("ports") or [None])[0]),
         "restart_policy": crashes.policy_from_compose(service.get("restart")),
     }
+
+# Include in-flight creates while modpack metadata is being fetched.
+pending_game_ports = set()
+
+
+def used_host_ports(exclude=None):
+    ports = pending_game_ports.copy()
+    if not os.path.isdir(SERVERS_DIR):
+        return ports
+    for entry in os.scandir(SERVERS_DIR):
+        if not entry.is_dir() or entry.name == exclude:
+            continue
+        try:
+            with open(os.path.join(entry.path, "docker-compose.yml")) as stream:
+                compose = yaml.safe_load(stream) or {}
+            for service in compose.get("services", {}).values():
+                for mapping in service.get("ports") or []:
+                    port = bedrock.host_port(mapping)
+                    if port is not None:
+                        ports.add(port)
+        except (OSError, yaml.YAMLError):
+            continue
+    return ports
+
+
+def standard_port_limits(bedrock_server):
+    start = 19132 if bedrock_server else 25565
+    return start, start + 20
+
+
+def port_limits(bedrock_server):
+    if instance_compose.uses_host_docker():
+        return 1, 65535
+    return standard_port_limits(bedrock_server)
+
+
+def validate_game_port(port, bedrock_server, exclude=None):
+    low, high = port_limits(bedrock_server)
+    if not low <= port <= high:
+        reason = "Valid host ports" if instance_compose.uses_host_docker() else "Ports published by the standard dashboard container"
+        raise HTTPException(400, f"{reason} range from {low} to {high}.")
+    if port in used_host_ports(exclude):
+        raise HTTPException(409, f"Port {port} is already used by another instance.")
+    first, last = standard_port_limits(bedrock_server)
+    if not first <= port <= last:
+        return f"Port {port} is outside the standard Docker-in-Docker published range {first}–{last}. Host Docker can publish it directly."
+
+
+@app.get("/api/game-ports")
+def game_ports(bedrock_server: bool = False):
+    low, high = port_limits(bedrock_server)
+    used = used_host_ports()
+    default = 19132 if bedrock_server else 25565
+    try:
+        preferred = default if bedrock_server else int(get_settings().get("defaultPort") or default)
+    except (TypeError, ValueError):
+        preferred = default
+    start = preferred if low <= preferred <= high else default
+    port = next((p for p in range(start, high + 1) if p not in used), None)
+    if port is None:
+        port = next((p for p in range(low, start) if p not in used), None)
+    return {"port": port, "min": low, "max": high}
+
 
 @app.put("/api/instances/{instance_id}/config")
 async def update_config(instance_id: str, new_config: InstanceConfig):
@@ -774,6 +906,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         
     services = config.get("services", {})
     snapshot = None
+    warning = None
     if services:
         old_env = env_as_dict(list(services.values())[0].get("environment"))
         # The server downloads CURSEFORGE_FILES itself. Compose fills the key in, so the file never holds the secret.
@@ -784,27 +917,54 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
         first_service_name = list(services.keys())[0]
-        config['services'][first_service_name]['image'] = new_config.image
+        service = services[first_service_name]
+        mappings = service.get("ports") or []
+        if new_config.port is not None and mappings and new_config.port != bedrock.host_port(mappings[0]):
+            warning = validate_game_port(new_config.port, bedrock.is_bedrock(new_config.environment.get("TYPE")), instance_id)
+            if any(bedrock.host_port(mapping) == new_config.port for mapping in mappings[1:]):
+                raise HTTPException(409, "Another listener on this instance already uses that port.")
+            mappings[0] = f"{new_config.port}:{str(mappings[0]).split(':', 1)[-1]}"
+        # A blank image leaves Compose unable to start or stop the server (#255)
+        if new_config.image.strip() and new_config.image.strip() != service.get("image"):
+            # Any other image could mount Isopod's own files (#259)
+            if not exported_compose.allowed_image(new_config.image, bedrock.is_bedrock(new_config.environment.get("TYPE"))):
+                raise HTTPException(status_code=400, detail="The image must be itzg/minecraft-server, or itzg/minecraft-bedrock-server for a Bedrock server.")
+            service['image'] = new_config.image.strip()
+        bad_names = [k for k in new_config.environment if not exported_compose.ENV_NAME_RE.fullmatch(k)]
+        if bad_names:
+            raise HTTPException(status_code=400, detail=f"Environment variable names can only use letters, digits and underscores: {', '.join(bad_names)}")
         if new_config.restart_policy is not None:
             if new_config.restart_policy not in crashes.RESTART_POLICIES:
                 raise HTTPException(status_code=400, detail="Restart policy must be always, on-failure, or never.")
             config['services'][first_service_name]['restart'] = crashes.RESTART_POLICIES[new_config.restart_policy]
-        # Ensure EULA is preserved/added
         env = new_config.environment
-        env["EULA"] = "TRUE"
+        # Keep the EULA answer the server already has when the dashboard's copy leaves it out
+        if "EULA" not in env and "EULA" in old_env:
+            env["EULA"] = old_env["EULA"]
         is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
+        # Server Settings values the user changed. Unchanged ones may be other forms itzg
+        # accepts too, like MODE=0, so they're left alone.
+        known = {f["env"] for f in server_properties.fields(is_bedrock_server)}
+        try:
+            server_properties.validate(
+                {k: v for k, v in env.items() if k in known and v != old_env.get(k)}, is_bedrock_server)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         if not is_bedrock_server:
             if env.get("MODRINTH_ALLOWED_VERSION_TYPE") == "release,beta,alpha" or "MODRINTH_ALLOWED_VERSION_TYPE" not in env:
                 env["MODRINTH_ALLOWED_VERSION_TYPE"] = "alpha"
             try:
-                bedrock.apply_crossplay(config["services"][first_service_name], env, os.path.join(path, "data"), bedrock.crossplay_enabled(old_env))
+                if bedrock.crossplay_enabled(env):
+                    udp_port = int(env.get(bedrock.BEDROCK_PORT_ENV) or bedrock.DEFAULT_BEDROCK_PORT)
+                    if udp_port != bedrock.bedrock_port(service):
+                        validate_game_port(udp_port, True, instance_id)
+                bedrock.apply_crossplay(service, env, os.path.join(path, "data"), bedrock.crossplay_enabled(old_env))
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             autopause.apply_settings(env)
         config['services'][first_service_name]['environment'] = env
 
-    with open(compose_path, "w") as f:
-        yaml.dump(config, f, default_flow_style=False)
+    instance_compose.write_yaml(compose_path, config)
 
     # Synchronize configured mods directly to data/mods/ immediately upon saving
     sync_result = {}
@@ -814,6 +974,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     except Exception as e:
         print(f"Error syncing mods to disk during config save: {e}")
         
+    if warning:
+        sync_result["warning"] = warning
     return {"message": "Config updated", "snapshot": snapshot, **sync_result}
 
 class WhitelistUser(BaseModel):
@@ -1247,8 +1409,7 @@ def update_instance_users(
                         env["ENABLE_WHITELIST"] = wl_val
                     service["environment"] = env
                     
-            with open(compose_path, "w") as f:
-                yaml.dump(config, f, default_flow_style=False)
+            instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error syncing environment variables to docker-compose.yml: {e}")
             
@@ -1265,7 +1426,7 @@ def update_instance_users(
     if is_running:
         # Toggle whitelist mode in live server if changed
         if wl_enabled is not None:
-            cmd_toggle = ["docker", "compose", "exec", "-T", "mc", "rcon-cli", f"whitelist {'on' if wl_enabled else 'off'}"]
+            cmd_toggle = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"whitelist {'on' if wl_enabled else 'off'}")
             try:
                 subprocess.run(cmd_toggle, cwd=path, capture_output=True, text=True, timeout=5)
             except Exception as e:
@@ -1274,7 +1435,7 @@ def update_instance_users(
         # 1. Reload Whitelist. Skipped while the whitelist is off: with enforce-whitelist set,
         # vanilla's reload kicks everyone missing from whitelist.json even when it isn't in use.
         if wl_enabled is not False:
-            cmd_wl = ["docker", "compose", "exec", "-T", "mc", "rcon-cli", "whitelist reload"]
+            cmd_wl = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", "whitelist reload")
             try:
                 subprocess.run(cmd_wl, cwd=path, capture_output=True, text=True, timeout=5)
             except Exception as e:
@@ -1284,7 +1445,7 @@ def update_instance_users(
         new_ops_lower = {n.lower() for n in ops_names}
         for name in old_ops:
             if name not in new_ops_lower:
-                cmd_deop = ["docker", "compose", "exec", "-T", "mc", "rcon-cli", f"deop {name}"]
+                cmd_deop = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"deop {name}")
                 try:
                     subprocess.run(cmd_deop, cwd=path, capture_output=True, text=True, timeout=5)
                 except Exception as e:
@@ -1292,7 +1453,7 @@ def update_instance_users(
                     
         # 3. Op players who are now ops
         for name in ops_names:
-            cmd_op = ["docker", "compose", "exec", "-T", "mc", "rcon-cli", f"op {name}"]
+            cmd_op = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"op {name}")
             try:
                 subprocess.run(cmd_op, cwd=path, capture_output=True, text=True, timeout=5)
             except Exception as e:
@@ -2115,7 +2276,25 @@ ICON_URL_RE = re.compile(r"https://(?:cdn\.modrinth\.com|media\.forgecdn\.net)/[
 
 @app.post("/api/instances")
 async def create_instance(req: CreateInstanceRequest):
+    warning = validate_game_port(req.port, bedrock.is_bedrock(req.template))
+    pending_game_ports.add(req.port)
+    try:
+        result = await _create_instance(req)
+        if warning:
+            result["warning"] = warning
+        return result
+    finally:
+        pending_game_ports.discard(req.port)
+
+
+async def _create_instance(req):
     # Validate before creating files or making any outbound request.
+    if not req.eula_accepted:
+        raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    try:
+        properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
     cf_file_id = (cf_numeric_id(req.modpack_version, "file")
                   if req.cf_id is not None and req.modpack_version is not None else None)
@@ -2138,8 +2317,8 @@ async def create_instance(req: CreateInstanceRequest):
             slug, req.name, req.port, req.version, req.seed, req.level_type,
             req.difficulty, req.gamemode, bool(w_enabled), w_users or [],
         )
-        with open(os.path.join(path, "docker-compose.yml"), "w") as f:
-            yaml.dump({"services": {"mc": service}}, f, default_flow_style=False)
+        service["environment"] = apply_env_overrides(service["environment"], properties)
+        instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
         save_instance_meta(path, {"group": req.group or "No group"})
         return {"id": slug, "message": "Instance created"}
 
@@ -2337,9 +2516,9 @@ async def create_instance(req: CreateInstanceRequest):
             if val.startswith("VERSION="):
                 env[i] = f"VERSION={mc_version}"
                 break
-    
-    with open(os.path.join(path, "docker-compose.yml"), "w") as f:
-        yaml.dump(compose_content, f, default_flow_style=False)
+
+    compose_content["services"]["mc"]["environment"] = apply_env_overrides(env, properties)
+    instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), compose_content)
     
     # Pre-initialize users.json and whitelist.json if whitelist users are provided
     if w_users:
@@ -2400,10 +2579,15 @@ def delete_instance(instance_id: str):
     path = get_instance_path(instance_id)
     # Safely stop and remove containers and volumes before purging
     # Use --volumes to ensure bind mounts or volumes are handled, --remove-orphans for completeness
-    subprocess.run(["docker", "compose", "down", "-v", "--remove-orphans", "--timeout", "5"], cwd=path, capture_output=True)
+    result = subprocess.run(
+        instance_compose.command(path, "down", "-v", "--remove-orphans", "--timeout", "5"),
+        cwd=path, capture_output=True, text=True,
+    )
+    if instance_compose.uses_host_docker() and result.returncode != 0:
+        raise HTTPException(status_code=500, detail=result.stderr.strip() or "Could not remove server containers.")
     
     # Direct fallback: Try to remove by name in case compose lost track
-    client = get_docker_client()
+    client = None if instance_compose.uses_host_docker() else get_docker_client()
     if client:
         try:
             # The naming convention is isopod_{slug} 
@@ -2483,8 +2667,7 @@ def rename_instance(instance_id: str, req: RenameInstanceRequest):
                         if key in env:
                             env[key] = f"{req.name} Hosted by Isopod"
             
-            with open(compose_path, "w") as f:
-                yaml.dump(config, f, default_flow_style=False)
+            instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             # Revert folder name if compose update radically fails?
             # Or just continue since directory rename is the main thing
@@ -2532,18 +2715,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
             services = config.get("services", {})
             if services:
                 # Find all currently used host ports to pick a new one
-                used_ports = set()
-                for entry in os.scandir(SERVERS_DIR):
-                    if entry.is_dir() and entry.name != new_slug:
-                        try:
-                            other_compose = os.path.join(entry.path, "docker-compose.yml")
-                            if os.path.exists(other_compose):
-                                with open(other_compose, 'r') as of:
-                                    odata = yaml.safe_load(of)
-                                    for _, oservice in odata.get("services", {}).items():
-                                        for p in oservice.get("ports", []):
-                                            used_ports.add(int(str(p).split(':')[0]))
-                        except: pass
+                used_ports = used_host_ports(new_slug)
 
                 # Pick the first service for container rename
                 service_name = "mc" if "mc" in services else list(services.keys())[0]
@@ -2566,8 +2738,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
                         if key in env:
                             env[key] = f"{new_display_name} Hosted by Isopod"
             
-            with open(compose_path, "w") as f:
-                yaml.dump(config, f, default_flow_style=False)
+            instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error updating compose after duplication: {e}")
             
@@ -2650,6 +2821,12 @@ def export_instance(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
+    low, high = port_limits(bedrock_server)
+    if port is not None and not low <= port <= high:
+        raise HTTPException(status_code=400, detail=f"Port must be between {low} and {high}.")
+
+
 @app.post("/api/instances/import")
 async def import_instance(
     file: UploadFile = File(...),
@@ -2661,8 +2838,20 @@ async def import_instance(
     level_type: Optional[str] = Form(None),
     generate_structures: Optional[str] = Form(None),
     memory: Optional[str] = Form(None),
-    group: Optional[str] = Form(None)
+    group: Optional[str] = Form(None),
+    eula_accepted: Optional[str] = Form(None),
+    # JSON object of server.properties settings as itzg env vars (#89)
+    properties: Optional[str] = Form(None)
 ):
+    if (eula_accepted or "").lower() != "true":
+        raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    try:
+        # Called directly (as in tests), a left-out field is its Form() default, not a string
+        requested_properties = json.loads(properties) if isinstance(properties, str) and properties else {}
+        if not isinstance(requested_properties, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Server settings must be a JSON object.")
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
@@ -2725,73 +2914,52 @@ async def import_instance(
             )
             
         if compose_file_found:
+            # The export's compose file is untrusted: rebuild it from what an Isopod server can have (#259)
+            try:
+                with open(compose_file_found, "r") as f:
+                    exported = yaml.safe_load(f)
+                config, dropped = exported_compose.rebuild(
+                    exported, new_slug, default_java_image, port_limits)
+            except (yaml.YAMLError, UnicodeDecodeError, ValueError) as e:
+                detail = str(e) if isinstance(e, ValueError) else "The export's docker-compose.yml couldn't be read."
+                raise HTTPException(status_code=400, detail=detail)
+
             src_dir = os.path.dirname(compose_file_found)
             for item in os.listdir(src_dir):
-                src_item = os.path.join(src_dir, item)
-                dst_item = os.path.join(target_path, item)
-                if item != "temp_extract":
-                    shutil.move(src_item, dst_item)
-                    
+                if item in exported_compose.ROOT_ENTRIES and item != "docker-compose.yml":
+                    shutil.move(os.path.join(src_dir, item), os.path.join(target_path, item))
+                elif item != os.path.basename(compose_file_found):
+                    dropped.append(f"file {item}")
+
             if os.path.exists(temp_extract_dir):
                 shutil.rmtree(temp_extract_dir)
-                
-            compose_path = os.path.join(target_path, "docker-compose.yml")
-            if os.path.exists(compose_path):
-                try:
-                    with open(compose_path, "r") as f:
-                        config = yaml.safe_load(f)
-                    
-                    services = config.get("services", {})
-                    if services:
-                        # Find used ports
-                        used_ports = set()
-                        for entry in os.scandir(SERVERS_DIR):
-                            if entry.is_dir() and entry.name != new_slug:
-                                try:
-                                    other_compose = os.path.join(entry.path, "docker-compose.yml")
-                                    if os.path.exists(other_compose):
-                                        with open(other_compose, 'r') as of:
-                                            odata = yaml.safe_load(of)
-                                            for _, oservice in odata.get("services", {}).items():
-                                                for p in oservice.get("ports", []):
-                                                    used_ports.add(int(str(p).split(':')[0]))
-                                except: pass
-    
-                        service_name = "mc" if "mc" in services else list(services.keys())[0]
-                        service = services[service_name]
-                        service["container_name"] = f"isopod_{new_slug}"
-                        
-                        bedrock.reassign_ports(service, used_ports, port_val)
-                        sync_bedrock_port_env(service)
 
-                        # Update other properties if provided
-                        env = service.get("environment", [])
-                        if isinstance(env, list):
-                            def set_env_list(key, val):
-                                for i, item in enumerate(env):
-                                    if item.startswith(f"{key}="):
-                                        env[i] = f"{key}={val}"
-                                        return
-                                env.append(f"{key}={val}")
+            service = config["services"]["mc"]
+            check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
+            bedrock.reassign_ports(service, used_host_ports(new_slug), port_val)
+            sync_bedrock_port_env(service)
 
-                            if difficulty: set_env_list("DIFFICULTY", difficulty)
-                            if gamemode: set_env_list("MODE", gamemode)
-                            if seed: set_env_list("SEED", seed)
-                            if level_type: set_env_list("LEVEL_TYPE", level_type)
-                            if generate_structures is not None: set_env_list("GENERATE_STRUCTURES", "true" if gen_struct_bool else "false")
-                            if memory: set_env_list("MEMORY", memory)
-                        elif isinstance(env, dict):
-                            if difficulty: env["DIFFICULTY"] = difficulty
-                            if gamemode: env["MODE"] = gamemode
-                            if seed: env["SEED"] = seed
-                            if level_type: env["LEVEL_TYPE"] = level_type
-                            if generate_structures is not None: env["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
-                            if memory: env["MEMORY"] = memory
-                    
-                    with open(compose_path, "w") as f:
-                        yaml.dump(config, f, default_flow_style=False)
-                except Exception as e:
-                    print(f"Error updating compose after import: {e}")
+            env = env_as_dict(service["environment"])
+            # The user accepted the EULA for this import
+            env["EULA"] = "TRUE"
+            overrides = {"DIFFICULTY": difficulty, "MODE": gamemode, "SEED": seed,
+                         "LEVEL_TYPE": level_type, "MEMORY": memory}
+            if generate_structures is not None:
+                overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
+            env.update({k: exported_compose.literal(v) for k, v in overrides.items() if v})
+            try:
+                # The import form can't tell a Bedrock export from a Java one, so it offers the Java
+                # settings; only the ones this server has are applied
+                is_bedrock_export = service.get("image") == bedrock.BEDROCK_IMAGE
+                known = {f["env"] for f in server_properties.fields(is_bedrock_export)}
+                props = server_properties.validate(
+                    {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            env.update({k: exported_compose.literal(v) for k, v in props.items()})
+            service["environment"] = [f"{k}={v}" for k, v in env.items()]
+            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
+            warning = exported_compose.describe(dropped)
         else:
             src_dir = os.path.dirname(level_dat_found)
             world_dir = os.path.join(target_path, "data", "world")
@@ -2805,18 +2973,8 @@ async def import_instance(
                 shutil.rmtree(temp_extract_dir)
                                 
             # Generate the default docker-compose.yml for this single player world
-            used_ports = set()
-            for entry in os.scandir(SERVERS_DIR):
-                if entry.is_dir() and entry.name != new_slug:
-                    try:
-                        other_compose = os.path.join(entry.path, "docker-compose.yml")
-                        if os.path.exists(other_compose):
-                            with open(other_compose, 'r') as of:
-                                odata = yaml.safe_load(of)
-                                for _, oservice in odata.get("services", {}).items():
-                                    for p in oservice.get("ports", []):
-                                        used_ports.add(int(str(p).split(':')[0]))
-                    except: pass
+            check_import_port(port_val, False)
+            used_ports = used_host_ports(new_slug)
             
             new_port = port_val if port_val else 25565
             while new_port in used_ports or new_port < 1024:
@@ -2848,8 +3006,15 @@ async def import_instance(
                     }
                 }
             }
-            with open(os.path.join(target_path, "docker-compose.yml"), "w") as f:
-                yaml.dump(compose_content, f, default_flow_style=False)
+            # The MOTD comes from the uploaded file's name, which whoever shared it chose
+            service = compose_content["services"]["mc"]
+            service["environment"] = [exported_compose.literal(item) for item in service["environment"]]
+            try:
+                props = server_properties.validate(requested_properties, False)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            service["environment"] = apply_env_overrides(service["environment"], props)
+            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
                 
             save_instance_meta(target_path, {"group": "No group"})
 
@@ -2857,7 +3022,11 @@ async def import_instance(
         if group and group != "No group":
             save_instance_meta(target_path, {"group": group})
 
-        return {"id": new_slug, "message": "Instance imported successfully"}
+        result = {"id": new_slug, "message": "Instance imported successfully"}
+        if compose_file_found and warning:
+            result["warning"] = warning
+            result["dropped"] = dropped
+        return result
     except Exception as e:
         shutil.rmtree(target_path, ignore_errors=True)
         if isinstance(e, HTTPException):
@@ -2872,7 +3041,7 @@ def get_instance_logs(instance_id: str, tail: int = 200):
     path = get_instance_path(instance_id)
     try:
         result = subprocess.run(
-            ["docker", "compose", "logs", f"--tail={tail}"],
+            instance_compose.command(path, "logs", f"--tail={tail}"),
             cwd=path,
             capture_output=True,
             text=True
@@ -2892,7 +3061,7 @@ def execute_command(instance_id: str, req: CommandRequest):
         return {"output": output, "success": ok}
     # Using 'docker compose exec mc rcon-cli [command]'
     # rcon-cli is the built-in helper in itzg/minecraft-server
-    cmd = ["docker", "compose", "exec", "-T", "mc", "rcon-cli", req.command]
+    cmd = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", req.command)
     try:
         # Check if running
         result = subprocess.run(cmd, cwd=path, capture_output=True, text=True, timeout=10)
@@ -2970,7 +3139,7 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
 
 def is_instance_running(path: str) -> bool:
     result = subprocess.run(
-        ["docker", "compose", "ps", "--status", "running", "-q"],
+        instance_compose.command(path, "ps", "--status", "running", "-q"),
         cwd=path, capture_output=True, text=True, timeout=10
     )
     return bool(result.stdout.strip())
@@ -3196,7 +3365,7 @@ def get_crash_report(instance_id: str):
     log_tail = ""
     try:
         result = subprocess.run(
-            ["docker", "compose", "logs", "--no-log-prefix", "--tail=80", "mc"],
+            instance_compose.command(path, "logs", "--no-log-prefix", "--tail=80", "mc"),
             cwd=path, capture_output=True, text=True, timeout=10,
         )
         log_tail = result.stdout
@@ -3323,12 +3492,14 @@ async def rollback_crash_mod(instance_id: str, req: ModRollbackRequest):
     }
 
 def _instance_path_for_project(project: str) -> Optional[str]:
-    """Compose project names are the instance folder name, lowercased."""
+    """Resolve Docker events to an Isopod instance by Compose project name."""
     if not os.path.isdir(SERVERS_DIR):
         return None
-    for entry in os.scandir(SERVERS_DIR):
-        if entry.is_dir() and entry.name.lower() == project.lower() and os.path.exists(os.path.join(entry.path, "docker-compose.yml")):
-            return entry.path
+    with os.scandir(SERVERS_DIR) as entries:
+        for entry in entries:
+            if (entry.is_dir() and project in instance_compose.project_names(entry.name)
+                    and os.path.exists(os.path.join(entry.path, "docker-compose.yml"))):
+                return entry.path
     return None
 
 def _instance_restart_policy(path: str) -> str:
@@ -3341,7 +3512,7 @@ def _instance_restart_policy(path: str) -> str:
         return crashes.DEFAULT_RESTART_POLICY
 
 def _halt_crash_loop(path: str) -> None:
-    result = subprocess.run(["docker", "compose", "stop"], cwd=path, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(instance_compose.command(path, "stop"), cwd=path, capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         print(f"[watchdog] Failed to stop {os.path.basename(path)}: {result.stderr.strip()}")
 
@@ -3522,6 +3693,14 @@ async def get_mod_conflicts(provider: str, project_id: str, current_mods: str = 
 # Instance Mods Management (Prism Launcher Style)
 # ==========================================
 
+def apply_env_overrides(env: list, values: dict) -> list:
+    """A compose environment list with values set, replacing any entries for the same names.
+    Values are user text, so `$` is escaped for Compose."""
+    if not values:
+        return env
+    kept = [item for item in env if str(item).split("=", 1)[0] not in values]
+    return kept + [f"{k}={exported_compose.literal(v)}" for k, v in values.items()]
+
 def set_compose_env(instance_path: str, values: dict) -> None:
     """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form."""
     compose_path = os.path.join(instance_path, "docker-compose.yml")
@@ -3538,8 +3717,7 @@ def set_compose_env(instance_path: str, values: dict) -> None:
         env = [item for item in env if str(item).split("=", 1)[0] not in values]
         env += [f"{k}={v}" for k, v in values.items()]
     service["environment"] = env
-    with open(compose_path, "w") as f:
-        yaml.dump(cdata, f, default_flow_style=False)
+    instance_compose.write_yaml(compose_path, cdata)
 
 def read_compose_env(instance_path: str) -> dict:
     """The mc service's environment from docker-compose.yml, as a dict ({} if unreadable)."""
@@ -3969,8 +4147,7 @@ def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded
     env_map["MODRINTH_FORCE_SYNCHRONIZE"] = "true"
 
     service["environment"] = [f"{k}={v}" for k, v in env_map.items()] if isinstance(env, list) else env_map
-    with open(compose_path, 'w') as f:
-        yaml.dump(cdata, f, default_flow_style=False, sort_keys=False)
+    instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
     return True
 
 
@@ -4102,8 +4279,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
                 move_in_env("MODRINTH_PROJECTS", "MODRINTH_DISABLED", target_identifier)
                 move_in_env("CURSEFORGE_FILES", "CURSEFORGE_DISABLED", target_identifier)
 
-            with open(compose_path, 'w') as f:
-                yaml.dump(cdata, f, default_flow_style=False, sort_keys=False)
+            instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
     except Exception as e:
         print(f"Error updating compose for mod toggle: {e}")
 
@@ -4183,8 +4359,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             else:
                 service["environment"] = env_map
 
-            with open(compose_path, 'w') as f:
-                yaml.dump(cdata, f, default_flow_style=False, sort_keys=False)
+            instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
             deleted = True
 
             cf_records = cf_installed_files(base_path)
@@ -4595,6 +4770,93 @@ def get_file_content(instance_id: str, path: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class FileWriteRequest(BaseModel):
+    path: str
+    content: str
+
+MAX_EDIT_BYTES = 1 * 1024 * 1024
+# Compose reads these from the instance folder. Writing them could change the image or its
+# mounts (#259), so they're changed through the Config tab instead.
+COMPOSE_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", ".env"}
+
+def instance_is_running(instance_id: str) -> bool:
+    client = get_docker_client()
+    if not client:
+        return False
+    try:
+        for project in instance_compose.project_names(instance_id):
+            containers = client.containers.list(filters={"label": f"com.docker.compose.project={project}"})
+            if any(c.status == "running" for c in containers):
+                return True
+    except Exception:
+        pass
+    return False
+
+def write_text_file(target: str, content: str) -> None:
+    """Replace target in one step, keeping its mode and owner: the server runs as the image's
+    UID and must still be able to rewrite the file (#202)."""
+    st = os.stat(target)
+    fd, tmp = tempfile.mkstemp(prefix=".isopod-edit.", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, st.st_mode & 0o7777)
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+@app.put("/api/instances/{instance_id}/file/content")
+def save_file_content(instance_id: str, req: FileWriteRequest):
+    """Save an edited text file inside an instance (#89)."""
+    base_path = os.path.realpath(get_instance_path(instance_id))
+    target = get_safe_target_path(base_path, req.path)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="That file doesn't exist anymore.")
+    if os.path.dirname(target) == base_path and os.path.basename(target).lower() in COMPOSE_FILES:
+        raise HTTPException(status_code=400, detail="The server's compose files can't be edited here. Use the Config tab to change its settings.")
+    if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
+        raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
+
+    write_text_file(target, req.content)
+
+    synced = []
+    if target == os.path.join(base_path, "data", "server.properties"):
+        env = read_compose_env(base_path)
+        compose_env = {k: v.replace("$$", "$") for k, v in env.items()}
+        updates = server_properties.env_updates(req.content, compose_env, bedrock.is_bedrock(env.get("TYPE")))
+        if updates:
+            set_compose_env(base_path, {k: exported_compose.literal(v) for k, v in updates.items()})
+            synced = sorted(updates)
+    return {"message": "Saved", "restart_required": instance_is_running(instance_id), "synced_env": synced}
+
+@app.get("/api/server-properties/fields")
+def server_property_fields(bedrock_server: bool = False):
+    """The settings the create and import forms offer, for Java or Bedrock."""
+    return {"fields": server_properties.fields(bedrock_server)}
+
+@app.get("/api/instances/{instance_id}/server-properties")
+def instance_server_properties(instance_id: str):
+    """The Server Settings tab's fields, with the values server.properties has now."""
+    path = get_instance_path(instance_id)
+    is_bedrock_server = bedrock.is_bedrock(read_compose_env(path).get("TYPE"))
+    current = {}
+    try:
+        with open(os.path.join(path, "data", "server.properties"), "r", encoding="utf-8", errors="replace") as f:
+            current = server_properties.current_values(f.read(), is_bedrock_server)
+    except OSError:
+        pass
+    return {"bedrock": is_bedrock_server, "fields": server_properties.fields(is_bedrock_server), "current": current}
+
 class FileCreateRequest(BaseModel):
     path: str = "."
     name: str
@@ -4957,6 +5219,8 @@ async def update_check_loop():
 @app.on_event("startup")
 async def startup_event():
     banner.print_banner(ISOPOD_VERSION)
+    # Until the admin exists, put the one-time setup code in the container log (#228)
+    auth_store.announce_setup_code()
     self_update.mark_started(SERVERS_DIR, ISOPOD_VERSION)
     # Start the periodic update check in the background
     asyncio.create_task(update_check_loop())
@@ -5008,7 +5272,8 @@ async def update_in_place():
 
     async def restart():
         await asyncio.sleep(1)
-        await asyncio.to_thread(self_update.stop_docker_daemon)
+        if not instance_compose.uses_host_docker():
+            await asyncio.to_thread(self_update.stop_docker_daemon)
         os._exit(0)
 
     asyncio.create_task(restart())

@@ -33,6 +33,7 @@ class LiveModInstalls(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="isopod-mods-")))
         self.enterContext(patch.object(main, "SERVERS_DIR", str(self.root)))
         self.enterContext(patch.object(main.auth_store, "path", str(self.root / ".isopod_auth.json")))
+        self.enterContext(patch.object(main.auth_store, "code_path", str(self.root / ".isopod_setup_code")))
         self.enterContext(patch.object(main, "mod_metadata_cache", {}))
         # Do not enter the TestClient lifespan. The app's background tasks manage Docker
         # instances and backups, which are outside the request paths under test.
@@ -41,6 +42,7 @@ class LiveModInstalls(unittest.TestCase):
         self.request("POST", "/api/auth/setup", json={
             "username": "integration",
             "password": uuid4().hex,
+            "setup_code": main.auth_store.setup_code(),
         })
 
     def request(self, method, path, status=200, **kwargs):

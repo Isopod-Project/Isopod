@@ -19,7 +19,9 @@ const MOCK_SETTINGS = {
   defaultWhitelistUsers: [],
 }
 
-function jsonFor(path: string): unknown {
+function jsonFor(path: string, query: URLSearchParams): unknown {
+  if (path === "/api/game-ports")
+    return query.get("bedrock_server") === "true" ? { port: 19132, min: 1, max: 65535 } : { port: 25565, min: 1, max: 65535 }
   if (path === "/api/auth/status") return { setup_required: false, authenticated: true, username: "admin" }
   if (path === "/api/instances") return MOCK_INSTANCES
   if (path === "/api/settings") return MOCK_SETTINGS
@@ -45,7 +47,7 @@ function jsonFor(path: string): unknown {
 
 async function handleApi(route: Route) {
   const url = new URL(route.request().url())
-  const body = jsonFor(url.pathname)
+  const body = jsonFor(url.pathname, url.searchParams)
   await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
 }
 
@@ -66,6 +68,23 @@ export class ErrorCollector {
       if (msg.type() === "error" && !this.expected.some((p) => p.test(text))) this.problems.push(`console.error: ${text}`)
     })
   }
+}
+
+const field = (key: string, env: string, label: string, type: string, def: string, options: string[] | null = null, min: number | null = null, max: number | null = null) =>
+  ({ key, env, label, type, default: def, help: "", options, min, max })
+
+const DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
+
+/** Mocks the Server Settings tab's fields (#89), a subset of backend/server_properties.py. */
+export async function routeServerProperties(page: Page, bedrock = false, current: Record<string, string> = {}) {
+  const fields = bedrock
+    ? [field("max-players", "MAX_PLAYERS", "Max players", "number", "10", null, 1, 10000),
+       field("difficulty", "DIFFICULTY", "Difficulty", "select", "easy", DIFFICULTIES),
+       field("gamemode", "GAMEMODE", "Game mode", "select", "survival", ["survival", "creative", "adventure"])]
+    : [field("max-players", "MAX_PLAYERS", "Max players", "number", "20", null, 1, 10000),
+       field("difficulty", "DIFFICULTY", "Difficulty", "select", "easy", DIFFICULTIES),
+       field("gamemode", "MODE", "Game mode", "select", "survival", ["survival", "creative", "adventure", "spectator"])]
+  await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock, fields, current } }))
 }
 
 type Fixtures = {

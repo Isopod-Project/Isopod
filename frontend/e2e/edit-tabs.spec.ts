@@ -1,4 +1,4 @@
-import { test, expect, MOCK_INSTANCES } from "./fixtures"
+import { test, expect, MOCK_INSTANCES, routeServerProperties } from "./fixtures"
 import type { Page } from "@playwright/test"
 
 const LOGS = [
@@ -280,13 +280,13 @@ test.describe("Loaders tab", () => {
 })
 
 test.describe("World tab", () => {
-  test("seed, level type, difficulty, game mode and structures are saved", async ({ page }) => {
+  test("seed, level type and structures are saved", async ({ page }) => {
     await openEdit(page)
     await page.getByRole("button", { name: "World", exact: true }).click()
+    // Difficulty and game mode moved to Server Settings (#89)
+    await expect(page.locator("select").filter({ has: page.locator('option[value="peaceful"]') })).toHaveCount(0)
     await page.getByPlaceholder("Random Seed").fill("12345")
     await selectWith(page, "AMPLIFIED").selectOption("AMPLIFIED")
-    await selectWith(page, "peaceful").selectOption("peaceful")
-    await selectWith(page, "adventure").selectOption("adventure")
     await page.getByRole("button", { name: "Enabled" }).click()
     await expect(page.getByRole("button", { name: "Disabled" })).toBeVisible()
 
@@ -294,10 +294,33 @@ test.describe("World tab", () => {
     expect(env).toMatchObject({
       SEED: "12345",
       LEVEL_TYPE: "AMPLIFIED",
-      DIFFICULTY: "peaceful",
-      MODE: "adventure",
       GENERATE_STRUCTURES: "false",
     })
+  })
+})
+
+test.describe("Server Settings tab", () => {
+  test("shows server.properties values and saves changes as env vars", async ({ page }) => {
+    await routeServerProperties(page, false, { MAX_PLAYERS: "12" })
+    await openEdit(page)
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    // Not set in the environment, so the value comes from server.properties
+    await expect(page.getByLabel("Max players")).toHaveValue("12")
+    await page.getByLabel("Max players").fill("8")
+    await page.getByLabel("Difficulty").selectOption("peaceful")
+    await page.getByLabel("Game mode").selectOption("adventure")
+
+    const env = await saveAndConfirm(page)
+    expect(env).toMatchObject({ MAX_PLAYERS: "8", DIFFICULTY: "peaceful", MODE: "adventure" })
+  })
+
+  test("a cleared field is left to server.properties", async ({ page }) => {
+    await routeServerProperties(page)
+    await openEdit(page, { ...ENV, MAX_PLAYERS: "20" })
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    await page.getByLabel("Max players").fill("")
+    const env = await saveAndConfirm(page)
+    expect(env).not.toHaveProperty("MAX_PLAYERS")
   })
 })
 

@@ -1,5 +1,8 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
 import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader } from "lucide-react";
+import { FileEditor } from "./components/FileEditor";
+import { ServerPropertiesForm } from "./components/ServerPropertiesForm";
+import { useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
 import { AccountSettings } from "./components/AuthGate";
 import { BackupsPanel } from "./components/BackupsPanel";
@@ -12,7 +15,7 @@ import { ResourceTotals, InstanceResources, type ResourceUsage } from "./compone
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
 import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
-import { BEDROCK_DEFAULT_PORT, BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
+import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { fallbackAvatarUrl, formatBytes, playerAvatarUrl } from "./lib/utils";
 
 interface Instance {
@@ -103,6 +106,16 @@ interface PendingSnapshot {
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
 const NEW_GROUP_OPTION = "+ New Group...";
+
+function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean }) {
+   const first = bedrock ? 19132 : 25565;
+   const last = first + 20;
+   if (!port || (port >= first && port <= last)) return null;
+   return <p role="status" className="text-xs text-amber-400 mt-1">
+      Port {port} is outside {first}–{last}, the {bedrock ? "UDP" : "TCP"} range published by the standard Docker-in-Docker install.
+      Host Docker can publish this port directly.
+   </p>;
+}
 
 export default function App() {
    const [instances, setInstances] = useState<Instance[]>([]);
@@ -203,6 +216,8 @@ export default function App() {
    const [connectionLost, setConnectionLost] = useState(false);
    const [newPort, setNewPort] = useState("25565");
    const [isCreating, setIsCreating] = useState(false);
+   // "I accept the Minecraft EULA" in the add-instance modal; creating is blocked until it's ticked
+   const [eulaAccepted, setEulaAccepted] = useState(false);
    const [importProgress, setImportProgress] = useState<number | null>(null);
    const [importStatus, setImportStatus] = useState<string>("");
 
@@ -238,6 +253,11 @@ export default function App() {
    const [newGamemode, setNewGamemode] = useState("survival");
    const [newGenerateStructures, setNewGenerateStructures] = useState(true);
    const [newMemory, setNewMemory] = useState("1G");
+   // server.properties settings from the Advanced section, as itzg env vars (#89)
+   const [newProperties, setNewProperties] = useState<Record<string, string>>({});
+   const [showNewProperties, setShowNewProperties] = useState(false);
+   // The Server Settings tab's fields and the values server.properties has now
+   const [instanceProperties, setInstanceProperties] = useState<{ id: string, fields: ServerPropertyField[], current: Record<string, string> } | null>(null);
    // Whitelist states for Add Modal
    const [modalWhitelistEnabled, setModalWhitelistEnabled] = useState(false);
    const [modalWhitelistUsers, setModalWhitelistUsers] = useState<string[]>([]);
@@ -250,7 +270,7 @@ export default function App() {
    const [manualLogs, setManualLogs] = useState<Record<string, { anchor: string, content: string }[]>>({});
    const [isLogsLoading, setIsLogsLoading] = useState(false);
    // Instance Config States
-   const [config, setConfig] = useState<{ image: string, environment: Record<string, string>, restart_policy?: string }>({ image: "", environment: {} });
+   const [config, setConfig] = useState<{ image: string, environment: Record<string, string>, port?: number, restart_policy?: string }>({ image: "", environment: {} });
    const [originalConfig, setOriginalConfig] = useState<any>(null);
    // Applies an environment change the backend already saved, to both the live and the saved config,
    // so it doesn't show up as an unsaved change
@@ -343,7 +363,7 @@ export default function App() {
    const [fileList, setFileList] = useState<any[]>([]);
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
-   const [viewingFile, setViewingFile] = useState<{ name: string, content: string } | null>(null);
+   const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean, notice: string } | null>(null);
    const [isGlobalBrowser, setIsGlobalBrowser] = useState(false);
 
    // Enhanced File Explorer State (#59)
@@ -687,15 +707,39 @@ export default function App() {
    };
 
    const addingBedrock = addTab === "custom" && isBedrockType(selectedAddLoader);
+   const newPropertyFields = useServerPropertyFields(addingBedrock);
+   // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
+   const filledNewProperties = () => Object.fromEntries(
+      Object.entries(newProperties).filter(([env, value]) => value.trim() && newPropertyFields.some(f => f.env === env)));
+
+   const [portBounds, setPortBounds] = useState({ min: 1, max: 65535 });
+   const portValid = Number.isInteger(Number(newPort)) && Number(newPort) >= portBounds.min && Number(newPort) <= portBounds.max;
+   const [portHint, setPortHint] = useState("");
+   useEffect(() => {
+      if (!isAddModalOpen) return;
+      let active = true;
+      setNewPort("");
+      setPortBounds({ min: 1, max: 65535 });
+      setPortHint("Checking available ports…");
+      fetch(`/api/game-ports?bedrock_server=${addingBedrock}`)
+         .then(async res => {
+            if (!res.ok) throw await responseError(res, "Could not check available ports");
+            const data = await res.json();
+            if (!active) return;
+            setPortBounds({ min: data.min, max: data.max });
+            setNewPort(data.port?.toString() || "");
+            setPortHint(data.port === null ? "No free ports remain." :
+               data.max < 65535 ? `The dashboard publishes ports ${data.min}–${data.max}.` : "");
+         })
+         .catch(() => { if (active) setPortHint("Could not check available ports. Enter a port manually."); });
+      return () => { active = false; };
+   }, [isAddModalOpen, addingBedrock]);
 
    // Bedrock uses its own versions, port, and world options, so switching to or from it resets them
    const selectAddLoader = (loader: string) => {
       const toBedrock = isBedrockType(loader);
       if (toBedrock !== isBedrockType(selectedAddLoader)) {
          setSelectedAddVersion("latest");
-         const javaPort = globalSettings.defaultPort || "25565";
-         if (toBedrock && (!newPort || newPort === javaPort)) setNewPort(BEDROCK_DEFAULT_PORT);
-         if (!toBedrock && newPort === BEDROCK_DEFAULT_PORT) setNewPort(javaPort);
          if (toBedrock && !BEDROCK_LEVEL_TYPES.some(t => t.id === newLevelType)) setNewLevelType("DEFAULT");
          if (!toBedrock && newLevelType === "LEGACY") setNewLevelType("DEFAULT");
          if (toBedrock && !BEDROCK_GAMEMODES.includes(newGamemode)) setNewGamemode("survival");
@@ -705,6 +749,7 @@ export default function App() {
 
    const handleAddInstance = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (!eulaAccepted) return;
       setIsCreating(true);
       try {
          if (addTab === 'import') {
@@ -724,6 +769,8 @@ export default function App() {
             formData.append("generate_structures", String(newGenerateStructures));
             if (newMemory) formData.append("memory", newMemory);
             formData.append("group", newGroup);
+            formData.append("eula_accepted", "true");
+            formData.append("properties", JSON.stringify(filledNewProperties()));
 
             setImportProgress(0);
             setImportStatus("Uploading ZIP file...");
@@ -774,7 +821,10 @@ export default function App() {
             setNewName("");
             setImportProgress(null);
             setImportStatus("");
-            await showAlert("Instance imported successfully!", "Success");
+            await showAlert(
+               data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
+               data?.warning ? "Imported with changes" : "Success",
+            );
             // Await the refresh before selecting so its first-instance fallback doesn't override the new selection
             await fetchInstances();
             if (data?.id) setSelectedId(data.id);
@@ -786,7 +836,7 @@ export default function App() {
             name: newName,
             // Modpacks and imports are always Java servers
             template: (isBedrockType(selectedAddLoader) && !addingBedrock ? "VANILLA" : selectedAddLoader).toLowerCase(),
-            port: parseInt(newPort || globalSettings.defaultPort || "25565"),
+            port: Number(newPort),
             version: selectedAddVersion === 'latest' ? '' : selectedAddVersion,
             loader_version: selectedAddLoaderVersion,
             modrinth_id: addTab === 'modrinth' && selectedModpack ? selectedModpack.id : null,
@@ -801,7 +851,9 @@ export default function App() {
             memory: newMemory || globalSettings.defaultMemory || "1G",
             group: newGroup,
             whitelist_enabled: modalWhitelistEnabled,
-            whitelist_users: (modalWhitelistUsers && modalWhitelistUsers.length > 0) ? modalWhitelistUsers : (globalSettings.defaultWhitelistUsers || [])
+            whitelist_users: (modalWhitelistUsers && modalWhitelistUsers.length > 0) ? modalWhitelistUsers : (globalSettings.defaultWhitelistUsers || []),
+            eula_accepted: eulaAccepted,
+            properties: filledNewProperties()
          };
 
          const res = await fetch("/api/instances", {
@@ -824,13 +876,14 @@ export default function App() {
          setSelectedAddVersion("latest");
          setSelectedAddLoader((globalSettings.defaultLoader || "VANILLA").toUpperCase());
          setSelectedAddLoaderVersion("latest");
-         setNewPort(globalSettings.defaultPort || "25565");
          setNewSeed("");
          setNewLevelType("DEFAULT");
          setNewDifficulty("easy");
          setNewGamemode("survival");
          setNewGenerateStructures(true);
          setNewMemory(globalSettings.defaultMemory || "1G");
+         setNewProperties({});
+         setShowNewProperties(false);
          setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
          setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
          setModalWhitelistUserDraft("");
@@ -1197,6 +1250,11 @@ export default function App() {
       // Explicitly clear legacy problematic keys but KEEP internal tracking
       delete finalEnv["ISOPOD_PACK_ID"];
 
+      // A Server Settings field left empty is left to server.properties (#89)
+      for (const field of instanceProperties?.id === selectedId ? instanceProperties.fields : []) {
+         if (finalEnv[field.env] !== undefined && !finalEnv[field.env].trim()) delete finalEnv[field.env];
+      }
+
       // Force-reset RESOURCE_PACK_ID to empty so itzg clears it from server.properties
       finalEnv["RESOURCE_PACK_ID"] = "";
 
@@ -1457,9 +1515,34 @@ export default function App() {
          const res = await fetch(url);
          if (!res.ok) throw new Error("Could not read file");
          const data = await res.json();
-         setViewingFile({ name, content: data.content });
+         setViewingFile({ name, instanceId: id, path, content: data.content, original: data.content, saving: false, notice: "" });
       } catch (e: any) {
          await showAlert(e.message, "File Error");
+      }
+   };
+
+   const saveViewingFile = async () => {
+      const file = viewingFile;
+      if (!file?.instanceId || isGlobalBrowser || file.instanceId !== selectedId || file.saving || file.content === file.original) return;
+      setViewingFile({ ...file, saving: true });
+      try {
+         const res = await fetch(`/api/instances/${file.instanceId}/file/content`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: file.path, content: file.content }),
+         });
+         const data = await res.json();
+         if (!res.ok) throw new Error(data.detail || "Could not save file");
+         const notice = [
+            data.restart_required ? "Saved. Restart the server to apply this change." : "Saved.",
+            data.synced_env?.length > 0 && `Also updated in the server's settings: ${data.synced_env.join(", ")}`,
+         ].filter(Boolean).join(" ");
+         setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
+            ? { ...current, original: file.content, saving: false, notice: current.content === file.content ? notice : "" }
+            : current);
+      } catch (error) {
+         setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
+         await showAlert(error instanceof Error ? error.message : "Could not save file", "File Error");
       }
    };
 
@@ -1857,9 +1940,7 @@ export default function App() {
    const editingBedrock = isBedrockType(config.environment?.["TYPE"]);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
-   const worldEnv = editingBedrock
-      ? { seed: "LEVEL_SEED", mode: "GAMEMODE" }
-      : { seed: "SEED", mode: "MODE" };
+   const worldEnv = editingBedrock ? { seed: "LEVEL_SEED" } : { seed: "SEED" };
 
    const splitEnvList = (value?: string) => (value || "").split(',').map(s => s.trim()).filter(Boolean);
 
@@ -2228,7 +2309,7 @@ export default function App() {
    };
 
    const performSystemUpdate = async () => {
-      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod");
+      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Servers on host Docker stay online. With Docker-in-Docker, running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod");
       if (!confirmed) return;
 
       setIsSettingsModalOpen(false);
@@ -2449,6 +2530,7 @@ export default function App() {
       try {
          const saved = JSON.parse(originalConfig);
          if ((saved.image || "") !== (config.image || "")) count++;
+         if (saved.port !== config.port) count++;
          if ((saved.restart_policy || "") !== (config.restart_policy || "")) count++;
          const before: Record<string, string> = saved.environment || {};
          const after: Record<string, string> = config.environment || {};
@@ -2562,7 +2644,6 @@ export default function App() {
             const data = await res.json();
             setGlobalSettings(data);
             if (data.defaultMemory) setNewMemory(data.defaultMemory);
-            if (data.defaultPort) setNewPort(data.defaultPort);
             if (data.defaultLoader) setSelectedAddLoader(data.defaultLoader.toUpperCase());
             if (data.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(data.defaultWhitelistEnabled);
             if (data.defaultWhitelistUsers) setModalWhitelistUsers(data.defaultWhitelistUsers);
@@ -2607,7 +2688,6 @@ export default function App() {
             setVersionFilters(prev => ({ ...prev, Snapshots: !!globalSettings.showSnapshots }));
          }
          if (globalSettings.defaultMemory) setNewMemory(globalSettings.defaultMemory);
-         if (globalSettings.defaultPort) setNewPort(globalSettings.defaultPort);
          if (globalSettings.defaultLoader) setSelectedAddLoader(globalSettings.defaultLoader.toUpperCase());
          if (globalSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled);
          if (globalSettings.defaultWhitelistUsers) setModalWhitelistUsers(globalSettings.defaultWhitelistUsers);
@@ -2755,6 +2835,17 @@ export default function App() {
    useEffect(() => {
       if (editingBedrock && BEDROCK_HIDDEN_TABS.includes(editTab)) setEditTab("logs");
    }, [editingBedrock, editTab]);
+
+   // The Server Settings tab shows what server.properties has for settings the server doesn't set (#89)
+   useEffect(() => {
+      if (!isEditModalOpen || editTab !== "properties" || !selectedId) return;
+      let cancelled = false;
+      fetch(`/api/instances/${selectedId}/server-properties`)
+         .then(res => (res.ok ? res.json() : null))
+         .then(data => { if (!cancelled && data) setInstanceProperties({ id: selectedId, fields: data.fields || [], current: data.current || {} }); })
+         .catch(() => {});
+      return () => { cancelled = true; };
+   }, [isEditModalOpen, editTab, selectedId]);
 
    // Debounced Resource Pack search
    useEffect(() => {
@@ -2997,7 +3088,6 @@ export default function App() {
                      setAddStep(1);
                      setAddTab("custom");
                      setNewName("");
-                     setNewPort(globalSettings.defaultPort || "25565");
                      const defaultVer = mcVersions.find((v: any) => v.type === 'release')?.id || "latest";
                      setSelectedAddVersion(defaultVer);
                      const initialLoader = (globalSettings.defaultLoader || "VANILLA").toUpperCase();
@@ -3012,6 +3102,7 @@ export default function App() {
                      setModalWhitelistUserDraft("");
                      setSelectedModpack(null);
                      setImportFile(null);
+                     setEulaAccepted(false);
                   }}
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
@@ -3589,10 +3680,14 @@ export default function App() {
                                  required
                                  type="number"
                                  value={newPort}
+                                 min={portBounds.min}
+                                 max={portBounds.max}
                                  onChange={(e) => setNewPort(e.target.value)}
                                  className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-1.5 rounded text-lg font-mono text-emerald-400 focus:outline-none focus:border-[#3E8ED0]"
-                                 placeholder="25565"
+                                 placeholder="Port"
                               />
+                              <p className="text-xs text-neutral-400">{portHint}</p>
+                              <PortRangeWarning port={Number(newPort)} bedrock={addingBedrock} />
                            </div>
                         </div>
                         <div>
@@ -4116,6 +4211,33 @@ export default function App() {
                                     </div>
                                  </div>
 
+                                 {/* server.properties settings for the first start (#89) */}
+                                 <div className="bg-[#242424] border border-[#3A3A3A] rounded-2xl shadow-xl">
+                                    <button
+                                       type="button"
+                                       onClick={() => setShowNewProperties(!showNewProperties)}
+                                       aria-expanded={showNewProperties}
+                                       className="w-full flex items-center justify-between p-5 text-left"
+                                    >
+                                       <div>
+                                          <h4 className="font-bold text-white text-base">Advanced: server settings</h4>
+                                          <p className="text-xs text-neutral-400">Max players, view distance, PvP, {addingBedrock ? "server name" : "MOTD"} and more. Blank fields use Minecraft's defaults.</p>
+                                       </div>
+                                       <ChevronRight className={`w-5 h-5 text-neutral-400 transition-transform ${showNewProperties ? "rotate-90" : ""}`} />
+                                    </button>
+                                    {showNewProperties && (
+                                       <div className="px-5 pb-5 pt-4 border-t border-[#333]">
+                                          <ServerPropertiesForm
+                                             fields={newPropertyFields}
+                                             values={newProperties}
+                                             allowBlank
+                                             exclude={["DIFFICULTY", "MODE", "GAMEMODE"]}
+                                             onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
+                                          />
+                                       </div>
+                                    )}
+                                 </div>
+
                                  {/* Server Whitelist & Player Access */}
                                  <div className="bg-[#242424] border border-[#3A3A3A] p-6 rounded-2xl space-y-4 shadow-xl">
                                     <div className="flex items-center justify-between">
@@ -4234,6 +4356,34 @@ export default function App() {
                      </div>
                   </div>
 
+                  {addStep === 2 && (
+                     <div className="px-6 py-3 bg-[#2D2D2D] border-t border-[#3A3A3A]">
+                        <label className="flex items-start gap-2 cursor-pointer">
+                           <input
+                              type="checkbox"
+                              checked={eulaAccepted}
+                              onChange={(e) => setEulaAccepted(e.target.checked)}
+                              className="mt-0.5 rounded border-[#3A3A3A] bg-[#141414] text-emerald-500 focus:ring-emerald-500"
+                           />
+                           {addingBedrock ? (
+                              <span className="text-xs text-neutral-300 select-none">
+                                 I accept the{" "}
+                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Minecraft EULA</a>
+                                 {" "}and the{" "}
+                                 <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Microsoft Privacy Policy</a>
+                                 , which the Bedrock Dedicated Server is licensed under.
+                              </span>
+                           ) : (
+                              <span className="text-xs text-neutral-300 select-none">
+                                 I accept the{" "}
+                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Minecraft EULA</a>
+                                 . Running a Minecraft server requires it.
+                              </span>
+                           )}
+                        </label>
+                     </div>
+                  )}
+
                   {/* Bottom Actions */}
                   <div className="p-4 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-6">
                      <div className="flex items-center gap-4">
@@ -4271,8 +4421,8 @@ export default function App() {
                         {addStep === 1 ? (
                            <button
                               onClick={() => setAddStep(2)}
-                              disabled={!newName || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
-                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
+                              disabled={!newName || !portValid || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
+                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
                                  }`}
                            >
                               Next <ChevronRight className="w-4 h-4" />
@@ -4280,8 +4430,9 @@ export default function App() {
                         ) : (
                            <button
                               onClick={handleAddInstance}
-                              disabled={isCreating || !newName}
-                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
+                              disabled={isCreating || !newName || !eulaAccepted}
+                              title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
+                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
                                  }`}
                            >
                               {isCreating ? "Creating..." : "Create Instance"}
@@ -4298,18 +4449,18 @@ export default function App() {
             <div onMouseDown={onBackdrop(closeEditModal)} className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-6">
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
                   {/* Header */}
-                  <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center bg-[#2B2B2B]">
-                     <div className="flex items-center gap-3">
-                        <div className="p-1.5 bg-[#3E8ED0]/10 rounded border border-[#3E8ED0]/30">
+                  <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center gap-4 bg-[#2B2B2B]">
+                     <div className="flex items-center gap-3 min-w-0">
+                        <div className="p-1.5 bg-[#3E8ED0]/10 rounded border border-[#3E8ED0]/30 shrink-0">
                            <Edit className="w-5 h-5 text-[#3E8ED0]" />
                         </div>
-                        <div className="flex flex-col gap-1">
-                           <div className="flex items-center gap-3">
-                              <h2 className="text-xl font-bold text-[#E0E0E0]">
+                        <div className="flex flex-col gap-1 min-w-0">
+                           <div className="flex items-center gap-3 min-w-0">
+                              <h2 className="text-xl font-bold text-[#E0E0E0] truncate min-w-0" title={isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
                                  {isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
                               </h2>
                               {!isGlobalBrowser && selectedInstance && (
-                                 <div className="flex items-center gap-2 bg-[#1A1A1A] border border-[#3A3A3A] px-2.5 py-0.5 rounded-full">
+                                 <div className="flex items-center gap-2 bg-[#1A1A1A] border border-[#3A3A3A] px-2.5 py-0.5 rounded-full shrink-0">
                                     <span className="relative flex h-2 w-2">
                                        {statuses[selectedInstance.id]?.is_ready && !statuses[selectedInstance.id]?.is_paused && (
                                           <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
@@ -4333,7 +4484,7 @@ export default function App() {
 
                         </div>
                      </div>
-                     <div className="flex items-center gap-2">
+                     <div className="flex items-center gap-2 shrink-0">
                         <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-5 h-5" />
                         <button onClick={closeEditModal} className="p-1 hover:bg-[#3A3A3A] rounded-full text-neutral-400 hover:text-white transition" title="Close">
                            <X className="w-6 h-6" />
@@ -4385,6 +4536,13 @@ export default function App() {
                            >
                               <Globe className="w-4 h-4" />
                               World
+                           </button>
+                           <button
+                              onClick={() => setEditTab("properties")}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                           >
+                              <Settings className="w-4 h-4" />
+                              Server Settings
                            </button>
                            <button
                               onClick={() => setEditTab("backups")}
@@ -5003,9 +5161,9 @@ export default function App() {
                                                                }}
                                                             />
                                                          )}
-                                                         <div className="flex flex-col">
-                                                            <span className="flex items-center gap-2">
-                                                               <span className={`text-sm font-bold ${user.active === false ? 'text-neutral-500 line-through' : 'text-neutral-200'}`}>{user.name}</span>
+                                                         <div className="flex flex-col min-w-0">
+                                                            <span className="flex items-center gap-2 min-w-0">
+                                                               <span className={`text-sm font-bold truncate max-w-[14rem] ${user.active === false ? 'text-neutral-500 line-through' : 'text-neutral-200'}`} title={user.name}>{user.name}</span>
                                                                {selectedInstance && <OnlineBadge list={playerLists[selectedInstance.id]} name={user.name} />}
                                                                <BannedBadge banned={banList.isBanned(user.name)} />
                                                             </span>
@@ -5337,6 +5495,41 @@ export default function App() {
                            </div>
                         )}
 
+                        {editTab === "properties" && (
+                           <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+                              <div className="max-w-2xl mx-auto w-full space-y-8">
+                                 <div>
+                                    <div className="flex items-center gap-3 mb-2">
+                                       <Settings className="w-8 h-8 text-[#3E8ED0]" />
+                                       <h3 className="text-2xl font-bold text-white">Server Settings</h3>
+                                    </div>
+                                    <p className="text-neutral-500 text-sm">
+                                       Common <span className="font-mono text-neutral-400">server.properties</span> settings. Isopod keeps them in the server's
+                                       environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.
+                                    </p>
+                                    <p className="text-amber-500/80 text-sm font-medium mt-2" role="note">
+                                       {selectedStatus?.is_running
+                                          ? "The server is running. Saving restarts it to apply these settings."
+                                          : "Click Save to keep your changes. They apply the next time the server starts."}
+                                    </p>
+                                 </div>
+                                 {instanceProperties?.id === selectedId ? (
+                                    <ServerPropertiesForm
+                                       fields={instanceProperties.fields}
+                                       // The compose file holds `$` as `$$`; the form shows and takes the plain text
+                                       values={Object.fromEntries(instanceProperties.fields
+                                          .filter(f => config.environment[f.env] !== undefined)
+                                          .map(f => [f.env, config.environment[f.env].replace(/\$\$/g, "$")]))}
+                                       current={instanceProperties.current}
+                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value.replace(/\$/g, "$$$$") } }))}
+                                    />
+                                 ) : (
+                                    <div className="flex items-center gap-2 text-sm text-neutral-500"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
+                                 )}
+                              </div>
+                           </div>
+                        )}
+
                         {editTab === "backups" && selectedId && (
                            <BackupsPanel instanceId={selectedId} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
@@ -5393,41 +5586,6 @@ export default function App() {
                                                    <option value="BUFFET">Buffet</option>
                                                 </>
                                              )}
-                                          </select>
-                                       </div>
-                                       <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Difficulty</label>
-                                          <select
-                                             value={config.environment["DIFFICULTY"] || "easy"}
-                                             onChange={(e) => setConfig(prev => ({
-                                                ...prev,
-                                                environment: { ...prev.environment, DIFFICULTY: e.target.value }
-                                             }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
-                                          >
-                                             <option value="peaceful">Peaceful</option>
-                                             <option value="easy">Easy</option>
-                                             <option value="normal">Normal</option>
-                                             <option value="hard">Hard</option>
-                                          </select>
-                                       </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 gap-8">
-                                       <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Game Mode</label>
-                                          <select
-                                             value={config.environment[worldEnv.mode] || "survival"}
-                                             onChange={(e) => setConfig(prev => ({
-                                                ...prev,
-                                                environment: { ...prev.environment, [worldEnv.mode]: e.target.value }
-                                             }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
-                                          >
-                                             <option value="survival">Survival</option>
-                                             <option value="creative">Creative</option>
-                                             <option value="adventure">Adventure</option>
-                                             {!editingBedrock && <option value="spectator">Spectator</option>}
                                           </select>
                                        </div>
                                        {!editingBedrock && (
@@ -5999,8 +6157,8 @@ export default function App() {
                                                                </div>
                                                             </td>
                                                             <td className="px-4 py-3">
-                                                               <div className="flex flex-col">
-                                                                  <span className="font-bold text-sm text-[#E0E0E0]">{pack.name}</span>
+                                                               <div className="flex flex-col min-w-0">
+                                                                  <span className="font-bold text-sm text-[#E0E0E0] truncate max-w-md" title={pack.name}>{pack.name}</span>
                                                                   <span className="text-[10px] text-neutral-500 truncate max-w-md">{pack.summary || "No description available"}</span>
                                                                </div>
                                                             </td>
@@ -6221,7 +6379,7 @@ export default function App() {
                                  <div className="absolute inset-0 z-40 bg-[#3E8ED0]/20 border-2 border-dashed border-[#3E8ED0] rounded-xl flex flex-col items-center justify-center pointer-events-none animate-in fade-in duration-150">
                                     <Upload className="w-12 h-12 text-[#3E8ED0] mb-2" />
                                     <span className="text-lg font-bold text-white">Drop files to upload here</span>
-                                    <span className="text-xs text-neutral-300 mt-1">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
+                                    <span className="text-xs text-neutral-300 mt-1 max-w-full px-6 text-center break-all">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
                                  </div>
                               )}
 
@@ -6241,7 +6399,7 @@ export default function App() {
 
                               {/* Header & Breadcrumbs & Action Toolbar */}
                               <div className="flex flex-wrap justify-between items-center gap-4 mb-4">
-                                 <div className="flex flex-col">
+                                 <div className="flex flex-col min-w-0">
                                     <h3 className="text-xl font-bold flex items-center gap-2 text-white">
                                        <Folder className="w-6 h-6 text-yellow-500" /> {isGlobalBrowser ? "Global Folders" : "Files"}
                                     </h3>
@@ -6301,7 +6459,7 @@ export default function App() {
                                                          setDraggedFileNames(null);
                                                       }
                                                    }}
-                                                   className={`px-1.5 py-0.5 rounded transition ${isLast ? 'text-neutral-200 font-semibold cursor-default' : 'cursor-pointer hover:bg-[#333] hover:text-white'} ${dragTargetFolder === segPath ? 'bg-[#3E8ED0] text-white font-bold ring-2 ring-[#3E8ED0]' : ''}`}
+                                                   className={`px-1.5 py-0.5 rounded transition break-all ${isLast ? 'text-neutral-200 font-semibold cursor-default' : 'cursor-pointer hover:bg-[#333] hover:text-white'} ${dragTargetFolder === segPath ? 'bg-[#3E8ED0] text-white font-bold ring-2 ring-[#3E8ED0]' : ''}`}
                                                 >
                                                    {seg}
                                                 </span>
@@ -6420,14 +6578,18 @@ export default function App() {
                               </div>
 
                               {/* File Viewer or Table */}
-                              {viewingFile ? (
+                              {viewingFile && viewingFile.instanceId === (isGlobalBrowser ? null : selectedId) ? (
                                  <div className="flex flex-col flex-1 bg-[#0D0D0D] border border-[#333] rounded-lg overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
-                                    <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#333] flex justify-between items-center">
-                                       <div className="flex items-center gap-2">
-                                          <FileText className="w-4 h-4 text-[#3E8ED0]" />
-                                          <span className="text-sm font-bold text-neutral-300">{viewingFile.name}</span>
+                                    <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#333] flex justify-between items-center gap-3">
+                                       <div className="flex items-center gap-2 min-w-0">
+                                          <FileText className="w-4 h-4 text-[#3E8ED0] shrink-0" />
+                                          <span className="text-sm font-bold text-neutral-300 truncate" title={viewingFile.name}>{viewingFile.name}</span>
+                                          {viewingFile.content !== viewingFile.original && <span aria-label="Unsaved changes" title="Unsaved changes" className="text-amber-400">●</span>}
                                        </div>
-                                       <div className="flex items-center gap-2">
+                                       <div className="flex items-center gap-2 shrink-0">
+                                          {!isGlobalBrowser && <button onClick={saveViewingFile} disabled={viewingFile.saving || viewingFile.content === viewingFile.original} className="px-2 py-1 rounded text-sm text-neutral-200 hover:bg-[#333] disabled:opacity-40">
+                                             {viewingFile.saving ? "Saving…" : "Save"}
+                                          </button>}
                                           <button
                                              onClick={() => handleDownloadFilesOrFolders([viewingFile.name])}
                                              className="p-1 hover:bg-[#333] rounded text-neutral-400 hover:text-white transition"
@@ -6435,14 +6597,17 @@ export default function App() {
                                           >
                                              <Download className="w-4 h-4" />
                                           </button>
-                                          <button onClick={() => setViewingFile(null)} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
+                                          <button aria-label="Close file" disabled={viewingFile.saving} onClick={async () => {
+                                             if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes")) setViewingFile(null);
+                                          }} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
                                              <X className="w-5 h-5" />
                                           </button>
                                        </div>
                                     </div>
-                                    <pre className="flex-1 p-6 overflow-auto text-xs font-mono text-neutral-400 selection:bg-[#3E8ED0]/30 whitespace-pre scrollbar-custom">
-                                       {viewingFile.content}
-                                    </pre>
+                                    {viewingFile.notice && <div role="status" className="px-4 py-2 text-xs text-amber-400">{viewingFile.notice}</div>}
+                                    <FileEditor key={viewingFile.path} fileName={viewingFile.name} value={viewingFile.content} readOnly={isGlobalBrowser || !viewingFile.instanceId}
+                                       onChange={content => setViewingFile(current => current && { ...current, content, notice: "" })}
+                                       onSave={saveViewingFile} />
                                  </div>
                               ) : (
                                  <div
@@ -6681,7 +6846,7 @@ export default function App() {
                                                             className="bg-[#141414] border border-[#3E8ED0] rounded px-1.5 py-0.5 text-xs text-white focus:outline-none w-full"
                                                          />
                                                       ) : (
-                                                         <span className={`text-sm truncate ${file.is_dir ? 'text-neutral-200 font-medium' : 'text-neutral-300 font-normal'} group-hover:text-white transition-colors`}>
+                                                         <span className={`text-sm truncate ${file.is_dir ? 'text-neutral-200 font-medium' : 'text-neutral-300 font-normal'} group-hover:text-white transition-colors`} title={file.name}>
                                                             {file.name}
                                                          </span>
                                                       )}
@@ -6962,6 +7127,11 @@ export default function App() {
                                  </div>
 
                                  <div className="space-y-6">
+                                    {config.port != null && <label className="flex items-center gap-4 text-sm font-bold">Server port
+                                       <input type="number" value={config.port || ""} className="bg-[#141414] border border-[#3A3A3A] p-2 rounded"
+                                          onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
+                                    </label>}
+                                    {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
                                     <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-center justify-between gap-4">
                                        <div>
                                           <label htmlFor="restart-policy" className="text-sm font-bold text-white">Restart automatically</label>
@@ -7642,8 +7812,8 @@ export default function App() {
                                                             className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#333] cursor-pointer border-b border-[#282828] last:border-0 group"
                                                          >
                                                             <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(p.name, 16); }} />
-                                                            <span className="text-sm font-medium text-neutral-300 group-hover:text-white">{p.name}</span>
-                                                            <span className="text-[10px] text-neutral-600 font-mono ml-auto">RECENT</span>
+                                                            <span className="text-sm font-medium text-neutral-300 group-hover:text-white truncate min-w-0" title={p.name}>{p.name}</span>
+                                                            <span className="text-[10px] text-neutral-600 font-mono ml-auto shrink-0">RECENT</span>
                                                          </div>
                                                       ))}
                                                    </div>
@@ -7671,9 +7841,9 @@ export default function App() {
                                                 <span className="text-xs text-neutral-600 italic text-center w-full py-2">No default users added.</span>
                                              ) : (
                                                 globalSettings.defaultWhitelistUsers.map(user => (
-                                                   <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-[#242424] border border-[#333] rounded-md text-xs group hover:border-amber-500/30 transition-colors">
-                                                      <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(user, 16); }} />
-                                                      <span className="text-neutral-300 font-medium">{user}</span>
+                                                   <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-[#242424] border border-[#333] rounded-md text-xs group hover:border-amber-500/30 transition-colors max-w-full min-w-0">
+                                                      <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(user, 16); }} />
+                                                      <span className="text-neutral-300 font-medium truncate min-w-0" title={user}>{user}</span>
                                                       <button
                                                          onClick={() => {
                                                             setGlobalSettings({
@@ -7791,8 +7961,8 @@ export default function App() {
                                        {updateInfo.has_update && !updateInfo.can_self_update && (
                                           <div className="p-6 border-t border-[#3A3A3A] bg-[#1E1E1E] text-sm text-neutral-300 space-y-3">
                                              <p>This update can't be installed from the dashboard. To install {updateInfo.latest_version}, run these in the folder you cloned Isopod into, on the machine hosting it:</p>
-                                             <pre className="bg-[#111] border border-[#333] rounded-lg p-3 font-mono text-xs text-neutral-200 overflow-x-auto">{"git pull\ndocker compose -f isopod-compose.yml up -d --build"}</pre>
-                                             <p className="text-xs text-neutral-400">On macOS, leave out <code>-f isopod-compose.yml</code>. Your servers and worlds are kept.</p>
+                                             <pre className="bg-[#111] border border-[#333] rounded-lg p-3 font-mono text-xs text-neutral-200 overflow-x-auto">{"git pull\ndocker compose up -d --build"}</pre>
+                                             <p className="text-xs text-neutral-400">Use the Compose file from your install. If you use the original Docker-in-Docker setup, add <code>-f isopod-compose.yml</code>. On macOS, keep <code>COMPOSE_FILE</code> in <code>.env</code>.</p>
                                           </div>
                                        )}
 
@@ -8063,7 +8233,7 @@ export default function App() {
                      {dialog.type === 'alert' && <AlertCircle className="w-5 h-5 text-amber-500" />}
                      {dialog.type === 'confirm' && <HelpCircle className="w-5 h-5 text-[#3E8ED0]" />}
                      {dialog.type === 'prompt' && <Edit className="w-5 h-5 text-[#3E8ED0]" />}
-                     <h3 className="font-bold text-white tracking-wide uppercase text-[10px]">{dialog.title}</h3>
+                     <h3 className="font-bold text-white tracking-wide uppercase text-[10px] truncate min-w-0" title={dialog.title}>{dialog.title}</h3>
                   </div>
                   <div className="p-6 overflow-y-auto max-h-[60vh] scrollbar-custom">
                      <p className="text-neutral-300 text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{dialog.message}</p>
@@ -8144,7 +8314,7 @@ export default function App() {
                   </div>
                   <div className="p-6 flex flex-col gap-4">
                      <p className="text-neutral-300 text-sm leading-relaxed">
-                        Select the components you want to include in the backup zip for <strong className="text-white">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
+                        Select the components you want to include in the backup zip for <strong className="text-white break-all">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
                      </p>
 
                      <div className="flex flex-col gap-3">

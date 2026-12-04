@@ -1,6 +1,6 @@
 # Security audit
 
-Every release gets two checks. The [`github-releases`](../.agent/skills/github-releases/SKILL.md) skill won't publish a release until both pass.
+Every release gets three checks. The maintainer's `github-releases` agent skill won't publish a release until all three pass.
 
 ## 1. Security Audit workflow
 
@@ -64,6 +64,69 @@ Review everything since the previous release, `git diff <last-tag>..main`, with 
 - [ ] **No secrets,** tokens, or personal paths committed.
 
 Add the result to the release notes, for example: `Security audit: passed (0 high/critical; release diff reviewed).`
+
+## 3. BugHunter hunt
+
+The scanners and the diff review look at code. This check attacks a running release candidate the way an outside bug hunter would, using the [Claude-BugHunter](https://github.com/elementalsouls/Claude-BugHunter) plugin for Claude Code (#257).
+
+### Setup
+
+[`.claude/settings.json`](../.claude/settings.json) registers the `elementalsouls` marketplace, pinned to the `v2.1` tag, and enables `claude-bughunter@elementalsouls`. Claude Code asks to install it the first time you trust this folder. If it doesn't, run:
+
+```text
+/plugin marketplace add elementalsouls/Claude-BugHunter
+/plugin install claude-bughunter@elementalsouls
+```
+
+Leave the HackerOne username and token blank; the hunt doesn't use them. Burp is optional. To move to a newer plugin release, read its changelog, then change `ref` in `.claude/settings.json` in its own PR.
+
+### Scope
+
+Only hunt your own local instance: `http://localhost:8000`, started from the release commit the way [Getting started](../documentation/everyone/getting-started.md) describes for your platform: `scripts/start-isopod.ps1` on Windows, or on macOS `docker compose -f isopod-compose.yml -f docker/isopod-compose.macos.yml up -d --build` (the base file's `/DATA/AppData` paths only exist on CasaOS). Never point it at someone else's server, a user's instance, or the third-party APIs Isopod calls (Mojang, Modrinth, CurseForge, PaperMC, Purpur, GitHub). Those are out of scope: when a finding involves them, test only how Isopod handles a response, using a mock.
+
+Use a throwaway instance with no real worlds or passwords. Some tests create servers, upload files and try to break out of the container. Tear it down afterwards with `down -v`, using the same `-f` files you started it with.
+
+### Run it
+
+From the release commit's checkout, in Claude Code:
+
+```text
+/hunt localhost:8000 --source-code .
+```
+
+Pick **WAPT / BugHunting** when it asks for the engagement type, so it covers the whole OWASP list rather than only chains. Make sure these classes get tested, since they match Isopod's surface:
+
+| Skill | Isopod surface |
+| --- | --- |
+| `hunt-auth-bypass`, `hunt-session`, `hunt-brute-force` | dashboard login, first-run setup, `auth.PUBLIC_PATHS` |
+| `hunt-csrf`, `hunt-cors`, `hunt-host-header` | the `Origin` check in `backend/security.py`, `ISOPOD_CORS_ORIGINS` |
+| `hunt-websocket` | console and log streams |
+| `hunt-lfi`, `hunt-file-upload` | file manager, world/resource pack/addon uploads, backups, archive extraction |
+| `hunt-rce` | Docker SDK calls, server start options, console commands, compose generation |
+| `hunt-ssrf` | modpack, plugin and server jar downloads |
+| `hunt-api-misconfig`, `hunt-idor`, `hunt-business-logic` | `/api` routes, instance IDs, self-update |
+| `supply-chain-attack-recon` | self-update bundles and checksums |
+
+For a release, also aim it at what changed: give it `git diff <last-tag>..main --stat` and ask it to start there.
+
+### Triage
+
+Run each candidate through `/triage` (the 7-Question Gate), then `/validate`. Isopod isn't a bounty program, so read the gate's "is it in scope / accepted by the program" questions as "can it hurt an Isopod user", and don't kill a finding just because it needs the admin login: say so in its severity instead. The [known risks](#known-risks) below don't count as new findings.
+
+- **Critical or high, confirmed:** blocks the release. Fix it first.
+- **Medium or low, confirmed:** fix it, or open an issue labelled `security` and link it from the release notes.
+- **Not reproducible:** drop it, and note what was tried.
+
+Write up confirmed findings with a reproduction against the local instance. Report anything that could hurt existing users privately, as `SECURITY.md` describes, rather than in a public issue.
+
+Add the result to the release notes, for example: `BugHunter hunt: passed (0 high/critical; 2 low tracked in #301, #302).`
+
+### Hunt log
+
+| Date | Commit | Result |
+| --- | --- | --- |
+| 2026-12-01 | `d94f4ac` (first hunt, source review plus local reproduction; Docker wasn't available, so nothing was run against a live instance) | **High, fixed in #257:** resource pack merging could write outside its temp folder (zip slip), so a malicious pack on Modrinth could overwrite Isopod's files when a server started. Pack IDs used as cache file names are now checked too. **High, open:** importing a server export runs the export's own `docker-compose.yml` (image, mounts, privileges); tracked privately as a draft security advisory. Auth, origin checks, file manager paths, backup restore, add-on and import extraction, and self-update held up. |
+| 2026-12-02 | `d204f82` (live hunt against a local throwaway instance) | **High, open:** imported exports keep their own compose image, mounts and command (#259). **Medium, open:** list/read file routes follow symlinks out of a server folder (#221); failed logins lock the admin out for every client, since all requests arrive from Docker's gateway address (#260). **Low, open:** no browser security headers (#261). Shared RCON password already tracked in #237. Held up: auth on every `/api` path variant, first-run setup after setup, origin guard (`null`, look-alike hosts), CORS, file writes/uploads/downloads through symlinks and `..`, backup names, icon handling. |
 
 ## Known risks
 

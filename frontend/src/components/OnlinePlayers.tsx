@@ -241,11 +241,11 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                      <img
                         src={playerAvatarUrl(b.uuid || b.name, 32)}
                         alt=""
-                        className="w-7 h-7 rounded bg-[#141414] border border-[#333]"
+                        className="w-7 h-7 rounded bg-[#141414] border border-[#333] shrink-0"
                         onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(b.name, 32); }}
                      />
                      <div className="flex flex-col min-w-0 flex-1">
-                        <span className="text-sm font-bold text-neutral-200">{b.name}</span>
+                        <span className="text-sm font-bold text-neutral-200 truncate" title={b.name}>{b.name}</span>
                         <span className="text-[10px] text-neutral-500 truncate">
                            {b.reason || "No reason given"}
                            {b.created ? ` · ${new Date(b.created.replace(" ", "T").replace(/ ([+-]\d{2})(\d{2})$/, "$1:$2")).toLocaleDateString()}` : ""}
@@ -256,7 +256,7 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                         type="button"
                         disabled={actions.busy}
                         onClick={() => actions.unban(b.name)}
-                        className="flex items-center gap-1.5 px-3 py-1 rounded text-[10px] font-bold border bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25 transition-all disabled:opacity-50"
+                        className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded text-[10px] font-bold border bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25 transition-all disabled:opacity-50"
                      >
                         <Undo2 className="w-3 h-3" /> Unban
                      </button>

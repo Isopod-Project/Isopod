@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures"
+import { test, expect, routeServerProperties } from "./fixtures"
 import type { Page } from "@playwright/test"
 
 test.describe("Bedrock in Add Instance", () => {
@@ -18,7 +18,7 @@ test.describe("Bedrock in Add Instance", () => {
   })
 
   test("creates a Bedrock server on the Bedrock port with Bedrock world options", async ({ page }) => {
-    const port = page.getByPlaceholder("25565")
+    const port = page.getByPlaceholder("Port")
     await expect(port).toHaveValue("25565")
     await page.getByRole("button", { name: "BEDROCK", exact: true }).click()
     await expect(port).toHaveValue("19132")
@@ -33,13 +33,15 @@ test.describe("Bedrock in Add Instance", () => {
     await expect(page.getByText("Structures")).toHaveCount(0)
     await expect(page.getByPlaceholder("Enter Xbox gamertag...")).toBeVisible()
 
+    await expect(page.getByRole("link", { name: "Microsoft Privacy Policy" })).toBeVisible()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => created.length).toBe(1)
-    expect(created[0]).toMatchObject({ template: "bedrock", port: 19132, version: "PREVIEW" })
+    expect(created[0]).toMatchObject({ template: "bedrock", port: 19132, version: "PREVIEW", eula_accepted: true })
   })
 
   test("switching back to a Java type restores the Java port", async ({ page }) => {
-    const port = page.getByPlaceholder("25565")
+    const port = page.getByPlaceholder("Port")
     await page.getByRole("button", { name: "BEDROCK", exact: true }).click()
     await expect(port).toHaveValue("19132")
     await page.getByRole("button", { name: "PAPER", exact: true }).click()
@@ -69,6 +71,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
   }
 
   test("a Bedrock server hides the Java-only tabs and picks Bedrock versions", async ({ page }) => {
+    await routeServerProperties(page, true)
     await openEdit(page, { TYPE: "BEDROCK", VERSION: "LATEST", GAMEMODE: "creative", LEVEL_SEED: "42" })
     for (const tab of ["Loaders", "Mods"]) {
       await expect(page.getByRole("button", { name: tab, exact: true })).toHaveCount(0)
@@ -77,8 +80,9 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await expect(page.getByRole("button", { name: "Resource Packs", exact: true })).toBeVisible()
 
     await page.getByRole("button", { name: "World", exact: true }).click()
-    await expect(page.locator("select").filter({ hasText: "Survival" })).toHaveValue("creative")
     await expect(page.getByPlaceholder("Random Seed")).toHaveValue("42")
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    await expect(page.getByLabel("Game mode")).toHaveValue("creative")
 
     await page.getByRole("button", { name: "Versions", exact: true }).click()
     await page.getByRole("button", { name: /Preview/ }).click()
