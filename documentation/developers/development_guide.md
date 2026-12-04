@@ -161,7 +161,7 @@ Duplicating or importing an instance moves every published port, the Bedrock UDP
 
 `GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting) and `bedrock_port`: the UDP port Bedrock players join on, or `null` if they can't.
 
-The Isopod container publishes UDP `19132-19152` for these ports next to TCP `25565-25585`.
+On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes UDP `19132-19152` next to TCP `25565-25585`.
 
 ---
 
@@ -238,8 +238,9 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 `backend/auth.py` adds a single admin login:
 
-- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
-- **Sessions:** `POST /api/auth/setup` (only while no account exists) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS, 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. After 10 failed logins from one address in 15 minutes, logins from it get `429`.
+- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session and device tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
+- **Setup code (#228):** while `.isopod_auth.json` doesn't exist, `SERVERS_DIR/.isopod_setup_code` (mode `0600`) holds a random 12-character one-time code. Isopod makes it on startup or on the first `/api/auth/status` call, prints `Isopod setup code: XXXX-XXXX-XXXX` to stdout once per process, and keeps it across restarts. No API route returns it. `POST /api/auth/setup` needs it as `setup_code` (case, spaces and dashes ignored) and answers `403` to a wrong one. Wrong codes have no lockout, because every client shares one address behind Docker (#260). Creating the admin deletes the file; deleting `.isopod_auth.json` later makes a new code.
+- **Sessions:** `POST /api/auth/setup` (only while no account exists, with the setup code) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS, 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. Setup, login and password change also set an `isopod_device` cookie (random, `HttpOnly`, `SameSite=Strict`, one year; logout keeps it), stored hashed in `.isopod_auth.json`. After 10 failed logins in 15 minutes a counter gets `429` with `Retry-After`, even for the right password. A browser with a valid device cookie has its own counter; every other login shares its client address's counter, which in a standard install is every browser because they all arrive through Docker's port mapping (#260). A correct login resets only its own counter. A password change forgets every device except the caller's.
 - **Enforcement:** `AuthMiddleware` answers `401` to every `/api` request and WebSocket upgrade without a valid session. Only `/api/health` and `/api/auth/{status,login,setup,logout}` are open. The frontend files themselves are public.
 - **Frontend:** `AuthGate` (`frontend/src/components/AuthGate.tsx`) wraps `App`. It shows setup or login until `/api/auth/status` says the user is logged in, and goes back to the login screen whenever an `/api` call returns `401`. The e2e fixtures answer `/api/auth/status` as logged in, so other specs don't need to log in.
 

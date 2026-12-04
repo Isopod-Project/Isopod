@@ -63,9 +63,9 @@
 ## 🚀 Quick Start
 1. Ensure you have **Docker** and **Docker Compose** installed.
 2. Clone this repository: `git clone https://github.com/Isopod-Project/Isopod.git`
-3. Start the application: `docker compose -f isopod-compose.yml up -d --build`
+3. On Linux, start the application with `docker compose up -d --build`. Minecraft servers run on the host Docker daemon and stay up when the dashboard stops. If you already run Isopod with Docker-in-Docker, follow the [migration guide](documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) first.
    - On macOS, first run `echo "COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml" > .env` once, then start with plain `docker compose up -d --build`. See [Running on macOS](documentation/everyone/getting-started.md#-running-on-macos).
-   - On Windows, `scripts\start-isopod.ps1` runs the same command, waits for the dashboard to come up, and opens it in your default browser.
+   - On Windows, `scripts\start-isopod.ps1` starts the Docker-in-Docker setup and opens the dashboard in your default browser.
 4. Access the dashboard at `http://localhost:8000`.
 
 ### CurseForge (optional)
@@ -78,7 +78,7 @@ CURSEFORGE_API_KEY='your-key-here'
 Then restart Isopod. Without a key, CurseForge search returns an error and Modrinth keeps working.
 
 ## 🔒 Security
-The first time you open the dashboard, it asks you to create the admin login, so open it right after installing. Isopod manages Docker on its host and serves plain HTTP, so keep port 8000 on your local network or behind a VPN and never forward it to the internet. To report a vulnerability, see [SECURITY.md](SECURITY.md). Every pull request and release goes through an automated [security audit](docs/security-audit.md).
+The first time you open the dashboard, it asks for the one-time setup code from `docker logs isopod` (also in `.isopod_setup_code` in the servers folder) and then for the admin login. Isopod manages Docker on its host and serves plain HTTP, so keep port 8000 on your local network or behind a VPN and never forward it to the internet. To report a vulnerability, see [SECURITY.md](SECURITY.md). Every pull request and release goes through an automated [security audit](docs/security-audit.md).
 
 ## 🛠 Tech Stack
 - **Frontend**: React, TypeScript, Vite, TailwindCSS, Lucide Icons.
