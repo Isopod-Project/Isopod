@@ -5516,9 +5516,12 @@ export default function App() {
                                  {instanceProperties?.id === selectedId ? (
                                     <ServerPropertiesForm
                                        fields={instanceProperties.fields}
-                                       values={config.environment}
+                                       // The compose file holds `$` as `$$`; the form shows and takes the plain text
+                                       values={Object.fromEntries(instanceProperties.fields
+                                          .filter(f => config.environment[f.env] !== undefined)
+                                          .map(f => [f.env, config.environment[f.env].replace(/\$\$/g, "$")]))}
                                        current={instanceProperties.current}
-                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value } }))}
+                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value.replace(/\$/g, "$$$$") } }))}
                                     />
                                  ) : (
                                     <div className="flex items-center gap-2 text-sm text-neutral-500"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
