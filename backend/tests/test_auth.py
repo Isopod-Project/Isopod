@@ -5,7 +5,9 @@ Run from the repo root: python -m unittest discover backend/tests
 import json
 import os
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
@@ -109,6 +111,82 @@ class AuthTests(unittest.TestCase):
         for _ in range(auth.MAX_FAILED_LOGINS):
             self.assertEqual(fresh.post("/api/auth/login", json={"username": "admin", "password": "nope"}).status_code, 401)
         self.assertEqual(fresh.post("/api/auth/login", json=ADMIN).status_code, 429)
+
+    def fail_logins(self, client, times=auth.MAX_FAILED_LOGINS):
+        for _ in range(times):
+            self.assertEqual(client.post("/api/auth/login", json={"username": "admin", "password": "nope"}).status_code, 401)
+
+    def test_known_browser_logs_in_while_another_client_at_its_address_is_locked_out(self):
+        # #260: behind Docker's port mapping every client has the same address
+        self.setup_admin()
+        admin = TestClient(make_app(self.store))
+        self.assertEqual(admin.post("/api/auth/login", json=ADMIN).status_code, 200)
+        self.assertTrue(admin.cookies.get(auth.DEVICE_COOKIE))
+        self.assertEqual(admin.post("/api/auth/logout").status_code, 200)
+        # Logging out keeps the device cookie
+        self.assertTrue(admin.cookies.get(auth.DEVICE_COOKIE))
+
+        attacker = TestClient(make_app(self.store))
+        self.fail_logins(attacker)
+        locked = attacker.post("/api/auth/login", json=ADMIN)
+        self.assertEqual(locked.status_code, 429)
+        self.assertEqual(locked.json()["detail"], auth.LOCKED_SHARED)
+        self.assertGreater(int(locked.headers["Retry-After"]), 0)
+
+        res = admin.post("/api/auth/login", json=ADMIN)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(admin.get("/api/instances").status_code, 200)
+        # The admin's success doesn't reset the attacker's counter
+        self.assertEqual(attacker.post("/api/auth/login", json=ADMIN).status_code, 429)
+
+    def test_known_browser_is_still_rate_limited(self):
+        self.setup_admin()
+        browser = TestClient(make_app(self.store))
+        self.assertEqual(browser.post("/api/auth/login", json=ADMIN).status_code, 200)
+        self.fail_logins(browser)
+        locked = browser.post("/api/auth/login", json=ADMIN)
+        self.assertEqual(locked.status_code, 429)
+        self.assertEqual(locked.json()["detail"], auth.LOCKED_KNOWN)
+        # Other browsers at the same address aren't affected by it
+        self.assertEqual(TestClient(make_app(self.store)).post("/api/auth/login", json=ADMIN).status_code, 200)
+
+    def test_made_up_device_cookie_uses_the_shared_counter(self):
+        self.setup_admin()
+        attacker = TestClient(make_app(self.store))
+        self.fail_logins(attacker)
+        for i in range(3):
+            attacker.cookies.set(auth.DEVICE_COOKIE, f"made-up-{i}")
+            self.assertEqual(attacker.post("/api/auth/login", json={"username": "admin", "password": "nope"}).status_code, 429)
+            self.assertEqual(attacker.post("/api/auth/login", json=ADMIN).status_code, 429)
+
+    def test_lockout_expires_after_the_window(self):
+        self.setup_admin()
+        client = TestClient(make_app(self.store))
+        self.fail_logins(client)
+        self.assertEqual(client.post("/api/auth/login", json=ADMIN).status_code, 429)
+        with mock.patch("backend.auth.time.time", return_value=time.time() + auth.FAILED_LOGIN_WINDOW + 1):
+            self.assertEqual(client.post("/api/auth/login", json=ADMIN).status_code, 200)
+
+    def test_setup_remembers_the_browser(self):
+        res = self.setup_admin()
+        self.assertTrue(self.client.cookies.get(auth.DEVICE_COOKIE))
+        self.assertIn("httponly", res.headers.get_list("set-cookie")[-1].lower())
+        self.client.post("/api/auth/logout")
+        self.fail_logins(TestClient(make_app(self.store)))
+        self.assertEqual(self.client.post("/api/auth/login", json=ADMIN).status_code, 200)
+
+    def test_password_change_forgets_other_browsers(self):
+        self.setup_admin()
+        other = TestClient(make_app(self.store))
+        self.assertEqual(other.post("/api/auth/login", json=ADMIN).status_code, 200)
+        new_pw = "new password 123"
+        res = self.client.post("/api/auth/password", json={"current_password": ADMIN["password"], "new_password": new_pw})
+        self.assertEqual(res.status_code, 200)
+        # The caller's browser is still known; the other one falls back to the shared counter
+        self.fail_logins(TestClient(make_app(self.store)))
+        self.assertEqual(other.post("/api/auth/login", json={"username": "admin", "password": new_pw}).status_code, 429)
+        self.client.post("/api/auth/logout")
+        self.assertEqual(self.client.post("/api/auth/login", json={"username": "admin", "password": new_pw}).status_code, 200)
 
     def test_websocket_needs_login(self):
         with self.assertRaises(WebSocketDenialResponse) as ctx:
