@@ -12,7 +12,7 @@ import re
 import secrets
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -23,10 +23,17 @@ from . import security
 
 SESSION_COOKIE = "isopod_session"
 SESSION_TTL = 30 * 24 * 3600
+# A browser that has logged in before gets a device cookie (#260). It grants no access by itself;
+# it only gives that browser its own failed-login counter, so failures from other clients can't
+# lock it out.
+DEVICE_COOKIE = "isopod_device"
+DEVICE_TTL = 365 * 24 * 3600
 MIN_PASSWORD_LENGTH = 8
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 
-# Failed logins allowed per client address within the window before it gets 429s
+# Failed logins allowed per counter within the window before that counter gets 429s. A browser
+# with a valid device cookie has its own counter. Every other login shares its client address's
+# counter, and behind Docker's port mapping or a proxy every client has the same address.
 MAX_FAILED_LOGINS = 10
 FAILED_LOGIN_WINDOW = 15 * 60
 
@@ -40,6 +47,11 @@ def _token_hash(token: str) -> str:
 
 
 UNREADABLE = "Isopod's login file is unreadable. Check the logs."
+LOCKED_SHARED = (
+    "Too many failed logins from this network address. Try again in a few minutes, "
+    "or log in from a browser you've used to log in to Isopod before."
+)
+LOCKED_KNOWN = "Too many failed logins from this browser. Try again in a few minutes."
 
 
 class AuthStoreError(HTTPException):
@@ -65,6 +77,7 @@ class AuthStore:
             if not data.get("username") or not data.get("password_hash"):
                 raise ValueError("missing credentials")
             data.setdefault("sessions", {})
+            data.setdefault("devices", {})
             return data
         except (OSError, ValueError, AttributeError) as e:
             raise AuthStoreError(f"Can't read {self.path}: {e}") from e
@@ -82,26 +95,39 @@ class AuthStore:
         with self._lock:
             return self._load() is not None
 
-    def setup(self, username: str, password: str) -> str:
-        """Create the admin account and return a session token. Fails once an admin exists."""
+    def setup(self, username: str, password: str) -> Tuple[str, str]:
+        """Create the admin account and return (session token, device token). Fails once an admin exists."""
         with self._lock:
             if self._load() is not None:
                 raise HTTPException(status_code=409, detail="Isopod is already set up.")
-            data = {"username": username, "password_hash": _hasher.hash(password), "sessions": {}}
+            data = {"username": username, "password_hash": _hasher.hash(password), "sessions": {}, "devices": {}}
             token = self._new_session(data)
+            device = self._new_device(data)
             self._save(data)
-            return token
+            return token, device
 
-    def login(self, username: str, password: str, client: str) -> str:
+    def login(self, username: str, password: str, client: str, device: Optional[str] = None) -> Tuple[str, str]:
+        """Check the password and return (session token, device token).
+
+        Failures count against the browser's own device counter when it sends a valid device
+        cookie, and against the client address's shared counter otherwise.
+        """
         with self._lock:
-            now = time.time()
-            recent = [t for t in self._failed.get(client, []) if now - t < FAILED_LOGIN_WINDOW]
-            self._failed[client] = recent
-            if len(recent) >= MAX_FAILED_LOGINS:
-                raise HTTPException(status_code=429, detail="Too many failed logins. Try again in a few minutes.")
             data = self._load()
             if data is None:
                 raise HTTPException(status_code=409, detail="Isopod isn't set up yet.")
+            known_device = bool(device) and self._device_valid(data, device)
+            key = "device:" + _token_hash(device) if known_device else "addr:" + client
+            now = time.time()
+            recent = [t for t in self._failed.get(key, []) if now - t < FAILED_LOGIN_WINDOW]
+            self._failed[key] = recent
+            if len(recent) >= MAX_FAILED_LOGINS:
+                retry = int(FAILED_LOGIN_WINDOW - (now - recent[0])) + 1
+                raise HTTPException(
+                    status_code=429,
+                    detail=LOCKED_KNOWN if known_device else LOCKED_SHARED,
+                    headers={"Retry-After": str(retry)},
+                )
             ok = secrets.compare_digest(username.lower(), data["username"].lower())
             try:
                 # Verify even on a wrong username so both cases take the same time
@@ -111,15 +137,20 @@ class AuthStore:
             if not ok:
                 recent.append(now)
                 raise HTTPException(status_code=401, detail="Wrong username or password.")
-            self._failed.pop(client, None)
+            # Only this counter resets: a correct login mustn't clear an attacker's failures
+            # on the shared address counter.
+            self._failed.pop(key, None)
             if _hasher.check_needs_rehash(data["password_hash"]):
                 data["password_hash"] = _hasher.hash(password)
             token = self._new_session(data)
+            if not known_device:
+                device = self._new_device(data)
             self._save(data)
-            return token
+            return token, device
 
-    def change_password(self, token: str, current: str, new: str) -> str:
-        """Set a new password, end every session, and return a fresh one for the caller."""
+    def change_password(self, token: str, current: str, new: str) -> Tuple[str, str]:
+        """Set a new password, end every session and forget every device. Return a fresh
+        (session token, device token) for the caller."""
         with self._lock:
             data = self._load()
             if data is None or not self._session_valid(data, token):
@@ -130,9 +161,11 @@ class AuthStore:
                 raise HTTPException(status_code=400, detail="Current password is wrong.")
             data["password_hash"] = _hasher.hash(new)
             data["sessions"] = {}
+            data["devices"] = {}
             new_token = self._new_session(data)
+            device = self._new_device(data)
             self._save(data)
-            return new_token
+            return new_token, device
 
     def logout(self, token: str) -> None:
         with self._lock:
@@ -153,6 +186,19 @@ class AuthStore:
     def _session_valid(data: dict, token: str) -> bool:
         expires = data["sessions"].get(_token_hash(token))
         return expires is not None and expires > time.time()
+
+    @staticmethod
+    def _device_valid(data: dict, device: str) -> bool:
+        expires = data["devices"].get(_token_hash(device))
+        return expires is not None and expires > time.time()
+
+    @staticmethod
+    def _new_device(data: dict) -> str:
+        now = time.time()
+        data["devices"] = {h: exp for h, exp in data["devices"].items() if exp > now}
+        device = secrets.token_urlsafe(32)
+        data["devices"][_token_hash(device)] = now + DEVICE_TTL
+        return device
 
     @staticmethod
     def _new_session(data: dict) -> str:
@@ -214,16 +260,19 @@ def _validate_new_password(password: str) -> None:
         raise HTTPException(status_code=400, detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
 
 
-def _set_session_cookie(request: Request, response: Response, token: str) -> None:
-    response.set_cookie(
-        SESSION_COOKIE,
-        token,
-        max_age=SESSION_TTL,
-        path="/",
-        httponly=True,
-        samesite="strict",
-        secure=request.url.scheme == "https",
-    )
+def _set_session_cookie(request: Request, response: Response, tokens: Tuple[str, str]) -> None:
+    """Set the session cookie and the device cookie from a (session, device) token pair."""
+    token, device = tokens
+    for name, value, ttl in ((SESSION_COOKIE, token, SESSION_TTL), (DEVICE_COOKIE, device, DEVICE_TTL)):
+        response.set_cookie(
+            name,
+            value,
+            max_age=ttl,
+            path="/",
+            httponly=True,
+            samesite="strict",
+            secure=request.url.scheme == "https",
+        )
 
 
 def create_router(store: AuthStore) -> APIRouter:
@@ -247,9 +296,9 @@ def create_router(store: AuthStore) -> APIRouter:
     @router.post("/login")
     def login(creds: Credentials, request: Request, response: Response):
         client = request.client.host if request.client else "unknown"
-        token = store.login(creds.username.strip(), creds.password, client)
-        _set_session_cookie(request, response, token)
-        return {"username": store.username_for(token)}
+        tokens = store.login(creds.username.strip(), creds.password, client, request.cookies.get(DEVICE_COOKIE))
+        _set_session_cookie(request, response, tokens)
+        return {"username": store.username_for(tokens[0])}
 
     @router.post("/logout")
     def logout(request: Request, response: Response):
