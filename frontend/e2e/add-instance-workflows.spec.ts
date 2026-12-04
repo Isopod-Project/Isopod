@@ -32,6 +32,7 @@ async function openAdd(page: Page) {
 async function nextAndCreate(page: Page, name = "New Server") {
   await page.getByPlaceholder("e.g. My Modded World").fill(name)
   await page.getByRole("button", { name: /Next/ }).click()
+  await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
   await page.getByRole("button", { name: "Create Instance" }).click()
   await expect.poll(() => created.length).toBe(1)
   return created[0]
@@ -146,6 +147,7 @@ test.describe("Custom instance: world settings", () => {
     await structures.click()
     await expect(page.getByRole("button", { name: "Disabled" })).toBeVisible()
 
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => created.length).toBe(1)
     expect(created[0]).toMatchObject({
@@ -156,6 +158,14 @@ test.describe("Custom instance: world settings", () => {
       gamemode: "creative",
       generate_structures: false,
     })
+  })
+
+  test("the empty whitelist message matches whether the whitelist is on", async ({ page }) => {
+    await expect(page.getByText("No players added yet. The whitelist is off, so anyone can join.")).toBeVisible()
+    await expect(page.getByText(/blocked until added/)).toHaveCount(0)
+
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await expect(page.getByText("No players added yet. Everyone will be blocked until added to the whitelist.")).toBeVisible()
   })
 
   test("whitelist players can be added, removed and sent with the whitelist on", async ({ page }) => {
@@ -176,6 +186,7 @@ test.describe("Custom instance: world settings", () => {
     await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
     await expect(page.getByText("Whitelist active")).toBeVisible()
 
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => created.length).toBe(1)
     expect(created[0]).toMatchObject({ whitelist_enabled: true, whitelist_users: ["Alex"] })
@@ -221,6 +232,7 @@ test.describe("Modrinth modpacks", () => {
     await version.selectOption("v2")
 
     await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => created.length).toBe(1)
     expect(created[0]).toMatchObject({ name: "Fabulously Optimized", modrinth_id: "fabulously", modpack_version: "v2" })

@@ -1,5 +1,8 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Package } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
+import { FileEditor } from "./components/FileEditor";
+import { ServerPropertiesForm } from "./components/ServerPropertiesForm";
+import { useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
 import { AccountSettings } from "./components/AuthGate";
 import { BackupsPanel } from "./components/BackupsPanel";
@@ -13,7 +16,7 @@ import { ResourceTotals, InstanceResources, type ResourceUsage } from "./compone
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
 import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
-import { BEDROCK_DEFAULT_PORT, BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
+import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { fallbackAvatarUrl, formatBytes, playerAvatarUrl } from "./lib/utils";
 
 interface Instance {
@@ -79,7 +82,23 @@ interface ModSearchHit {
    latest_version?: string;
    summary?: string | null;
    url?: string | null;
+   // False for CurseForge mods whose author only allows downloads through the CurseForge app
+   downloadable?: boolean;
 }
+
+type ModProvider = "modrinth" | "curseforge";
+
+// The compose variables that list each provider's enabled mods and the ones Isopod keeps disabled
+const MOD_ENV_KEYS: Record<ModProvider, { enabled: string; disabled: string }> = {
+   modrinth: { enabled: "MODRINTH_PROJECTS", disabled: "MODRINTH_DISABLED" },
+   curseforge: { enabled: "CURSEFORGE_FILES", disabled: "CURSEFORGE_DISABLED" },
+};
+// A crash rollback pins a Modrinth mod as "slug:versionId"; the mod still goes by its slug.
+const envModId = (entry: string) => entry.match(/^([^:/\s]+):[A-Za-z0-9]{8}$/)?.[1] ?? entry;
+const MOD_PROVIDERS: { id: ModProvider; name: string }[] = [
+   { id: "modrinth", name: "Modrinth" },
+   { id: "curseforge", name: "CurseForge" },
+];
 
 interface PendingSnapshot {
    name: string;
@@ -90,6 +109,16 @@ interface PendingSnapshot {
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
 const NEW_GROUP_OPTION = "+ New Group...";
+
+function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean }) {
+   const first = bedrock ? 19132 : 25565;
+   const last = first + 20;
+   if (!port || (port >= first && port <= last)) return null;
+   return <p role="status" className="text-xs text-amber-400 mt-1">
+      Port {port} is outside {first}–{last}, the {bedrock ? "UDP" : "TCP"} range published by the standard Docker-in-Docker install.
+      Host Docker can publish this port directly.
+   </p>;
+}
 
 export default function App() {
    const [instances, setInstances] = useState<Instance[]>([]);
@@ -190,6 +219,8 @@ export default function App() {
    const [connectionLost, setConnectionLost] = useState(false);
    const [newPort, setNewPort] = useState("25565");
    const [isCreating, setIsCreating] = useState(false);
+   // "I accept the Minecraft EULA" in the add-instance modal; creating is blocked until it's ticked
+   const [eulaAccepted, setEulaAccepted] = useState(false);
    const [importProgress, setImportProgress] = useState<number | null>(null);
    const [importStatus, setImportStatus] = useState<string>("");
 
@@ -225,6 +256,11 @@ export default function App() {
    const [newGamemode, setNewGamemode] = useState("survival");
    const [newGenerateStructures, setNewGenerateStructures] = useState(true);
    const [newMemory, setNewMemory] = useState("1G");
+   // server.properties settings from the Advanced section, as itzg env vars (#89)
+   const [newProperties, setNewProperties] = useState<Record<string, string>>({});
+   const [showNewProperties, setShowNewProperties] = useState(false);
+   // The Server Settings tab's fields and the values server.properties has now
+   const [instanceProperties, setInstanceProperties] = useState<{ id: string, fields: ServerPropertyField[], current: Record<string, string> } | null>(null);
    // Whitelist states for Add Modal
    const [modalWhitelistEnabled, setModalWhitelistEnabled] = useState(false);
    const [modalWhitelistUsers, setModalWhitelistUsers] = useState<string[]>([]);
@@ -237,7 +273,7 @@ export default function App() {
    const [manualLogs, setManualLogs] = useState<Record<string, { anchor: string, content: string }[]>>({});
    const [isLogsLoading, setIsLogsLoading] = useState(false);
    // Instance Config States
-   const [config, setConfig] = useState<{ image: string, environment: Record<string, string>, restart_policy?: string }>({ image: "", environment: {} });
+   const [config, setConfig] = useState<{ image: string, environment: Record<string, string>, port?: number, restart_policy?: string }>({ image: "", environment: {} });
    const [originalConfig, setOriginalConfig] = useState<any>(null);
    // Applies an environment change the backend already saved, to both the live and the saved config,
    // so it doesn't show up as an unsaved change
@@ -267,7 +303,7 @@ export default function App() {
 
    // Mod Search States
    const [modSearchQuery, setModSearchQuery] = useState("");
-   const [modSearchProvider, setModSearchProvider] = useState<"modrinth">("modrinth");
+   const [modSearchProvider, setModSearchProvider] = useState<ModProvider>("modrinth");
    const [modSearchResults, setModSearchResults] = useState<any[]>([]);
    const [isModSearching, setIsModSearching] = useState(false);
    const [modSearchVersion, setModSearchVersion] = useState("");
@@ -299,6 +335,8 @@ export default function App() {
    const [modSelectionAnchor, setModSelectionAnchor] = useState<string | null>(null);
    const [modFilterQuery, setModFilterQuery] = useState("");
    const modFileInputRef = useRef<HTMLInputElement>(null);
+   // The newest mod search, so a slower older one can't replace its results
+   const latestModSearchRef = useRef(0);
    const [consoleCommand, setConsoleCommand] = useState("");
    const [commandHistory, setCommandHistory] = useState<string[]>([]);
    const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -329,13 +367,14 @@ export default function App() {
    const [fileList, setFileList] = useState<any[]>([]);
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
-   const [viewingFile, setViewingFile] = useState<{ name: string, content: string } | null>(null);
+   const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean, notice: string } | null>(null);
    const [isGlobalBrowser, setIsGlobalBrowser] = useState(false);
 
    // Enhanced File Explorer State (#59)
    const [selectedFileNames, setSelectedFileNames] = useState<string[]>([]);
    const [fileClipboard, setFileClipboard] = useState<{ action: "cut" | "copy", files: string[], sourceDir: string, instanceId: string | null } | null>(null);
    const [fileContextMenu, setFileContextMenu] = useState<{ x: number, y: number, target: any | null } | null>(null);
+   const [modContextMenu, setModContextMenu] = useState<{ x: number, y: number } | null>(null);
    const [inlineEditing, setInlineEditing] = useState<{ type: "rename" | "new_file" | "new_folder", targetName?: string, value: string } | null>(null);
    const [draggedFileNames, setDraggedFileNames] = useState<string[] | null>(null);
    const [dragTargetFolder, setDragTargetFolder] = useState<string | null>(null);
@@ -672,15 +711,39 @@ export default function App() {
    };
 
    const addingBedrock = addTab === "custom" && isBedrockType(selectedAddLoader);
+   const newPropertyFields = useServerPropertyFields(addingBedrock);
+   // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
+   const filledNewProperties = () => Object.fromEntries(
+      Object.entries(newProperties).filter(([env, value]) => value.trim() && newPropertyFields.some(f => f.env === env)));
+
+   const [portBounds, setPortBounds] = useState({ min: 1, max: 65535 });
+   const portValid = Number.isInteger(Number(newPort)) && Number(newPort) >= portBounds.min && Number(newPort) <= portBounds.max;
+   const [portHint, setPortHint] = useState("");
+   useEffect(() => {
+      if (!isAddModalOpen) return;
+      let active = true;
+      setNewPort("");
+      setPortBounds({ min: 1, max: 65535 });
+      setPortHint("Checking available ports…");
+      fetch(`/api/game-ports?bedrock_server=${addingBedrock}`)
+         .then(async res => {
+            if (!res.ok) throw await responseError(res, "Could not check available ports");
+            const data = await res.json();
+            if (!active) return;
+            setPortBounds({ min: data.min, max: data.max });
+            setNewPort(data.port?.toString() || "");
+            setPortHint(data.port === null ? "No free ports remain." :
+               data.max < 65535 ? `The dashboard publishes ports ${data.min}–${data.max}.` : "");
+         })
+         .catch(() => { if (active) setPortHint("Could not check available ports. Enter a port manually."); });
+      return () => { active = false; };
+   }, [isAddModalOpen, addingBedrock]);
 
    // Bedrock uses its own versions, port, and world options, so switching to or from it resets them
    const selectAddLoader = (loader: string) => {
       const toBedrock = isBedrockType(loader);
       if (toBedrock !== isBedrockType(selectedAddLoader)) {
          setSelectedAddVersion("latest");
-         const javaPort = globalSettings.defaultPort || "25565";
-         if (toBedrock && (!newPort || newPort === javaPort)) setNewPort(BEDROCK_DEFAULT_PORT);
-         if (!toBedrock && newPort === BEDROCK_DEFAULT_PORT) setNewPort(javaPort);
          if (toBedrock && !BEDROCK_LEVEL_TYPES.some(t => t.id === newLevelType)) setNewLevelType("DEFAULT");
          if (!toBedrock && newLevelType === "LEGACY") setNewLevelType("DEFAULT");
          if (toBedrock && !BEDROCK_GAMEMODES.includes(newGamemode)) setNewGamemode("survival");
@@ -690,6 +753,7 @@ export default function App() {
 
    const handleAddInstance = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (!eulaAccepted) return;
       setIsCreating(true);
       try {
          if (addTab === 'import') {
@@ -709,6 +773,8 @@ export default function App() {
             formData.append("generate_structures", String(newGenerateStructures));
             if (newMemory) formData.append("memory", newMemory);
             formData.append("group", newGroup);
+            formData.append("eula_accepted", "true");
+            formData.append("properties", JSON.stringify(filledNewProperties()));
 
             setImportProgress(0);
             setImportStatus("Uploading ZIP file...");
@@ -759,7 +825,10 @@ export default function App() {
             setNewName("");
             setImportProgress(null);
             setImportStatus("");
-            await showAlert("Instance imported successfully!", "Success");
+            await showAlert(
+               data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
+               data?.warning ? "Imported with changes" : "Success",
+            );
             // Await the refresh before selecting so its first-instance fallback doesn't override the new selection
             await fetchInstances();
             if (data?.id) setSelectedId(data.id);
@@ -771,7 +840,7 @@ export default function App() {
             name: newName,
             // Modpacks and imports are always Java servers
             template: (isBedrockType(selectedAddLoader) && !addingBedrock ? "VANILLA" : selectedAddLoader).toLowerCase(),
-            port: parseInt(newPort || globalSettings.defaultPort || "25565"),
+            port: Number(newPort),
             version: selectedAddVersion === 'latest' ? '' : selectedAddVersion,
             loader_version: selectedAddLoaderVersion,
             modrinth_id: addTab === 'modrinth' && selectedModpack ? selectedModpack.id : null,
@@ -786,7 +855,9 @@ export default function App() {
             memory: newMemory || globalSettings.defaultMemory || "1G",
             group: newGroup,
             whitelist_enabled: modalWhitelistEnabled,
-            whitelist_users: (modalWhitelistUsers && modalWhitelistUsers.length > 0) ? modalWhitelistUsers : (globalSettings.defaultWhitelistUsers || [])
+            whitelist_users: (modalWhitelistUsers && modalWhitelistUsers.length > 0) ? modalWhitelistUsers : (globalSettings.defaultWhitelistUsers || []),
+            eula_accepted: eulaAccepted,
+            properties: filledNewProperties()
          };
 
          const res = await fetch("/api/instances", {
@@ -809,13 +880,14 @@ export default function App() {
          setSelectedAddVersion("latest");
          setSelectedAddLoader((globalSettings.defaultLoader || "VANILLA").toUpperCase());
          setSelectedAddLoaderVersion("latest");
-         setNewPort(globalSettings.defaultPort || "25565");
          setNewSeed("");
          setNewLevelType("DEFAULT");
          setNewDifficulty("easy");
          setNewGamemode("survival");
          setNewGenerateStructures(true);
          setNewMemory(globalSettings.defaultMemory || "1G");
+         setNewProperties({});
+         setShowNewProperties(false);
          setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
          setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
          setModalWhitelistUserDraft("");
@@ -1075,7 +1147,7 @@ export default function App() {
             setSavedUsers({ users: instanceUsers, whitelistOn: isWlOn });
             // Bedrock saves return the ALLOW_LIST, ALLOW_LIST_USERS and OPS they wrote
             applySavedEnv(env => data.environment ? { ...env, ...data.environment } : { ...env, ENABLE_WHITELIST: isWlOn ? "true" : "false" });
-            await showAlert(isBedrockType(config.environment?.["TYPE"]) ? "Allowlist and operators saved." : "User management and whitelist saved successfully.", "Success");
+            await showAlert(isBedrockType(config.environment?.["TYPE"]) ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.") : "User management and whitelist saved successfully.", "Success");
          } else {
             const data = await res.json().catch(() => null);
             throw new Error(data?.detail || "Failed to save user configuration");
@@ -1181,6 +1253,11 @@ export default function App() {
 
       // Explicitly clear legacy problematic keys but KEEP internal tracking
       delete finalEnv["ISOPOD_PACK_ID"];
+
+      // A Server Settings field left empty is left to server.properties (#89)
+      for (const field of instanceProperties?.id === selectedId ? instanceProperties.fields : []) {
+         if (finalEnv[field.env] !== undefined && !finalEnv[field.env].trim()) delete finalEnv[field.env];
+      }
 
       // Force-reset RESOURCE_PACK_ID to empty so itzg clears it from server.properties
       finalEnv["RESOURCE_PACK_ID"] = "";
@@ -1367,8 +1444,9 @@ export default function App() {
       setCompatibility({ compatible: [], incompatible: [] });
 
       try {
-         const loader = environment["TYPE"] || "VANILLA";
+         const loader = getInstanceModLoader(environment) || "VANILLA";
          const modrinthIds = (environment["MODRINTH_PROJECTS"] || "").split(',').filter(Boolean);
+         const curseforgeIds = (environment["CURSEFORGE_FILES"] || "").split(',').filter(Boolean);
 
          const res = await fetch("/api/mods/check-compatibility", {
             method: "POST",
@@ -1376,7 +1454,8 @@ export default function App() {
             body: JSON.stringify({
                mc_version: vId,
                loader: loader,
-               modrinth_ids: modrinthIds
+               modrinth_ids: modrinthIds,
+               curseforge_ids: curseforgeIds
             })
          });
          const data = await res.json();
@@ -1417,9 +1496,10 @@ export default function App() {
 
       if (updateMods) {
          // Keep only compatible ones
-         const compModrinth = compatibility.compatible.filter((m: any) => m.provider === 'modrinth').map((m: any) => m.id);
+         const compatibleIds = (provider: ModProvider) => compatibility.compatible.filter((m: any) => m.provider === provider).map((m: any) => m.id).join(',');
 
-         newEnv["MODRINTH_PROJECTS"] = compModrinth.join(',');
+         newEnv["MODRINTH_PROJECTS"] = compatibleIds("modrinth");
+         if (newEnv["CURSEFORGE_FILES"]) newEnv["CURSEFORGE_FILES"] = compatibleIds("curseforge");
       }
 
       if (updateLoader) {
@@ -1439,9 +1519,34 @@ export default function App() {
          const res = await fetch(url);
          if (!res.ok) throw new Error("Could not read file");
          const data = await res.json();
-         setViewingFile({ name, content: data.content });
+         setViewingFile({ name, instanceId: id, path, content: data.content, original: data.content, saving: false, notice: "" });
       } catch (e: any) {
          await showAlert(e.message, "File Error");
+      }
+   };
+
+   const saveViewingFile = async () => {
+      const file = viewingFile;
+      if (!file?.instanceId || isGlobalBrowser || file.instanceId !== selectedId || file.saving || file.content === file.original) return;
+      setViewingFile({ ...file, saving: true });
+      try {
+         const res = await fetch(`/api/instances/${file.instanceId}/file/content`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: file.path, content: file.content }),
+         });
+         const data = await res.json();
+         if (!res.ok) throw new Error(data.detail || "Could not save file");
+         const notice = [
+            data.restart_required ? "Saved. Restart the server to apply this change." : "Saved.",
+            data.synced_env?.length > 0 && `Also updated in the server's settings: ${data.synced_env.join(", ")}`,
+         ].filter(Boolean).join(" ");
+         setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
+            ? { ...current, original: file.content, saving: false, notice: current.content === file.content ? notice : "" }
+            : current);
+      } catch (error) {
+         setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
+         await showAlert(error instanceof Error ? error.message : "Could not save file", "File Error");
       }
    };
 
@@ -1628,6 +1733,7 @@ export default function App() {
    useEffect(() => {
       const handleGlobalClick = () => {
          setFileContextMenu(null);
+         setModContextMenu(null);
       };
       window.addEventListener('click', handleGlobalClick);
       return () => window.removeEventListener('click', handleGlobalClick);
@@ -1691,6 +1797,7 @@ export default function App() {
       env["TYPE"] === "MODRINTH" ? (env["ISOPOD_MODPACK_LOADER"] || "") : (env["TYPE"] || "");
 
    const handleModSearch = async (query: string, provider: string, forceVersion?: string, forceLoader?: string) => {
+      const searchId = ++latestModSearchRef.current;
       setIsModSearching(true);
       try {
          // Default to what's in the search inputs, or fallback to instance configuration
@@ -1702,8 +1809,9 @@ export default function App() {
          if (raw_loader === "undefined") raw_loader = "";
 
          const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&mc_version=${mc_version}&loader=${raw_loader}`);
-         if (!res.ok) throw new Error(`Server returned ${res.status}`);
+         if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
          const data = await res.json();
+         if (searchId !== latestModSearchRef.current) return;
          setModSearchResults(data);
          if (Array.isArray(data)) {
             setModMetaCache(prev => {
@@ -1722,9 +1830,9 @@ export default function App() {
          }
       } catch (e: any) {
          console.error("Mod search failed", e);
-         await showAlert("Search Error: " + e.message, "Search Failed");
+         if (searchId === latestModSearchRef.current) await showAlert("Search Error: " + e.message, "Search Failed");
       } finally {
-         setIsModSearching(false);
+         if (searchId === latestModSearchRef.current) setIsModSearching(false);
       }
    };
 
@@ -1829,42 +1937,49 @@ export default function App() {
 
    const loaderVersionKey = (type?: string) => LOADER_VERSION_ENV[(type || "").toUpperCase()] || "LOADER_VERSION";
    const isPluginServer = PLUGIN_SERVER_TYPES.includes((config.environment?.["TYPE"] || "").toUpperCase());
+   // Only jars on disk are installed; configured, modpack and in-flight mods download on start
+   const installedModCount = instanceMods.filter(m => m.source === "file").length;
+   const pendingModCount = instanceMods.length - installedModCount;
    // Bedrock servers have no mods, resource pack bundling, or Java player management, and name some world settings differently
    const editingBedrock = isBedrockType(config.environment?.["TYPE"]);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
-   const worldEnv = editingBedrock
-      ? { seed: "LEVEL_SEED", mode: "GAMEMODE" }
-      : { seed: "SEED", mode: "MODE" };
+   const worldEnv = editingBedrock ? { seed: "LEVEL_SEED" } : { seed: "SEED" };
 
    const splitEnvList = (value?: string) => (value || "").split(',').map(s => s.trim()).filter(Boolean);
 
-   // Moves each mod's id between MODRINTH_PROJECTS and MODRINTH_DISABLED; mods not already listed are added only when includeUnlisted allows it
-   const moveModsInEnv = (env: Record<string, string>, mods: InstanceModItem[], targetEnabled: boolean, includeUnlisted: (mod: InstanceModItem) => boolean) => {
-      let enList = splitEnvList(env["MODRINTH_PROJECTS"]);
-      let disList = splitEnvList(env["MODRINTH_DISABLED"]);
-      let changed = false;
-      for (const mod of mods) {
-         const targetId = mod.id.toLowerCase();
-         const matched = enList.find(x => x.toLowerCase() === targetId)
-            || disList.find(x => x.toLowerCase() === targetId)
-            || (includeUnlisted(mod) ? mod.id : null);
-         if (!matched) continue;
-         enList = enList.filter(x => x.toLowerCase() !== targetId);
-         disList = disList.filter(x => x.toLowerCase() !== targetId);
-         (targetEnabled ? enList : disList).push(matched);
-         changed = true;
+   // Moves each mod's id between its provider's enabled and disabled lists (e.g. MODRINTH_PROJECTS and MODRINTH_DISABLED).
+   // A mod not already listed is added only when it came from that provider.
+   const moveModsInEnv = (env: Record<string, string>, mods: InstanceModItem[], targetEnabled: boolean) => {
+      let next = env;
+      for (const [provider, keys] of Object.entries(MOD_ENV_KEYS)) {
+         let enList = splitEnvList(next[keys.enabled]);
+         let disList = splitEnvList(next[keys.disabled]);
+         let changed = false;
+         for (const mod of mods) {
+            const targetId = mod.id.toLowerCase();
+            const matched = enList.find(x => envModId(x).toLowerCase() === targetId)
+               || disList.find(x => envModId(x).toLowerCase() === targetId)
+               || (mod.provider === provider ? mod.id : null);
+            if (!matched) continue;
+            enList = enList.filter(x => envModId(x).toLowerCase() !== targetId);
+            disList = disList.filter(x => envModId(x).toLowerCase() !== targetId);
+            (targetEnabled ? enList : disList).push(matched);
+            changed = true;
+         }
+         if (changed) next = { ...next, [keys.enabled]: enList.join(','), [keys.disabled]: disList.join(',') };
       }
-      if (!changed) return env;
-      return { ...env, MODRINTH_PROJECTS: enList.join(','), MODRINTH_DISABLED: disList.join(',') };
+      return next;
    };
 
    const removeModsFromEnv = (env: Record<string, string>, mods: InstanceModItem[]) => {
       const targets = new Set(mods.flatMap(m => [m.id.toLowerCase(), m.filename.toLowerCase()]));
       const next = { ...env };
-      for (const key of ["MODRINTH_PROJECTS", "MODRINTH_DISABLED"]) {
-         if (next[key]) {
-            next[key] = splitEnvList(next[key]).filter(x => !targets.has(x.toLowerCase())).join(',');
+      for (const keys of Object.values(MOD_ENV_KEYS)) {
+         for (const key of [keys.enabled, keys.disabled]) {
+            if (next[key]) {
+               next[key] = splitEnvList(next[key]).filter(x => !targets.has(envModId(x).toLowerCase())).join(',');
+            }
          }
       }
       return next;
@@ -1916,7 +2031,7 @@ export default function App() {
       }
 
       if (toggled.length > 0) {
-         applySavedEnv(env => moveModsInEnv(env, toggled, targetEnabled, m => m.provider === 'modrinth'));
+         applySavedEnv(env => moveModsInEnv(env, toggled, targetEnabled));
       }
 
       fetchInstanceMods(selectedId);
@@ -2025,6 +2140,9 @@ export default function App() {
    const selectedMod = selectedMods.length === 1 ? selectedMods[0] : null;
    const selectedEnabledMods = selectedMods.filter(m => m.enabled);
    const selectedDisabledMods = selectedMods.filter(m => !m.enabled);
+   const selectedModHomepage = selectedMod
+      ? selectedMod.url || (selectedMod.id ? `https://modrinth.com/mod/${selectedMod.id}` : null)
+      : null;
 
    const clearModSelection = () => {
       setSelectedModKeys([]);
@@ -2050,6 +2168,16 @@ export default function App() {
          setSelectedModKeys([key]);
       }
       setModSelectionAnchor(key);
+   };
+
+   const handleModRowContextMenu = (e: React.MouseEvent, mod: InstanceModItem) => {
+      e.preventDefault();
+      const key = modKey(mod);
+      if (!selectedModKeys.includes(key)) {
+         setSelectedModKeys([key]);
+         setModSelectionAnchor(key);
+      }
+      setModContextMenu({ x: e.clientX, y: e.clientY });
    };
 
    useEffect(() => {
@@ -2185,7 +2313,7 @@ export default function App() {
    };
 
    const performSystemUpdate = async () => {
-      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod");
+      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Servers on host Docker stay online. With Docker-in-Docker, running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod");
       if (!confirmed) return;
 
       setIsSettingsModalOpen(false);
@@ -2309,12 +2437,12 @@ export default function App() {
    };
 
    // A row shown while a mod from search downloads
-   const installingModItem = (id: string, res: ModSearchHit, provider: string): InstanceModItem => {
+   const installingModItem = (id: string, res: ModSearchHit, provider: ModProvider): InstanceModItem => {
       const isMain = id === res.id;
       return {
          filename: `${id}.jar`,
          id,
-         name: isMain ? (res.name || id) : id,
+         name: isMain ? (res.name || id) : (modMetaCache[id.toLowerCase()]?.name || id),
          version: isMain ? (res.latest_version || "-") : "-",
          enabled: true,
          size: 0,
@@ -2329,16 +2457,17 @@ export default function App() {
    };
 
    // Adds mods to the instance's saved config and downloads them now. Other unsaved edits stay unsaved.
-   const installModsNow = async (ids: string[], res: ModSearchHit, provider: string) => {
+   const installModsNow = async (ids: string[], res: ModSearchHit, provider: ModProvider) => {
       if (!selectedId || !originalConfig) return;
       const id = selectedId;
       const wanted = new Set(ids.map(x => x.toLowerCase()));
+      const keys = MOD_ENV_KEYS[provider];
       const addIds = (env: Record<string, string>) => {
-         const enabled = splitEnvList(env["MODRINTH_PROJECTS"]);
-         const listed = new Set(enabled.map(x => x.toLowerCase()));
-         const next: Record<string, string> = { ...env, MODRINTH_PROJECTS: [...enabled, ...ids.filter(x => !listed.has(x.toLowerCase()))].join(',') };
-         if (next["MODRINTH_DISABLED"]) {
-            next["MODRINTH_DISABLED"] = splitEnvList(next["MODRINTH_DISABLED"]).filter(x => !wanted.has(x.toLowerCase())).join(',');
+         const enabled = splitEnvList(env[keys.enabled]);
+         const listed = new Set(enabled.map(x => envModId(x).toLowerCase()));
+         const next: Record<string, string> = { ...env, [keys.enabled]: [...enabled, ...ids.filter(x => !listed.has(x.toLowerCase()))].join(',') };
+         if (next[keys.disabled]) {
+            next[keys.disabled] = splitEnvList(next[keys.disabled]).filter(x => !wanted.has(envModId(x).toLowerCase())).join(',');
          }
          return next;
       };
@@ -2371,22 +2500,30 @@ export default function App() {
       }
    };
 
-   const handleAddMod = (res: any, provider: string = "modrinth") => {
+   const handleAddMod = (res: any, provider: ModProvider = "modrinth") => {
       cacheModMeta(res);
       return installModsNow([res.id], res, provider);
    };
 
-   const addWithDependencies = async (res: any, provider: string = "modrinth") => {
+   const addWithDependencies = async (res: any, provider: ModProvider = "modrinth") => {
       cacheModMeta(res);
       let toAdd = [res.id];
       try {
-         const depRes = await fetch(`/api/mods/dependencies?provider=${provider}&project_id=${res.id}`);
-         if (depRes.ok) {
-            const depIds: string[] = await depRes.json();
-            toAdd = [...new Set([res.id, ...depIds])];
-         }
+         // CurseForge dependencies depend on which file fits the server, so send its version and loader
+         const params = new URLSearchParams({
+            provider,
+            project_id: res.id,
+            mc_version: config.environment?.["VERSION"] || "",
+            loader: getInstanceModLoader(config.environment || {}),
+         });
+         const depRes = await fetch(`/api/mods/dependencies?${params}`);
+         if (!depRes.ok) throw await responseError(depRes, "Failed to fetch dependencies");
+         const depIds: string[] = await depRes.json();
+         toAdd = [...new Set([res.id, ...depIds])];
       } catch (e) {
          console.error("Failed to fetch dependencies", e);
+         const install = await showConfirm(`Couldn't look up what ${res.name || res.id} needs: ${errorMessage(e)}\n\nInstall it without its dependencies?`, "Dependencies Unavailable");
+         if (!install) return;
       }
       return installModsNow(toAdd, res, provider);
    };
@@ -2397,6 +2534,7 @@ export default function App() {
       try {
          const saved = JSON.parse(originalConfig);
          if ((saved.image || "") !== (config.image || "")) count++;
+         if (saved.port !== config.port) count++;
          if ((saved.restart_policy || "") !== (config.restart_policy || "")) count++;
          const before: Record<string, string> = saved.environment || {};
          const after: Record<string, string> = config.environment || {};
@@ -2443,6 +2581,7 @@ export default function App() {
          if (dialog) { dialog.onResult(null); return; }
          if (fileConflictModal || updateProgressState) return;
          if (contextMenu) { setContextMenu(null); return; }
+         if (modContextMenu) { setModContextMenu(null); return; }
          if (isExportModalOpen) { setIsExportModalOpen(false); return; }
          if (isSettingsModalOpen) { closeSettings(); return; }
          if (isVersionModalOpen) { setIsVersionModalOpen(false); return; }
@@ -2521,7 +2660,6 @@ export default function App() {
             const data = await res.json();
             setGlobalSettings(data);
             if (data.defaultMemory) setNewMemory(data.defaultMemory);
-            if (data.defaultPort) setNewPort(data.defaultPort);
             if (data.defaultLoader) setSelectedAddLoader(data.defaultLoader.toUpperCase());
             if (data.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(data.defaultWhitelistEnabled);
             if (data.defaultWhitelistUsers) setModalWhitelistUsers(data.defaultWhitelistUsers);
@@ -2566,7 +2704,6 @@ export default function App() {
             setVersionFilters(prev => ({ ...prev, Snapshots: !!globalSettings.showSnapshots }));
          }
          if (globalSettings.defaultMemory) setNewMemory(globalSettings.defaultMemory);
-         if (globalSettings.defaultPort) setNewPort(globalSettings.defaultPort);
          if (globalSettings.defaultLoader) setSelectedAddLoader(globalSettings.defaultLoader.toUpperCase());
          if (globalSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled);
          if (globalSettings.defaultWhitelistUsers) setModalWhitelistUsers(globalSettings.defaultWhitelistUsers);
@@ -2714,6 +2851,17 @@ export default function App() {
    useEffect(() => {
       if (editingBedrock && BEDROCK_HIDDEN_TABS.includes(editTab)) setEditTab("logs");
    }, [editingBedrock, editTab]);
+
+   // The Server Settings tab shows what server.properties has for settings the server doesn't set (#89)
+   useEffect(() => {
+      if (!isEditModalOpen || editTab !== "properties" || !selectedId) return;
+      let cancelled = false;
+      fetch(`/api/instances/${selectedId}/server-properties`)
+         .then(res => (res.ok ? res.json() : null))
+         .then(data => { if (!cancelled && data) setInstanceProperties({ id: selectedId, fields: data.fields || [], current: data.current || {} }); })
+         .catch(() => {});
+      return () => { cancelled = true; };
+   }, [isEditModalOpen, editTab, selectedId]);
 
    // Debounced Resource Pack search
    useEffect(() => {
@@ -2956,7 +3104,6 @@ export default function App() {
                      setAddStep(1);
                      setAddTab("custom");
                      setNewName("");
-                     setNewPort(globalSettings.defaultPort || "25565");
                      const defaultVer = mcVersions.find((v: any) => v.type === 'release')?.id || "latest";
                      setSelectedAddVersion(defaultVer);
                      const initialLoader = (globalSettings.defaultLoader || "VANILLA").toUpperCase();
@@ -2971,6 +3118,7 @@ export default function App() {
                      setModalWhitelistUserDraft("");
                      setSelectedModpack(null);
                      setImportFile(null);
+                     setEulaAccepted(false);
                   }}
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
@@ -2997,7 +3145,7 @@ export default function App() {
                   Settings
                   {updateInfo?.has_update && (
                      <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                        <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
                         <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                      </span>
                   )}
@@ -3096,11 +3244,11 @@ export default function App() {
                                                 <Gamepad2 className={`w-10 h-10 ${isRunning ? (statuses[inst.id]?.is_paused ? 'text-sky-400' : statuses[inst.id]?.is_ready ? 'text-emerald-400' : 'text-amber-400') : 'text-[#878787]'}`} />
                                              )}
                                              <div className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-[#3B3B3B] ${isRunning
-                                                   ? (statuses[inst.id]?.is_paused ? 'bg-sky-500' : statuses[inst.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse')
+                                                   ? (statuses[inst.id]?.is_paused ? 'bg-sky-500' : statuses[inst.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped')
                                                    : 'bg-neutral-500'
                                                 }`} title={isRunning && statuses[inst.id]?.is_paused ? "Sleeping" : undefined}></div>
                                           </div>
-                                          <span className="text-xs text-center font-medium line-clamp-2 leading-tight break-all">
+                                          <span className="w-full min-w-0 text-xs text-center font-medium line-clamp-2 leading-tight [overflow-wrap:anywhere]" title={inst.name}>
                                              {inst.name}
                                           </span>
                                           {isRunning && resourceUsage?.instances[inst.id] && (
@@ -3181,11 +3329,11 @@ export default function App() {
                                                 <Gamepad2 className={`w-10 h-10 ${isRunning ? (statuses[inst.id]?.is_paused ? 'text-sky-400' : statuses[inst.id]?.is_ready ? 'text-emerald-400' : 'text-amber-400') : 'text-[#878787]'}`} />
                                              )}
                                              <div className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-[#3B3B3B] ${isRunning
-                                                   ? (statuses[inst.id]?.is_paused ? 'bg-sky-500' : statuses[inst.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse')
+                                                   ? (statuses[inst.id]?.is_paused ? 'bg-sky-500' : statuses[inst.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped')
                                                    : 'bg-neutral-500'
                                                 }`} title={isRunning && statuses[inst.id]?.is_paused ? "Sleeping" : undefined}></div>
                                           </div>
-                                          <span className="text-xs text-center font-medium line-clamp-2 leading-tight break-all">
+                                          <span className="w-full min-w-0 text-xs text-center font-medium line-clamp-2 leading-tight [overflow-wrap:anywhere]" title={inst.name}>
                                              {inst.name}
                                           </span>
                                           {isRunning && resourceUsage?.instances[inst.id] && (
@@ -3243,14 +3391,14 @@ export default function App() {
 
                         {selectedStatus?.is_running && (
                            <span className="absolute top-2 right-2 flex h-3 w-3 z-10">
-                              {!selectedStatus.is_paused && (
-                                 <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${selectedStatus?.is_ready ? 'bg-emerald-400' : 'bg-amber-400'} opacity-75`}></span>
+                              {selectedStatus.is_ready && !selectedStatus.is_paused && (
+                                 <span key={selectedInstance.id} className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
                               )}
-                              <span className={`relative inline-flex rounded-full h-3 w-3 ${selectedStatus.is_paused ? 'bg-sky-500' : selectedStatus?.is_ready ? 'bg-emerald-500' : 'bg-amber-500'}`}></span>
+                              <span className={`relative inline-flex rounded-full h-3 w-3 ${selectedStatus.is_paused ? 'bg-sky-500' : selectedStatus?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped'}`}></span>
                            </span>
                         )}
                      </div>
-                     <h2 className="text-lg font-bold text-center leading-tight mb-1 break-all">{selectedInstance.name}</h2>
+                     <h2 className="w-full min-w-0 text-lg font-bold text-center leading-tight mb-1 [overflow-wrap:anywhere]" title={selectedInstance.name}>{selectedInstance.name}</h2>
                      <p className="text-xs text-neutral-400 text-center">
                         {connectionLost ? 'Unknown' : !selectedStatus?.is_running
                            ? (selectedStatus?.startup_status === "Stopping..." ? 'Stopping...'
@@ -3537,7 +3685,7 @@ export default function App() {
          </aside>
 
          {isAddModalOpen && (
-            <div className="absolute inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-md p-6">
+            <div className="absolute inset-0 z-[100] flex items-center justify-center bg-black/70 p-6">
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
 
                   {/* Top Bar: Name, Icon, Group, Port */}
@@ -3572,10 +3720,14 @@ export default function App() {
                                  required
                                  type="number"
                                  value={newPort}
+                                 min={portBounds.min}
+                                 max={portBounds.max}
                                  onChange={(e) => setNewPort(e.target.value)}
                                  className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-1.5 rounded text-lg font-mono text-emerald-400 focus:outline-none focus:border-[#3E8ED0]"
-                                 placeholder="25565"
+                                 placeholder="Port"
                               />
+                              <p className="text-xs text-neutral-400">{portHint}</p>
+                              <PortRangeWarning port={Number(newPort)} bedrock={addingBedrock} />
                            </div>
                         </div>
                         <div>
@@ -4099,6 +4251,33 @@ export default function App() {
                                     </div>
                                  </div>
 
+                                 {/* server.properties settings for the first start (#89) */}
+                                 <div className="bg-[#242424] border border-[#3A3A3A] rounded-2xl shadow-xl">
+                                    <button
+                                       type="button"
+                                       onClick={() => setShowNewProperties(!showNewProperties)}
+                                       aria-expanded={showNewProperties}
+                                       className="w-full flex items-center justify-between p-5 text-left"
+                                    >
+                                       <div>
+                                          <h4 className="font-bold text-white text-base">Advanced: server settings</h4>
+                                          <p className="text-xs text-neutral-400">Max players, view distance, PvP, {addingBedrock ? "server name" : "MOTD"} and more. Blank fields use Minecraft's defaults.</p>
+                                       </div>
+                                       <ChevronRight className={`w-5 h-5 text-neutral-400 transition-transform ${showNewProperties ? "rotate-90" : ""}`} />
+                                    </button>
+                                    {showNewProperties && (
+                                       <div className="px-5 pb-5 pt-4 border-t border-[#333]">
+                                          <ServerPropertiesForm
+                                             fields={newPropertyFields}
+                                             values={newProperties}
+                                             allowBlank
+                                             exclude={["DIFFICULTY", "MODE", "GAMEMODE"]}
+                                             onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
+                                          />
+                                       </div>
+                                    )}
+                                 </div>
+
                                  {/* Server Whitelist & Player Access */}
                                  <div className="bg-[#242424] border border-[#3A3A3A] p-6 rounded-2xl space-y-4 shadow-xl">
                                     <div className="flex items-center justify-between">
@@ -4189,7 +4368,11 @@ export default function App() {
                                                 ))}
                                              </div>
                                           ) : (
-                                             <p className="text-xs text-neutral-500 italic">No players added yet. Anyone will be blocked until added to the whitelist.</p>
+                                             <p className="text-xs text-neutral-500 italic">
+                                                {modalWhitelistEnabled
+                                                   ? "No players added yet. Everyone will be blocked until added to the whitelist."
+                                                   : "No players added yet. The whitelist is off, so anyone can join."}
+                                             </p>
                                           )}
                                        </div>
                                  </div>
@@ -4213,6 +4396,34 @@ export default function App() {
                      </div>
                   </div>
 
+                  {addStep === 2 && (
+                     <div className="px-6 py-3 bg-[#2D2D2D] border-t border-[#3A3A3A]">
+                        <label className="flex items-start gap-2 cursor-pointer">
+                           <input
+                              type="checkbox"
+                              checked={eulaAccepted}
+                              onChange={(e) => setEulaAccepted(e.target.checked)}
+                              className="mt-0.5 rounded border-[#3A3A3A] bg-[#141414] text-emerald-500 focus:ring-emerald-500"
+                           />
+                           {addingBedrock ? (
+                              <span className="text-xs text-neutral-300 select-none">
+                                 I accept the{" "}
+                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Minecraft EULA</a>
+                                 {" "}and the{" "}
+                                 <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Microsoft Privacy Policy</a>
+                                 , which the Bedrock Dedicated Server is licensed under.
+                              </span>
+                           ) : (
+                              <span className="text-xs text-neutral-300 select-none">
+                                 I accept the{" "}
+                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Minecraft EULA</a>
+                                 . Running a Minecraft server requires it.
+                              </span>
+                           )}
+                        </label>
+                     </div>
+                  )}
+
                   {/* Bottom Actions */}
                   <div className="p-4 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-6">
                      <div className="flex items-center gap-4">
@@ -4220,7 +4431,7 @@ export default function App() {
                         {isCreating && addTab === 'import' && (
                            <div className="flex flex-col gap-1.5 w-64 md:w-80">
                               <div className="flex justify-between text-xs font-semibold text-neutral-300">
-                                 <span className="animate-pulse text-amber-500">{importStatus || "Uploading & extracting..."}</span>
+                                 <span className="text-amber-500 anim-pulse-stepped">{importStatus || "Uploading & extracting..."}</span>
                                  {importProgress !== null && <span>{importProgress}%</span>}
                               </div>
                               <div className="w-full h-2 bg-neutral-800 rounded-full overflow-hidden border border-[#3A3A3A]">
@@ -4250,8 +4461,8 @@ export default function App() {
                         {addStep === 1 ? (
                            <button
                               onClick={() => setAddStep(2)}
-                              disabled={!newName || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
-                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
+                              disabled={!newName || !portValid || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
+                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
                                  }`}
                            >
                               Next <ChevronRight className="w-4 h-4" />
@@ -4259,8 +4470,9 @@ export default function App() {
                         ) : (
                            <button
                               onClick={handleAddInstance}
-                              disabled={isCreating || !newName}
-                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
+                              disabled={isCreating || !newName || !eulaAccepted}
+                              title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
+                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
                                  }`}
                            >
                               {isCreating ? "Creating..." : "Create Instance"}
@@ -4274,26 +4486,26 @@ export default function App() {
          )}
 
          {isEditModalOpen && (selectedInstance || isGlobalBrowser) && (
-            <div onMouseDown={onBackdrop(closeEditModal)} className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-6">
+            <div onMouseDown={onBackdrop(closeEditModal)} className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-6">
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
                   {/* Header */}
-                  <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center bg-[#2B2B2B]">
-                     <div className="flex items-center gap-3">
-                        <div className="p-1.5 bg-[#3E8ED0]/10 rounded border border-[#3E8ED0]/30">
+                  <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center gap-4 bg-[#2B2B2B]">
+                     <div className="flex items-center gap-3 min-w-0">
+                        <div className="p-1.5 bg-[#3E8ED0]/10 rounded border border-[#3E8ED0]/30 shrink-0">
                            <Edit className="w-5 h-5 text-[#3E8ED0]" />
                         </div>
-                        <div className="flex flex-col gap-1">
-                           <div className="flex items-center gap-3">
-                              <h2 className="text-xl font-bold text-[#E0E0E0]">
+                        <div className="flex flex-col gap-1 min-w-0">
+                           <div className="flex items-center gap-3 min-w-0">
+                              <h2 className="text-xl font-bold text-[#E0E0E0] truncate min-w-0" title={isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
                                  {isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
                               </h2>
                               {!isGlobalBrowser && selectedInstance && (
-                                 <div className="flex items-center gap-2 bg-[#1A1A1A] border border-[#3A3A3A] px-2.5 py-0.5 rounded-full">
+                                 <div className="flex items-center gap-2 bg-[#1A1A1A] border border-[#3A3A3A] px-2.5 py-0.5 rounded-full shrink-0">
                                     <span className="relative flex h-2 w-2">
-                                       {statuses[selectedInstance.id]?.is_running && !statuses[selectedInstance.id]?.is_paused && (
-                                          <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${statuses[selectedInstance.id]?.is_ready ? 'bg-emerald-400' : 'bg-amber-400'} opacity-75`}></span>
+                                       {statuses[selectedInstance.id]?.is_ready && !statuses[selectedInstance.id]?.is_paused && (
+                                          <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
                                        )}
-                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${statuses[selectedInstance.id]?.is_running ? (statuses[selectedInstance.id]?.is_paused ? 'bg-sky-500' : statuses[selectedInstance.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500') : 'bg-neutral-500'}`}></span>
+                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${statuses[selectedInstance.id]?.is_running ? (statuses[selectedInstance.id]?.is_paused ? 'bg-sky-500' : statuses[selectedInstance.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped') : 'bg-neutral-500'}`}></span>
                                     </span>
                                     <span className="text-[11px] font-medium text-neutral-300">
                                        {connectionLost ? 'Unknown' : !statuses[selectedInstance.id]?.is_running
@@ -4312,7 +4524,7 @@ export default function App() {
 
                         </div>
                      </div>
-                     <div className="flex items-center gap-2">
+                     <div className="flex items-center gap-2 shrink-0">
                         <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-5 h-5" />
                         <button onClick={closeEditModal} className="p-1 hover:bg-[#3A3A3A] rounded-full text-neutral-400 hover:text-white transition" title="Close">
                            <X className="w-6 h-6" />
@@ -4366,6 +4578,13 @@ export default function App() {
                               World
                            </button>
                            <button
+                              onClick={() => setEditTab("properties")}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                           >
+                              <Settings className="w-4 h-4" />
+                              Server Settings
+                           </button>
+                           <button
                               onClick={() => setEditTab("backups")}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "backups" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
                            >
@@ -4417,7 +4636,7 @@ export default function App() {
 
                         <div className="mt-auto pt-4 flex flex-col gap-2 shrink-0">
                            {JSON.stringify(config) !== originalConfig && (
-                              <div className="text-[10px] text-amber-500 font-bold mb-1 flex items-center gap-1 animate-pulse">
+                              <div className="text-[10px] text-amber-500 font-bold mb-1 flex items-center gap-1">
                                  <AlertCircle className="w-3 h-3" /> Unsaved Changes
                               </div>
                            )}
@@ -4440,7 +4659,7 @@ export default function App() {
                      {/* Main Area */}
                      <div className="flex-1 bg-[#1A1A1A] flex flex-col min-w-0 overflow-hidden">
                         {editTab === "logs" && logView === "crash" && selectedInstance && (
-                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} />
+                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
 
                         {editTab === "logs" && logView === "console" && (
@@ -4991,9 +5210,9 @@ export default function App() {
                                                                }}
                                                             />
                                                          )}
-                                                         <div className="flex flex-col">
-                                                            <span className="flex items-center gap-2">
-                                                               <span className={`text-sm font-bold ${user.active === false ? 'text-neutral-500 line-through' : 'text-neutral-200'}`}>{user.name}</span>
+                                                         <div className="flex flex-col min-w-0">
+                                                            <span className="flex items-center gap-2 min-w-0">
+                                                               <span className={`text-sm font-bold truncate max-w-[14rem] ${user.active === false ? 'text-neutral-500 line-through' : 'text-neutral-200'}`} title={user.name}>{user.name}</span>
                                                                {selectedInstance && <OnlineBadge list={playerLists[selectedInstance.id]} name={user.name} />}
                                                                <BannedBadge banned={banList.isBanned(user.name)} />
                                                             </span>
@@ -5325,6 +5544,41 @@ export default function App() {
                            </div>
                         )}
 
+                        {editTab === "properties" && (
+                           <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+                              <div className="max-w-2xl mx-auto w-full space-y-8">
+                                 <div>
+                                    <div className="flex items-center gap-3 mb-2">
+                                       <Settings className="w-8 h-8 text-[#3E8ED0]" />
+                                       <h3 className="text-2xl font-bold text-white">Server Settings</h3>
+                                    </div>
+                                    <p className="text-neutral-500 text-sm">
+                                       Common <span className="font-mono text-neutral-400">server.properties</span> settings. Isopod keeps them in the server's
+                                       environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.
+                                    </p>
+                                    <p className="text-amber-500/80 text-sm font-medium mt-2" role="note">
+                                       {selectedStatus?.is_running
+                                          ? "The server is running. Saving restarts it to apply these settings."
+                                          : "Click Save to keep your changes. They apply the next time the server starts."}
+                                    </p>
+                                 </div>
+                                 {instanceProperties?.id === selectedId ? (
+                                    <ServerPropertiesForm
+                                       fields={instanceProperties.fields}
+                                       // The compose file holds `$` as `$$`; the form shows and takes the plain text
+                                       values={Object.fromEntries(instanceProperties.fields
+                                          .filter(f => config.environment[f.env] !== undefined)
+                                          .map(f => [f.env, config.environment[f.env].replace(/\$\$/g, "$")]))}
+                                       current={instanceProperties.current}
+                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value.replace(/\$/g, "$$$$") } }))}
+                                    />
+                                 ) : (
+                                    <div className="flex items-center gap-2 text-sm text-neutral-500"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
+                                 )}
+                              </div>
+                           </div>
+                        )}
+
                         {editTab === "backups" && selectedId && (
                            <BackupsPanel instanceId={selectedId} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
@@ -5393,41 +5647,6 @@ export default function App() {
                                              )}
                                           </select>
                                        </div>
-                                       <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Difficulty</label>
-                                          <select
-                                             value={config.environment["DIFFICULTY"] || "easy"}
-                                             onChange={(e) => setConfig(prev => ({
-                                                ...prev,
-                                                environment: { ...prev.environment, DIFFICULTY: e.target.value }
-                                             }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
-                                          >
-                                             <option value="peaceful">Peaceful</option>
-                                             <option value="easy">Easy</option>
-                                             <option value="normal">Normal</option>
-                                             <option value="hard">Hard</option>
-                                          </select>
-                                       </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 gap-8">
-                                       <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Game Mode</label>
-                                          <select
-                                             value={config.environment[worldEnv.mode] || "survival"}
-                                             onChange={(e) => setConfig(prev => ({
-                                                ...prev,
-                                                environment: { ...prev.environment, [worldEnv.mode]: e.target.value }
-                                             }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
-                                          >
-                                             <option value="survival">Survival</option>
-                                             <option value="creative">Creative</option>
-                                             <option value="adventure">Adventure</option>
-                                             {!editingBedrock && <option value="spectator">Spectator</option>}
-                                          </select>
-                                       </div>
                                        {!editingBedrock && (
                                        <div className="space-y-3">
                                           <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Structures</label>
@@ -5483,7 +5702,7 @@ export default function App() {
                                     {/* Top Header */}
                                     <div className="px-5 py-3 border-b border-[#2C2C2C] bg-[#222222] flex items-center justify-between">
                                        <h3 className="text-base font-bold text-white flex items-center gap-2">
-                                          {isPluginServer ? "Plugins" : "Mods"} ({instanceMods.length} installed)
+                                          {isPluginServer ? "Plugins" : "Mods"} ({installedModCount} installed{pendingModCount > 0 ? `, ${pendingModCount} pending` : ""})
                                           {isInstanceModsLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3E8ED0]" />}
                                           <span className="text-[11px] font-normal text-neutral-500">Changes here apply right away; no need to Save.</span>
                                        </h3>
@@ -5561,6 +5780,7 @@ export default function App() {
                                                             <tr
                                                                key={mod.filename || mod.id}
                                                                onClick={(e) => handleModRowClick(e, mod)}
+                                                               onContextMenu={(e) => handleModRowContextMenu(e, mod)}
                                                                onDoubleClick={() => toggleMods([mod], !mod.enabled)}
                                                                aria-selected={isSelected}
                                                                className={`cursor-pointer transition-colors text-xs ${
@@ -5719,13 +5939,11 @@ export default function App() {
                                           <div className="h-px bg-[#303030] my-1" />
 
                                           <button
-                                             disabled={!selectedMod || (!selectedMod.url && !selectedMod.id)}
+                                             disabled={!selectedModHomepage}
                                              onClick={() => {
-                                                if (!selectedMod) return;
-                                                const url = selectedMod.url || (selectedMod.id ? `https://modrinth.com/mod/${selectedMod.id}` : null);
-                                                if (url) window.open(url, '_blank');
+                                                if (selectedModHomepage) window.open(selectedModHomepage, '_blank');
                                              }}
-                                             className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedMod && (selectedMod.url || selectedMod.id)
+                                             className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedModHomepage
                                                    ? 'bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838]'
                                                    : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
                                                 }`}
@@ -5775,9 +5993,28 @@ export default function App() {
                                           <ArrowLeft className="w-4 h-4" /> Back to Mods
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
-                                          Mod Search (Modrinth)
+                                          Mod Search
                                           {isModSearching && <RefreshCw className="w-4 h-4 animate-spin text-[#3E8ED0]" />}
                                        </h3>
+                                       <div className="ml-auto flex rounded border border-[#383838] overflow-hidden" role="group" aria-label="Mod source">
+                                          {MOD_PROVIDERS.map(p => (
+                                             <button
+                                                key={p.id}
+                                                onClick={() => {
+                                                   if (p.id === modSearchProvider) return;
+                                                   // Drop any search still running: its results belong to the other source
+                                                   latestModSearchRef.current++;
+                                                   setModSearchResults([]);
+                                                   setModSearchProvider(p.id);
+                                                }}
+                                                aria-pressed={modSearchProvider === p.id}
+                                                className={`px-3 py-1.5 text-xs font-semibold transition-colors ${modSearchProvider === p.id ? 'bg-[#3E8ED0] text-white' : 'bg-[#1A1A1A] text-neutral-400 hover:text-white hover:bg-[#333]'}`}
+                                             >
+                                                {p.name}
+                                             </button>
+                                          ))}
+                                       </div>
+                                       <HelpButton topic="mod-search" />
                                     </div>
 
                                     <div className="p-6 bg-[#242424] border-b border-[#323232] flex flex-col gap-4">
@@ -5842,9 +6079,10 @@ export default function App() {
                                              </div>
                                           ) : (
                                              modSearchResults.map((res) => {
-                                                const envKey = "MODRINTH_PROJECTS";
+                                                const envKey = MOD_ENV_KEYS[modSearchProvider].enabled;
                                                 const currentList: string = config.environment[envKey] || "";
-                                                const isAdded = currentList.split(',').map(s => s.trim().toLowerCase()).includes(res.id.toLowerCase()) || instanceMods.some(m => m.id.toLowerCase() === res.id.toLowerCase());
+                                                const isAdded = currentList.split(',').map(s => envModId(s.trim()).toLowerCase()).includes(res.id.toLowerCase()) || instanceMods.some(m => m.id.toLowerCase() === res.id.toLowerCase());
+                                                const blockedReason = res.downloadable === false ? "The author only allows downloads through the CurseForge app, so Isopod can't install this mod." : undefined;
 
                                                 return (
                                                    <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-[#333] bg-[#222] hover:bg-[#282828] transition-colors group">
@@ -5880,6 +6118,10 @@ export default function App() {
                                                                <div className="flex items-center gap-1 text-emerald-400 text-[10px] font-bold bg-emerald-400/10 px-2 py-0.5 rounded border border-emerald-400/20">
                                                                   <Check className="w-3 h-3" /> Added
                                                                </div>
+                                                            ) : blockedReason ? (
+                                                               <div title={blockedReason} className="flex items-center gap-1 text-neutral-500 text-[10px] font-bold bg-[#2A2A2A] px-2 py-0.5 rounded border border-[#383838]">
+                                                                  <AlertCircle className="w-3 h-3" /> CurseForge app only
+                                                               </div>
                                                             ) : (
                                                                <div className="flex gap-2">
                                                                   <button
@@ -5890,6 +6132,7 @@ export default function App() {
                                                                   </button>
                                                                   <button
                                                                      onClick={() => addWithDependencies(res, modSearchProvider)}
+                                                                     title="Also installs every mod this one requires"
                                                                      className="flex items-center gap-1.5 px-3 py-1 bg-[#3E8ED0]/10 hover:bg-[#3E8ED0] text-[#3E8ED0] hover:text-white rounded border border-[#3E8ED0]/30 transition-all text-[11px] font-bold"
                                                                   >
                                                                      <RefreshCw className="w-3 h-3" /> Add with Deps
@@ -5973,8 +6216,8 @@ export default function App() {
                                                                </div>
                                                             </td>
                                                             <td className="px-4 py-3">
-                                                               <div className="flex flex-col">
-                                                                  <span className="font-bold text-sm text-[#E0E0E0]">{pack.name}</span>
+                                                               <div className="flex flex-col min-w-0">
+                                                                  <span className="font-bold text-sm text-[#E0E0E0] truncate max-w-md" title={pack.name}>{pack.name}</span>
                                                                   <span className="text-[10px] text-neutral-500 truncate max-w-md">{pack.summary || "No description available"}</span>
                                                                </div>
                                                             </td>
@@ -6192,10 +6435,10 @@ export default function App() {
                            >
                               {/* External Drag Overlay */}
                               {isExternalDragOver && (
-                                 <div className="absolute inset-0 z-40 bg-[#3E8ED0]/20 border-2 border-dashed border-[#3E8ED0] rounded-xl flex flex-col items-center justify-center backdrop-blur-sm pointer-events-none animate-in fade-in duration-150">
-                                    <Upload className="w-12 h-12 text-[#3E8ED0] animate-bounce mb-2" />
+                                 <div className="absolute inset-0 z-40 bg-[#3E8ED0]/20 border-2 border-dashed border-[#3E8ED0] rounded-xl flex flex-col items-center justify-center pointer-events-none animate-in fade-in duration-150">
+                                    <Upload className="w-12 h-12 text-[#3E8ED0] mb-2" />
                                     <span className="text-lg font-bold text-white">Drop files to upload here</span>
-                                    <span className="text-xs text-neutral-300 mt-1">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
+                                    <span className="text-xs text-neutral-300 mt-1 max-w-full px-6 text-center break-all">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
                                  </div>
                               )}
 
@@ -6215,7 +6458,7 @@ export default function App() {
 
                               {/* Header & Breadcrumbs & Action Toolbar */}
                               <div className="flex flex-wrap justify-between items-center gap-4 mb-4">
-                                 <div className="flex flex-col">
+                                 <div className="flex flex-col min-w-0">
                                     <h3 className="text-xl font-bold flex items-center gap-2 text-white">
                                        <Folder className="w-6 h-6 text-yellow-500" /> {isGlobalBrowser ? "Global Folders" : "Files"}
                                     </h3>
@@ -6275,7 +6518,7 @@ export default function App() {
                                                          setDraggedFileNames(null);
                                                       }
                                                    }}
-                                                   className={`px-1.5 py-0.5 rounded transition ${isLast ? 'text-neutral-200 font-semibold cursor-default' : 'cursor-pointer hover:bg-[#333] hover:text-white'} ${dragTargetFolder === segPath ? 'bg-[#3E8ED0] text-white font-bold ring-2 ring-[#3E8ED0]' : ''}`}
+                                                   className={`px-1.5 py-0.5 rounded transition break-all ${isLast ? 'text-neutral-200 font-semibold cursor-default' : 'cursor-pointer hover:bg-[#333] hover:text-white'} ${dragTargetFolder === segPath ? 'bg-[#3E8ED0] text-white font-bold ring-2 ring-[#3E8ED0]' : ''}`}
                                                 >
                                                    {seg}
                                                 </span>
@@ -6394,14 +6637,18 @@ export default function App() {
                               </div>
 
                               {/* File Viewer or Table */}
-                              {viewingFile ? (
+                              {viewingFile && viewingFile.instanceId === (isGlobalBrowser ? null : selectedId) ? (
                                  <div className="flex flex-col flex-1 bg-[#0D0D0D] border border-[#333] rounded-lg overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
-                                    <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#333] flex justify-between items-center">
-                                       <div className="flex items-center gap-2">
-                                          <FileText className="w-4 h-4 text-[#3E8ED0]" />
-                                          <span className="text-sm font-bold text-neutral-300">{viewingFile.name}</span>
+                                    <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#333] flex justify-between items-center gap-3">
+                                       <div className="flex items-center gap-2 min-w-0">
+                                          <FileText className="w-4 h-4 text-[#3E8ED0] shrink-0" />
+                                          <span className="text-sm font-bold text-neutral-300 truncate" title={viewingFile.name}>{viewingFile.name}</span>
+                                          {viewingFile.content !== viewingFile.original && <span aria-label="Unsaved changes" title="Unsaved changes" className="text-amber-400">●</span>}
                                        </div>
-                                       <div className="flex items-center gap-2">
+                                       <div className="flex items-center gap-2 shrink-0">
+                                          {!isGlobalBrowser && <button onClick={saveViewingFile} disabled={viewingFile.saving || viewingFile.content === viewingFile.original} className="px-2 py-1 rounded text-sm text-neutral-200 hover:bg-[#333] disabled:opacity-40">
+                                             {viewingFile.saving ? "Saving…" : "Save"}
+                                          </button>}
                                           <button
                                              onClick={() => handleDownloadFilesOrFolders([viewingFile.name])}
                                              className="p-1 hover:bg-[#333] rounded text-neutral-400 hover:text-white transition"
@@ -6409,14 +6656,17 @@ export default function App() {
                                           >
                                              <Download className="w-4 h-4" />
                                           </button>
-                                          <button onClick={() => setViewingFile(null)} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
+                                          <button aria-label="Close file" disabled={viewingFile.saving} onClick={async () => {
+                                             if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes")) setViewingFile(null);
+                                          }} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
                                              <X className="w-5 h-5" />
                                           </button>
                                        </div>
                                     </div>
-                                    <pre className="flex-1 p-6 overflow-auto text-xs font-mono text-neutral-400 selection:bg-[#3E8ED0]/30 whitespace-pre scrollbar-custom">
-                                       {viewingFile.content}
-                                    </pre>
+                                    {viewingFile.notice && <div role="status" className="px-4 py-2 text-xs text-amber-400">{viewingFile.notice}</div>}
+                                    <FileEditor key={viewingFile.path} fileName={viewingFile.name} value={viewingFile.content} readOnly={isGlobalBrowser || !viewingFile.instanceId}
+                                       onChange={content => setViewingFile(current => current && { ...current, content, notice: "" })}
+                                       onSave={saveViewingFile} />
                                  </div>
                               ) : (
                                  <div
@@ -6655,7 +6905,7 @@ export default function App() {
                                                             className="bg-[#141414] border border-[#3E8ED0] rounded px-1.5 py-0.5 text-xs text-white focus:outline-none w-full"
                                                          />
                                                       ) : (
-                                                         <span className={`text-sm truncate ${file.is_dir ? 'text-neutral-200 font-medium' : 'text-neutral-300 font-normal'} group-hover:text-white transition-colors`}>
+                                                         <span className={`text-sm truncate ${file.is_dir ? 'text-neutral-200 font-medium' : 'text-neutral-300 font-normal'} group-hover:text-white transition-colors`} title={file.name}>
                                                             {file.name}
                                                          </span>
                                                       )}
@@ -6704,7 +6954,7 @@ export default function App() {
                               {/* Right-Click Context Menu */}
                               {fileContextMenu && (
                                  <div
-                                    className="fixed z-50 bg-[#222222] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 text-xs text-neutral-200 min-w-[170px] backdrop-blur-md animate-in fade-in zoom-in-95 duration-100"
+                                    className="fixed z-50 bg-[#222222] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 text-xs text-neutral-200 min-w-[170px] animate-in fade-in zoom-in-95 duration-100"
                                     style={{
                                        top: Math.min(fileContextMenu.y, window.innerHeight - 250),
                                        left: Math.min(fileContextMenu.x, window.innerWidth - 190)
@@ -6892,7 +7142,7 @@ export default function App() {
 
                               {/* Conflict Modal */}
                               {fileConflictModal && (
-                                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-in fade-in duration-200">
+                                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 animate-in fade-in duration-200">
                                     <div className="bg-[#242424] border border-[#3E3E3E] rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
                                        <div className="flex items-center gap-3 text-amber-400">
                                           <AlertCircle className="w-6 h-6 shrink-0" />
@@ -6936,6 +7186,11 @@ export default function App() {
                                  </div>
 
                                  <div className="space-y-6">
+                                    {config.port != null && <label className="flex items-center gap-4 text-sm font-bold">Server port
+                                       <input type="number" value={config.port || ""} className="bg-[#141414] border border-[#3A3A3A] p-2 rounded"
+                                          onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
+                                    </label>}
+                                    {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
                                     <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-center justify-between gap-4">
                                        <div>
                                           <label htmlFor="restart-policy" className="text-sm font-bold text-white">Restart automatically</label>
@@ -7069,7 +7324,7 @@ export default function App() {
                               <div className="w-full bg-[#141414] border border-[#2F2F2F] rounded-lg p-2.5 flex flex-col gap-1.5 shadow-inner animate-in fade-in slide-in-from-bottom-1 duration-200">
                                  <div className="flex justify-between items-center text-[11px] font-mono">
                                     <div className="flex items-center gap-2">
-                                       <RefreshCw className={`w-3.5 h-3.5 animate-spin ${isStopping ? 'text-amber-400' : 'text-[#3E8ED0]'}`} />
+                                       <Loader className={`w-3.5 h-3.5 anim-spin-stepped ${isStopping ? 'text-amber-400' : 'text-[#3E8ED0]'}`} />
                                        <span className={`font-semibold ${isStopping ? 'text-amber-300' : 'text-neutral-200'}`}>
                                           {status?.startup_status || (isStopping ? "Stopping server..." : "Starting server...")}
                                        </span>
@@ -7106,11 +7361,10 @@ export default function App() {
                                              : 'bg-neutral-800 border-neutral-700 text-neutral-400'
                                     }`}>
                                     <span className="relative flex h-2 w-2">
-                                       {isRunning && !isPaused && (
-                                          <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isReady ? 'bg-emerald-400' : 'bg-amber-400'
-                                             }`} />
+                                       {isReady && !isPaused && (
+                                          <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400" />
                                        )}
-                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${isPaused ? 'bg-sky-500' : isReady ? 'bg-emerald-500' : (isRunning ? 'bg-amber-500' : 'bg-neutral-500')
+                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${isPaused ? 'bg-sky-500' : isReady ? 'bg-emerald-500' : (isRunning ? 'bg-amber-500 anim-pulse-stepped' : 'bg-neutral-500')
                                           }`} />
                                     </span>
                                     <span>
@@ -7215,7 +7469,7 @@ export default function App() {
             </div>
          )}
          {isVersionModalOpen && (
-            <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-md p-6">
+            <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-black/80 p-6">
                <div className="bg-[#1E1E1E] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
                   <div className="p-6 border-b border-[#3A3A3A] flex justify-between items-center bg-[#242424]">
                      <div className="flex items-center gap-3">
@@ -7238,7 +7492,7 @@ export default function App() {
                         <ChevronRight className="w-6 h-6 text-neutral-600 mt-6" />
                         <div className="flex flex-col items-center gap-2">
                            <span className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest">Target</span>
-                           <div className="px-4 py-2 bg-emerald-500/10 rounded border border-emerald-500/30 font-mono text-emerald-400 font-bold shadow-lg animate-pulse">
+                           <div className="px-4 py-2 bg-emerald-500/10 rounded border border-emerald-500/30 font-mono text-emerald-400 font-bold shadow-lg">
                               {pendingVersion}
                            </div>
                         </div>
@@ -7285,8 +7539,8 @@ export default function App() {
                                  </p>
                                  <div className="flex flex-wrap gap-2 pt-2">
                                     {compatibility.incompatible.map((m: any) => (
-                                       <span key={m.id} className="text-[10px] px-2 py-1 bg-red-500/20 text-red-300 rounded-md border border-red-500/20 font-bold">
-                                          {m.id}
+                                       <span key={`${m.provider}:${m.id}`} className="text-[10px] px-2 py-1 bg-red-500/20 text-red-300 rounded-md border border-red-500/20 font-bold">
+                                          {m.name || m.id}
                                        </span>
                                     ))}
                                  </div>
@@ -7327,7 +7581,7 @@ export default function App() {
          )}
 
          {isSettingsModalOpen && (
-            <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-md p-6">
+            <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-black/75 p-6">
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-[#E0E0E0]">
                   {/* Header */}
                   <div className="px-6 py-5 border-b border-[#323232] bg-[#2B2B2B] flex justify-between items-center">
@@ -7617,8 +7871,8 @@ export default function App() {
                                                             className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#333] cursor-pointer border-b border-[#282828] last:border-0 group"
                                                          >
                                                             <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(p.name, 16); }} />
-                                                            <span className="text-sm font-medium text-neutral-300 group-hover:text-white">{p.name}</span>
-                                                            <span className="text-[10px] text-neutral-600 font-mono ml-auto">RECENT</span>
+                                                            <span className="text-sm font-medium text-neutral-300 group-hover:text-white truncate min-w-0" title={p.name}>{p.name}</span>
+                                                            <span className="text-[10px] text-neutral-600 font-mono ml-auto shrink-0">RECENT</span>
                                                          </div>
                                                       ))}
                                                    </div>
@@ -7646,9 +7900,9 @@ export default function App() {
                                                 <span className="text-xs text-neutral-600 italic text-center w-full py-2">No default users added.</span>
                                              ) : (
                                                 globalSettings.defaultWhitelistUsers.map(user => (
-                                                   <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-[#242424] border border-[#333] rounded-md text-xs group hover:border-amber-500/30 transition-colors">
-                                                      <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(user, 16); }} />
-                                                      <span className="text-neutral-300 font-medium">{user}</span>
+                                                   <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-[#242424] border border-[#333] rounded-md text-xs group hover:border-amber-500/30 transition-colors max-w-full min-w-0">
+                                                      <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(user, 16); }} />
+                                                      <span className="text-neutral-300 font-medium truncate min-w-0" title={user}>{user}</span>
                                                       <button
                                                          onClick={() => {
                                                             setGlobalSettings({
@@ -7766,8 +8020,8 @@ export default function App() {
                                        {updateInfo.has_update && !updateInfo.can_self_update && (
                                           <div className="p-6 border-t border-[#3A3A3A] bg-[#1E1E1E] text-sm text-neutral-300 space-y-3">
                                              <p>This update can't be installed from the dashboard. To install {updateInfo.latest_version}, run these in the folder you cloned Isopod into, on the machine hosting it:</p>
-                                             <pre className="bg-[#111] border border-[#333] rounded-lg p-3 font-mono text-xs text-neutral-200 overflow-x-auto">{"git pull\ndocker compose -f isopod-compose.yml up -d --build"}</pre>
-                                             <p className="text-xs text-neutral-400">On macOS, leave out <code>-f isopod-compose.yml</code>. Your servers and worlds are kept.</p>
+                                             <pre className="bg-[#111] border border-[#333] rounded-lg p-3 font-mono text-xs text-neutral-200 overflow-x-auto">{"git pull\ndocker compose up -d --build"}</pre>
+                                             <p className="text-xs text-neutral-400">Use the Compose file from your install. If you use the original Docker-in-Docker setup, add <code>-f isopod-compose.yml</code>. On macOS, keep <code>COMPOSE_FILE</code> in <code>.env</code>.</p>
                                           </div>
                                        )}
 
@@ -7811,7 +8065,7 @@ export default function App() {
                   <div className="p-6 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-8 shadow-inner">
                      <div className="flex items-center gap-3">
                         {JSON.stringify(globalSettings) !== originalGlobalSettings && (
-                           <div className="flex items-center gap-2 text-amber-500 text-xs font-bold animate-pulse">
+                           <div className="flex items-center gap-2 text-amber-500 text-xs font-bold">
                               <AlertCircle className="w-4 h-4" />
                               UNSAVED CHANGES
                            </div>
@@ -7838,6 +8092,61 @@ export default function App() {
                      </div>
                   </div>
                </div>
+            </div>
+         )}
+         {modContextMenu && isEditModalOpen && editTab === "mods" && (
+            <div
+               role="menu"
+               className="fixed z-[1000] w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 text-xs text-neutral-200 animate-in fade-in zoom-in duration-150"
+               style={{
+                  top: Math.min(modContextMenu.y, Math.max(8, window.innerHeight - 250)),
+                  left: Math.min(modContextMenu.x, Math.max(8, window.innerWidth - 228))
+               }}
+               onClick={(e) => e.stopPropagation()}
+            >
+               <div className="px-3 py-1.5 text-[10px] font-bold text-neutral-500 uppercase tracking-widest border-b border-[#3A3A3A] mb-1">
+                  {selectedMods.length} {selectedMods.length === 1 ? "mod" : "mods"} selected
+               </div>
+               <button
+                  disabled={selectedDisabledMods.length === 0}
+                  onClick={() => { setModContextMenu(null); toggleMods(selectedDisabledMods, true); }}
+                  className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedDisabledMods.length > 0
+                     ? 'hover:bg-[#3E8ED0] hover:text-white'
+                     : 'text-neutral-600 cursor-not-allowed'}`}
+               >
+                  <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Enable (${selectedDisabledMods.length})` : "Enable"}
+               </button>
+               <button
+                  disabled={selectedEnabledMods.length === 0}
+                  onClick={() => { setModContextMenu(null); toggleMods(selectedEnabledMods, false); }}
+                  className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedEnabledMods.length > 0
+                     ? 'hover:bg-[#3E8ED0] hover:text-white'
+                     : 'text-neutral-600 cursor-not-allowed'}`}
+               >
+                  <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Disable (${selectedEnabledMods.length})` : "Disable"}
+               </button>
+               <button
+                  disabled={selectedMods.length === 0}
+                  onClick={() => { setModContextMenu(null); deleteMods(selectedMods); }}
+                  className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedMods.length > 0
+                     ? 'text-red-400 hover:bg-red-600 hover:text-white'
+                     : 'text-neutral-600 cursor-not-allowed'}`}
+               >
+                  <Trash2 className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Remove (${selectedMods.length})` : "Remove"}
+               </button>
+               <div className="h-px bg-[#3A3A3A] my-1" />
+               <button
+                  disabled={!selectedModHomepage}
+                  onClick={() => {
+                     if (selectedModHomepage) window.open(selectedModHomepage, "_blank");
+                     setModContextMenu(null);
+                  }}
+                  className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedModHomepage
+                     ? 'hover:bg-[#3E8ED0] hover:text-white'
+                     : 'text-neutral-600 cursor-not-allowed'}`}
+               >
+                  <ExternalLink className="w-3.5 h-3.5" /> View Homepage
+               </button>
             </div>
          )}
          {contextMenu && (
@@ -7977,13 +8286,13 @@ export default function App() {
             </div>
          )}
          {dialog && (
-            <div onMouseDown={onBackdrop(() => dialog.onResult(null))} className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+            <div onMouseDown={onBackdrop(() => dialog.onResult(null))} className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200">
                <div className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
                   <div className="px-6 py-4 border-b border-[#323232] bg-[#242424] flex items-center gap-3 shrink-0">
                      {dialog.type === 'alert' && <AlertCircle className="w-5 h-5 text-amber-500" />}
                      {dialog.type === 'confirm' && <HelpCircle className="w-5 h-5 text-[#3E8ED0]" />}
                      {dialog.type === 'prompt' && <Edit className="w-5 h-5 text-[#3E8ED0]" />}
-                     <h3 className="font-bold text-white tracking-wide uppercase text-[10px]">{dialog.title}</h3>
+                     <h3 className="font-bold text-white tracking-wide uppercase text-[10px] truncate min-w-0" title={dialog.title}>{dialog.title}</h3>
                   </div>
                   <div className="p-6 overflow-y-auto max-h-[60vh] scrollbar-custom">
                      <p className="text-neutral-300 text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{dialog.message}</p>
@@ -8048,7 +8357,7 @@ export default function App() {
             </div>
          )}
          {isExportModalOpen && (
-            <div onMouseDown={onBackdrop(() => setIsExportModalOpen(false))} className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+            <div onMouseDown={onBackdrop(() => setIsExportModalOpen(false))} className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200">
                <div className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-200">
                   <div className="px-6 py-4 border-b border-[#323232] bg-[#242424] flex items-center justify-between">
                      <div className="flex items-center gap-2">
@@ -8064,7 +8373,7 @@ export default function App() {
                   </div>
                   <div className="p-6 flex flex-col gap-4">
                      <p className="text-neutral-300 text-sm leading-relaxed">
-                        Select the components you want to include in the backup zip for <strong className="text-white">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
+                        Select the components you want to include in the backup zip for <strong className="text-white break-all">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
                      </p>
 
                      <div className="flex flex-col gap-3">
@@ -8171,7 +8480,7 @@ export default function App() {
 
          {/* System Update Progress Overlay Modal */}
          {updateProgressState && (
-            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md animate-in fade-in duration-200 select-none p-4">
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 animate-in fade-in duration-200 select-none p-4">
                <div className="bg-[#1E1E1E] border border-[#383838] rounded-2xl p-8 max-w-lg w-full shadow-2xl space-y-6 text-center animate-in zoom-in-95 duration-200">
                   {/* Status Icon */}
                   <div className="flex justify-center">
@@ -8269,7 +8578,7 @@ export default function App() {
 
          {/* Post-Update Success Toast */}
          {updateSuccessToast && (
-            <div className="fixed bottom-6 right-6 z-[90] bg-emerald-950/95 border border-emerald-500/40 text-emerald-100 px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300 backdrop-blur-md">
+            <div className="fixed bottom-6 right-6 z-[90] bg-emerald-950/95 border border-emerald-500/40 text-emerald-100 px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300">
                <div className="w-7 h-7 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
                   <Check className="w-4 h-4" />
                </div>

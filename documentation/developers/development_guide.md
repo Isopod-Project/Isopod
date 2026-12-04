@@ -161,7 +161,7 @@ Duplicating or importing an instance moves every published port, the Bedrock UDP
 
 `GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting) and `bedrock_port`: the UDP port Bedrock players join on, or `null` if they can't.
 
-The Isopod container publishes UDP `19132-19152` for these ports next to TCP `25565-25585`.
+On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes UDP `19132-19152` next to TCP `25565-25585`.
 
 ---
 
@@ -195,11 +195,43 @@ The Isopod container publishes UDP `19132-19152` for these ports next to TCP `25
 
 ---
 
+## Live mod installation checks
+
+From the repository root, install the backend requirements in a Python 3.11+ environment and run the opt-in suite:
+
+```bash
+python -m pip install -r backend/requirements.txt
+python -m unittest -v backend.tests.live_mod_installs
+```
+
+The suite sends authenticated requests to the real FastAPI app in-process and uses a fresh temporary server directory per test. It downloads Lithium for Fabric on Minecraft 1.21.1 from Modrinth, checks the installed JAR, and verifies that the sync response identifies an unknown project on both save and retry. It also checks the CurseForge search and sync behavior when the key is missing.
+
+Set `ISOPOD_TEST_DOCKER=1` to add the Modrinth modpack first-boot test. It needs a local Linux-container Docker engine with Compose v2, permission to bind-mount the temporary directory, at least 2 GiB of free memory for Minecraft, and internet access for Docker, Modrinth, Fabric, and Minecraft downloads. The test accepts the Minecraft EULA through Isopod's normal creation flow. It creates Fabric Server Optimization (release `vtGmZsbn`, Minecraft 1.19.3) through the backend, checks the pre-start mod list, starts the generated service, waits for Docker's Minecraft health check, and verifies installed JARs against the pack index. The service publishes no host port and the suite tears down its Compose project before deleting its temporary data.
+
+Set `ISOPOD_TEST_CURSEFORGE=1` and provide a valid `CURSEFORGE_API_KEY` from the CurseForge developer console to add live CurseForge checks. They exercise Fabric API search and download and verify the generated configuration for an All the Mods 9 release. CurseForge modpack boot remains out of scope while [#182](https://github.com/Isopod-Project/Isopod/issues/182) is open. It tracks invalid exclusion slugs, a broken retry after a truncated installer cache, and JVM options that prevent Java 8 packs from starting.
+
+Use `ISOPOD_TEST_DOCKER=1 python -m unittest -v backend.tests.live_mod_installs` on POSIX shells, or set `$env:ISOPOD_TEST_DOCKER = '1'` before the Python command in PowerShell. Set the CurseForge opt-in flag the same way and provide the key in your environment.
+
+The live cases depend on external providers and run separately from normal test discovery. They cover a single Fabric mod and pack, with no player joins or dependency-heavy installations. The dashboard's visible sync error is checked in `frontend/e2e/action-errors.spec.ts` using a mocked API response. That browser check verifies the dialog text and the live suite verifies the backend response and disk state.
+
+---
+
+## 🩹 Crash Rollback Suggestions
+
+`backend/rollback.py` turns a crash report's suspect mods into rollback suggestions. `GET /api/instances/{id}/crash-report` returns them as `rollback` (`suggestions`, the newest `snapshot`, and `changes` since it).
+
+- Evidence comes only from snapshots taken before the crash, newest first, skipping the `Before rolling back …` snapshots a rollback takes of the crashing setup. For each suspect, the first snapshot whose jar differs from the installed one is used.
+- Jars are matched by mod ID read from `fabric.mod.json`, `quilt.mod.json`, `(neoforge.)mods.toml`, `plugin.yml`, or `mcmod.info` (falling back to the file name). Required dependencies skip the game and loader IDs, and libraries bundled in `META-INF/jars` or `META-INF/jarjar` count as provided.
+- A rollback group is the suspect plus each required dependency that changed or went missing since the snapshot, plus each installed mod that requires a group member and was itself updated.
+- Rollback is blocked when the snapshot's `VERSION` or `TYPE` differs from today's, or when a group member comes from CurseForge or a modpack (the server re-resolves those on every start).
+- `POST /api/instances/{id}/crash-report/rollback` (`{mod_id, snapshot}`) recomputes the suggestion, returns 409 if the server is running or the suggestion no longer matches, reads the old jars, looks up Modrinth-managed ones by SHA-1 (`/v2/version_files`), takes a fresh snapshot, swaps the jars, and pins their `MODRINTH_PROJECTS` entries as `slug:versionId`.
+- Anything that reads `MODRINTH_PROJECTS` must compare `rollback.modrinth_entry_id(entry)` (frontend: `envModId`), not the raw entry.
+
 ## 🔥 CurseForge Support
 CurseForge modpacks go through the official API at `https://api.curseforge.com/v1`, which needs a key from [console.curseforge.com](https://console.curseforge.com). Set it as `CURSEFORGE_API_KEY` (the compose files pass it into the container; `backend/main.py` also accepts `CF_API_KEY`). Without a key the CurseForge endpoints return `503`.
 
 **Endpoints** (`backend/main.py`):
-- `GET /api/mods/search/curseforge?q=&class_type=modpack&mc_version=&loader=` searches Minecraft (`gameId` 432). `class_type` maps to `classId`: `mod` 6, `modpack` 4471, `resourcepack` 12. Results are sorted by popularity, and `pageSize` is 50 because the API rejects anything larger. The loader filter is skipped for resource packs. Any non-200 reply from CurseForge becomes a `502` carrying the status, so the dashboard can show it instead of an empty list.
+- `GET /api/mods/search/curseforge?q=&class_type=modpack&mc_version=&loader=` searches Minecraft (`gameId` 432). `class_type` maps to `classId`: `mod` 6, `modpack` 4471, `resourcepack` 12, `plugin` 5. A `mod` search on a plugin server (Paper, Purpur, Folia) becomes a `plugin` search. Results are sorted by popularity, and `pageSize` is 50 because the API rejects anything larger. The loader filter (`modLoaderType`) is skipped for resource packs and plugins, and for modpack server types. Each hit has `downloadable: false` when the author set `allowModDistribution` to false; the API gives no download URL for those files. Any non-200 reply from CurseForge becomes a `502` carrying the status, so the dashboard can show it instead of an empty list.
 - `GET /api/mods/curseforge/{project_id}/versions` lists a pack's files in the same shape as the Modrinth endpoint. `project_id` must be numeric.
 
 **Creating an instance.** `POST /api/instances` with `cf_id` (the numeric project ID) and `modpack_version` (the file ID):
@@ -209,7 +241,15 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 **Keep the key off other hosts.** `cf_api_headers()` builds the `x-api-key` header per request. Don't put it on a shared `httpx.AsyncClient`: several handlers reuse one client for Modrinth and CurseForge calls.
 
-**Not covered yet:** adding single CurseForge mods and resource packs (tracked in #52). The Mods tab and resource pack search use Modrinth only.
+**Single mods** (#52). The Mods tab's search has a Modrinth/CurseForge switch.
+- CurseForge mods are listed by numeric project ID in `CURSEFORGE_FILES`, which itzg resolves and upgrades on every start. Disabled ones move to `CURSEFORGE_DISABLED`, which only Isopod reads (like `MODRINTH_DISABLED`). When `CURSEFORGE_FILES` is set and the host has a key, saving the config adds the literal `CF_API_KEY=${CF_API_KEY}`.
+- CurseForge search has no server-side filter, so files tagged `Client` without `Server` in `gameVersions` count as client-only. Many older files have neither tag, which says nothing. Search hides a mod when its `latestFiles` have a client-only file and none tagged `Server`.
+- `cf_newest_file()` picks the newest file (by `fileDate`, skipping server packs and client-only files) for the server's `VERSION` and loader. `CF_MOD_LOADER_TYPES` maps each server TYPE to the `modLoaderType` values it runs, in order: Quilt falls back to Fabric, NeoForge to Forge.
+- Saving the config downloads missing CurseForge mods into `mods/` (or `plugins/`) right away, like Modrinth ones. Each download is recorded in `isopod-meta.json` under `curseforge_files` (project ID -> `slug`, `name`, `file`, `mod_id`). The mods list uses it to show a jar under its project ID, so enable, disable, and remove find the right `CURSEFORGE_FILES` entry. It matches by the jar's mod ID too, so the link survives itzg swapping in a newer file.
+- `GET /api/mods/dependencies?provider=curseforge&project_id=&mc_version=&loader=` walks the `relationType` 3 (required) dependencies of each chosen file, breadth first, up to 50 projects. itzg only warns about missing CurseForge dependencies, so Isopod adds them to `CURSEFORGE_FILES` itself.
+- `POST /api/mods/check-compatibility` also takes `curseforge_ids`. Entries that aren't numeric IDs (hand-written slugs or URLs) count as compatible and are left alone.
+
+**Not covered yet:** CurseForge resource packs. Resource pack search uses Modrinth only.
 
 ---
 
@@ -217,8 +257,9 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 `backend/auth.py` adds a single admin login:
 
-- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
-- **Sessions:** `POST /api/auth/setup` (only while no account exists) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS, 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. After 10 failed logins from one address in 15 minutes, logins from it get `429`.
+- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session and device tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
+- **Setup code (#228):** while `.isopod_auth.json` doesn't exist, `SERVERS_DIR/.isopod_setup_code` (mode `0600`) holds a random 12-character one-time code. Isopod makes it on startup or on the first `/api/auth/status` call, prints `Isopod setup code: XXXX-XXXX-XXXX` to stdout once per process, and keeps it across restarts. No API route returns it. `POST /api/auth/setup` needs it as `setup_code` (case, spaces and dashes ignored) and answers `403` to a wrong one. Wrong codes have no lockout, because every client shares one address behind Docker (#260). Creating the admin deletes the file; deleting `.isopod_auth.json` later makes a new code.
+- **Sessions:** `POST /api/auth/setup` (only while no account exists, with the setup code) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS, 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. Setup, login and password change also set an `isopod_device` cookie (random, `HttpOnly`, `SameSite=Strict`, one year; logout keeps it), stored hashed in `.isopod_auth.json`. After 10 failed logins in 15 minutes a counter gets `429` with `Retry-After`, even for the right password. A browser with a valid device cookie has its own counter; every other login shares its client address's counter, which in a standard install is every browser because they all arrive through Docker's port mapping (#260). A correct login resets only its own counter. A password change forgets every device except the caller's.
 - **Enforcement:** `AuthMiddleware` answers `401` to every `/api` request and WebSocket upgrade without a valid session. Only `/api/health` and `/api/auth/{status,login,setup,logout}` are open. The frontend files themselves are public.
 - **Frontend:** `AuthGate` (`frontend/src/components/AuthGate.tsx`) wraps `App`. It shows setup or login until `/api/auth/status` says the user is logged in, and goes back to the login screen whenever an `/api` call returns `401`. The e2e fixtures answer `/api/auth/status` as logged in, so other specs don't need to log in.
 
@@ -249,6 +290,13 @@ ISOPOD_CORS_ORIGINS=http://localhost:5173,https://isopod.example.com
 ---
 
 ## 🛠️ Tech Stack
-- **Backend**: FastAPI (Python 3.11)
+- **Backend**: FastAPI (Python 3.14)
 - **Frontend**: React + Vite (TypeScript)
 - **Dev Tooling**: Uvicorn (Auto-reload), Node.js 24
+
+The Docker runtime, release-bundle dependency target, and CI use Python 3.14.
+Python 3.15 is supported upstream, but the pinned PyYAML 6.0.3 release lacks
+3.15 wheels required by our binary-only release bundles. Before raising the
+runtime again, verify bundle wheels for both amd64 and arm64 and run the backend
+compatibility workflow. Runtime changes also require raising `docker/image-rev`
+so existing images cannot load bundles for an incompatible Python ABI.

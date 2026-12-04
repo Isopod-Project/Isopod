@@ -166,13 +166,13 @@ export function BackupsPanel({ instanceId, showAlert, showConfirm }: BackupsPane
    const isPreset = INTERVAL_PRESETS.some(p => p.hours === settings.interval_hours);
 
    const renderItem = (b: BackupItem, isSnapshot: boolean) => (
-      <div key={b.name} className="px-4 py-3 flex items-center justify-between border-b border-[#2D2D2D] last:border-b-0">
-         <div>
+      <div key={b.name} className="px-4 py-3 flex items-center justify-between gap-3 border-b border-[#2D2D2D] last:border-b-0">
+         <div className="min-w-0">
             {isSnapshot && <div className="text-sm text-[#E0E0E0]">{b.reason}</div>}
             <div className={isSnapshot ? "text-[11px] text-neutral-400" : "font-mono text-sm text-[#E0E0E0]"}>{new Date(b.created * 1000).toLocaleString()}</div>
-            <div className="text-[11px] text-neutral-500">{b.name} · {formatSize(b.size)}</div>
+            <div className="text-[11px] text-neutral-500 truncate" title={b.name}>{b.name} · {formatSize(b.size)}</div>
          </div>
-         <div className="flex items-center gap-1.5">
+         <div className="flex items-center gap-1.5 shrink-0">
             <a
                href={`/api/instances/${instanceId}/backups/${encodeURIComponent(b.name)}`}
                download
@@ -294,7 +294,7 @@ export function BackupsPanel({ instanceId, showAlert, showConfirm }: BackupsPane
                      disabled={isBackingUp || worlds.length === 0}
                      className="px-4 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-lg font-bold text-xs transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                     <Archive className={`w-3.5 h-3.5 ${isBackingUp ? "animate-pulse" : ""}`} />
+                     <Archive className={`w-3.5 h-3.5 ${isBackingUp ? "anim-pulse-stepped" : ""}`} />
                      {isBackingUp ? "Backing up..." : "Back Up Now"}
                   </button>
                </div>

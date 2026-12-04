@@ -10,18 +10,24 @@ const LOGGED_IN = { setup_required: false, authenticated: true, username: "admin
 const UNAUTHORIZED = /status of 401/
 
 test.describe("Login", () => {
-  test("first run asks for an admin account and opens the dashboard", async ({ page }) => {
+  test("first run asks for the setup code and an admin account, then opens the dashboard", async ({ page, errors }) => {
+    errors.expect(/status of 403/)
     let status = { setup_required: true, authenticated: false, username: null as string | null }
-    let sent: unknown = null
+    let sent: { setup_code?: string } | null = null
     await page.route("**/api/auth/status", (route) => route.fulfill({ json: status }))
     await page.route("**/api/auth/setup", async (route) => {
       sent = route.request().postDataJSON()
+      if (sent?.setup_code !== "7T7D-RFHR-PKDG") {
+        return route.fulfill({ status: 403, json: { detail: "Wrong setup code. Run docker logs isopod on the machine running Isopod." } })
+      }
       status = LOGGED_IN
       await route.fulfill({ json: { username: "admin" } })
     })
 
     await page.goto("/")
     await expect(page.getByRole("heading", { name: "Set up Isopod" })).toBeVisible()
+    await expect(page.getByLabel("Setup code")).toBeFocused()
+    await page.getByLabel("Setup code").fill("AAAA-AAAA-AAAA")
     await page.getByLabel("Username").fill("admin")
     await page.getByLabel("Password", { exact: true }).fill("correct horse")
     await page.getByLabel("Confirm password").fill("different")
@@ -31,8 +37,12 @@ test.describe("Login", () => {
 
     await page.getByLabel("Confirm password").fill("correct horse")
     await page.getByRole("button", { name: "Create account" }).click()
+    await expect(page.getByText(/Wrong setup code/)).toBeVisible()
+
+    await page.getByLabel("Setup code").fill("  7T7D-RFHR-PKDG ")
+    await page.getByRole("button", { name: "Create account" }).click()
     await expect(page.getByRole("main").getByText("Alpha Server")).toBeVisible()
-    expect(sent).toEqual({ username: "admin", password: "correct horse" })
+    expect(sent).toEqual({ username: "admin", password: "correct horse", setup_code: "7T7D-RFHR-PKDG" })
   })
 
   test("logs in, shows a wrong password, and logs out", async ({ page, errors }) => {

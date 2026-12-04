@@ -23,10 +23,12 @@ const HELP_TOPICS = {
    loader: "versions-loaders/loaders",
    files: "file-manager",
    world: "world-settings",
+   properties: "server-settings/settings-form",
    backups: "backups",
    mods: "mod-management",
    modpack: "dashboard-guide/modpack-updates",
    "resource-pack": "mod-management/resource-packs",
+   "mod-search": "mod-management/curseforge-mods",
    config: "server-tuning",
 
    // Instance editor tabs on a Bedrock server ("bedrock-" + editTab)
@@ -34,6 +36,7 @@ const HELP_TOPICS = {
    "bedrock-version": "bedrock/bedrock-server",
    "bedrock-files": "file-manager",
    "bedrock-world": "bedrock/bedrock-server",
+   "bedrock-properties": "server-settings/settings-form",
    "bedrock-backups": "backups",
    "bedrock-mods": "bedrock/bedrock-addons",
    "bedrock-resource-pack": "bedrock/bedrock-resource-packs",
@@ -43,6 +46,7 @@ const HELP_TOPICS = {
    // Side panel and Logs tab cards
    crash: "crashes",
    "crash-report": "crashes/crash-report",
+   "crash-rollback": "crashes/rollback-suggestions",
    snapshot: "backups/snapshots",
    resources: "monitoring/resource-usage",
    "online-players": "players-access/online-players",
