@@ -4,6 +4,11 @@ One admin account, created on first run through the dashboard. The password is s
 argon2 hash and sessions as SHA-256 hashes of random tokens, in .isopod_auth.json under
 SERVERS_DIR. Every /api route and WebSocket needs a session cookie except the few in
 PUBLIC_PATHS. Deleting the file puts Isopod back into first-run setup.
+
+First-run setup needs a one-time setup code (#228). While there's no admin, Isopod keeps a random
+code in .isopod_setup_code next to the credentials file and prints it in the container log, so
+only someone who can read the host's files or `docker logs` can create the admin. No API route
+returns it. Creating the admin deletes the file.
 """
 import hashlib
 import json
@@ -37,6 +42,11 @@ USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 MAX_FAILED_LOGINS = 10
 FAILED_LOGIN_WINDOW = 15 * 60
 
+# Setup code: 12 characters without look-alikes (0/O, 1/I/L), about 59 bits, shown as XXXX-XXXX-XXXX
+SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+SETUP_CODE_LENGTH = 12
+SETUP_CODE_FILE = ".isopod_setup_code"
+
 PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
 
 _hasher = PasswordHasher()
@@ -52,6 +62,18 @@ LOCKED_SHARED = (
     "or log in from a browser you've used to log in to Isopod before."
 )
 LOCKED_KNOWN = "Too many failed logins from this browser. Try again in a few minutes."
+WRONG_SETUP_CODE = (
+    "Wrong setup code. Run docker logs isopod on the machine running Isopod, "
+    "or open .isopod_setup_code in Isopod's servers folder."
+)
+
+
+def _normalize_code(code: str) -> str:
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
+def _format_code(code: str) -> str:
+    return "-".join(code[i:i + 4] for i in range(0, len(code), 4))
 
 
 class AuthStoreError(HTTPException):
@@ -63,10 +85,12 @@ class AuthStoreError(HTTPException):
 
 
 class AuthStore:
-    def __init__(self, path: str):
+    def __init__(self, path: str, code_path: Optional[str] = None):
         self.path = path
+        self.code_path = code_path or os.path.join(os.path.dirname(os.path.abspath(path)), SETUP_CODE_FILE)
         self._lock = threading.Lock()
         self._failed: Dict[str, List[float]] = {}
+        self._printed_code: Optional[str] = None
 
     def _load(self) -> Optional[dict]:
         if not os.path.exists(self.path):
@@ -91,20 +115,82 @@ class AuthStore:
             json.dump(data, f, indent=2)
         os.replace(tmp, self.path)
 
-    def is_setup(self) -> bool:
-        with self._lock:
-            return self._load() is not None
+    def setup(self, username: str, password: str, code: str) -> Tuple[str, str]:
+        """Create the admin account and return (session token, device token).
 
-    def setup(self, username: str, password: str) -> Tuple[str, str]:
-        """Create the admin account and return (session token, device token). Fails once an admin exists."""
+        Needs the current setup code. Fails once an admin exists, so a second or concurrent
+        setup can never replace the first admin.
+        """
         with self._lock:
             if self._load() is not None:
                 raise HTTPException(status_code=409, detail="Isopod is already set up.")
+            # No lockout for wrong codes: behind Docker's port mapping every client shares one
+            # address, so one would let anyone on the network block setup (see #260). Guessing
+            # a 59-bit code over HTTP isn't practical.
+            expected = self._setup_code_locked()
+            if not secrets.compare_digest(_normalize_code(code).encode(), expected.encode()):
+                raise HTTPException(status_code=403, detail=WRONG_SETUP_CODE)
             data = {"username": username, "password_hash": _hasher.hash(password), "sessions": {}, "devices": {}}
             token = self._new_session(data)
             device = self._new_device(data)
             self._save(data)
+            self._remove_setup_code()
             return token, device
+
+    def setup_code(self) -> Optional[str]:
+        """The current setup code while setup is pending (creating one if needed), else None."""
+        with self._lock:
+            if self._load() is not None:
+                self._remove_setup_code()
+                return None
+            return self._setup_code_locked()
+
+    def announce_setup_code(self) -> None:
+        """Print the setup code to the log while setup is pending. Called at startup."""
+        try:
+            code = self.setup_code()
+        except AuthStoreError:
+            return  # Already logged; setup stays closed until the file is fixed
+        if code and code != self._printed_code:
+            self._print_code(code)
+
+    def _print_code(self, code: str) -> None:
+        self._printed_code = code
+        print(f"Isopod setup code: {_format_code(code)} (also saved in {self.code_path}). "
+              "Enter it in the dashboard to create the admin account.", flush=True)
+
+    def _setup_code_locked(self) -> str:
+        """Read the saved setup code, or make, save and print a new one. Caller holds the lock."""
+        try:
+            with open(self.code_path, "r", encoding="utf-8") as f:
+                code = _normalize_code(f.read())
+            if len(code) == SETUP_CODE_LENGTH and all(ch in SETUP_CODE_ALPHABET for ch in code):
+                return code
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise AuthStoreError(f"Can't read {self.code_path}: {e}") from e
+        code = "".join(secrets.choice(SETUP_CODE_ALPHABET) for _ in range(SETUP_CODE_LENGTH))
+        try:
+            os.makedirs(os.path.dirname(self.code_path), exist_ok=True)
+            tmp = self.code_path + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(_format_code(code) + "\n")
+            os.replace(tmp, self.code_path)
+        except OSError as e:
+            raise AuthStoreError(f"Can't write {self.code_path}: {e}") from e
+        self._print_code(code)
+        return code
+
+    def _remove_setup_code(self) -> None:
+        try:
+            os.remove(self.code_path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            # The admin exists, so setup is closed whether or not the stale file goes
+            print(f"Auth: couldn't remove {self.code_path}: {e}")
 
     def login(self, username: str, password: str, client: str, device: Optional[str] = None) -> Tuple[str, str]:
         """Check the password and return (session token, device token).
@@ -250,6 +336,10 @@ class Credentials(BaseModel):
     password: str
 
 
+class SetupRequest(Credentials):
+    setup_code: str = ""
+
+
 class PasswordChange(BaseModel):
     current_password: str
     new_password: str
@@ -280,17 +370,18 @@ def create_router(store: AuthStore) -> APIRouter:
 
     @router.get("/status")
     def status(request: Request):
-        setup_done = store.is_setup()
+        # setup_code() also makes the code again after the credentials file is deleted (recovery)
+        setup_done = store.setup_code() is None
         user = store.username_for(request.cookies.get(SESSION_COOKIE)) if setup_done else None
         return {"setup_required": not setup_done, "authenticated": user is not None, "username": user}
 
     @router.post("/setup")
-    def setup(creds: Credentials, request: Request, response: Response):
+    def setup(creds: SetupRequest, request: Request, response: Response):
         username = creds.username.strip()
         if not USERNAME_RE.match(username):
             raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
         _validate_new_password(creds.password)
-        _set_session_cookie(request, response, store.setup(username, creds.password))
+        _set_session_cookie(request, response, store.setup(username, creds.password, creds.setup_code))
         return {"username": username}
 
     @router.post("/login")

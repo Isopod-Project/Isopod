@@ -10,7 +10,7 @@ If that button isn't available, open an issue that asks for a private contact. L
 
 Isopod is built to run on a trusted home network. Today:
 
-- The dashboard and API on port 8000 need a login. The admin account is created the first time someone opens the dashboard, so open it yourself right after installing.
+- The dashboard and API on port 8000 need a login. Creating the admin account the first time needs a one-time setup code that Isopod prints in its container log and saves in `.isopod_setup_code` in the servers folder, so only someone with access to the host can do it.
 - Isopod serves plain HTTP. Over an untrusted network, the password and session cookie can be read in transit.
 - The container runs its own Docker daemon. It no longer needs privileged mode, but it still has enough permissions that control of Isopod amounts to control of the machine it runs on. See [docs/adr/0001-unprivileged-docker-in-docker.md](docs/adr/0001-unprivileged-docker-in-docker.md).
 
