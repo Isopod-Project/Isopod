@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
 import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
+import { ServerPropertiesForm } from "./components/ServerPropertiesForm";
+import { useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
 import { AccountSettings } from "./components/AuthGate";
 import { BackupsPanel } from "./components/BackupsPanel";
@@ -251,6 +253,11 @@ export default function App() {
    const [newGamemode, setNewGamemode] = useState("survival");
    const [newGenerateStructures, setNewGenerateStructures] = useState(true);
    const [newMemory, setNewMemory] = useState("1G");
+   // server.properties settings from the Advanced section, as itzg env vars (#89)
+   const [newProperties, setNewProperties] = useState<Record<string, string>>({});
+   const [showNewProperties, setShowNewProperties] = useState(false);
+   // The Server Settings tab's fields and the values server.properties has now
+   const [instanceProperties, setInstanceProperties] = useState<{ id: string, fields: ServerPropertyField[], current: Record<string, string> } | null>(null);
    // Whitelist states for Add Modal
    const [modalWhitelistEnabled, setModalWhitelistEnabled] = useState(false);
    const [modalWhitelistUsers, setModalWhitelistUsers] = useState<string[]>([]);
@@ -700,6 +707,10 @@ export default function App() {
    };
 
    const addingBedrock = addTab === "custom" && isBedrockType(selectedAddLoader);
+   const newPropertyFields = useServerPropertyFields(addingBedrock);
+   // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
+   const filledNewProperties = () => Object.fromEntries(
+      Object.entries(newProperties).filter(([env, value]) => value.trim() && newPropertyFields.some(f => f.env === env)));
 
    const [portBounds, setPortBounds] = useState({ min: 1, max: 65535 });
    const portValid = Number.isInteger(Number(newPort)) && Number(newPort) >= portBounds.min && Number(newPort) <= portBounds.max;
@@ -759,6 +770,7 @@ export default function App() {
             if (newMemory) formData.append("memory", newMemory);
             formData.append("group", newGroup);
             formData.append("eula_accepted", "true");
+            formData.append("properties", JSON.stringify(filledNewProperties()));
 
             setImportProgress(0);
             setImportStatus("Uploading ZIP file...");
@@ -840,7 +852,8 @@ export default function App() {
             group: newGroup,
             whitelist_enabled: modalWhitelistEnabled,
             whitelist_users: (modalWhitelistUsers && modalWhitelistUsers.length > 0) ? modalWhitelistUsers : (globalSettings.defaultWhitelistUsers || []),
-            eula_accepted: eulaAccepted
+            eula_accepted: eulaAccepted,
+            properties: filledNewProperties()
          };
 
          const res = await fetch("/api/instances", {
@@ -869,6 +882,8 @@ export default function App() {
          setNewGamemode("survival");
          setNewGenerateStructures(true);
          setNewMemory(globalSettings.defaultMemory || "1G");
+         setNewProperties({});
+         setShowNewProperties(false);
          setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
          setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
          setModalWhitelistUserDraft("");
@@ -1235,6 +1250,11 @@ export default function App() {
       // Explicitly clear legacy problematic keys but KEEP internal tracking
       delete finalEnv["ISOPOD_PACK_ID"];
 
+      // A Server Settings field left empty is left to server.properties (#89)
+      for (const field of instanceProperties?.id === selectedId ? instanceProperties.fields : []) {
+         if (finalEnv[field.env] !== undefined && !finalEnv[field.env].trim()) delete finalEnv[field.env];
+      }
+
       // Force-reset RESOURCE_PACK_ID to empty so itzg clears it from server.properties
       finalEnv["RESOURCE_PACK_ID"] = "";
 
@@ -1514,7 +1534,7 @@ export default function App() {
          const data = await res.json();
          if (!res.ok) throw new Error(data.detail || "Could not save file");
          const notice = [
-            data.restart_required && "Saved. Restart the server to apply this change.",
+            data.restart_required ? "Saved. Restart the server to apply this change." : "Saved.",
             data.synced_env?.length > 0 && `Also updated in the server's settings: ${data.synced_env.join(", ")}`,
          ].filter(Boolean).join(" ");
          setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
@@ -1920,9 +1940,7 @@ export default function App() {
    const editingBedrock = isBedrockType(config.environment?.["TYPE"]);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
-   const worldEnv = editingBedrock
-      ? { seed: "LEVEL_SEED", mode: "GAMEMODE" }
-      : { seed: "SEED", mode: "MODE" };
+   const worldEnv = editingBedrock ? { seed: "LEVEL_SEED" } : { seed: "SEED" };
 
    const splitEnvList = (value?: string) => (value || "").split(',').map(s => s.trim()).filter(Boolean);
 
@@ -2817,6 +2835,17 @@ export default function App() {
    useEffect(() => {
       if (editingBedrock && BEDROCK_HIDDEN_TABS.includes(editTab)) setEditTab("logs");
    }, [editingBedrock, editTab]);
+
+   // The Server Settings tab shows what server.properties has for settings the server doesn't set (#89)
+   useEffect(() => {
+      if (!isEditModalOpen || editTab !== "properties" || !selectedId) return;
+      let cancelled = false;
+      fetch(`/api/instances/${selectedId}/server-properties`)
+         .then(res => (res.ok ? res.json() : null))
+         .then(data => { if (!cancelled && data) setInstanceProperties({ id: selectedId, fields: data.fields || [], current: data.current || {} }); })
+         .catch(() => {});
+      return () => { cancelled = true; };
+   }, [isEditModalOpen, editTab, selectedId]);
 
    // Debounced Resource Pack search
    useEffect(() => {
@@ -4182,6 +4211,33 @@ export default function App() {
                                     </div>
                                  </div>
 
+                                 {/* server.properties settings for the first start (#89) */}
+                                 <div className="bg-[#242424] border border-[#3A3A3A] rounded-2xl shadow-xl">
+                                    <button
+                                       type="button"
+                                       onClick={() => setShowNewProperties(!showNewProperties)}
+                                       aria-expanded={showNewProperties}
+                                       className="w-full flex items-center justify-between p-5 text-left"
+                                    >
+                                       <div>
+                                          <h4 className="font-bold text-white text-base">Advanced: server settings</h4>
+                                          <p className="text-xs text-neutral-400">Max players, view distance, PvP, {addingBedrock ? "server name" : "MOTD"} and more. Blank fields use Minecraft's defaults.</p>
+                                       </div>
+                                       <ChevronRight className={`w-5 h-5 text-neutral-400 transition-transform ${showNewProperties ? "rotate-90" : ""}`} />
+                                    </button>
+                                    {showNewProperties && (
+                                       <div className="px-5 pb-5 pt-4 border-t border-[#333]">
+                                          <ServerPropertiesForm
+                                             fields={newPropertyFields}
+                                             values={newProperties}
+                                             allowBlank
+                                             exclude={["DIFFICULTY", "MODE", "GAMEMODE"]}
+                                             onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
+                                          />
+                                       </div>
+                                    )}
+                                 </div>
+
                                  {/* Server Whitelist & Player Access */}
                                  <div className="bg-[#242424] border border-[#3A3A3A] p-6 rounded-2xl space-y-4 shadow-xl">
                                     <div className="flex items-center justify-between">
@@ -4480,6 +4536,13 @@ export default function App() {
                            >
                               <Globe className="w-4 h-4" />
                               World
+                           </button>
+                           <button
+                              onClick={() => setEditTab("properties")}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                           >
+                              <Settings className="w-4 h-4" />
+                              Server Settings
                            </button>
                            <button
                               onClick={() => setEditTab("backups")}
@@ -5432,6 +5495,38 @@ export default function App() {
                            </div>
                         )}
 
+                        {editTab === "properties" && (
+                           <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+                              <div className="max-w-2xl mx-auto w-full space-y-8">
+                                 <div>
+                                    <div className="flex items-center gap-3 mb-2">
+                                       <Settings className="w-8 h-8 text-[#3E8ED0]" />
+                                       <h3 className="text-2xl font-bold text-white">Server Settings</h3>
+                                    </div>
+                                    <p className="text-neutral-500 text-sm">
+                                       Common <span className="font-mono text-neutral-400">server.properties</span> settings. Isopod keeps them in the server's
+                                       environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.
+                                    </p>
+                                    <p className="text-amber-500/80 text-sm font-medium mt-2" role="note">
+                                       {selectedStatus?.is_running
+                                          ? "The server is running. Saving restarts it to apply these settings."
+                                          : "Click Save to keep your changes. They apply the next time the server starts."}
+                                    </p>
+                                 </div>
+                                 {instanceProperties?.id === selectedId ? (
+                                    <ServerPropertiesForm
+                                       fields={instanceProperties.fields}
+                                       values={config.environment}
+                                       current={instanceProperties.current}
+                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value } }))}
+                                    />
+                                 ) : (
+                                    <div className="flex items-center gap-2 text-sm text-neutral-500"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
+                                 )}
+                              </div>
+                           </div>
+                        )}
+
                         {editTab === "backups" && selectedId && (
                            <BackupsPanel instanceId={selectedId} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
@@ -5488,41 +5583,6 @@ export default function App() {
                                                    <option value="BUFFET">Buffet</option>
                                                 </>
                                              )}
-                                          </select>
-                                       </div>
-                                       <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Difficulty</label>
-                                          <select
-                                             value={config.environment["DIFFICULTY"] || "easy"}
-                                             onChange={(e) => setConfig(prev => ({
-                                                ...prev,
-                                                environment: { ...prev.environment, DIFFICULTY: e.target.value }
-                                             }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
-                                          >
-                                             <option value="peaceful">Peaceful</option>
-                                             <option value="easy">Easy</option>
-                                             <option value="normal">Normal</option>
-                                             <option value="hard">Hard</option>
-                                          </select>
-                                       </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 gap-8">
-                                       <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Game Mode</label>
-                                          <select
-                                             value={config.environment[worldEnv.mode] || "survival"}
-                                             onChange={(e) => setConfig(prev => ({
-                                                ...prev,
-                                                environment: { ...prev.environment, [worldEnv.mode]: e.target.value }
-                                             }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
-                                          >
-                                             <option value="survival">Survival</option>
-                                             <option value="creative">Creative</option>
-                                             <option value="adventure">Adventure</option>
-                                             {!editingBedrock && <option value="spectator">Spectator</option>}
                                           </select>
                                        </div>
                                        {!editingBedrock && (

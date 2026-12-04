@@ -37,6 +37,7 @@ from . import autopause
 from . import auth
 from . import banner
 from . import self_update
+from . import server_properties
 import threading
 
 load_dotenv()
@@ -210,6 +211,8 @@ class CreateInstanceRequest(BaseModel):
     whitelist_users: Optional[List[str]] = None
     # The user ticked "I accept the Minecraft EULA"; a server can't be created without it
     eula_accepted: bool = False
+    # server.properties settings from the form's Advanced section, as itzg env vars (#89)
+    properties: Optional[Dict[str, str]] = None
 
 EULA_REQUIRED = "You must accept the Minecraft EULA to create a server."
 
@@ -939,6 +942,14 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         if "EULA" not in env and "EULA" in old_env:
             env["EULA"] = old_env["EULA"]
         is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
+        # Server Settings values the user changed. Unchanged ones may be other forms itzg
+        # accepts too, like MODE=0, so they're left alone.
+        known = {f["env"] for f in server_properties.fields(is_bedrock_server)}
+        try:
+            server_properties.validate(
+                {k: v for k, v in env.items() if k in known and v != old_env.get(k)}, is_bedrock_server)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         if not is_bedrock_server:
             if env.get("MODRINTH_ALLOWED_VERSION_TYPE") == "release,beta,alpha" or "MODRINTH_ALLOWED_VERSION_TYPE" not in env:
                 env["MODRINTH_ALLOWED_VERSION_TYPE"] = "alpha"
@@ -2280,6 +2291,10 @@ async def _create_instance(req):
     # Validate before creating files or making any outbound request.
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    try:
+        properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
     cf_file_id = (cf_numeric_id(req.modpack_version, "file")
                   if req.cf_id is not None and req.modpack_version is not None else None)
@@ -2302,6 +2317,7 @@ async def _create_instance(req):
             slug, req.name, req.port, req.version, req.seed, req.level_type,
             req.difficulty, req.gamemode, bool(w_enabled), w_users or [],
         )
+        service["environment"] = apply_env_overrides(service["environment"], properties)
         instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
         save_instance_meta(path, {"group": req.group or "No group"})
         return {"id": slug, "message": "Instance created"}
@@ -2500,7 +2516,8 @@ async def _create_instance(req):
             if val.startswith("VERSION="):
                 env[i] = f"VERSION={mc_version}"
                 break
-    
+
+    compose_content["services"]["mc"]["environment"] = apply_env_overrides(env, properties)
     instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), compose_content)
     
     # Pre-initialize users.json and whitelist.json if whitelist users are provided
@@ -2822,10 +2839,19 @@ async def import_instance(
     generate_structures: Optional[str] = Form(None),
     memory: Optional[str] = Form(None),
     group: Optional[str] = Form(None),
-    eula_accepted: Optional[str] = Form(None)
+    eula_accepted: Optional[str] = Form(None),
+    # JSON object of server.properties settings as itzg env vars (#89)
+    properties: Optional[str] = Form(None)
 ):
     if (eula_accepted or "").lower() != "true":
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    try:
+        # Called directly (as in tests), a left-out field is its Form() default, not a string
+        requested_properties = json.loads(properties) if isinstance(properties, str) and properties else {}
+        if not isinstance(requested_properties, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Server settings must be a JSON object.")
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
@@ -2921,6 +2947,16 @@ async def import_instance(
             if generate_structures is not None:
                 overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
             env.update({k: exported_compose.literal(v) for k, v in overrides.items() if v})
+            try:
+                # The import form can't tell a Bedrock export from a Java one, so it offers the Java
+                # settings; only the ones this server has are applied
+                is_bedrock_export = service.get("image") == bedrock.BEDROCK_IMAGE
+                known = {f["env"] for f in server_properties.fields(is_bedrock_export)}
+                props = server_properties.validate(
+                    {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            env.update({k: exported_compose.literal(v) for k, v in props.items()})
             service["environment"] = [f"{k}={v}" for k, v in env.items()]
             instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             warning = exported_compose.describe(dropped)
@@ -2973,6 +3009,11 @@ async def import_instance(
             # The MOTD comes from the uploaded file's name, which whoever shared it chose
             service = compose_content["services"]["mc"]
             service["environment"] = [exported_compose.literal(item) for item in service["environment"]]
+            try:
+                props = server_properties.validate(requested_properties, False)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            service["environment"] = apply_env_overrides(service["environment"], props)
             instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
                 
             save_instance_meta(target_path, {"group": "No group"})
@@ -3651,6 +3692,14 @@ async def get_mod_conflicts(provider: str, project_id: str, current_mods: str = 
 # ==========================================
 # Instance Mods Management (Prism Launcher Style)
 # ==========================================
+
+def apply_env_overrides(env: list, values: dict) -> list:
+    """A compose environment list with values set, replacing any entries for the same names.
+    Values are user text, so `$` is escaped for Compose."""
+    if not values:
+        return env
+    kept = [item for item in env if str(item).split("=", 1)[0] not in values]
+    return kept + [f"{k}={exported_compose.literal(v)}" for k, v in values.items()]
 
 def set_compose_env(instance_path: str, values: dict) -> None:
     """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form."""
@@ -4720,6 +4769,93 @@ def get_file_content(instance_id: str, path: str):
             return {"content": f.read()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+class FileWriteRequest(BaseModel):
+    path: str
+    content: str
+
+MAX_EDIT_BYTES = 1 * 1024 * 1024
+# Compose reads these from the instance folder. Writing them could change the image or its
+# mounts (#259), so they're changed through the Config tab instead.
+COMPOSE_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", ".env"}
+
+def instance_is_running(instance_id: str) -> bool:
+    client = get_docker_client()
+    if not client:
+        return False
+    try:
+        for project in instance_compose.project_names(instance_id):
+            containers = client.containers.list(filters={"label": f"com.docker.compose.project={project}"})
+            if any(c.status == "running" for c in containers):
+                return True
+    except Exception:
+        pass
+    return False
+
+def write_text_file(target: str, content: str) -> None:
+    """Replace target in one step, keeping its mode and owner: the server runs as the image's
+    UID and must still be able to rewrite the file (#202)."""
+    st = os.stat(target)
+    fd, tmp = tempfile.mkstemp(prefix=".isopod-edit.", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, st.st_mode & 0o7777)
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+@app.put("/api/instances/{instance_id}/file/content")
+def save_file_content(instance_id: str, req: FileWriteRequest):
+    """Save an edited text file inside an instance (#89)."""
+    base_path = os.path.realpath(get_instance_path(instance_id))
+    target = get_safe_target_path(base_path, req.path)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="That file doesn't exist anymore.")
+    if os.path.dirname(target) == base_path and os.path.basename(target).lower() in COMPOSE_FILES:
+        raise HTTPException(status_code=400, detail="The server's compose files can't be edited here. Use the Config tab to change its settings.")
+    if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
+        raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
+
+    write_text_file(target, req.content)
+
+    synced = []
+    if target == os.path.join(base_path, "data", "server.properties"):
+        env = read_compose_env(base_path)
+        compose_env = {k: v.replace("$$", "$") for k, v in env.items()}
+        updates = server_properties.env_updates(req.content, compose_env, bedrock.is_bedrock(env.get("TYPE")))
+        if updates:
+            set_compose_env(base_path, {k: exported_compose.literal(v) for k, v in updates.items()})
+            synced = sorted(updates)
+    return {"message": "Saved", "restart_required": instance_is_running(instance_id), "synced_env": synced}
+
+@app.get("/api/server-properties/fields")
+def server_property_fields(bedrock_server: bool = False):
+    """The settings the create and import forms offer, for Java or Bedrock."""
+    return {"fields": server_properties.fields(bedrock_server)}
+
+@app.get("/api/instances/{instance_id}/server-properties")
+def instance_server_properties(instance_id: str):
+    """The Server Settings tab's fields, with the values server.properties has now."""
+    path = get_instance_path(instance_id)
+    is_bedrock_server = bedrock.is_bedrock(read_compose_env(path).get("TYPE"))
+    current = {}
+    try:
+        with open(os.path.join(path, "data", "server.properties"), "r", encoding="utf-8", errors="replace") as f:
+            current = server_properties.current_values(f.read(), is_bedrock_server)
+    except OSError:
+        pass
+    return {"bedrock": is_bedrock_server, "fields": server_properties.fields(is_bedrock_server), "current": current}
 
 class FileCreateRequest(BaseModel):
     path: str = "."
