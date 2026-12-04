@@ -23,6 +23,7 @@ import time
 from . import resource_packs as rp
 from . import backups
 from . import instance_compose
+from . import exported_compose
 from . import resource_usage
 from . import players
 from . import modpacks
@@ -578,6 +579,15 @@ async def get_instance_status(instance_id: str):
         "startup_percent": startup_percent
     }
 
+def default_java_image(env: dict) -> str:
+    """The itzg image a Java server with this environment gets when it has none."""
+    version = env.get("VERSION", "")
+    if version and version.lower() != "latest":
+        # The same tag a new server for this version gets
+        return f"itzg/minecraft-server:{get_java_tag_for_mc_version(version) or 'java21'}"
+    return "itzg/minecraft-server"
+
+
 def repair_compose_service(instance_path: str) -> List[str]:
     """Restore the keys a server can't run without, if its docker-compose.yml lost them.
 
@@ -599,14 +609,7 @@ def repair_compose_service(instance_path: str) -> List[str]:
 
     env = env_as_dict(service.get("environment"))
     is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
-    version = env.get("VERSION", "")
-    if is_bedrock_server:
-        image = bedrock.BEDROCK_IMAGE
-    elif version and version.lower() != "latest":
-        # The same tag a new server for this version gets
-        image = f"itzg/minecraft-server:{get_java_tag_for_mc_version(version) or 'java21'}"
-    else:
-        image = "itzg/minecraft-server"
+    image = bedrock.BEDROCK_IMAGE if is_bedrock_server else default_java_image(env)
     defaults = {
         "image": image,
         "container_name": f"isopod_{os.path.basename(instance_path)}",
@@ -919,8 +922,14 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
                 raise HTTPException(409, "Another listener on this instance already uses that port.")
             mappings[0] = f"{new_config.port}:{str(mappings[0]).split(':', 1)[-1]}"
         # A blank image leaves Compose unable to start or stop the server (#255)
-        if new_config.image.strip():
+        if new_config.image.strip() and new_config.image.strip() != service.get("image"):
+            # Any other image could mount Isopod's own files (#259)
+            if not exported_compose.allowed_image(new_config.image, bedrock.is_bedrock(new_config.environment.get("TYPE"))):
+                raise HTTPException(status_code=400, detail="The image must be itzg/minecraft-server, or itzg/minecraft-bedrock-server for a Bedrock server.")
             service['image'] = new_config.image.strip()
+        bad_names = [k for k in new_config.environment if not exported_compose.ENV_NAME_RE.fullmatch(k)]
+        if bad_names:
+            raise HTTPException(status_code=400, detail=f"Environment variable names can only use letters, digits and underscores: {', '.join(bad_names)}")
         if new_config.restart_policy is not None:
             if new_config.restart_policy not in crashes.RESTART_POLICIES:
                 raise HTTPException(status_code=400, detail="Restart policy must be always, on-failure, or never.")
@@ -2795,6 +2804,12 @@ def export_instance(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
+    low, high = port_limits(bedrock_server)
+    if port is not None and not low <= port <= high:
+        raise HTTPException(status_code=400, detail=f"Port must be between {low} and {high}.")
+
+
 @app.post("/api/instances/import")
 async def import_instance(
     file: UploadFile = File(...),
@@ -2873,65 +2888,42 @@ async def import_instance(
             )
             
         if compose_file_found:
+            # The export's compose file is untrusted: rebuild it from what an Isopod server can have (#259)
+            try:
+                with open(compose_file_found, "r") as f:
+                    exported = yaml.safe_load(f)
+                config, dropped = exported_compose.rebuild(
+                    exported, new_slug, default_java_image, port_limits)
+            except (yaml.YAMLError, UnicodeDecodeError, ValueError) as e:
+                detail = str(e) if isinstance(e, ValueError) else "The export's docker-compose.yml couldn't be read."
+                raise HTTPException(status_code=400, detail=detail)
+
             src_dir = os.path.dirname(compose_file_found)
             for item in os.listdir(src_dir):
-                src_item = os.path.join(src_dir, item)
-                dst_item = os.path.join(target_path, item)
-                if item != "temp_extract":
-                    shutil.move(src_item, dst_item)
-                    
+                if item in exported_compose.ROOT_ENTRIES and item != "docker-compose.yml":
+                    shutil.move(os.path.join(src_dir, item), os.path.join(target_path, item))
+                elif item != os.path.basename(compose_file_found):
+                    dropped.append(f"file {item}")
+
             if os.path.exists(temp_extract_dir):
                 shutil.rmtree(temp_extract_dir)
-                
-            compose_path = os.path.join(target_path, "docker-compose.yml")
-            if os.path.exists(compose_path):
-                try:
-                    with open(compose_path, "r") as f:
-                        config = yaml.safe_load(f)
-                    
-                    services = config.get("services", {})
-                    if services:
-                        # Find used ports
-                        used_ports = used_host_ports(new_slug)
-    
-                        service_name = "mc" if "mc" in services else list(services.keys())[0]
-                        service = services[service_name]
-                        service["container_name"] = f"isopod_{new_slug}"
-                        
-                        bedrock.reassign_ports(service, used_ports, port_val)
-                        sync_bedrock_port_env(service)
 
-                        # Update other properties if provided
-                        env = service.setdefault("environment", [])
-                        if isinstance(env, list):
-                            def set_env_list(key, val):
-                                for i, item in enumerate(env):
-                                    if item.startswith(f"{key}="):
-                                        env[i] = f"{key}={val}"
-                                        return
-                                env.append(f"{key}={val}")
+            service = config["services"]["mc"]
+            check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
+            bedrock.reassign_ports(service, used_host_ports(new_slug), port_val)
+            sync_bedrock_port_env(service)
 
-                            # The user accepted the EULA for this import
-                            set_env_list("EULA", "TRUE")
-
-                            if difficulty: set_env_list("DIFFICULTY", difficulty)
-                            if gamemode: set_env_list("MODE", gamemode)
-                            if seed: set_env_list("SEED", seed)
-                            if level_type: set_env_list("LEVEL_TYPE", level_type)
-                            if generate_structures is not None: set_env_list("GENERATE_STRUCTURES", "true" if gen_struct_bool else "false")
-                            if memory: set_env_list("MEMORY", memory)
-                        elif isinstance(env, dict):
-                            env["EULA"] = "TRUE"
-                            if difficulty: env["DIFFICULTY"] = difficulty
-                            if gamemode: env["MODE"] = gamemode
-                            if seed: env["SEED"] = seed
-                            if level_type: env["LEVEL_TYPE"] = level_type
-                            if generate_structures is not None: env["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
-                            if memory: env["MEMORY"] = memory
-                    
-                    instance_compose.write_yaml(compose_path, config)
-                except Exception as e:
-                    print(f"Error updating compose after import: {e}")
+            env = env_as_dict(service["environment"])
+            # The user accepted the EULA for this import
+            env["EULA"] = "TRUE"
+            overrides = {"DIFFICULTY": difficulty, "MODE": gamemode, "SEED": seed,
+                         "LEVEL_TYPE": level_type, "MEMORY": memory}
+            if generate_structures is not None:
+                overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
+            env.update({k: exported_compose.literal(v) for k, v in overrides.items() if v})
+            service["environment"] = [f"{k}={v}" for k, v in env.items()]
+            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
+            warning = exported_compose.describe(dropped)
         else:
             src_dir = os.path.dirname(level_dat_found)
             world_dir = os.path.join(target_path, "data", "world")
@@ -2945,6 +2937,7 @@ async def import_instance(
                 shutil.rmtree(temp_extract_dir)
                                 
             # Generate the default docker-compose.yml for this single player world
+            check_import_port(port_val, False)
             used_ports = used_host_ports(new_slug)
             
             new_port = port_val if port_val else 25565
@@ -2977,6 +2970,9 @@ async def import_instance(
                     }
                 }
             }
+            # The MOTD comes from the uploaded file's name, which whoever shared it chose
+            service = compose_content["services"]["mc"]
+            service["environment"] = [exported_compose.literal(item) for item in service["environment"]]
             instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
                 
             save_instance_meta(target_path, {"group": "No group"})
@@ -2985,7 +2981,11 @@ async def import_instance(
         if group and group != "No group":
             save_instance_meta(target_path, {"group": group})
 
-        return {"id": new_slug, "message": "Instance imported successfully"}
+        result = {"id": new_slug, "message": "Instance imported successfully"}
+        if compose_file_found and warning:
+            result["warning"] = warning
+            result["dropped"] = dropped
+        return result
     except Exception as e:
         shutil.rmtree(target_path, ignore_errors=True)
         if isinstance(e, HTTPException):

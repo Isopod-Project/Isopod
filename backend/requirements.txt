@@ -8,3 +8,5 @@ aiofiles==25.1.0
 python-multipart==0.0.33
 Pillow==13.0.0
 argon2-cffi==25.1.0
+# fastapi needs it; 1.46.0 broke fastapi 0.162.4 telemetry (get_logger signature)
+opentelemetry-api==1.45.3

@@ -25,8 +25,9 @@ def project_names(instance_id: str) -> tuple[str, ...]:
 def command(instance_path: str, *args: str) -> list[str]:
     cmd = ["docker", "compose"]
     if uses_host_docker():
-        cmd += ["--project-name", project_name(os.path.basename(instance_path)), "-f", "docker-compose.yml"]
-    return cmd + list(args)
+        cmd += ["--project-name", project_name(os.path.basename(instance_path))]
+    # Named, so Compose never picks up a compose.yaml or override file left in the folder (#259)
+    return cmd + ["-f", "docker-compose.yml"] + list(args)
 
 
 def write_yaml(path: str, data, sort_keys: bool = True) -> None:
