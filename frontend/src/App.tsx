@@ -808,7 +808,10 @@ export default function App() {
             setNewName("");
             setImportProgress(null);
             setImportStatus("");
-            await showAlert("Instance imported successfully!", "Success");
+            await showAlert(
+               data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
+               data?.warning ? "Imported with changes" : "Success",
+            );
             // Await the refresh before selecting so its first-instance fallback doesn't override the new selection
             await fetchInstances();
             if (data?.id) setSelectedId(data.id);
