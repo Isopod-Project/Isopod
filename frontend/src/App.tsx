@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
 import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader } from "lucide-react";
+import { FileEditor } from "./components/FileEditor";
 import { HelpButton } from "./components/HelpButton";
 import { AccountSettings } from "./components/AuthGate";
 import { BackupsPanel } from "./components/BackupsPanel";
@@ -355,7 +356,7 @@ export default function App() {
    const [fileList, setFileList] = useState<any[]>([]);
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
-   const [viewingFile, setViewingFile] = useState<{ name: string, content: string } | null>(null);
+   const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean, notice: string } | null>(null);
    const [isGlobalBrowser, setIsGlobalBrowser] = useState(false);
 
    // Enhanced File Explorer State (#59)
@@ -1494,9 +1495,34 @@ export default function App() {
          const res = await fetch(url);
          if (!res.ok) throw new Error("Could not read file");
          const data = await res.json();
-         setViewingFile({ name, content: data.content });
+         setViewingFile({ name, instanceId: id, path, content: data.content, original: data.content, saving: false, notice: "" });
       } catch (e: any) {
          await showAlert(e.message, "File Error");
+      }
+   };
+
+   const saveViewingFile = async () => {
+      const file = viewingFile;
+      if (!file?.instanceId || isGlobalBrowser || file.instanceId !== selectedId || file.saving || file.content === file.original) return;
+      setViewingFile({ ...file, saving: true });
+      try {
+         const res = await fetch(`/api/instances/${file.instanceId}/file/content`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: file.path, content: file.content }),
+         });
+         const data = await res.json();
+         if (!res.ok) throw new Error(data.detail || "Could not save file");
+         const notice = [
+            data.restart_required && "Saved. Restart the server to apply this change.",
+            data.synced_env?.length > 0 && `Also updated in the server's settings: ${data.synced_env.join(", ")}`,
+         ].filter(Boolean).join(" ");
+         setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
+            ? { ...current, original: file.content, saving: false, notice: current.content === file.content ? notice : "" }
+            : current);
+      } catch (error) {
+         setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
+         await showAlert(error instanceof Error ? error.message : "Could not save file", "File Error");
       }
    };
 
@@ -6489,14 +6515,18 @@ export default function App() {
                               </div>
 
                               {/* File Viewer or Table */}
-                              {viewingFile ? (
+                              {viewingFile && viewingFile.instanceId === (isGlobalBrowser ? null : selectedId) ? (
                                  <div className="flex flex-col flex-1 bg-[#0D0D0D] border border-[#333] rounded-lg overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
                                     <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#333] flex justify-between items-center gap-3">
                                        <div className="flex items-center gap-2 min-w-0">
                                           <FileText className="w-4 h-4 text-[#3E8ED0] shrink-0" />
                                           <span className="text-sm font-bold text-neutral-300 truncate" title={viewingFile.name}>{viewingFile.name}</span>
+                                          {viewingFile.content !== viewingFile.original && <span aria-label="Unsaved changes" title="Unsaved changes" className="text-amber-400">●</span>}
                                        </div>
                                        <div className="flex items-center gap-2 shrink-0">
+                                          {!isGlobalBrowser && <button onClick={saveViewingFile} disabled={viewingFile.saving || viewingFile.content === viewingFile.original} className="px-2 py-1 rounded text-sm text-neutral-200 hover:bg-[#333] disabled:opacity-40">
+                                             {viewingFile.saving ? "Saving…" : "Save"}
+                                          </button>}
                                           <button
                                              onClick={() => handleDownloadFilesOrFolders([viewingFile.name])}
                                              className="p-1 hover:bg-[#333] rounded text-neutral-400 hover:text-white transition"
@@ -6504,14 +6534,17 @@ export default function App() {
                                           >
                                              <Download className="w-4 h-4" />
                                           </button>
-                                          <button onClick={() => setViewingFile(null)} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
+                                          <button aria-label="Close file" disabled={viewingFile.saving} onClick={async () => {
+                                             if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes")) setViewingFile(null);
+                                          }} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
                                              <X className="w-5 h-5" />
                                           </button>
                                        </div>
                                     </div>
-                                    <pre className="flex-1 p-6 overflow-auto text-xs font-mono text-neutral-400 selection:bg-[#3E8ED0]/30 whitespace-pre scrollbar-custom">
-                                       {viewingFile.content}
-                                    </pre>
+                                    {viewingFile.notice && <div role="status" className="px-4 py-2 text-xs text-amber-400">{viewingFile.notice}</div>}
+                                    <FileEditor key={viewingFile.path} fileName={viewingFile.name} value={viewingFile.content} readOnly={isGlobalBrowser || !viewingFile.instanceId}
+                                       onChange={content => setViewingFile(current => current && { ...current, content, notice: "" })}
+                                       onSave={saveViewingFile} />
                                  </div>
                               ) : (
                                  <div
