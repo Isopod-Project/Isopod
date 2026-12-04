@@ -273,7 +273,7 @@ ISOPOD_CORS_ORIGINS=http://localhost:5173,https://isopod.example.com
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.14)
 - **Frontend**: React + Vite (TypeScript)
-- **Dev Tooling**: Uvicorn (Auto-reload), Node.js 24
+- **Dev Tooling**: Uvicorn (Auto-reload), Node.js 26
 
 The Docker runtime, release-bundle dependency target, and CI use Python 3.14.
 Python 3.15 is supported upstream, but the pinned PyYAML 6.0.3 release lacks
