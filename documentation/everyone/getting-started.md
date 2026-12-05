@@ -140,16 +140,13 @@ Isopod can create a server from any CurseForge modpack. CurseForge only serves i
 
 **1. Get a key.** Sign in at [console.curseforge.com](https://console.curseforge.com) and create an API key. It's free.
 
-**2. Give it to Isopod.** Add it to the `.env` file in the root of your clone. Put it in single quotes, because keys contain `$` characters:
+**2. Give it to Isopod.** Open **Settings** (the gear icon), go to the **CurseForge** tab, paste the key and click **Save**. Isopod checks the key with CurseForge first and tells you if it was rejected. It works straight away, without restarting Isopod.
+
+You can set the key as an environment variable instead, for example for a scripted install. Add it to the `.env` file in the root of your clone, in single quotes because keys contain `$` characters, and restart Isopod:
 ```env
 CURSEFORGE_API_KEY='your-key-here'
 ```
-On macOS, add it to the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables** instead. If you paste it into the compose YAML, write every `$` as `$$`.
-
-**3. Restart Isopod** so it picks the key up:
-```bash
-docker compose up -d
-```
+On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables**. If you paste it into the compose YAML, write every `$` as `$$`. A key saved in Settings is used instead of this variable, and removing it there goes back to the variable.
 
 **Create a server.**
 1. Large packs need several GB of RAM, and new servers get **Default RAM Allocation** from Isopod's **Settings** (1G unless you changed it). Raise it before you create the server.
@@ -160,9 +157,9 @@ docker compose up -d
 The Minecraft version, loader, and Java version all come from the pack. Isopod skips well-known client-only mods (shaders, minimaps, menu mods, and similar) so they don't crash the server.
 
 **Good to know**
-- If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. `CURSEFORGE_API_KEY is not set` means the key never reached Isopod; recheck step 2 and restart. A `403` means CurseForge rejected the key.
+- If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.
 - Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed.
-- Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. It isn't written to the instance's `docker-compose.yml`.
+- Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. Settings never shows it again after you save it, and it isn't written to the instance's `docker-compose.yml`.
 
 ## 🔥 CurseForge Mods
 With the API key from [CurseForge Modpacks](#-curseforge-modpacks) set up, you can also add single CurseForge mods to any mod or plugin server.
