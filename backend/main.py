@@ -4832,19 +4832,23 @@ def core_list_files(base_path: str, path: str):
     if not os.path.isdir(target_path):
         raise HTTPException(status_code=400, detail="Not a folder")
 
+    base = os.path.realpath(base_path)
     items = []
     for entry in os.scandir(target_path):
+        # A link that leaves the folder (or whose target is gone) is shown as the link itself,
+        # so its target's size and dates aren't given away (#221)
+        follow = not entry.is_symlink() or os.path.realpath(entry.path).startswith(base + os.sep)
         try:
-            st = entry.stat()
+            st = entry.stat(follow_symlinks=follow)
         except OSError:
-            # A link whose target is gone
+            follow = False
             st = entry.stat(follow_symlinks=False)
         items.append({
             "name": entry.name,
-            "is_dir": entry.is_dir(),
+            "is_dir": entry.is_dir(follow_symlinks=follow),
             "size": st.st_size,
             "modified": st.st_mtime,
-            "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file() else ""
+            "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file(follow_symlinks=follow) else ""
         })
 
     # Sort folders first, then alphabetically

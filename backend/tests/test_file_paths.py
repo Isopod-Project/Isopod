@@ -98,6 +98,12 @@ class ListAndReadTests(FilePathTestCase):
         self.assert_status(400, main.list_global_files, "inst/data/server.properties")
         self.assert_status(404, main.list_instance_files, "inst", "missing")
 
+    def test_links_out_do_not_show_their_target_details(self):
+        items = {i["name"]: i for i in main.list_instance_files("inst", "data")["items"]}
+        self.assertFalse(items["out-dir"]["is_dir"])
+        self.assertEqual(items["out-file"]["size"], os.lstat(os.path.join(self.inst, "data", "out-file")).st_size)
+        self.assertEqual(items["out-file"]["ext"], "")
+
     def test_dangling_link_does_not_break_the_listing(self):
         os.symlink(os.path.join(self.root, "gone"), os.path.join(self.inst, "data", "dangling"))
         names = [i["name"] for i in main.list_instance_files("inst", "data")["items"]]
