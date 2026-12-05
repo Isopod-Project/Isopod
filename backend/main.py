@@ -5005,13 +5005,22 @@ def get_safe_target_path(base_path: str, rel_path: str) -> str:
         raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
     return target
 
+def child_path(folder: str, name: str) -> str:
+    """folder/name for a single name, without following a link at name. A 403 if it isn't
+    directly inside folder (also what CodeQL recognizes as a path-injection sanitizer)."""
+    parent = os.path.realpath(folder)
+    path = os.path.normpath(os.path.join(parent, name))
+    if not path.startswith(parent + os.sep) or os.path.dirname(path) != parent:
+        raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
+    return path
+
 def get_safe_entry_path(base_path: str, rel_path: str) -> str:
     """base_path/rel_path without following a link at the end, so delete, rename and move act on
     the link itself. Its folder still has to resolve inside base_path."""
     parent_rel, name = os.path.split(rel_path.replace("\\", "/").strip("/"))
     if name in ("", ".", ".."):
         return get_safe_target_path(base_path, rel_path)
-    return os.path.join(get_safe_target_path(base_path, parent_rel or "."), name)
+    return child_path(get_safe_target_path(base_path, parent_rel or "."), name)
 
 def safe_file_name(name: Optional[str]) -> str:
     """The last part of an uploaded file's name, or a 400 if nothing usable is left."""
@@ -5046,7 +5055,7 @@ def get_unique_name(target_dir: str, name: str) -> str:
     base_name, ext = os.path.splitext(name)
     counter = 1
     new_name = name
-    while os.path.lexists(os.path.join(target_dir, new_name)):
+    while os.path.lexists(child_path(target_dir, new_name)):
         if ext:
             new_name = f"{base_name} ({counter}){ext}"
         else:
@@ -5082,8 +5091,8 @@ def core_rename_file_or_dir(base_path: str, req: FileRenameRequest):
         raise HTTPException(status_code=400, detail="Can't rename this folder")
     if not os.path.lexists(src):
         raise HTTPException(status_code=404, detail="Item not found")
-    parent_dir = os.path.dirname(src)
-    dst = get_safe_target_path(parent_dir, req.new_name)
+    parent_rel = os.path.relpath(os.path.dirname(src), os.path.realpath(base_path))
+    dst = get_safe_target_path(base_path, os.path.join(parent_rel, req.new_name))
     if os.path.lexists(dst):
         raise HTTPException(status_code=409, detail="An item with that name already exists")
     os.rename(src, dst)
@@ -5112,11 +5121,11 @@ def core_move_files(base_path: str, req: FileMoveCopyRequest):
             continue
         name = os.path.basename(src)
         final_name = name
-        target = os.path.join(dst_dir, final_name)
+        target = child_path(dst_dir, final_name)
         if os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
-                target = os.path.join(dst_dir, final_name)
+                target = child_path(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
                 remove_entry(target)
         shutil.move(src, target)
@@ -5144,11 +5153,11 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
             continue
         name = os.path.basename(src)
         final_name = name
-        target = os.path.join(dst_dir, final_name)
+        target = child_path(dst_dir, final_name)
         if os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
-                target = os.path.join(dst_dir, final_name)
+                target = child_path(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
                 remove_entry(target)
         if os.path.isdir(src):
@@ -5176,7 +5185,7 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
     uploaded = []
     for f in files:
         filename = safe_file_name(f.filename or "uploaded_file")
-        if collision_strategy == "rename_new" and os.path.lexists(os.path.join(dst_dir, filename)):
+        if collision_strategy == "rename_new" and os.path.lexists(child_path(dst_dir, filename)):
             filename = get_unique_name(dst_dir, filename)
         target = get_safe_target_path(dst_dir, filename)
         if target == dst_dir or os.path.isdir(target):
