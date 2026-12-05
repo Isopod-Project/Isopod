@@ -7,6 +7,8 @@ ISOPOD_CORS_ORIGINS, a comma-separated list such as "http://localhost:5173".
 CORS alone doesn't stop a foreign page from sending a "simple" POST or opening a WebSocket,
 so OriginGuardMiddleware also rejects state-changing requests and WebSocket upgrades whose
 Origin header names another site.
+
+SecurityHeadersMiddleware adds browser security headers to every HTTP response (#261).
 """
 import os
 from typing import Iterable, List, Optional
@@ -81,3 +83,46 @@ class OriginGuardMiddleware:
                 await deny(scope, receive, send, 403, "Cross-origin request blocked")
                 return
         await self.app(scope, receive, send)
+
+
+# script-src 'self' works because the built frontend loads only its own bundled scripts (no inline
+# scripts, eval or CDNs). Styles, images and connections stay unrestricted: CodeMirror injects
+# <style> tags, and mod icons load from Modrinth and CurseForge. The Vite dev server serves its own
+# HTML, so this policy never reaches the dev frontend.
+CONTENT_SECURITY_POLICY = "; ".join([
+    "frame-ancestors 'none'",
+    "script-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+])
+
+SECURITY_HEADERS = [
+    (b"content-security-policy", CONTENT_SECURITY_POLICY.encode("latin-1")),
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"same-origin"),
+]
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI middleware, so it also covers static files, file downloads, streaming responses
+    and responses other middleware sends early (the origin guard's 403, CORS preflights).
+    A header a route sets itself is kept."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                present = {key.lower() for key, _ in headers}
+                headers.extend((key, value) for key, value in SECURITY_HEADERS if key not in present)
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
