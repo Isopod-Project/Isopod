@@ -180,7 +180,7 @@ Isopod downloads the newest file that fits the server's version and loader strai
 Isopod can host players on Minecraft for Windows, phones, tablets, and consoles in two ways.
 
 **A Bedrock server.** Pick **BEDROCK** as the server type in the Add Instance window. Isopod runs Mojang's Bedrock Dedicated Server, so only Bedrock players can join.
-- The form suggests the next free Bedrock port, starting at `19132`. Java suggestions start at the configured default, usually `25565`. Stopped instances keep their ports. Change the server port in the instance’s Advanced configuration. Bedrock uses **UDP**, so forward the port as UDP on your router.
+- The form suggests the next free Bedrock port, starting at `19132`. Java suggestions start at the configured default, usually `25565`. Stopped instances keep their ports. Change the server port in the instance’s Advanced configuration. Forward the port on your router as both **TCP and UDP**: current Bedrock clients connect over NetherNet, which uses TCP to set up the connection and UDP for gameplay.
 - Choose **Latest release** or **Preview** (for players on Minecraft Preview). To stay on one release, type its exact number, like `1.21.50.07`, in the **Versions** tab.
 - World types are Default, Flat, and Legacy. Bedrock has no Spectator game mode or structures switch.
 - The whitelist (Bedrock calls it the allowlist) takes Xbox gamertags, spaces included. Manage it later in the **User Management** tab: add or remove players, turn the allowlist on or off, and make players operators. Changes reach a running server straight away, except that a new operator who isn't online gets operator powers at the next start.
@@ -195,12 +195,17 @@ Isopod can host players on Minecraft for Windows, phones, tablets, and consoles 
 
 **Cross-play on a Java server.** Open a Paper, Purpur, Fabric, or NeoForge server's **Loaders** tab and switch on **Bedrock cross-play**, then **Save Changes** and restart the server.
 - Isopod installs [Geyser](https://geysermc.org) (which translates between Bedrock and Java) and Floodgate (which lets Bedrock players join without a Java account). On Fabric it also adds Fabric API, which both need.
-- Bedrock players join on the **Bedrock port** (UDP, `19132` by default). The sidebar and the Edit window's status bar show it as **Bedrock** next to the Java address.
+- Bedrock players join on the **Bedrock port** (TCP and UDP, `19132` by default). The sidebar and the Edit window's status bar show it as **Bedrock** next to the Java address.
 - Bedrock players' names start with a `.` so they can't clash with Java names.
 - Geyser supports the newest Java releases. On an older Minecraft version, Bedrock players may not be able to join.
 - Switching cross-play off removes the Geyser and Floodgate jars and the Bedrock port. Their config folders stay, in case you turn it back on.
 
-Host Docker can publish any free UDP port for Bedrock. With Docker-in-Docker, keep Bedrock ports within the range published by the dashboard, `19132`–`19152` by default. If your older Compose file lacks that mapping, add `19132-19152:19132-19152/udp` to the dashboard's ports (see [the CasaOS guide](../CASAOS_INSTALL.md)).
+**Connecting.** Bedrock 26.60 and later only connect over NetherNet, so Isopod runs Bedrock servers and Geyser on it. Servers made before this switch over the next time they start. A server pinned to a release older than `1.26.50` stays on the old RakNet transport, and current clients can't join it.
+- A NetherNet server tells players one IP address to connect to. By default that's your public IP, looked up when the server starts. Players on your own network can use it only if your router supports NAT loopback (hairpinning). To use another address, like the server's LAN IP for home-only play, set **Settings → General → Bedrock Address** and restart the Bedrock servers. It takes an IP address, not a host name. The sidebar shows this address.
+- Servers don't show up under **LAN Games** through Docker. Add them by address in the **Servers** tab.
+- The log line *Your current connection type is not set to NetherNet* means the server is still on RakNet: it's pinned to an old release, or hasn't restarted since you updated Isopod.
+
+Host Docker can publish any free port for Bedrock. With Docker-in-Docker, keep Bedrock ports within the range published by the dashboard, `19132`–`19152` by default, for both TCP and UDP. If your Compose file only has `19132-19152:19132-19152/udp`, add `19132-19152:19132-19152/tcp` to the dashboard's ports and recreate it (see [the CasaOS guide](../CASAOS_INSTALL.md)).
 
 ## 💾 Saving in the Edit Window
 - **Mods tab** (**Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.

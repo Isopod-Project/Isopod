@@ -562,6 +562,7 @@ async def get_instance_status(instance_id: str):
         print(f"Error parsing compose for status: {e}")
 
     public_ip = await get_public_ip()
+    bedrock_address = (await bedrock_advertise_address() or public_ip) if bedrock_port else None
 
     container_info = []
     for c in containers:
@@ -601,6 +602,8 @@ async def get_instance_status(instance_id: str):
         # UDP port Bedrock players join on (the game port itself on a Bedrock server); None without cross-play
         "bedrock_port": bedrock_port,
         "public_ip": public_ip,
+        # The address Bedrock players join on: the Bedrock Address setting, else the public IP
+        "bedrock_address": bedrock_address,
         "last_online": last_online,
         "containers": container_info,
         "startup_status": startup_status,
@@ -658,7 +661,7 @@ def repair_compose_service(instance_path: str) -> List[str]:
         port = game_ports(is_bedrock_server)["port"]
         if port is not None:
             target = f"{bedrock.BEDROCK_CONTAINER_PORT}/udp" if is_bedrock_server else "25565"
-            service["ports"] = [f"{port}:{target}"]
+            service["ports"] = bedrock.with_signaling_ports([f"{port}:{target}"])
             restored.append("ports")
     if restored:
         instance_compose.write_yaml(compose_path, config)
@@ -700,6 +703,11 @@ async def start_instance(instance_id: str):
         instance_compose.write_yaml(compose_path, config)
     # Older servers' CurseForge excludes and Java 8 options stopped them installing or starting (#182)
     if repair_install_settings(config):
+        instance_compose.write_yaml(compose_path, config)
+    # Bedrock servers and cross-play move to NetherNet and learn the address players use (#176)
+    mc_service = (config.get("services") or {}).get("mc")
+    if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, await bedrock_advertise_address())
+                                         | bedrock.repair_allow_list(mc_service)):
         instance_compose.write_yaml(compose_path, config)
     curseforge_installs.clear_broken_cache(os.path.join(path, "data"))
     
@@ -981,6 +989,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             if any(bedrock.host_port(mapping) == new_config.port for mapping in mappings[1:]):
                 raise HTTPException(409, "Another listener on this instance already uses that port.")
             mappings[0] = f"{new_config.port}:{str(mappings[0]).split(':', 1)[-1]}"
+            service["ports"] = bedrock.with_signaling_ports(mappings)
         # A blank image leaves Compose unable to start or stop the server (#255)
         if new_config.image.strip() and new_config.image.strip() != service.get("image"):
             # Any other image could mount Isopod's own files (#259)
@@ -1684,7 +1693,9 @@ DEFAULT_SETTINGS = {
     "defaultWhitelistEnabled": False,
     "defaultWhitelistUsers": [],
     "dockerSocket": "/var/run/docker.sock",
-    "backupsPath": ""
+    "backupsPath": "",
+    # The IP Bedrock players are told to connect to; empty means the public IP (#176)
+    "bedrockAddress": ""
 }
 
 def get_backup_root() -> Optional[str]:
@@ -1716,6 +1727,11 @@ def update_settings(new_settings: Dict[str, Any]):
     backups_path = (new_settings.get("backupsPath") or "").strip()
     if backups_path and not os.path.isabs(backups_path):
         raise HTTPException(status_code=400, detail="Backup folder must be an absolute path.")
+    bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
+    if bedrock_address and not bedrock.valid_address(bedrock_address):
+        raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
+    if "bedrockAddress" in new_settings:
+        new_settings["bedrockAddress"] = bedrock_address
     settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
     os.makedirs(SERVERS_DIR, exist_ok=True)
     with open(settings_path, "w") as f:
@@ -1772,6 +1788,36 @@ async def get_public_ip():
     except Exception as e:
         print(f"Error fetching public IP: {e}")
         return "127.0.0.1" # Fallback
+
+cached_public_ipv4 = {"time": 0, "ip": None}
+
+
+async def get_public_ipv4() -> Optional[str]:
+    """The public IPv4 address, or None if it can't be looked up. Docker publishes Bedrock ports over IPv4."""
+    global cached_public_ipv4
+    now = time.time()
+    # A failed lookup is retried after 5 minutes, so status polls don't each wait on it offline
+    if now - cached_public_ipv4["time"] < (3600 if cached_public_ipv4["ip"] else 300):
+        return cached_public_ipv4["ip"]
+    ip = None
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            ip = (await client.get("https://api.ipify.org?format=json")).json()["ip"]
+        if not bedrock.valid_address(ip):
+            ip = None
+    except Exception as e:
+        print(f"Error fetching public IPv4 address: {e}")
+    cached_public_ipv4 = {"time": now, "ip": ip}
+    return ip
+
+
+async def bedrock_advertise_address() -> Optional[str]:
+    """The IP Bedrock servers tell players to connect to: the Bedrock Address setting, else the public IPv4."""
+    custom = str(get_settings().get("bedrockAddress") or "").strip()
+    if custom and bedrock.valid_address(custom):
+        return custom
+    return await get_public_ipv4()
+
 
 @app.get("/api/meta/versions")
 async def get_mc_versions():

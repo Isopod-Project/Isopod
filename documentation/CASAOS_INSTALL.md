@@ -45,7 +45,8 @@ services:
     ports:
       - "8000:8000"
       - "25565-25585:25565-25585"
-      # Bedrock servers and Java cross-play (Geyser) use UDP
+      # Bedrock servers and Java cross-play (Geyser): TCP for NetherNet signaling, UDP for gameplay
+      - "19132-19152:19132-19152/tcp"
       - "19132-19152:19132-19152/udp"
     volumes:
       - /DATA/AppData/isopod/servers:/servers
@@ -96,7 +97,7 @@ If you prefer to fill out the form manually, ensure these settings are correct:
   Installs from older versions of this guide used `privileged: true`. They keep working, but to drop privileged mode, open the app's settings in CasaOS and replace `privileged: true` with the `cap_add` through `cgroup` lines above.
 - **Web UI Port**: `8000` (Host `8000` -> Container `8000`)
 - **Game Server Ports**: Host `25565-25585` -> Container `25565-25585` (Allows up to 21 concurrent server instances)
-- **Bedrock Ports (UDP)**: Host `19132-19152` -> Container `19132-19152`, protocol UDP (Bedrock servers and Java servers with Bedrock cross-play)
+- **Bedrock Ports (TCP and UDP)**: Host `19132-19152` -> Container `19132-19152`, added twice: once with protocol TCP and once with UDP (Bedrock servers and Java servers with Bedrock cross-play). Current Bedrock clients need both. If your install only has the UDP mapping, add the TCP one.
 - **Volumes**:
     - `/DATA/AppData/isopod/servers` -> `/servers` (Stores your Minecraft servers and world data)
     - `/DATA/AppData/isopod/docker` -> `/var/lib/docker` (Persists downloaded server images and caches)

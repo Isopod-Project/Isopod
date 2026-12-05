@@ -136,7 +136,7 @@ Isopod runs servers on its own Docker daemon inside the container (DinD). On cgr
 `backend/bedrock.py` holds everything Bedrock-specific; `frontend/src/lib/bedrock.ts` and `frontend/src/components/Bedrock.tsx` mirror it in the dashboard.
 
 **Bedrock servers.** `POST /api/instances` with `"template": "bedrock"` writes a compose service on `itzg/minecraft-bedrock-server` instead of `itzg/minecraft-server`:
-- The port maps to `19132/udp`, and `TYPE=BEDROCK` stays in the environment so the rest of the backend can tell Bedrock instances apart (the image itself ignores it).
+- The port maps to `19132/udp` and `19132/tcp` on the same host port, and `TYPE=BEDROCK` stays in the environment so the rest of the backend can tell Bedrock instances apart (the image itself ignores it).
 - World settings use the Bedrock image's names: `LEVEL_SEED`, `GAMEMODE`, `LEVEL_TYPE` (`DEFAULT`/`FLAT`/`LEGACY`), and `ALLOW_LIST`/`ALLOW_LIST_USERS` for the whitelist. `VERSION` is `LATEST`, `PREVIEW`, or an exact release.
 - There's no RCON. `POST /api/instances/{id}/command` runs the image's `send-command` helper, which needs `stdin_open` and `tty` on the service. The reply only reaches the log, so `bedrock.run_command` notes the last log timestamp before sending and returns the lines written in the next moment or so, minus player joins/leaves and auto-compaction. `GET /players` rebuilds the online list from the container log instead (`bedrock.parse_online_players`): BDS logs `Player connected: <name>, xuid: <xuid>` and `Player disconnected: ...`, and the list starts over at each `Starting Server` line so players from an earlier run don't carry over. The response also has `xuids` (gamertag to XUID), and `max` comes from `max-players` in `data/server.properties`. The side panel shows the list without the kick/ban/message actions, since those are RCON commands.
 - User Management uses the same `/users` endpoints, handled by `backend/bedrock_users.py`. `users.json` is the source of truth. A save mirrors it to `ALLOW_LIST`/`ALLOW_LIST_USERS`/`OPS` (the entrypoint rebuilds `allowlist.json` and `permissions.json` from them on every start), to those two files directly (the entrypoint leaves a file alone when its variable is empty), and to `allowlist add/remove`, `allowlist on/off`, and `op`/`deop` on a running server. `ALLOW_LIST_USERS` stays empty while the allowlist is off, because the entrypoint turns the allowlist on whenever it has names. Operators are stored by XUID, which is taken from `allowlist.json` (BDS fills it in when an allowlisted player joins) or looked up from mcprofile.io, falling back to the gamertag in `OPS`. Gamertags can't contain commas, colons, or quotes.
@@ -153,15 +153,20 @@ Isopod runs servers on its own Docker daemon inside the container (DinD). On cgr
 
 **Cross-play.** Java servers keep two settings in their environment: `ISOPOD_CROSSPLAY` (`true`/`false`) and `ISOPOD_BEDROCK_PORT`. On `PUT /api/instances/{id}/config`, `bedrock.apply_crossplay` turns them into real settings:
 - Adds Geyser and Floodgate download URLs from `download.geysermc.org` to `PLUGINS` (Paper, Purpur) or `MODS` (Fabric, NeoForge), and `fabric-api` to `MODRINTH_PROJECTS` on Fabric.
-- Publishes `<ISOPOD_BEDROCK_PORT>:19132/udp`.
+- Publishes `<ISOPOD_BEDROCK_PORT>:19132/udp` and the same port over TCP.
 - Turning it off removes those URLs, the port, and any `geyser*`/`floodgate*` jars in `plugins/` or `mods/`. Nothing happens unless cross-play is on or was on before the save, so a hand-installed Geyser is left alone.
 - Other server types get a 400.
 
-Duplicating or importing an instance moves every published port, the Bedrock UDP one included, to a free host port.
+**NetherNet (#176).** Bedrock 26.60 clients only connect over NetherNet: HTTP signaling over TCP on the server port, then WebRTC over UDP. `bedrock.with_signaling_ports` keeps a `<port>:19132/tcp` mapping right after every `<port>:19132/udp` one; creating, repairing, importing, duplicating and changing ports all go through it. Before every start, `bedrock.apply_transport` brings the compose file up to date, so servers made earlier move over on their own:
+- Bedrock servers get `TRANSPORT=nethernet` and `SERVER_UDP_PORTS=<address>:<host port>:19132`. That is one UDP port shared by every player, and BDS tells clients to connect to `<address>:<host port>`. BDS accepts a single IP there, and without one it offers its container address, which nobody outside Docker can reach. A `VERSION` pinned below `1.26.50` keeps `TRANSPORT=raknet` and no `SERVER_UDP_PORTS`.
+- Java servers with cross-play get `geyserTransport:nethernet` and `geyserAdvertiseAddresses:<address>:<bedrock port>` in `JVM_DD_OPTS`, which itzg turns into `-D` options. With cross-play off, those two entries are removed and anything else in `JVM_DD_OPTS` stays.
+- `<address>` is the **Bedrock Address** setting (`bedrockAddress` in `isopod_settings.json`, an IP literal that `PUT /api/settings` checks), or else the public IPv4 from api.ipify.org. If neither is known, BDS gets no IP and Geyser falls back to its own STUN lookup.
 
-`GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting) and `bedrock_port`: the UDP port Bedrock players join on, or `null` if they can't.
+Duplicating or importing an instance moves every published port, the Bedrock ones included, to a free host port. TCP and UDP stay on the same port.
 
-On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes UDP `19132-19152` next to TCP `25565-25585`.
+`GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting), `bedrock_port` (the port Bedrock players join on, or `null` if they can't), and `bedrock_address` (the address they join on, or `null` without a Bedrock port).
+
+On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes TCP and UDP `19132-19152` next to TCP `25565-25585`.
 
 ---
 

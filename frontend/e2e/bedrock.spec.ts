@@ -63,7 +63,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
       return route.fulfill({ json: { image: "itzg/minecraft-server", environment } })
     })
     await page.route("**/api/instances/*/status", (route) =>
-      route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], ...status } }),
+      route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], bedrock_address: null, ...status } }),
     )
     await page.goto("/")
     await page.getByText("Alpha Server").first().click()
@@ -96,7 +96,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await openEdit(page, { TYPE: "PAPER", VERSION: "1.21.4" })
     await page.getByRole("button", { name: "Loaders", exact: true }).click()
     await page.getByRole("switch", { name: "Bedrock cross-play" }).click()
-    await page.getByLabel("Bedrock port (UDP)").fill("19140")
+    await page.getByLabel("Bedrock port (TCP and UDP)").fill("19140")
     await page.getByRole("button", { name: "Save Changes" }).click()
     await page.getByRole("button", { name: "OK" }).click()
 
@@ -117,9 +117,14 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await expect(page.getByTestId("crossplay-card")).toContainText("available on Paper, Purpur, Fabric, and NeoForge")
   })
 
+  test("the sidebar shows the configured address for a Bedrock server", async ({ page }) => {
+    await openEdit(page, { TYPE: "BEDROCK" }, { type: "BEDROCK", port: 19132, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
+    await expect(page.locator('div[title="Click to copy server address"]')).toContainText("192.168.1.20:19132")
+  })
+
   test("the sidebar shows the Bedrock address of a cross-play server", async ({ page }) => {
-    await openEdit(page, { TYPE: "PAPER" }, { type: "PAPER", port: 25565, bedrock_port: 19133, public_ip: "203.0.113.5" })
-    await expect(page.getByTestId("bedrock-address")).toContainText("203.0.113.5:19133")
+    await openEdit(page, { TYPE: "PAPER" }, { type: "PAPER", port: 25565, bedrock_port: 19133, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
+    await expect(page.getByTestId("bedrock-address")).toContainText("192.168.1.20:19133")
   })
 })
 

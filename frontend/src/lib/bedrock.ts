@@ -20,7 +20,7 @@ export const isBedrockType = (type?: string) => (type || "").toUpperCase() === B
 
 export const supportsCrossplay = (type?: string) => CROSSPLAY_SERVER_TYPES.includes((type || "").toUpperCase());
 
-export const BEDROCK_SERVER_NOTE = "Bedrock Dedicated Server is Mojang's server for Minecraft on Windows, phones, tablets, and consoles. It can't run Java mods or plugins. Players join over UDP, so forward the port as UDP on your router.";
+export const BEDROCK_SERVER_NOTE = "Bedrock Dedicated Server is Mojang's server for Minecraft on Windows, phones, tablets, and consoles. It can't run Java mods or plugins. Forward the port as both TCP and UDP on your router: current Bedrock clients use TCP to connect and UDP to play.";
 
 export const BEDROCK_OPS_NOTE = "Turning the allowlist on or off requires a server restart. Adding or removing players takes effect on the running server straight away. Making someone an operator takes effect right away only if they're online; otherwise it applies the next time the server starts.";
 

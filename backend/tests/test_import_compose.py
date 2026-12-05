@@ -173,7 +173,7 @@ class ImportComposeTests(unittest.TestCase):
         self.assertNotIn("warning", result)
         rebuilt = self.service(result["id"])
         self.assertEqual(rebuilt["image"], main.server_hardening.pin_image(main.bedrock.BEDROCK_IMAGE, True))
-        self.assertEqual(rebuilt["ports"], ["19132:19132/udp"])
+        self.assertEqual(rebuilt["ports"], ["19132:19132/udp", "19132:19132/tcp"])
         self.assertTrue(rebuilt["stdin_open"] and rebuilt["tty"])
         self.assertEqual(main.env_as_dict(rebuilt["environment"]), main.env_as_dict(service["environment"]))
 
@@ -200,7 +200,7 @@ class ImportComposeTests(unittest.TestCase):
         service = {**JAVA, "ports": ["25565:25565", "19133:19132/udp"],
                    "environment": JAVA["environment"] + ["ISOPOD_CROSSPLAY=true", "ISOPOD_BEDROCK_PORT=19133"]}
         rebuilt = self.service(self.import_zip({"docker-compose.yml": export(service)})["id"])
-        self.assertEqual(rebuilt["ports"], ["25565:25565", "19133:19132/udp"])
+        self.assertEqual(rebuilt["ports"], ["25565:25565", "19133:19132/udp", "19133:19132/tcp"])
         self.assertEqual(main.env_as_dict(rebuilt["environment"])["ISOPOD_BEDROCK_PORT"], "19133")
 
     def test_dollars_survive_export_and_import_again(self):

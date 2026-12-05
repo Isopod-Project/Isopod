@@ -137,7 +137,7 @@ def rebuild(config, slug: str, default_image: Callable[[dict], str],
                       or bedrock.DEFAULT_BEDROCK_PORT)
             ports.append(f"{b_port}:{bedrock.BEDROCK_CONTAINER_PORT}/udp")
     # Only the game port, and on Java the cross-play port, are published again
-    extra = old_ports[1:]
+    extra = [p for p in old_ports[1:] if not bedrock.is_signaling_mapping(p)]
     if len(ports) > 1:
         kept_bedrock = next((i for i, p in enumerate(extra) if bedrock.is_bedrock_mapping(p)), None)
         extra = [p for i, p in enumerate(extra) if i != kept_bedrock]
@@ -149,7 +149,7 @@ def rebuild(config, slug: str, default_image: Callable[[dict], str],
     service = {
         "image": image,
         "container_name": f"isopod_{slug}",
-        "ports": ports,
+        "ports": bedrock.with_signaling_ports(ports),
         "environment": [f"{k}={v}" for k, v in env.items()],
         "volumes": ["./data:/data"],
         "restart": crashes.RESTART_POLICIES[policy],

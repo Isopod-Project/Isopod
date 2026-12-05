@@ -77,7 +77,7 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
          {enabled && supported && (
             <div className="space-y-3 pt-3 border-t border-[#333]">
                <div className="flex items-center justify-between gap-4">
-                  <label htmlFor="bedrock-port" className="text-xs font-bold text-neutral-400">Bedrock port (UDP)</label>
+                  <label htmlFor="bedrock-port" className="text-xs font-bold text-neutral-400">Bedrock port (TCP and UDP)</label>
                   <input
                      id="bedrock-port"
                      type="number"
@@ -93,7 +93,7 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
                   <span>
                      Geyser supports the newest Java releases; on an older Minecraft version, Bedrock players may not be able to join.
                      {type === "FABRIC" && " Fabric API is added to the mod list because Geyser needs it."}
-                     {" "}Save and restart the server to apply. Forward the Bedrock port as UDP on your router.
+                     {" "}Save and restart the server to apply. Forward the Bedrock port as both TCP and UDP on your router.
                   </span>
                </div>
             </div>
