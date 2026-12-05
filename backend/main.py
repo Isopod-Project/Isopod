@@ -29,6 +29,7 @@ from . import resource_usage
 from . import players
 from . import modpacks
 from . import curseforge_key
+from . import curseforge_installs
 from . import crashes
 from . import rollback
 from . import bedrock
@@ -665,6 +666,27 @@ def repair_compose_service(instance_path: str) -> List[str]:
     return restored
 
 
+def repair_install_settings(config: dict) -> List[str]:
+    """Fix the environment settings older versions gave a server that stop it installing or starting.
+
+    Changes config in place, keeping the environment's list or mapping form. Returns the keys it changed.
+    """
+    service = ((config or {}).get("services") or {}).get("mc")
+    if not isinstance(service, dict):
+        return []
+    raw_env = service.get("environment")
+    env = env_as_dict(raw_env)
+    image = service.get("image")
+    variant = server_hardening.java_variant(image) if isinstance(image, str) else None
+    changed = curseforge_installs.repair_env(env, variant)
+    if changed:
+        if isinstance(raw_env, dict):
+            service["environment"] = env
+        else:
+            service["environment"] = [f"{k}={v}" for k, v in env.items()]
+    return changed
+
+
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
     path = get_instance_path(instance_id)
@@ -676,6 +698,10 @@ async def start_instance(instance_id: str):
     # Servers made before #237 pick up the hardening and their own RCON password here
     if server_hardening.apply_to_compose(config):
         instance_compose.write_yaml(compose_path, config)
+    # Older servers' CurseForge excludes and Java 8 options stopped them installing or starting (#182)
+    if repair_install_settings(config):
+        instance_compose.write_yaml(compose_path, config)
+    curseforge_installs.clear_broken_cache(os.path.join(path, "data"))
     
     services = config.get("services", {})
     if not services:
@@ -2519,26 +2545,16 @@ async def _create_instance(req):
         if req.modpack_version:
             env.append(f"CF_FILE_ID={req.modpack_version}")
         
-        # Exclude common client-only mods from CurseForge downloads
-        cf_excludes = [
-            "sodium", "rubidium", "embeddium", "iris-shaders", "oculus", "modmenu", "continuity",
-            "entityculling", "immediatelyfast", "dynamic-fps", "e4mc", "controlify",
-            "reeses-sodium-options", "sodium-extra", "bettergrassify", "cubes-without-borders",
-            "animatica", "skyboxify", "puzzle", "presence-footsteps", "sound-physics-remastered",
-            "borderlessfullscreen", "language-reload", "morechathistory", "mainmenucredits",
-            "crashassistant", "better-mount-hud", "cape-provider", "zoomify", "debugify",
-            "fastquit", "no-chat-reports", "optigui", "litematica", "minihud", "tweakeroo",
-            "lambdynamiclights", "bobby", "distant-horizons", "fancymenu", "konkrete",
-            "controlling", "searchables", "custom-skin-loader", "fabrishot", "perspectivemod",
-            "chunk-fade", "shulbox-tooltip", "itemphysics-lite", "ambience", "visuality",
-            "skinlayers-3d", "wavesurfer", "legendary-tooltips"
-        ]
-        env.append(f"CF_EXCLUDE_MODS={','.join(cf_excludes)}")
+        # Exclude common client-only mods by project ID; a slug the installer can't find stops it (#182)
+        env.append(f"CF_EXCLUDE_MODS={curseforge_installs.exclude_mods_value()}")
 
     # Set correct java version and Minecraft version based on resolved version
     if mc_version:
         java_tag = get_java_tag_for_mc_version(mc_version)
         compose_content["services"]["mc"]["image"] = server_hardening.java_image(java_tag)
+        if curseforge_installs.is_java8(java_tag):
+            # Java 8 refuses to start with a Java 9+ option
+            env.remove(f"JVM_OPTS={curseforge_installs.ADD_OPENS}")
         for i, val in enumerate(env):
             if val.startswith("VERSION="):
                 env[i] = f"VERSION={mc_version}"
