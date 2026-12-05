@@ -5,6 +5,8 @@ import { ServerPropertiesForm } from "./components/ServerPropertiesForm";
 import { useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
 import { AccountSettings } from "./components/AuthGate";
+import { CurseForgeSettings } from "./components/CurseForgeSettings";
+import { isCurseForgeKeyError } from "./lib/curseforge";
 import { BackupsPanel } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
@@ -897,7 +899,7 @@ export default function App() {
          setSelectedId(data.id);
       } catch (e) {
          console.error(e);
-         await showAlert(`Failed to create instance: ${errorMessage(e)}`, "Creation Failed");
+         await showCurseForgeError(`Failed to create instance: ${errorMessage(e)}`, "Creation Failed");
       } finally {
          setIsCreating(false);
          setImportProgress(null);
@@ -1830,7 +1832,7 @@ export default function App() {
          }
       } catch (e: any) {
          console.error("Mod search failed", e);
-         if (searchId === latestModSearchRef.current) await showAlert("Search Error: " + e.message, "Search Failed");
+         if (searchId === latestModSearchRef.current) await showCurseForgeError("Search Error: " + e.message, "Search Failed");
       } finally {
          if (searchId === latestModSearchRef.current) setIsModSearching(false);
       }
@@ -2647,10 +2649,19 @@ export default function App() {
       }
    };
 
-   const openSettings = () => {
+   const openSettings = (tab = "general") => {
       setOriginalGlobalSettings(JSON.stringify(globalSettings));
       setIsSettingsModalOpen(true);
-      setSettingsTab("general");
+      setSettingsTab(tab);
+   };
+
+   // A CurseForge error that a key in Settings would fix offers to open that tab (#178)
+   const showCurseForgeError = async (message: string, title: string) => {
+      if (!isCurseForgeKeyError(message)) {
+         await showAlert(message, title);
+         return;
+      }
+      if (await showConfirm(message, title, { confirmLabel: "Open CurseForge settings", cancelLabel: "Close" })) openSettings("curseforge");
    };
 
    const fetchGlobalSettings = async () => {
@@ -3138,7 +3149,7 @@ export default function App() {
                   Folders
                </button>
                <button
-                  onClick={openSettings}
+                  onClick={() => openSettings()}
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium relative"
                >
                   <Settings className="w-4 h-4 text-neutral-300" />
@@ -4077,6 +4088,15 @@ export default function App() {
                                              <AlertCircle className="w-10 h-10" />
                                              <p className="text-sm font-medium">Couldn't load modpacks</p>
                                              <p className="text-xs text-red-400/80 break-words max-w-md">{modpackSearchError}</p>
+                                             {isCurseForgeKeyError(modpackSearchError) && (
+                                                <button
+                                                   type="button"
+                                                   onClick={() => openSettings("curseforge")}
+                                                   className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-xs"
+                                                >
+                                                   Open CurseForge settings
+                                                </button>
+                                             )}
                                           </div>
                                        ) : modpackResults.length === 0 ? (
                                           <div className="flex flex-col items-center justify-center h-64 text-neutral-600 opacity-40">
@@ -7629,6 +7649,7 @@ export default function App() {
                         {[
                            { id: "defaults", name: "Server Defaults", icon: Database },
                            { id: "updates", name: "Updates", icon: RefreshCw },
+                           { id: "curseforge", name: "CurseForge", icon: Flame },
                            { id: "account", name: "Account", icon: Users },
                            { id: "advanced", name: "Advanced", icon: Shield }
                         ].map((tab) => (
@@ -7925,6 +7946,7 @@ export default function App() {
                         )}
 
                         {settingsTab === "account" && <AccountSettings />}
+                        {settingsTab === "curseforge" && <CurseForgeSettings />}
 
                         {settingsTab === "advanced" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">

@@ -28,6 +28,7 @@ from . import exported_compose
 from . import resource_usage
 from . import players
 from . import modpacks
+from . import curseforge_key
 from . import crashes
 from . import rollback
 from . import bedrock
@@ -48,13 +49,23 @@ app = FastAPI(title="Isopod Backend")
 ISOPOD_VERSION = "v0.5.0"
 GITHUB_REPO = os.getenv("GITHUB_REPO", "Isopod-Project/Isopod")
 
-# CurseForge's official API requires a key (https://console.curseforge.com). itzg's AUTO_CURSEFORGE
-# installer also reads it as CF_API_KEY, so export it for the `docker compose` subprocesses; instance
-# compose files reference ${CF_API_KEY} and never contain the secret itself.
+# CurseForge's official API requires a key (https://console.curseforge.com), set in Settings or as
+# CURSEFORGE_API_KEY (see curseforge_key). Instance compose files reference ${CF_API_KEY} and never
+# contain the secret itself.
 CF_API_BASE = "https://api.curseforge.com/v1"
-CF_API_KEY = (os.getenv("CURSEFORGE_API_KEY") or os.getenv("CF_API_KEY") or "").strip()
-if CF_API_KEY:
-    os.environ["CF_API_KEY"] = CF_API_KEY
+CF_KEY_MISSING = "Add your CurseForge API key in Settings → CurseForge."
+CF_KEY_REJECTED = "CurseForge rejected the API key. Check it in Settings → CurseForge."
+
+
+def cf_api_key() -> str:
+    return cf_key_store.current()
+
+
+def cf_status_error(status: int, context: str = "") -> HTTPException:
+    """The error for a non-200 CurseForge reply; a key problem points to the setting."""
+    if status in (401, 403):
+        return HTTPException(status_code=502, detail=CF_KEY_REJECTED)
+    return HTTPException(status_code=502, detail=f"CurseForge API returned {status}{context}")
 
 def cf_numeric_id(value: str, label: str) -> int:
     """Only ASCII decimal IDs may occupy CurseForge URL path segments."""
@@ -67,8 +78,9 @@ def cf_api_headers() -> Dict[str, str]:
     """Per-request headers for api.curseforge.com. Never set these as client defaults: several
     handlers share one client between Modrinth and CurseForge, and the key must only go to CurseForge."""
     headers = {"User-Agent": "Isopod/1.0", "Accept": "application/json"}
-    if CF_API_KEY:
-        headers["x-api-key"] = CF_API_KEY
+    key = cf_api_key()
+    if key:
+        headers["x-api-key"] = key
     return headers
 
 # Internal state for background update checks
@@ -112,6 +124,11 @@ SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 # Middleware added last runs first: security headers, CORS, then the cross-origin guard, then the login check.
 # Every /api route needs a session from the dashboard login (backend/auth.py).
 auth_store = auth.AuthStore(os.path.join(SERVERS_DIR, ".isopod_auth.json"))
+# CF_API_KEY too: it's what older setups set, and what the key store itself exports
+cf_key_store = curseforge_key.KeyStore(
+    os.path.join(SERVERS_DIR, ".isopod_curseforge_key.json"),
+    os.getenv("CURSEFORGE_API_KEY") or os.getenv("CF_API_KEY") or "")
+cf_key_store.apply()
 app.include_router(auth.create_router(auth_store))
 app.add_middleware(auth.AuthMiddleware, store=auth_store)
 
@@ -925,7 +942,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         old_env = env_as_dict(list(services.values())[0].get("environment"))
         # The server downloads CURSEFORGE_FILES itself. Compose fills the key in, so the file never holds the secret.
         # Added before comparing: the dashboard's copy of the config may not have it, and that isn't a change.
-        if CF_API_KEY and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
+        if cf_api_key() and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
             new_config.environment["CF_API_KEY"] = "${CF_API_KEY}"
         reason = describe_update(old_env, new_config.environment)
         if reason:
@@ -1679,6 +1696,34 @@ def update_settings(new_settings: Dict[str, Any]):
         json.dump(new_settings, f, indent=4)
     return {"message": "Settings updated"}
 
+class CurseForgeKeyRequest(BaseModel):
+    key: str
+
+
+@app.get("/api/settings/curseforge")
+def get_curseforge_key_status():
+    """Whether a CurseForge API key is set and where from. Never the key itself (#178)."""
+    return cf_key_store.status()
+
+
+@app.put("/api/settings/curseforge")
+async def save_curseforge_key(req: CurseForgeKeyRequest):
+    key = curseforge_key.normalize(req.key)
+    try:
+        curseforge_key.validate_format(key)
+        await curseforge_key.check(key)
+    except curseforge_key.CurseForgeKeyError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    cf_key_store.save(key)
+    return cf_key_store.status()
+
+
+@app.delete("/api/settings/curseforge")
+def remove_curseforge_key():
+    cf_key_store.remove()
+    return cf_key_store.status()
+
+
 # Meta & Mod Proxy Endpoints
 VERSION_MANIFEST_URL = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
 cached_versions = {"time": 0, "data": None}
@@ -1996,7 +2041,11 @@ async def get_curseforge_project_versions(project_id: str):
                     })
                 return results
             else:
+                if res.status_code in (401, 403):
+                    raise cf_status_error(res.status_code)
                 raise HTTPException(status_code=res.status_code, detail="Failed to fetch CurseForge versions")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"CurseForge API error: {str(e)}")
 
@@ -2158,7 +2207,7 @@ async def cf_newest_file(client: httpx.AsyncClient, project_id: str, mc_version:
             params["modLoaderType"] = loader_type
         res = await client.get(f"{CF_API_BASE}/mods/{project_id}/files", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code} for project {project_id}")
+            raise cf_status_error(res.status_code, f" for project {project_id}")
         files = [f for f in res.json().get("data") or [] if not f.get("isServerPack") and not cf_file_is_client_only(f)]
         if files:
             # ISO 8601 timestamps sort as strings
@@ -2226,12 +2275,12 @@ async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] =
     params = {k: v for k, v in params.items() if v is not None}
 
     try:
-        if not CF_API_KEY:
-            raise HTTPException(status_code=503, detail="CURSEFORGE_API_KEY is not set")
+        if not cf_api_key():
+            raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
         async with httpx.AsyncClient() as client:
             res = await client.get(f"{CF_API_BASE}/mods/search", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code}")
+            raise cf_status_error(res.status_code)
         data = res.json()
     except HTTPException:
         raise
@@ -2429,7 +2478,7 @@ async def _create_instance(req):
                 # itzg's CF_SLUG needs the slug, but the frontend sends the numeric project ID
                 res = await client.get(f"{CF_API_BASE}/mods/{cf_project_id}", headers=cf_api_headers(), timeout=20.0)
                 if res.status_code != 200:
-                    raise HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code} while resolving modpack {cf_project_id}")
+                    raise cf_status_error(res.status_code, f" while resolving modpack {cf_project_id}")
                 cf_slug = res.json().get("data", {}).get("slug") or cf_slug
                 if req.modpack_version:
                     file_id = cf_file_id
@@ -3800,8 +3849,8 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
     if provider == "curseforge":
         if not project_id.isdigit():
             raise HTTPException(status_code=400, detail="Invalid CurseForge project ID")
-        if not CF_API_KEY:
-            raise HTTPException(status_code=503, detail="CURSEFORGE_API_KEY is not set")
+        if not cf_api_key():
+            raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
         try:
             async with httpx.AsyncClient() as client:
                 return await cf_required_dependencies(client, project_id, mc_version, instance_mod_loader({"TYPE": loader}))
@@ -4770,7 +4819,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                 continue
             if rec.get("file") and rec["file"].lower().replace(".jar", "") in existing_stems:
                 continue
-            if not CF_API_KEY:
+            if not cf_api_key():
                 failed.append(label)
                 continue
             try:
