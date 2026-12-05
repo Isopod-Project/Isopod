@@ -23,7 +23,7 @@ Isopod prints its logo and version to the logs when it starts. If your log viewe
 
 On Linux, host `docker ps` lists each running server and `docker logs <container>` shows its logs. Each server publishes its own ports. Use any free TCP port for Java or UDP port for Bedrock and Java cross-play. Stopping, updating, or recreating the dashboard leaves those servers running. Keep the same servers directory so the dashboard can find their configuration when it starts again.
 
-The dashboard has root-equivalent access to the host through `/var/run/docker.sock`. Keep dashboard access private. Server data defaults to `/DATA/AppData/isopod/servers`. To use another directory, set `ISOPOD_SERVERS_DIR` to its absolute host path in the repo's `.env` file. Use the real path if the directory is a symlink. Compose mounts it at the same path inside Isopod so the host daemon can mount each instance's data.
+The dashboard has root-equivalent access to the host through `/var/run/docker.sock`. Keep dashboard access private. Only forward your servers' game ports. Each server container runs unprivileged, with no Linux capabilities, a read-only root filesystem, its own RCON password and its own network, so the game port is the one part meant to face the internet. See the wiki's *How Server Containers Are Locked Down*. Server data defaults to `/DATA/AppData/isopod/servers`. To use another directory, set `ISOPOD_SERVERS_DIR` to its absolute host path in the repo's `.env` file. Use the real path if the directory is a symlink. Compose mounts it at the same path inside Isopod so the host daemon can mount each instance's data.
 
 ## Migrate from Docker-in-Docker on Linux
 

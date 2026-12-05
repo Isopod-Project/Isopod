@@ -105,7 +105,6 @@ def compose_service(slug: str, name: str, port: int, version: Optional[str], see
         "ports": [f"{port}:{BEDROCK_CONTAINER_PORT}/udp"],
         "environment": env,
         "volumes": ["./data:/data"],
-        "dns": ["8.8.8.8", "1.1.1.1"],
         "restart": "unless-stopped",
         # send-command writes to the server console through the container's stdin
         "stdin_open": True,

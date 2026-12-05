@@ -68,6 +68,8 @@ def environment(raw) -> Tuple[dict, List[str]]:
             value = "true" if value else "false"
         env[key] = literal(str(value))
     env.pop("CF_API_KEY", None)
+    # Every server gets its own RCON password; the imported one is replaced on write (#237)
+    env.pop("RCON_PASSWORD", None)
     if (env.get("TYPE") or "").upper() == "AUTO_CURSEFORGE" or env.get("CURSEFORGE_FILES"):
         env["CF_API_KEY"] = CF_API_KEY_REF
     return env, dropped
@@ -150,7 +152,6 @@ def rebuild(config, slug: str, default_image: Callable[[dict], str],
         "ports": ports,
         "environment": [f"{k}={v}" for k, v in env.items()],
         "volumes": ["./data:/data"],
-        "dns": ["8.8.8.8", "1.1.1.1"],
         "restart": crashes.RESTART_POLICIES[policy],
     }
     if is_bedrock:
