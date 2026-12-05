@@ -31,6 +31,8 @@ import re
 import secrets
 from typing import Optional, Tuple
 
+from .server_memory import container_limit
+
 # Tested itzg releases. Bump these deliberately, after checking every server type starts.
 JAVA_IMAGE_VERSION = "2026.11.1"
 BEDROCK_IMAGE_VERSION = "2026.11.1"
@@ -168,6 +170,12 @@ def apply(service: dict, bedrock_server: bool) -> bool:
         service["ports"] = [p for p in service["ports"] if not _publishes_rcon(p)]
 
     if not bedrock_server:
+        limit = container_limit(_env_get(env, "MAX_MEMORY") or _env_get(env, "MEMORY") or "1G")
+        if limit is None:
+            service.pop("mem_limit", None)
+            service.pop("memswap_limit", None)
+        else:
+            service["mem_limit"] = service["memswap_limit"] = limit
         password = _env_get(env, "RCON_PASSWORD")
         if not password or password == SHARED_RCON_DEFAULT:
             service["environment"] = _env_set(env, "RCON_PASSWORD", new_rcon_password())

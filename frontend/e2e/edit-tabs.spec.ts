@@ -330,6 +330,19 @@ test.describe("Configuration tab", () => {
     await page.getByRole("button", { name: "Configuration" }).click()
   })
 
+  test("warns about the replacement heap and still allows saving", async ({ page }) => {
+    await page.route("**/api/system/memory-check?**", route => {
+      const params = new URL(route.request().url()).searchParams
+      return route.fulfill({ json: {
+        overcommitted: params.get("instance_id") === "alpha" && params.get("memory") === "8G",
+        message: "The host has too little memory.",
+      } })
+    })
+    await page.getByLabel("RAM", { exact: true }).fill("8G")
+    await expect(page.getByText("The host has too little memory.")).toBeVisible()
+    expect((await saveAndConfirm(page)).MEMORY).toBe("8G")
+  })
+
   test("Save Changes is disabled until something changes", async ({ page }) => {
     await expect(page.getByRole("button", { name: "Save Changes" })).toBeDisabled()
     await page.getByLabel("Value of MOTD").fill("Welcome")

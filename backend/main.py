@@ -1,4 +1,5 @@
 import os
+import sys
 import subprocess
 import shutil
 import re
@@ -25,7 +26,7 @@ from . import backups
 from . import instance_compose
 from . import server_hardening
 from . import exported_compose
-from . import resource_usage
+from . import resource_usage, server_memory
 from . import players
 from . import modpacks
 from . import memory_advice
@@ -43,6 +44,10 @@ from . import banner
 from . import self_update
 from . import server_properties
 import threading
+
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(line_buffering=True)
 
 load_dotenv()
 
@@ -373,8 +378,19 @@ def get_resource_usage():
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
     instances = list_instances()
-    allocated = {inst.id: resource_usage.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
+    allocated = {inst.id: server_memory.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
+
+@app.get("/api/system/memory-check")
+def check_server_memory(memory: Optional[str] = None, instance_id: Optional[str] = None):
+    if memory is not None and not MEMORY_RE.fullmatch(memory.strip()):
+        raise HTTPException(status_code=422, detail="Use a memory size such as 4G or 3072M.")
+    client = get_docker_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Docker client not initialized")
+    running = resource_usage.running_instances(client, [inst.id for inst in list_instances()])
+    return resource_usage.memory_check(running, memory, instance_id)
+
 
 def docker_host_memory() -> Optional[int]:
     """Memory the Docker daemon's host has, in bytes, or None when Docker can't say."""

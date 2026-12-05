@@ -4,25 +4,12 @@ CPU percentages are normalised to the whole host (100% means every core is busy)
 server's share and the overall total use the same scale. RAM usage excludes reclaimable
 page cache, matching what `docker stats` reports.
 """
-import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
 
-from . import instance_compose
+from . import instance_compose, server_memory
 
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
-
-MEMORY_UNITS = {"": 1, "B": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
-
-
-def parse_memory(value: Optional[str]) -> Optional[int]:
-    """Convert a MEMORY setting such as "2G" or "512M" into bytes."""
-    if not value:
-        return None
-    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([BKMGT]?)B?\s*", str(value).upper())
-    if not m:
-        return None
-    return int(float(m.group(1)) * MEMORY_UNITS[m.group(2)])
 
 
 def memory_used(stats: dict) -> int:
@@ -56,21 +43,62 @@ def _container_stats(container) -> Optional[dict]:
     return {"cpu_percent": cpu_percent(stats), "memory_used": memory_used(stats)}
 
 
-def collect(client, instance_ids: List[str], allocated: Dict[str, Optional[int]]) -> dict:
-    """Usage for every running instance plus host totals.
-
-    `allocated` maps instance id to its configured MEMORY in bytes (None when unknown).
-    """
+def running_instances(client, instance_ids):
     project_to_instance = {}
     for instance_id in instance_ids:
         for name in instance_compose.project_names(instance_id):
             project_to_instance.setdefault(name, instance_id)
 
-    containers = [
-        c for c in client.containers.list(filters={"label": COMPOSE_PROJECT_LABEL})
-        if c.labels.get(COMPOSE_PROJECT_LABEL) in project_to_instance
-    ]
+    return {
+        container: project_to_instance[container.labels[COMPOSE_PROJECT_LABEL]]
+        for container in client.containers.list(filters={"label": COMPOSE_PROJECT_LABEL})
+        if container.labels.get(COMPOSE_PROJECT_LABEL) in project_to_instance
+    }
 
+
+def host_memory():
+    try:
+        with open("/proc/meminfo") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def memory_check(running, memory=None, instance_id=None):
+    allocated = 0
+    for container, name in running.items():
+        if name == instance_id:
+            continue
+        attrs = container.attrs
+        limit = attrs.get("HostConfig", {}).get("Memory")
+        if not limit:
+            # Existing containers acquire their limit on the next start.
+            env = dict(item.split("=", 1) for item in attrs.get("Config", {}).get("Env", []) if "=" in item)
+            if env.get("TYPE", "").upper() != "BEDROCK":
+                limit = server_memory.container_limit(env.get("MAX_MEMORY") or env.get("MEMORY") or "1G")
+        allocated += limit or 0
+    requested = server_memory.container_limit(memory) or 0
+    total = host_memory()
+    gib = 1024 ** 3
+    overcommitted = total is not None and allocated + requested > max(0, total - gib)
+    message = ""
+    if overcommitted:
+        message = (f"Server memory limits add up to {(allocated + requested) / gib:.1f} GiB. "
+                   f"The host has {total / gib:.1f} GiB, including 1 GiB reserved for Isopod and the OS. "
+                   "Reduce RAM allocations or run fewer servers at once.")
+    return dict(total=total, allocated=allocated, requested=requested, overcommitted=overcommitted, message=message)
+
+
+def collect(client, instance_ids: List[str], allocated: Dict[str, Optional[int]]) -> dict:
+    """Usage for every running instance plus host totals.
+
+    `allocated` maps instance id to its configured MEMORY in bytes (None when unknown).
+    """
+    running = running_instances(client, instance_ids)
+    containers = list(running)
     # `stats(stream=False)` blocks for about a second per container while Docker takes two
     # samples, so read them in parallel.
     with ThreadPoolExecutor(max_workers=max(len(containers), 1)) as pool:
@@ -80,7 +108,7 @@ def collect(client, instance_ids: List[str], allocated: Dict[str, Optional[int]]
     for container, result in zip(containers, results):
         if result is None:
             continue
-        instance_id = project_to_instance[container.labels[COMPOSE_PROJECT_LABEL]]
+        instance_id = running[container]
         entry = instances.setdefault(instance_id, {
             "cpu_percent": 0.0,
             "memory_used": 0,
@@ -95,6 +123,7 @@ def collect(client, instance_ids: List[str], allocated: Dict[str, Optional[int]]
         info = {}
 
     return {
+        "memory_check": memory_check(running),
         "instances": {k: {**v, "cpu_percent": round(v["cpu_percent"], 1)} for k, v in instances.items()},
         "total": {
             "cpu_percent": round(sum(v["cpu_percent"] for v in instances.values()), 1),
