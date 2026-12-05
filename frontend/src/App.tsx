@@ -3240,6 +3240,9 @@ export default function App() {
             </header>
 
             <main className={`flex-1 overflow-auto p-6 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
+               {resourceUsage?.memory_check?.overcommitted && (
+                  <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200">{resourceUsage.memory_check.message}</div>
+               )}
                {connectionLost && instances.length > 0 && (
                   <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 text-sm">
                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
@@ -7282,8 +7285,9 @@ export default function App() {
                                           </div>
                                           <div className="shrink-0 max-w-sm">
                                              <MemoryPicker
-                                                value={config.environment.MEMORY || ""}
-                                                onChange={(m) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, MEMORY: m } }))}
+                                                instanceId={selectedInstance?.id}
+                                                value={config.environment.MAX_MEMORY || config.environment.MEMORY || ""}
+                                                onChange={(m) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, MEMORY: m, ...(prev.environment.MAX_MEMORY ? { MAX_MEMORY: m } : {}) } }))}
                                                 advice={instanceMemoryAdvice}
                                              />
                                           </div>

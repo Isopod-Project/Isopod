@@ -9,6 +9,7 @@ export interface InstanceUsage {
 }
 
 export interface ResourceUsage {
+   memory_check?: { overcommitted: boolean; message: string };
    instances: Record<string, InstanceUsage>;
    total: {
       cpu_percent: number;

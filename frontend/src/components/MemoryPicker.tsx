@@ -1,3 +1,4 @@
+import { useState, useEffect } from "react";
 import { MemoryStick, RefreshCw, AlertTriangle } from "lucide-react";
 
 // RAM the backend suggests for a server, from /api/modpacks/memory or /api/instances/{id}/memory (#284)
@@ -49,11 +50,30 @@ interface Props {
    advice?: MemoryAdvice | null;
    loading?: boolean;
    compact?: boolean;
+   instanceId?: string;
 }
 
 /** RAM (Java heap) for a server, with presets and the backend's suggestion. */
-export default function MemoryPicker({ value, onChange, advice: rawAdvice, loading, compact }: Props) {
+export default function MemoryPicker({ value, onChange, advice: rawAdvice, loading, compact, instanceId }: Props) {
    const size = gb(value);
+   const [warning, setWarning] = useState("");
+   useEffect(() => {
+      setWarning("");
+      if (!isValidMemory(value)) return;
+      const controller = new AbortController();
+      const query = new URLSearchParams({ memory: value });
+      if (instanceId) query.set("instance_id", instanceId);
+      const timer = window.setTimeout(async () => {
+         try {
+            const res = await fetch(`/api/system/memory-check?${query}`, { signal: controller.signal });
+            if (res.ok) {
+               const check = await res.json();
+               if (!controller.signal.aborted && check.overcommitted) setWarning(check.message);
+            }
+         } catch { /* The capacity check is advisory. */ }
+      }, 250);
+      return () => { window.clearTimeout(timer); controller.abort(); };
+   }, [value, instanceId]);
    // No mods counted (a server whose pack hasn't installed yet) is nothing to suggest from;
    // the advice still carries Docker's memory for the warning below
    const advice = rawAdvice && (rawAdvice.basis === "pack" || rawAdvice.mods > 0) ? rawAdvice : null;
@@ -93,6 +113,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
                </button>
             )}
          </div>
+         {warning && <p role="status" className="text-xs text-yellow-400">{warning}</p>}
          {loading && (
             <p className="text-[10px] text-neutral-500 flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Checking how much RAM this pack needs...</p>
          )}

@@ -9,14 +9,14 @@ export interface CrashInfo {
 
 /** Short status text for a crash, e.g. "Crashed (Code: 1)". */
 export const crashLabel = (crash: CrashInfo) => {
-   if (crash.state === "halted") return "Crash loop stopped";
+   if (crash.state === "halted") return crash.oom_killed ? "Out of memory · Crash loop stopped" : "Crash loop stopped";
    if (crash.state === "restarting") return "Restarting after crash";
    if (crash.state === "recovered") return "Recovered from crash";
    return crash.oom_killed ? "Out of memory" : `Crashed (Code: ${crash.exit_code ?? "?"})`;
 };
 
 // Where the RAM setting lives, for crashes caused by running out of memory (#284)
-const RAM_HINT = " Give it more RAM under Edit → Configuration.";
+const RAM_HINT = " Give it more RAM under Edit → Configuration or run fewer servers at once.";
 
 /** What happened, in a sentence, for the sidebar banner. */
 export const crashSummary = (crash: CrashInfo) => {

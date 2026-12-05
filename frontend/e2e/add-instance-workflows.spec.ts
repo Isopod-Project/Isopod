@@ -224,6 +224,18 @@ test.describe("Modrinth modpacks", () => {
     await expect(page.getByRole("button", { name: /Next/ })).toBeDisabled()
   })
 
+  test("warns before saving a RAM allocation and clears the warning for a smaller heap", async ({ page }) => {
+    await page.route("**/api/system/memory-check?**", route => route.fulfill({ json: {
+      overcommitted: new URL(route.request().url()).searchParams.get("memory") === "8G",
+      message: "Reduce RAM allocations or run fewer servers at once.",
+    } }))
+    await page.getByRole("button", { name: "8G", exact: true }).click()
+    const warning = page.getByText("Reduce RAM allocations or run fewer servers at once.")
+    await expect(warning).toBeVisible()
+    await page.getByRole("button", { name: "2G", exact: true }).click()
+    await expect(warning).toHaveCount(0)
+  })
+
   test("choosing a pack fills the name, picks the latest release and creates from the chosen version", async ({ page }) => {
     await page.getByText("Fabulously Optimized").click()
     await expect(page.getByPlaceholder("e.g. My Modded World")).toHaveValue("Fabulously Optimized")
@@ -236,6 +248,18 @@ test.describe("Modrinth modpacks", () => {
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => created.length).toBe(1)
     expect(created[0]).toMatchObject({ name: "Fabulously Optimized", modrinth_id: "fabulously", modpack_version: "v2" })
+  })
+
+  test("warns before saving a RAM allocation and clears the warning for a smaller heap", async ({ page }) => {
+    await page.route("**/api/system/memory-check?**", route => route.fulfill({ json: {
+      overcommitted: new URL(route.request().url()).searchParams.get("memory") === "8G",
+      message: "Reduce RAM allocations or run fewer servers at once.",
+    } }))
+    await page.getByRole("button", { name: "8G", exact: true }).click()
+    const warning = page.getByText("Reduce RAM allocations or run fewer servers at once.")
+    await expect(warning).toBeVisible()
+    await page.getByRole("button", { name: "2G", exact: true }).click()
+    await expect(warning).toHaveCount(0)
   })
 
   test("choosing a pack fills in the suggested RAM, and a value you pick yourself stays (#284)", async ({ page }) => {
