@@ -727,7 +727,14 @@ def repair_install_settings(config: dict) -> List[str]:
     env = env_as_dict(raw_env)
     image = service.get("image")
     variant = server_hardening.java_variant(image) if isinstance(image, str) else None
-    changed = curseforge_installs.repair_env(env, variant)
+    changed = []
+    # 1.16 servers made before #284 got Java 8, which crashes older Forge 1.16.5 builds
+    if (isinstance(image, str) and server_hardening.JAVA_REPO in image and variant == "java8"
+            and str(env.get("VERSION", "")).startswith("1.16")):
+        image = service["image"] = server_hardening.java_image("java11")
+        variant = "java11"
+        changed.append("image")
+    changed += curseforge_installs.repair_env(env, variant)
     # A Java server out of heap could hang instead of exiting (#284)
     is_java = isinstance(image, str) and server_hardening.JAVA_REPO in image
     if is_java and crashes.exit_on_oom(env):
@@ -2053,6 +2060,10 @@ def get_java_tag_for_mc_version(mc_version: str) -> str:
                         return "java17"
                     elif minor >= 17:
                         return "java17"
+                    elif minor == 16:
+                        # Forge 1.16.5 before 36.2.26 crashes on Java 8 updates from 8u321 on,
+                        # and every 1.16 loader runs on Java 11 (#284)
+                        return "java11"
                     else:
                         return "java8"
             else:

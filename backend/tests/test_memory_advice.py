@@ -175,5 +175,27 @@ class CreateMemoryValidationTests(unittest.TestCase):
             self.assertFalse(main.MEMORY_RE.fullmatch(value), value)
 
 
+class Java11For116Tests(unittest.TestCase):
+    def test_new_116_servers_get_java11_and_older_keep_java8(self):
+        from backend import main
+        self.assertEqual(main.get_java_tag_for_mc_version("1.16.5"), "java11")
+        self.assertEqual(main.get_java_tag_for_mc_version("1.12.2"), "java8")
+        self.assertEqual(main.get_java_tag_for_mc_version("1.17.1"), "java17")
+
+    def test_start_moves_existing_116_server_off_java8(self):
+        from backend import main
+        config = {"services": {"mc": {"image": "itzg/minecraft-server:2026.11.1-java8",
+                                      "environment": ["TYPE=AUTO_CURSEFORGE", "VERSION=1.16.5"]}}}
+        self.assertIn("image", main.repair_install_settings(config))
+        self.assertEqual(config["services"]["mc"]["image"], "itzg/minecraft-server:2026.11.1-java11")
+
+    def test_start_leaves_112_server_on_java8(self):
+        from backend import main
+        config = {"services": {"mc": {"image": "itzg/minecraft-server:2026.11.1-java8",
+                                      "environment": ["TYPE=FORGE", "VERSION=1.12.2"]}}}
+        self.assertNotIn("image", main.repair_install_settings(config))
+        self.assertTrue(config["services"]["mc"]["image"].endswith("-java8"))
+
+
 if __name__ == "__main__":
     unittest.main()

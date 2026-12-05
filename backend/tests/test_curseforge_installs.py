@@ -174,7 +174,7 @@ class NewCurseForgeServerTests(unittest.TestCase):
         self.assertEqual(env["CF_EXCLUDE_MODS"], cf.exclude_mods_value())
 
     def test_java8_server_gets_no_add_opens(self):
-        env, image = self.create("1.16.5")
+        env, image = self.create("1.12.2")
         self.assertTrue(image.endswith("-java8"))
         self.assertNotIn("JVM_OPTS", env)
 
