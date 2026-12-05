@@ -28,6 +28,7 @@ from . import exported_compose
 from . import resource_usage
 from . import players
 from . import modpacks
+from . import memory_advice
 from . import curseforge_key
 from . import curseforge_installs
 from . import crashes
@@ -237,6 +238,8 @@ class CreateInstanceRequest(BaseModel):
     properties: Optional[Dict[str, str]] = None
 
 EULA_REQUIRED = "You must accept the Minecraft EULA to create a server."
+# A MEMORY value itzg accepts, as in 4G or 3072M (#284)
+MEMORY_RE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,2})?[MmGg]")
 
 
 class RenameInstanceRequest(BaseModel):
@@ -372,6 +375,49 @@ def get_resource_usage():
     instances = list_instances()
     allocated = {inst.id: resource_usage.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
+
+def docker_host_memory() -> Optional[int]:
+    """Memory the Docker daemon's host has, in bytes, or None when Docker can't say."""
+    client = get_docker_client()
+    if not client:
+        return None
+    try:
+        return client.info().get("MemTotal") or None
+    except Exception:
+        return None
+
+@app.get("/api/modpacks/memory")
+async def suggest_modpack_memory(source: str, project: str, version: str):
+    """RAM to suggest for a new server from this modpack version (#284)."""
+    host_memory = await asyncio.to_thread(docker_host_memory)
+    try:
+        async with httpx.AsyncClient(headers=modpacks.HEADERS) as client:
+            if source == "modrinth":
+                counts = await memory_advice.modrinth_pack(client, url_segment(version, "modpack version"))
+            elif source == "curseforge":
+                if not cf_api_key():
+                    raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+                counts = await memory_advice.curseforge_pack(
+                    client, CF_API_BASE, cf_api_headers(),
+                    cf_numeric_id(project, "project"), cf_numeric_id(version, "file"))
+            else:
+                raise HTTPException(status_code=400, detail="Source must be modrinth or curseforge.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Couldn't read the modpack to suggest RAM: {e}")
+    return memory_advice.suggest(counts[0], counts[1], host_memory)
+
+@app.get("/api/instances/{instance_id}/memory")
+def suggest_instance_memory(instance_id: str):
+    """The server's RAM setting, and RAM to suggest from the mods it has installed (#284)."""
+    path = get_instance_path(instance_id)
+    mods_dir = get_instance_mods_dir(instance_id, create=False)
+    mods = 0
+    if os.path.isdir(mods_dir) and not is_plugin_server(read_compose_env(path).get("TYPE")):
+        mods = sum(1 for e in os.scandir(mods_dir) if e.is_file() and e.name.lower().endswith(".jar"))
+    return {**memory_advice.suggest(mods, None, docker_host_memory()),
+            "current": get_instance_memory_setting(path)}
 
 @app.get("/api/groups")
 def list_groups():
@@ -681,7 +727,18 @@ def repair_install_settings(config: dict) -> List[str]:
     env = env_as_dict(raw_env)
     image = service.get("image")
     variant = server_hardening.java_variant(image) if isinstance(image, str) else None
-    changed = curseforge_installs.repair_env(env, variant)
+    changed = []
+    # 1.16 servers made before #284 got Java 8, which crashes older Forge 1.16.5 builds
+    if (isinstance(image, str) and server_hardening.JAVA_REPO in image and variant == "java8"
+            and str(env.get("VERSION", "")).startswith("1.16")):
+        image = service["image"] = server_hardening.java_image("java11")
+        variant = "java11"
+        changed.append("image")
+    changed += curseforge_installs.repair_env(env, variant)
+    # A Java server out of heap could hang instead of exiting (#284)
+    is_java = isinstance(image, str) and server_hardening.JAVA_REPO in image
+    if is_java and crashes.exit_on_oom(env):
+        changed.append("JVM_XX_OPTS")
     if changed:
         if isinstance(raw_env, dict):
             service["environment"] = env
@@ -2003,6 +2060,10 @@ def get_java_tag_for_mc_version(mc_version: str) -> str:
                         return "java17"
                     elif minor >= 17:
                         return "java17"
+                    elif minor == 16:
+                        # Forge 1.16.5 before 36.2.26 crashes on Java 8 updates from 8u321 on,
+                        # and every 1.16 loader runs on Java 11 (#284)
+                        return "java11"
                     else:
                         return "java8"
             else:
@@ -2399,6 +2460,8 @@ async def _create_instance(req):
     # Validate before creating files or making any outbound request.
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    if req.memory and not MEMORY_RE.fullmatch(req.memory.strip()):
+        raise HTTPException(status_code=400, detail="RAM must be a size like 4G or 3072M.")
     try:
         properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
     except ValueError as e:
@@ -2441,7 +2504,7 @@ async def _create_instance(req):
                     "EULA=TRUE",
                     f"TYPE={req.template.upper()}",
                     f"VERSION={req.version or 'latest'}",
-                    f"MEMORY={req.memory or '1G'}",
+                    f"MEMORY={(req.memory or '1G').strip()}",
                     f"MOTD={req.name} Hosted by Isopod",
                     "ENABLE_RCON=true",
                     f"SEED={req.seed or ''}",
@@ -3442,6 +3505,12 @@ def _docker_time(value: Optional[str]) -> float:
     except ValueError:
         return 0
 
+def _safe_logs(container) -> str:
+    try:
+        return container.logs(tail=200).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
 def current_crash_state(path: str, containers, is_running: bool) -> Optional[dict]:
     """What the dashboard should say about crashes: crashed, restarting, halted, recovered, or nothing."""
     meta = get_instance_meta(path)
@@ -3463,7 +3532,8 @@ def current_crash_state(path: str, containers, is_running: bool) -> Optional[dic
                     "state": "crashed",
                     "time": finished,
                     "exit_code": state.get("ExitCode"),
-                    "oom_killed": bool(state.get("OOMKilled")),
+                    "oom_killed": bool(state.get("OOMKilled")) or crashes.heap_exhausted(path)
+                                  or crashes.HEAP_OOM in _safe_logs(c),
                 }
     return None
 
@@ -3640,11 +3710,18 @@ def _halt_crash_loop(path: str) -> None:
     if result.returncode != 0:
         print(f"[watchdog] Failed to stop {os.path.basename(path)}: {result.stderr.strip()}")
 
+def _container_log_tail(container_id: str) -> str:
+    client = get_docker_client()
+    if not client:
+        return ""
+    return client.containers.get(container_id).logs(tail=200).decode("utf-8", errors="replace")
+
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
     save_meta=save_instance_meta,
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
+    container_log=_container_log_tail,
 )
 
 async def backup_schedule_loop():

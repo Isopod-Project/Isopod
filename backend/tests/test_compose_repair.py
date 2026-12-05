@@ -107,7 +107,7 @@ class RepairTests(unittest.TestCase):
         write(self.compose, data)
         self.assertEqual(main.repair_compose_service(self.instance), ["image"])
         service = read(self.compose)["services"]["mc"]
-        self.assertEqual(service["image"], main.server_hardening.java_image("java8"))
+        self.assertEqual(service["image"], main.server_hardening.java_image("java11"))
         # The user's own choices stay
         self.assertEqual(service["ports"], ["25570:25565"])
         self.assertEqual(service["restart"], "no")

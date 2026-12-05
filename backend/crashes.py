@@ -39,11 +39,15 @@ class CrashWatchdog:
         save_meta: Callable[[str, dict], None],
         get_policy: Callable[[str], str],
         halt: Callable[[str], None],
+        container_log: Optional[Callable[[str], str]] = None,
     ):
         self.resolve_instance = resolve_instance
         self.save_meta = save_meta
         self.get_policy = get_policy
         self.halt = halt
+        # The end of a container's own output. With EXIT_ON_OOM, Java exits before the game log
+        # records the error, so only the container output says it ran out of heap.
+        self.container_log = container_log
         self._kills: Dict[str, float] = {}
         self._ooms: Dict[str, float] = {}
         self._crashes: Dict[str, List[float]] = {}
@@ -80,6 +84,8 @@ class CrashWatchdog:
         path = self.resolve_instance(project)
         if not path:
             return None
+        # Java running out of heap exits with code 1; only the log says why (#284)
+        out_of_memory = out_of_memory or heap_exhausted(path) or self._log_says_oom(container_id)
 
         history = [t for t in self._crashes.get(path, []) if now - t < CRASH_LOOP_WINDOW] + [now]
         self._crashes[path] = history
@@ -96,6 +102,14 @@ class CrashWatchdog:
         else:
             self.save_meta(path, {"last_crash": crash})
         return crash
+
+    def _log_says_oom(self, container_id: str) -> bool:
+        if not self.container_log or not container_id:
+            return False
+        try:
+            return HEAP_OOM in (self.container_log(container_id) or "")
+        except Exception:
+            return False
 
     def run(self, get_client: Callable[[], object]) -> None:
         """Follow Docker events forever, reconnecting when the stream drops."""
@@ -114,6 +128,39 @@ class CrashWatchdog:
             except Exception as e:
                 print(f"[watchdog] Docker event stream ended ({e}); reconnecting.")
             time.sleep(5)
+
+
+# Java's heap filling up. Docker's OOM kill is the other way a server runs out of memory.
+HEAP_OOM = "java.lang.OutOfMemoryError"
+LOG_TAIL_BYTES = 512 * 1024
+
+
+# Java keeps running after a thread runs out of heap, and the server can sit at
+# "Preparing spawn area: 0%" forever without crashing. This makes it exit instead, so the
+# watchdog sees the crash and the dashboard can say it ran out of memory (#284).
+EXIT_ON_OOM = "-XX:+ExitOnOutOfMemoryError"
+
+
+def exit_on_oom(env: dict) -> bool:
+    """Add EXIT_ON_OOM to a Java server's JVM_XX_OPTS. Returns whether env changed."""
+    opts = str(env.get("JVM_XX_OPTS") or "")
+    if EXIT_ON_OOM in opts.split():
+        return False
+    env["JVM_XX_OPTS"] = f"{opts} {EXIT_ON_OOM}".strip()
+    return True
+
+
+def heap_exhausted(instance_path: str) -> bool:
+    """Whether the server's latest log ends in Java running out of heap."""
+    log = os.path.join(instance_path, "data", "logs", "latest.log")
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - LOG_TAIL_BYTES))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return HEAP_OOM in tail
 
 
 # --- Crash reports ------------------------------------------------------------------

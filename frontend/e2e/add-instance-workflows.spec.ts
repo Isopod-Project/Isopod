@@ -237,6 +237,38 @@ test.describe("Modrinth modpacks", () => {
     await expect.poll(() => created.length).toBe(1)
     expect(created[0]).toMatchObject({ name: "Fabulously Optimized", modrinth_id: "fabulously", modpack_version: "v2" })
   })
+
+  test("choosing a pack fills in the suggested RAM, and a value you pick yourself stays (#284)", async ({ page }) => {
+    const asked: URL[] = []
+    await page.route("**/api/modpacks/memory?**", (route) => {
+      const url = new URL(route.request().url())
+      asked.push(url)
+      const capped = url.searchParams.get("version") === "v2"
+      return route.fulfill({ json: {
+        memory: capped ? "5G" : "4G", wanted: capped ? "8G" : "4G", capped, mods: capped ? 450 : 120,
+        basis: "mods", host_memory: 7.7 * 1024 ** 3,
+      } })
+    })
+    await page.getByText("Fabulously Optimized").click()
+    const ram = page.getByLabel("RAM", { exact: true })
+    await expect(ram).toHaveValue("4G")
+    await expect(page.getByText("Suggested for 120 mods: 4G.")).toBeVisible()
+    expect(asked[0].searchParams.get("source")).toBe("modrinth")
+    expect(asked[0].searchParams.get("project")).toBe("fabulously")
+
+    await page.getByRole("button", { name: "2G", exact: true }).click()
+    await page.locator("select").filter({ has: page.locator('option[value="v2"]') }).selectOption("v2")
+    await expect(page.getByText(/Docker only has 7\.7 GB, so 5G is the most that fits/)).toBeVisible()
+    await expect(ram).toHaveValue("2G")
+    await page.getByRole("button", { name: "Use 5G" }).click()
+    await expect(ram).toHaveValue("5G")
+
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect.poll(() => created.length).toBe(1)
+    expect(created[0]).toMatchObject({ memory: "5G", modpack_version: "v2" })
+  })
 })
 
 test.describe("Import archive", () => {

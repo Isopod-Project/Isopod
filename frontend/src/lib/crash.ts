@@ -15,14 +15,21 @@ export const crashLabel = (crash: CrashInfo) => {
    return crash.oom_killed ? "Out of memory" : `Crashed (Code: ${crash.exit_code ?? "?"})`;
 };
 
+// Where the RAM setting lives, for crashes caused by running out of memory (#284)
+const RAM_HINT = " Give it more RAM under Edit → Configuration.";
+
 /** What happened, in a sentence, for the sidebar banner. */
 export const crashSummary = (crash: CrashInfo) => {
    const cause = crash.oom_killed ? "ran out of memory" : `stopped unexpectedly (exit code ${crash.exit_code ?? "unknown"})`;
    const when = crash.time ? ` at ${new Date(crash.time * 1000).toLocaleTimeString()}` : "";
+   const hint = crash.oom_killed ? RAM_HINT : "";
    if (crash.state === "halted") {
+      if (crash.oom_killed) {
+         return `The server ran out of memory ${crash.count ?? "several"} times within 2 minutes, so Isopod stopped restarting it.${RAM_HINT}`;
+      }
       return `The server crashed ${crash.count ?? "several"} times within 2 minutes, so Isopod stopped restarting it. Check the crash report, then start it again when it's fixed.`;
    }
-   if (crash.state === "recovered") return `The server ${cause}${when} and was restarted automatically.`;
-   if (crash.state === "restarting") return `The server ${cause}${when}. Docker is restarting it.`;
-   return `The server ${cause}${when}.`;
+   if (crash.state === "recovered") return `The server ${cause}${when} and was restarted automatically.${hint}`;
+   if (crash.state === "restarting") return `The server ${cause}${when}. Docker is restarting it.${hint}`;
+   return `The server ${cause}${when}.${hint}`;
 };
