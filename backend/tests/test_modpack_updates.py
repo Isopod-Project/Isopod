@@ -210,6 +210,26 @@ class ModpackEndpointTests(unittest.TestCase):
             self.assertIsNone(modpacks.cached_update(data_dir, None, None))
         client.assert_not_called()
 
+    def test_instance_status_carries_the_cached_update_for_the_badge(self):
+        docker_client = mock.Mock()
+        docker_client.containers.list.return_value = []
+        with mock.patch.object(main, "get_docker_client", return_value=docker_client), \
+                mock.patch.object(main, "get_public_ip", mock.AsyncMock(return_value="203.0.113.1")):
+            data = self.client.get("/api/instances/packy/status").json()
+            self.assertEqual(data["modpack_update"], {"current": "1.0.0", "latest": "2.0.0"})
+            self.write_compose(env=["TYPE=FABRIC"])
+            self.assertIsNone(self.client.get("/api/instances/packy/status").json()["modpack_update"])
+
+    def test_a_mod_disabled_in_the_mods_tab_stays_excluded_after_an_update(self):
+        mods_dir = os.path.join(self.path, "data", "mods")
+        os.makedirs(mods_dir)
+        open(os.path.join(mods_dir, "foo-1.jar.disabled"), "w").close()
+        modpacks.save(self.path, "my-pack", "old11111", [{"filename": "foo-1.jar", "project_id": "foo"}])
+        self.write_compose(env=["TYPE=MODRINTH", "VERSION=1.20.1", "MODRINTH_MODPACK=my-pack", "MODRINTH_VERSION=old11111"])
+        self.assertEqual(self.post_update().status_code, 200)
+        env = dict(item.split("=", 1) for item in self.read_compose()["environment"])
+        self.assertCountEqual(env["MODRINTH_EXCLUDE_FILES"].split(","), ["hud-2.jar", "foo-2.jar"])
+
     def test_update_rewrites_the_compose_file(self):
         res = self.post_update()
         self.assertEqual(res.status_code, 200)

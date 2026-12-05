@@ -582,7 +582,9 @@ async def get_instance_status(instance_id: str):
         "last_online": last_online,
         "containers": container_info,
         "startup_status": startup_status,
-        "startup_percent": startup_percent
+        "startup_percent": startup_percent,
+        # A newer modpack version from the update cache, or None; drives the Update Available badge
+        "modpack_update": modpack_update,
     }
 
 def default_java_image(env: dict) -> str:
@@ -3594,6 +3596,8 @@ async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
     saved = modpacks.load_saved(path, None)
     old_mods = saved.get("mods", []) if saved else []
     previous = [x.strip() for x in env.get("MODRINTH_EXCLUDE_FILES", "").split(",") if x.strip()]
+    # The Mods tab disables a downloaded pack mod by renaming it to .jar.disabled; follow those too
+    previous += modpacks.disabled_pack_mods(get_instance_mods_dir(instance_id), old_mods)
     values = {
         "MODRINTH_VERSION": version["id"],
         "MODRINTH_EXCLUDE_FILES": ",".join(modpacks.merge_excludes(index_data, previous, old_mods, new_mods)),

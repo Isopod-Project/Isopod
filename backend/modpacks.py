@@ -394,6 +394,12 @@ async def load_target(modpack: str, version_id: str) -> dict:
     }
 
 
+def disabled_pack_mods(mods_dir: str, mods: List[dict]) -> List[str]:
+    """Filenames of the pack's mods that are on disk as .jar.disabled, so an update keeps them excluded."""
+    return [m["filename"] for m in mods
+            if m.get("filename") and os.path.isfile(os.path.join(mods_dir, m["filename"] + ".disabled"))]
+
+
 def merge_excludes(index_data: dict, previous: List[str], old_mods: List[dict], new_mods: List[dict]) -> List[str]:
     """MODRINTH_EXCLUDE_FILES for a new pack version.
 
