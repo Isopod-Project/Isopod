@@ -238,6 +238,8 @@ class CreateInstanceRequest(BaseModel):
     properties: Optional[Dict[str, str]] = None
 
 EULA_REQUIRED = "You must accept the Minecraft EULA to create a server."
+# A MEMORY value itzg accepts, as in 4G or 3072M (#284)
+MEMORY_RE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,2})?[MmGg]")
 
 
 class RenameInstanceRequest(BaseModel):
@@ -2447,6 +2449,8 @@ async def _create_instance(req):
     # Validate before creating files or making any outbound request.
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    if req.memory and not MEMORY_RE.fullmatch(req.memory.strip()):
+        raise HTTPException(status_code=400, detail="RAM must be a size like 4G or 3072M.")
     try:
         properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
     except ValueError as e:
@@ -2489,7 +2493,7 @@ async def _create_instance(req):
                     "EULA=TRUE",
                     f"TYPE={req.template.upper()}",
                     f"VERSION={req.version or 'latest'}",
-                    f"MEMORY={req.memory or '1G'}",
+                    f"MEMORY={(req.memory or '1G').strip()}",
                     f"MOTD={req.name} Hosted by Isopod",
                     "ENABLE_RCON=true",
                     f"SEED={req.seed or ''}",

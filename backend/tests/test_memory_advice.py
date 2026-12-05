@@ -155,5 +155,25 @@ class ExitOnOomTests(unittest.TestCase):
         self.assertEqual(main.repair_install_settings(bedrock), [])
 
 
+
+class CreateMemoryValidationTests(unittest.TestCase):
+    def test_rejects_bad_ram_before_creating_anything(self):
+        import asyncio
+        from fastapi import HTTPException
+        from backend import main
+        req = main.CreateInstanceRequest(name="x", template="vanilla", port=25565,
+                                         memory="lots", eula_accepted=True)
+        with self.assertRaises(HTTPException) as ctx:
+            asyncio.run(main._create_instance(req))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_accepts_sizes_itzg_understands(self):
+        from backend import main
+        for value in ("4G", "3072M", "1.5G", "8g"):
+            self.assertTrue(main.MEMORY_RE.fullmatch(value), value)
+        for value in ("4", "4GB", "-1G", "${X}"):
+            self.assertFalse(main.MEMORY_RE.fullmatch(value), value)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,9 +14,10 @@ export interface MemoryAdvice {
 const PRESETS = ["1G", "2G", "4G", "6G", "8G"];
 
 const gb = (value: string) => {
-   const m = /^\s*(\d+(?:\.\d+)?)\s*([MG])?B?\s*$/i.exec(value || "");
+   // Same sizes the backend accepts: a number and M or G, as in 4G or 3072M
+   const m = /^\s*(\d{1,6}(?:\.\d{1,2})?)([MG])\s*$/i.exec(value || "");
    if (!m) return null;
-   return m[2]?.toUpperCase() === "M" ? Number(m[1]) / 1024 : Number(m[1]);
+   return m[2].toUpperCase() === "M" ? Number(m[1]) / 1024 : Number(m[1]);
 };
 
 export const isValidMemory = (value: string) => {
@@ -45,10 +46,14 @@ interface Props {
 }
 
 /** RAM (Java heap) for a server, with presets and the backend's suggestion. */
-export default function MemoryPicker({ value, onChange, advice, loading, compact }: Props) {
+export default function MemoryPicker({ value, onChange, advice: rawAdvice, loading, compact }: Props) {
    const size = gb(value);
-   const tooLittle = advice && advice.mods > 0 && size !== null && size < (gb(advice.memory) ?? 0);
-   const overHost = advice?.host_memory && size !== null && size * 1024 ** 3 > advice.host_memory;
+   // No mods counted (a server whose pack hasn't installed yet) is nothing to suggest from;
+   // the advice still carries Docker's memory for the warning below
+   const advice = rawAdvice && (rawAdvice.basis === "pack" || rawAdvice.mods > 0) ? rawAdvice : null;
+   const tooLittle = advice && size !== null && size < (gb(advice.memory) ?? 0);
+   const hostMemory = rawAdvice?.host_memory;
+   const overHost = hostMemory && size !== null && size * 1024 ** 3 > hostMemory;
    return (
       <div className="flex flex-col gap-1">
          <div className="flex items-center gap-2 flex-wrap">
@@ -94,7 +99,7 @@ export default function MemoryPicker({ value, onChange, advice, loading, compact
             <p className="text-[10px] text-yellow-400 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> Less than suggested. The server may run out of memory while loading mods.</p>
          )}
          {!loading && overHost && (
-            <p className="text-[10px] text-yellow-400 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((advice!.host_memory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
+            <p className="text-[10px] text-yellow-400 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((hostMemory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
          )}
       </div>
    );
