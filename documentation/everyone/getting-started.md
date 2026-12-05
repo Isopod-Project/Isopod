@@ -149,9 +149,9 @@ CURSEFORGE_API_KEY='your-key-here'
 On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables**. If you paste it into the compose YAML, write every `$` as `$$`. A key saved in Settings is used instead of this variable, and removing it there goes back to the variable.
 
 **Create a server.**
-1. Large packs need several GB of RAM, and new servers get **Default RAM Allocation** from Isopod's **Settings** (1G unless you changed it). Raise it before you create the server.
-2. Click **Add Instance** and open the **CurseForge** tab.
-3. Search for a pack and click it. The newest release is selected for you, or pick another version from the list.
+1. Click **Add Instance** and open the **CurseForge** tab.
+2. Search for a pack and click it. The newest release is selected for you, or pick another version from the list.
+3. Check the **RAM** field. Isopod fills in a suggestion from the pack: the RAM the pack recommends, or an amount based on how many mods it has. It never suggests more than Docker has; if the pack wants more, a yellow note says so. Big packs like All the Mods want 8G, so on Docker Desktop raise its memory under **Settings → Resources**.
 4. Name the server and continue, then start it. The first start downloads the pack and all of its mods, so it can take several minutes. Follow it in the **Logs** tab.
 
 The Minecraft version, loader, and Java version all come from the pack. Isopod skips well-known client-only mods (shaders, minimaps, menu mods, and similar) so they don't crash the server.
@@ -228,7 +228,7 @@ Live usage updates every few seconds while **Automatic Refresh** is on in Settin
 - **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). It is hidden on screens narrower than 1366px to keep the top bar from wrapping.
 - **One server**: Select a running server to see its CPU and RAM in the side panel. Running servers also show their RAM under their tile.
 - **CPU** is a share of your whole machine: 100% means every core is busy. Minecraft mostly runs on one core, so a busy server on an 8-core machine shows around 12%.
-- **RAM** is shown as `2.2 GB used · 2.0 GB heap`. The heap is the memory set aside for Minecraft's world data: **Default RAM Allocation** in Settings when the server was created, or `MEMORY` in its raw environment config. Java needs extra memory on top of it, so using 10–30% more than the heap is normal and not a sign the server is over its limit.
+- **RAM** is shown as `2.2 GB used · 2.0 GB heap`. The heap is the memory set aside for Minecraft's world data: the **RAM** chosen when the server was created, changed later under **Edit → Configuration → RAM**. Java needs extra memory on top of it, so using 10–30% more than the heap is normal and not a sign the server is over its limit.
 
 ## ⏪ Pre-update Snapshots
 Before you change a server's Minecraft version, server type, loader version, modpack, or mods (adding, removing, enabling, or disabling them), Isopod takes a snapshot of its worlds, `mods`, `config`, and `plugins` folders, `server.properties`, and its Docker settings. Several changes within 10 minutes share one snapshot, taken before the first change.
@@ -239,7 +239,7 @@ Before you change a server's Minecraft version, server type, loader version, mod
 
 ## 💥 Crashes and Auto-Restart
 Isopod watches for servers that stop on their own. Stopping or killing a server from the dashboard never counts as a crash, and neither does a clean `/stop` from inside the game.
-- **Crashed servers** show a red **Crashed (Code: X)** badge on their tile (or **Out of memory** when the server ran out of RAM), and the side panel explains what happened.
+- **Crashed servers** show a red **Crashed (Code: X)** badge on their tile (or **Out of memory** when the server ran out of RAM, either killed by Docker or with `java.lang.OutOfMemoryError` in its log; give it more RAM under **Edit → Configuration**), and the side panel explains what happened.
 - **Restart automatically** (Edit window → **Configuration**) controls what happens next. It's saved with **Save Changes** and takes effect the next time the server starts:
   - **Always** (default): restarts after a crash, after a clean stop from inside the game, and when your computer or Docker restarts.
   - **Only after a crash**: restarts only when the server crashes.
