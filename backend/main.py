@@ -1593,27 +1593,30 @@ async def upload_icon(instance_id: str, file: UploadFile = File(...)):
         
         # Save as icon.png in root (for Isopod)
         icon_path = os.path.join(path, "icon.png")
-        img.save(icon_path, "PNG")
+        with open_for_write(icon_path) as out:
+            img.save(out, "PNG")
         
         # Save as server-icon.png in data/ (for Minecraft)
         data_dir = os.path.join(path, "data")
         os.makedirs(data_dir, exist_ok=True)
+        # The server can write to data/, so don't follow a link it left at this name (#221)
         mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        img.save(mc_icon_path, "PNG")
+        with open_for_write(mc_icon_path) as out:
+            img.save(out, "PNG")
             
     except Exception as e:
         print(f"Error processing uploaded icon: {e}")
         # Fallback to copy file without resizing if PIL fails
         file.file.seek(0)
         icon_path = os.path.join(path, "icon.png")
-        with open(icon_path, "wb") as buffer:
+        with open_for_write(icon_path) as buffer:
             shutil.copyfileobj(file.file, buffer)
         
         data_dir = os.path.join(path, "data")
         os.makedirs(data_dir, exist_ok=True)
         file.file.seek(0)
         mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        with open(mc_icon_path, "wb") as buffer:
+        with open_for_write(mc_icon_path) as buffer:
             shutil.copyfileobj(file.file, buffer)
                 
     return {"message": "Icon updated", "icon_url": f"/api/instances/{instance_id}/icon"}
@@ -4519,20 +4522,23 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
 @app.post("/api/instances/{instance_id}/mods/upload")
 async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     """Upload a custom mod jar or zip to the instance mods directory."""
-    if not file.filename.lower().endswith((".jar", ".zip", ".disabled")):
+    filename = safe_file_name(file.filename)
+    if not filename.lower().endswith((".jar", ".zip", ".disabled")):
         raise HTTPException(status_code=400, detail="Only .jar or .zip mod files are allowed")
 
     mods_dir = get_instance_mods_dir(instance_id)
+    dest_path = mod_file_path(mods_dir, filename)
+    if not dest_path or os.path.isdir(dest_path):
+        raise HTTPException(status_code=400, detail="Invalid file name")
     await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), "Before changing mods")
-    dest_path = os.path.join(mods_dir, file.filename)
 
-    with open(dest_path, "wb") as f:
+    with open_for_write(dest_path) as f:
         shutil.copyfileobj(file.file, f)
 
     meta = parse_mod_jar_metadata(dest_path)
     return {
-        "message": f"Mod {file.filename} uploaded successfully",
-        "filename": file.filename,
+        "message": f"Mod {filename} uploaded successfully",
+        "filename": filename,
         "name": meta["name"],
         "version": meta["version"]
     }
@@ -4730,10 +4736,14 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         target_fname = primary.get("filename") or f"{mid}.jar"
                         if is_disabled and not target_fname.endswith(".disabled"):
                             target_fname += ".disabled"
-                        dest_path = os.path.join(mods_dir, target_fname)
+                        # The file name comes from Modrinth, so it must land directly inside the mods folder (#221)
+                        dest_path = mod_file_path(mods_dir, target_fname)
+                        if not dest_path or os.path.isdir(dest_path):
+                            failed.append(mid)
+                            continue
                         async with client.stream("GET", primary["url"]) as dl_res:
                             if dl_res.status_code == 200:
-                                with open(dest_path, "wb") as f_out:
+                                with open_for_write(dest_path) as f_out:
                                     async for chunk in dl_res.aiter_bytes():
                                         f_out.write(chunk)
                                 existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
@@ -4775,17 +4785,18 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     continue
                 file = await cf_newest_file(client, cid, mc_version, server_type)
                 # No downloadUrl when the author only allows downloads through the CurseForge app
-                dest_path = mod_file_path(mods_dir, file["fileName"]) if file and file.get("fileName") else None
-                if not file or not file.get("downloadUrl") or not dest_path:
+                file_name = file.get("fileName") if file else None
+                if file_name and cid in c_disabled:
+                    file_name += ".disabled"
+                dest_path = mod_file_path(mods_dir, file_name) if file_name else None
+                if not file or not file.get("downloadUrl") or not dest_path or os.path.isdir(dest_path):
                     failed.append(label)
                     continue
-                if cid in c_disabled:
-                    dest_path += ".disabled"
                 async with client.stream("GET", file["downloadUrl"]) as dl_res:
                     if dl_res.status_code != 200:
                         failed.append(label)
                         continue
-                    with open(dest_path, "wb") as f_out:
+                    with open_for_write(dest_path) as f_out:
                         async for chunk in dl_res.aiter_bytes():
                             f_out.write(chunk)
                 jar_id = parse_mod_jar_metadata(dest_path).get("id")
@@ -4814,73 +4825,20 @@ async def sync_instance_mods(instance_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/api/files")
-def list_global_files(path: str = "."):
-    """List files within the SERVERS_DIR."""
-    base_path = os.path.abspath(SERVERS_DIR)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    if not target_path.startswith(base_path):
-        raise HTTPException(status_code=403, detail="Access denied")
-    
-    if not os.path.exists(target_path):
-        # Gracefully handle non-existent path
-        if path == ".":
-            os.makedirs(base_path, exist_ok=True)
-        else:
-            raise HTTPException(status_code=404, detail="Path not found")
-        
-    items = []
-    for entry in os.scandir(target_path):
-        st = entry.stat()
-        items.append({
-            "name": entry.name,
-            "is_dir": entry.is_dir(),
-            "size": st.st_size,
-            "modified": st.st_mtime,
-            "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file() else ""
-        })
-    
-    items.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
-    return {"path": path, "items": items}
-
-@app.get("/api/file/content")
-def get_global_file_content(path: str):
-    """Get text content of a file in SERVERS_DIR."""
-    base_path = os.path.abspath(SERVERS_DIR)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    if not target_path.startswith(base_path):
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not os.path.isfile(target_path):
-        raise HTTPException(status_code=400, detail="Not a file")
-        
-    if os.path.getsize(target_path) > 1 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
-        
-    try:
-        with open(target_path, 'r', encoding='utf-8', errors='replace') as f:
-            return {"content": f.read()}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/api/instances/{instance_id}/files")
-def list_instance_files(instance_id: str, path: str = "."):
-    """List files within an instance directory."""
-    base_path = get_instance_path(instance_id)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    # Security: Ensure we don't go above base
-    if not target_path.startswith(os.path.abspath(base_path)):
-        raise HTTPException(status_code=403, detail="Access denied")
-    
+def core_list_files(base_path: str, path: str):
+    target_path = get_safe_target_path(base_path, path)
     if not os.path.exists(target_path):
         raise HTTPException(status_code=404, detail="Path not found")
-        
+    if not os.path.isdir(target_path):
+        raise HTTPException(status_code=400, detail="Not a folder")
+
     items = []
     for entry in os.scandir(target_path):
-        st = entry.stat()
+        try:
+            st = entry.stat()
+        except OSError:
+            # A link whose target is gone
+            st = entry.stat(follow_symlinks=False)
         items.append({
             "name": entry.name,
             "is_dir": entry.is_dir(),
@@ -4888,32 +4846,44 @@ def list_instance_files(instance_id: str, path: str = "."):
             "modified": st.st_mtime,
             "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file() else ""
         })
-    
+
     # Sort folders first, then alphabetically
     items.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
     return {"path": path, "items": items}
 
-@app.get("/api/instances/{instance_id}/file/content")
-def get_file_content(instance_id: str, path: str):
-    """Get text content of a file."""
-    base_path = get_instance_path(instance_id)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    if not target_path.startswith(os.path.abspath(base_path)):
-        raise HTTPException(status_code=403, detail="Access denied")
-
+def core_read_file(base_path: str, path: str):
+    target_path = get_safe_target_path(base_path, path)
     if not os.path.isfile(target_path):
         raise HTTPException(status_code=400, detail="Not a file")
-        
-    # Check size for safety
     if os.path.getsize(target_path) > 1 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
-        
     try:
         with open(target_path, 'r', encoding='utf-8', errors='replace') as f:
             return {"content": f.read()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/files")
+def list_global_files(path: str = "."):
+    """List files within the SERVERS_DIR."""
+    base_path = os.path.abspath(SERVERS_DIR)
+    os.makedirs(base_path, exist_ok=True)
+    return core_list_files(base_path, path)
+
+@app.get("/api/file/content")
+def get_global_file_content(path: str):
+    """Get text content of a file in SERVERS_DIR."""
+    return core_read_file(os.path.abspath(SERVERS_DIR), path)
+
+@app.get("/api/instances/{instance_id}/files")
+def list_instance_files(instance_id: str, path: str = "."):
+    """List files within an instance directory."""
+    return core_list_files(get_instance_path(instance_id), path)
+
+@app.get("/api/instances/{instance_id}/file/content")
+def get_file_content(instance_id: str, path: str):
+    """Get text content of a file."""
+    return core_read_file(get_instance_path(instance_id), path)
 
 class FileWriteRequest(BaseModel):
     path: str
@@ -5020,6 +4990,8 @@ class FileDeleteRequest(BaseModel):
     paths: List[str]
 
 def get_safe_target_path(base_path: str, rel_path: str) -> str:
+    """base_path/rel_path with every symlink resolved, or a 403 if that lands outside base_path.
+    A server can plant links in its own folder, so anything that reads or writes uses this (#221)."""
     base = os.path.realpath(base_path)
     clean_rel = rel_path.lstrip("/\\")
     target = os.path.realpath(os.path.join(base, clean_rel))
@@ -5029,11 +5001,48 @@ def get_safe_target_path(base_path: str, rel_path: str) -> str:
         raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
     return target
 
+def get_safe_entry_path(base_path: str, rel_path: str) -> str:
+    """base_path/rel_path without following a link at the end, so delete, rename and move act on
+    the link itself. Its folder still has to resolve inside base_path."""
+    parent_rel, name = os.path.split(rel_path.replace("\\", "/").strip("/"))
+    if name in ("", ".", ".."):
+        return get_safe_target_path(base_path, rel_path)
+    return os.path.join(get_safe_target_path(base_path, parent_rel or "."), name)
+
+def safe_file_name(name: Optional[str]) -> str:
+    """The last part of an uploaded file's name, or a 400 if nothing usable is left."""
+    name = os.path.basename((name or "").replace("\\", "/"))
+    if name in ("", ".", "..") or "\0" in name:
+        raise HTTPException(status_code=400, detail="Invalid file name")
+    return name
+
+def open_for_write(path: str):
+    """Open path to write bytes, refusing a symlink there (one a server planted after the path was checked)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags, 0o644), "wb")
+
+def remove_entry(path: str) -> None:
+    """Delete a file, folder or link. A link is removed itself, never what it points to."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+def zip_folder(zipf: zipfile.ZipFile, base_path: str, folder: str, arc_root: str) -> None:
+    """Add folder's files to zipf, skipping links that point outside base_path (#221)."""
+    base = os.path.realpath(base_path)
+    for root, _, flist in os.walk(folder):
+        for f in flist:
+            full_f = os.path.join(root, f)
+            real = os.path.realpath(full_f)
+            if real.startswith(base + os.sep) and os.path.isfile(real):
+                zipf.write(full_f, arcname=os.path.relpath(full_f, arc_root))
+
 def get_unique_name(target_dir: str, name: str) -> str:
     base_name, ext = os.path.splitext(name)
     counter = 1
     new_name = name
-    while os.path.exists(os.path.join(target_dir, new_name)):
+    while os.path.lexists(os.path.join(target_dir, new_name)):
         if ext:
             new_name = f"{base_name} ({counter}){ext}"
         else:
@@ -5064,12 +5073,14 @@ def core_create_file_or_dir(base_path: str, req: FileCreateRequest):
     return {"success": True, "name": req.name, "is_dir": req.is_dir}
 
 def core_rename_file_or_dir(base_path: str, req: FileRenameRequest):
-    src = get_safe_target_path(base_path, req.path)
-    if not os.path.exists(src):
+    src = get_safe_entry_path(base_path, req.path)
+    if src == os.path.realpath(base_path):
+        raise HTTPException(status_code=400, detail="Can't rename this folder")
+    if not os.path.lexists(src):
         raise HTTPException(status_code=404, detail="Item not found")
     parent_dir = os.path.dirname(src)
     dst = get_safe_target_path(parent_dir, req.new_name)
-    if os.path.exists(dst):
+    if os.path.lexists(dst):
         raise HTTPException(status_code=409, detail="An item with that name already exists")
     os.rename(src, dst)
     return {"success": True, "name": req.new_name}
@@ -5090,23 +5101,20 @@ def core_move_files(base_path: str, req: FileMoveCopyRequest):
 
     moved = []
     for p in req.source_paths:
-        src = get_safe_target_path(base_path, p)
-        if not os.path.exists(src):
+        src = get_safe_entry_path(base_path, p)
+        if src == os.path.realpath(base_path) or not os.path.lexists(src):
             continue
         if os.path.isdir(src) and (dst_dir == src or dst_dir.startswith(src + os.sep)):
             continue
         name = os.path.basename(src)
         final_name = name
         target = os.path.join(dst_dir, final_name)
-        if os.path.exists(target):
+        if os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
                 target = os.path.join(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
-                if os.path.isdir(target):
-                    shutil.rmtree(target)
-                else:
-                    os.remove(target)
+                remove_entry(target)
         shutil.move(src, target)
         moved.append(final_name)
     return {"success": True, "moved": moved}
@@ -5133,17 +5141,15 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
         name = os.path.basename(src)
         final_name = name
         target = os.path.join(dst_dir, final_name)
-        if os.path.exists(target):
+        if os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
                 target = os.path.join(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
-                if os.path.isdir(target):
-                    shutil.rmtree(target)
-                else:
-                    os.remove(target)
+                remove_entry(target)
         if os.path.isdir(src):
-            shutil.copytree(src, target)
+            # Links are copied as links, so a link out of the folder can't be turned into a copy of what it points to
+            shutil.copytree(src, target, symlinks=True)
         else:
             shutil.copy2(src, target)
         copied.append(final_name)
@@ -5152,12 +5158,11 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
 def core_delete_files(base_path: str, req: FileDeleteRequest):
     deleted = []
     for p in req.paths:
-        target = get_safe_target_path(base_path, p)
-        if os.path.isdir(target):
-            shutil.rmtree(target)
-            deleted.append(p)
-        elif os.path.isfile(target):
-            os.remove(target)
+        target = get_safe_entry_path(base_path, p)
+        if target == os.path.realpath(base_path):
+            raise HTTPException(status_code=400, detail="Can't delete this folder")
+        if os.path.lexists(target):
+            remove_entry(target)
             deleted.append(p)
     return {"success": True, "deleted": deleted}
 
@@ -5166,11 +5171,13 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
     os.makedirs(dst_dir, exist_ok=True)
     uploaded = []
     for f in files:
-        filename = os.path.basename(f.filename or "uploaded_file")
-        if collision_strategy == "rename_new" and os.path.exists(os.path.join(dst_dir, filename)):
+        filename = safe_file_name(f.filename or "uploaded_file")
+        if collision_strategy == "rename_new" and os.path.lexists(os.path.join(dst_dir, filename)):
             filename = get_unique_name(dst_dir, filename)
-        target = os.path.join(dst_dir, filename)
-        with open(target, "wb") as out:
+        target = get_safe_target_path(dst_dir, filename)
+        if target == dst_dir or os.path.isdir(target):
+            raise HTTPException(status_code=400, detail=f"{filename} is a folder")
+        with open_for_write(target) as out:
             shutil.copyfileobj(f.file, out)
         uploaded.append(filename)
     return {"success": True, "uploaded": uploaded}
@@ -5191,12 +5198,7 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
                 if os.path.isfile(item_target):
                     zipf.write(item_target, arcname=os.path.basename(item_target))
                 elif os.path.isdir(item_target):
-                    base_dir_name = os.path.basename(item_target.rstrip("/\\"))
-                    for root, _, flist in os.walk(item_target):
-                        for f in flist:
-                            full_f = os.path.join(root, f)
-                            rel_f = os.path.relpath(full_f, os.path.dirname(item_target))
-                            zipf.write(full_f, arcname=rel_f)
+                    zip_folder(zipf, base_path, item_target, os.path.dirname(item_target))
         background_tasks.add_task(cleanup_temp_file, tmp.name)
         return FileResponse(tmp.name, media_type="application/zip", filename="archive.zip")
 
@@ -5212,11 +5214,7 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
     tmp.close()
     folder_name = os.path.basename(target.rstrip("/\\")) or "folder"
     with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        for root, _, flist in os.walk(target):
-            for f in flist:
-                full_f = os.path.join(root, f)
-                rel_f = os.path.relpath(full_f, target)
-                zipf.write(full_f, arcname=rel_f)
+        zip_folder(zipf, base_path, target, target)
     background_tasks.add_task(cleanup_temp_file, tmp.name)
     return FileResponse(tmp.name, media_type="application/zip", filename=f"{folder_name}.zip")
 
