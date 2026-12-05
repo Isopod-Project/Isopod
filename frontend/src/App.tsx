@@ -13,7 +13,7 @@ import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
-import MemoryPicker, { isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
+import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { crashLabel, crashSummary, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceResources, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
@@ -705,7 +705,7 @@ export default function App() {
       let cancelled = false;
       fetch(`/api/instances/${selectedId}/memory`)
          .then(res => res.ok ? res.json() : null)
-         .then((advice: MemoryAdvice | null) => { if (!cancelled) setInstanceMemoryAdvice(advice); })
+         .then(data => { if (!cancelled) setInstanceMemoryAdvice(asAdvice(data)); })
          .catch(() => { if (!cancelled) setInstanceMemoryAdvice(null); });
       return () => { cancelled = true; };
    }, [isEditModalOpen, editTab, selectedId]);
@@ -723,8 +723,9 @@ export default function App() {
       const params = new URLSearchParams({ source, project: String(selectedModpack.id), version: String(selectedModpackVersion) });
       fetch(`/api/modpacks/memory?${params}`)
          .then(res => res.ok ? res.json() : null)
-         .then((advice: MemoryAdvice | null) => {
+         .then(data => {
             if (cancelled) return;
+            const advice = asAdvice(data);
             setMemoryAdvice(advice);
             if (advice && !memoryTouched.current) setNewMemory(advice.memory);
          })

@@ -25,6 +25,12 @@ export const isValidMemory = (value: string) => {
    return size !== null && size >= 0.5;
 };
 
+/** The response as advice, or null when it isn't one (an error body, a mocked or older backend). */
+export const asAdvice = (data: unknown): MemoryAdvice | null => {
+   const advice = data as MemoryAdvice | null;
+   return advice && typeof advice.memory === "string" && isValidMemory(advice.memory) ? advice : null;
+};
+
 /** Why the suggestion is what it is, in a sentence. */
 export const adviceText = (advice: MemoryAdvice) => {
    const why = advice.basis === "pack"
