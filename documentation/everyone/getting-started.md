@@ -7,12 +7,38 @@ Welcome to **Isopod**! This guide will help you get your Minecraft Instance Mana
 - **Docker Compose**: [Install Docker Compose](https://docs.docker.com/compose/install/)
 
 ## 🛠 Installation
+
+### Linux one-command install (Ubuntu/Debian)
+
+Download and read the installer, then run it with sudo.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Isopod-Project/Isopod/main/scripts/install-linux.sh
+less install-linux.sh
+sudo bash install-linux.sh
+```
+
+The installer offers to install missing Docker components from Docker’s official apt repository. Press Enter to decline. It installs Isopod in `/opt/isopod` and asks where to keep server data. Run it again to update the dashboard using the saved directory. Running game servers stay up. Keep the dashboard on your LAN or VPN and forward only game ports.
+
+| Option | Effect |
+| --- | --- |
+| `--yes`, `-y` | Install missing Docker components and use defaults without prompts. |
+| `--data-dir PATH` | Choose an absolute server data path on first install (default `/DATA/AppData/isopod/servers`). |
+| `--install-dir PATH` | Choose the checkout directory (default `/opt/isopod`). |
+| `--ref REF` | Install a branch or tag (default `main`). |
+| `--docker-group USER` | Grant this user root-equivalent Docker access. Only choose an account you trust with root. |
+| `--no-docker-group` | Skip the optional group membership prompt. |
+| `--help`, `-h` | Show usage. |
+
+### Manual installation
+
 1. **Clone the project:**
    ```bash
    git clone https://github.com/Isopod-Project/Isopod.git
    ```
 2. **Launch the service:**
    ```bash
+   cd Isopod
    docker compose up -d --build
    ```
    These steps use the host Docker daemon on Linux. On CasaOS, follow the [CasaOS guide](../CASAOS_INSTALL.md). On macOS, follow [Running on macOS](#-running-on-macos).
