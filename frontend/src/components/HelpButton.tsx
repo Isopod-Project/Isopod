@@ -26,6 +26,7 @@ const HELP_TOPICS = {
    properties: "server-settings/settings-form",
    backups: "backups",
    mods: "mod-management",
+   modpack: "dashboard-guide/modpack-updates",
    "resource-pack": "mod-management/resource-packs",
    "mod-search": "mod-management/curseforge-mods",
    config: "server-tuning",
