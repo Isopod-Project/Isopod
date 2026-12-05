@@ -21,6 +21,10 @@ def zip_upload(entries):
     return UploadFile(file=buf, filename="export.zip")
 
 
+# What every server's service gets from server_hardening.apply (#237)
+HARDENING_KEYS = {"user", "cap_drop", "security_opt", "pids_limit", "read_only", "tmpfs"}
+
+
 def export(service, **top_level):
     return yaml.dump({"services": {"mc": service}, **top_level})
 
@@ -53,6 +57,14 @@ HOSTILE_KEYS = {
 }
 
 
+def without_rcon_password(service):
+    """The service's environment, less the RCON password every server gets its own of."""
+    env = main.env_as_dict(service["environment"])
+    password = env.pop("RCON_PASSWORD")
+    assert password and password != main.server_hardening.SHARED_RCON_DEFAULT, password
+    return env
+
+
 class ImportComposeTests(unittest.TestCase):
     def setUp(self):
         self.folder = self.enterContext(tempfile.TemporaryDirectory())
@@ -82,7 +94,9 @@ class ImportComposeTests(unittest.TestCase):
                 self.assertEqual(service["volumes"], ["./data:/data"])
                 self.assertTrue(service["image"].startswith("itzg/minecraft-server"))
                 self.assertEqual(set(service), {"image", "container_name", "ports", "environment",
-                                                "volumes", "dns", "restart"})
+                                                "volumes", "restart", *HARDENING_KEYS})
+                self.assertEqual(service["user"], main.server_hardening.SERVER_USER)
+                self.assertEqual(service["cap_drop"], ["ALL"])
                 self.assertIn("weren't imported", result["warning"])
                 self.assertTrue(any(key in item for item in result["dropped"]), result["dropped"])
 
@@ -138,11 +152,11 @@ class ImportComposeTests(unittest.TestCase):
         result = self.import_zip({"docker-compose.yml": export(JAVA), "data/world/level.dat": b"x"})
         self.assertNotIn("warning", result)
         service = self.service(result["id"])
-        self.assertEqual(service["image"], "itzg/minecraft-server:java21")
+        self.assertEqual(service["image"], main.server_hardening.java_image("java21"))
         self.assertEqual(service["container_name"], f"isopod_{result['id']}")
         self.assertEqual(service["ports"], ["25565:25565"])
         self.assertEqual(service["restart"], "on-failure")
-        self.assertEqual(main.env_as_dict(service["environment"]), main.env_as_dict(JAVA["environment"]))
+        self.assertEqual(without_rcon_password(service), main.env_as_dict(JAVA["environment"]))
         self.assertTrue(os.path.exists(os.path.join(self.folder, result["id"], "data", "world", "level.dat")))
 
     def test_import_form_overrides_still_apply(self):
@@ -158,7 +172,7 @@ class ImportComposeTests(unittest.TestCase):
         result = self.import_zip({"docker-compose.yml": export(service)})
         self.assertNotIn("warning", result)
         rebuilt = self.service(result["id"])
-        self.assertEqual(rebuilt["image"], "itzg/minecraft-bedrock-server")
+        self.assertEqual(rebuilt["image"], main.server_hardening.pin_image(main.bedrock.BEDROCK_IMAGE, True))
         self.assertEqual(rebuilt["ports"], ["19132:19132/udp"])
         self.assertTrue(rebuilt["stdin_open"] and rebuilt["tty"])
         self.assertEqual(main.env_as_dict(rebuilt["environment"]), main.env_as_dict(service["environment"]))
@@ -166,7 +180,7 @@ class ImportComposeTests(unittest.TestCase):
     def test_bedrock_export_cannot_use_the_java_image_or_others(self):
         service = main.bedrock.compose_service("bed", "Bed", 19132, None, None, None, None, None, False, [])
         result = self.import_zip({"docker-compose.yml": export({**service, "image": "itzg/minecraft-server"})})
-        self.assertEqual(self.service(result["id"])["image"], "itzg/minecraft-bedrock-server")
+        self.assertEqual(self.service(result["id"])["image"], main.server_hardening.pin_image(main.bedrock.BEDROCK_IMAGE, True))
 
     def test_modpack_export_keeps_its_settings(self):
         modrinth = {**JAVA, "environment": ["EULA=TRUE", "TYPE=MODRINTH", "MODRINTH_MODPACK=abc",
@@ -179,7 +193,7 @@ class ImportComposeTests(unittest.TestCase):
                 result = self.import_zip({"docker-compose.yml": export(service), "modpack_mods.json": "[]"}, name=name)
                 self.assertNotIn("warning", result)
                 rebuilt = self.service(result["id"])
-                self.assertEqual(main.env_as_dict(rebuilt["environment"]), main.env_as_dict(service["environment"]))
+                self.assertEqual(without_rcon_password(rebuilt), main.env_as_dict(service["environment"]))
                 self.assertTrue(os.path.exists(os.path.join(self.folder, result["id"], "modpack_mods.json")))
 
     def test_crossplay_export_keeps_its_bedrock_port(self):
@@ -252,11 +266,12 @@ class ConfigImageTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as caught:
                     self.save(image=image)
                 self.assertEqual(caught.exception.status_code, 400)
-                self.assertEqual(main.get_config("srv")["image"], "itzg/minecraft-server")
+                self.assertEqual(main.get_config("srv")["image"], main.server_hardening.java_image("latest"))
 
     def test_itzg_tags_are_allowed(self):
+        # A tag names the Java variant; Isopod pins it to the release it tested (#237)
         self.save(image="itzg/minecraft-server:java17")
-        self.assertEqual(main.get_config("srv")["image"], "itzg/minecraft-server:java17")
+        self.assertEqual(main.get_config("srv")["image"], main.server_hardening.java_image("java17"))
 
     def test_bad_environment_names_are_refused(self):
         config = main.get_config("srv")

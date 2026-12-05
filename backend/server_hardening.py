@@ -1,0 +1,222 @@
+"""Locks down the container each server runs in (#237).
+
+The game port is the part of Isopod meant to face the internet, so the container behind it
+gets as few powers as the itzg images can run with:
+
+- It runs as SERVER_USER from the start, so the image's entrypoint never needs root to
+  chown /data or switch users. The backend owns /data over to that user before each start
+  instead (prepare_data_dir).
+- Every Linux capability is dropped, and no-new-privileges stops setuid binaries in the
+  image (su, passwd, mount...) from gaining any back.
+- The root filesystem is read-only. The images only write to /data and /tmp; /tmp is a
+  tmpfs, mounted exec because Netty unpacks its native transport there.
+- A PID limit stops a runaway or hostile process from fork-bombing the host.
+- Each Java server gets its own random RCON password. RCON is never published; Isopod
+  reaches it through `docker compose exec`, inside the container.
+- The image is pinned to a tested itzg release, updated deliberately with Isopod releases.
+
+Auto-pause is the one exception. Its knockd watches the game port through a raw socket,
+and gets CAP_NET_RAW from a file capability on the binary. no-new-privileges blocks file
+capabilities, so a server with auto-pause on keeps NET_RAW and goes without
+no-new-privileges. Everything else still applies to it.
+
+Each Compose project gets its own default network, and Isopod runs one server per project,
+so servers can't reach each other's RCON port.
+
+apply() is idempotent and runs on every write Isopod makes to a compose file and before
+every start, so servers created by older versions pick the settings up then.
+"""
+import os
+import re
+import secrets
+from typing import Optional, Tuple
+
+# Tested itzg releases. Bump these deliberately, after checking every server type starts.
+JAVA_IMAGE_VERSION = "2026.11.1"
+BEDROCK_IMAGE_VERSION = "2026.11.1"
+
+JAVA_REPO = "itzg/minecraft-server"
+BEDROCK_REPO = "itzg/minecraft-bedrock-server"
+
+# Variants itzg publishes for JAVA_IMAGE_VERSION, as in `<version>-<variant>`.
+JAVA_VARIANTS = {
+    "java8", "java8-jdk", "java11", "java16", "java17", "java17-graalvm",
+    "java21", "java21-alpine", "java21-graalvm", "java21-jdk",
+    "java25", "java25-alpine", "java25-graalvm", "java25-jdk",
+}
+
+# The itzg images' own minecraft user. Files it already wrote in /data belong to it.
+SERVER_UID = 1000
+SERVER_GID = 1000
+SERVER_USER = f"{SERVER_UID}:{SERVER_GID}"
+
+PIDS_LIMIT = 4096
+
+# Older versions wrote this on every server. It bypassed the host's own DNS settings.
+LEGACY_DNS = ["8.8.8.8", "1.1.1.1"]
+# The RCON value every server shared before #237. Public, so it's replaced wherever it's found.
+SHARED_RCON_DEFAULT = "isopod"
+RCON_CONTAINER_PORT = "25575"
+
+_RELEASE_TAG = re.compile(r"\d{4}\.\d+\.\d+(?:-(?P<variant>.+))?")
+
+
+def new_rcon_password() -> str:
+    return secrets.token_urlsafe(24)
+
+
+def _split_image(image: str) -> Tuple[str, str]:
+    image = image.strip()
+    # Docker Hub's own registry name, as in docker.io/itzg/minecraft-server
+    image = re.sub(r"^docker\.io/", "", image)
+    repo, _, tag = image.partition(":")
+    return repo, tag
+
+
+def java_variant(image: str) -> Optional[str]:
+    """The Java variant an itzg image tag names (java21, java17-alpine...), or "" for the default one."""
+    _, tag = _split_image(image)
+    match = _RELEASE_TAG.fullmatch(tag)
+    if match:
+        tag = match.group("variant") or ""
+    elif tag.startswith("stable-"):
+        tag = tag[len("stable-"):]
+    return "" if tag in ("", "latest", "stable") else tag
+
+
+def pin_image(image: str, bedrock_server: bool) -> str:
+    """The pinned itzg release of image, keeping its Java variant.
+
+    Images that aren't itzg's, digests, and variants the pinned release doesn't publish are
+    left as they are.
+    """
+    if not isinstance(image, str) or "@" in image:
+        return image
+    repo, _ = _split_image(image)
+    if bedrock_server:
+        return f"{BEDROCK_REPO}:{BEDROCK_IMAGE_VERSION}" if repo == BEDROCK_REPO else image
+    if repo != JAVA_REPO:
+        return image
+    variant = java_variant(image)
+    if variant == "":
+        return f"{JAVA_REPO}:{JAVA_IMAGE_VERSION}"
+    if variant in JAVA_VARIANTS:
+        return f"{JAVA_REPO}:{JAVA_IMAGE_VERSION}-{variant}"
+    return image
+
+
+def java_image(java_tag: str) -> str:
+    """The pinned Java image for a variant like java21."""
+    return pin_image(f"{JAVA_REPO}:{java_tag}", False)
+
+
+def _env_get(env, key: str) -> Optional[str]:
+    if isinstance(env, dict):
+        value = env.get(key)
+        return None if value is None else str(value)
+    for item in env or []:
+        if isinstance(item, str) and item.startswith(f"{key}="):
+            return item.split("=", 1)[1]
+    return None
+
+
+def _env_set(env, key: str, value: str):
+    if isinstance(env, dict):
+        env[key] = value
+        return env
+    env = list(env or [])
+    for i, item in enumerate(env):
+        if isinstance(item, str) and item.startswith(f"{key}="):
+            env[i] = f"{key}={value}"
+            return env
+    env.append(f"{key}={value}")
+    return env
+
+
+def _publishes_rcon(mapping) -> bool:
+    if isinstance(mapping, dict):
+        return str(mapping.get("target")) == RCON_CONTAINER_PORT
+    container_side = str(mapping).rsplit(":", 1)[-1].split("/")[0]
+    return container_side == RCON_CONTAINER_PORT
+
+
+def apply(service: dict, bedrock_server: bool) -> bool:
+    """Harden one server's Compose service in place. Returns whether anything changed."""
+    before = repr(service)
+    env = service.get("environment")
+    autopause = str(_env_get(env, "ENABLE_AUTOPAUSE") or "").lower() == "true"
+
+    if service.get("image"):
+        service["image"] = pin_image(service["image"], bedrock_server)
+    service["user"] = SERVER_USER
+    service["cap_drop"] = ["ALL"]
+    # knockd needs a raw socket to see the first join attempt (see the module docstring)
+    if autopause and not bedrock_server:
+        service["cap_add"] = ["NET_RAW"]
+        service.pop("security_opt", None)
+    else:
+        service.pop("cap_add", None)
+        service["security_opt"] = ["no-new-privileges:true"]
+    service["pids_limit"] = PIDS_LIMIT
+    service["read_only"] = True
+    service["tmpfs"] = ["/tmp:exec"]
+    for key in ("privileged", "network_mode", "pid", "ipc", "devices"):
+        service.pop(key, None)
+    if service.get("dns") == LEGACY_DNS:
+        del service["dns"]
+    if service.get("ports"):
+        service["ports"] = [p for p in service["ports"] if not _publishes_rcon(p)]
+
+    if not bedrock_server:
+        password = _env_get(env, "RCON_PASSWORD")
+        if not password or password == SHARED_RCON_DEFAULT:
+            service["environment"] = _env_set(env, "RCON_PASSWORD", new_rcon_password())
+    return repr(service) != before
+
+
+def apply_to_compose(config) -> bool:
+    """apply() to the server service of a docker-compose.yml's contents."""
+    services = config.get("services") if isinstance(config, dict) else None
+    if not isinstance(services, dict) or not services:
+        return False
+    service = services.get("mc") or next(iter(services.values()))
+    if not isinstance(service, dict) or service.get("build"):
+        return False
+    server_type = _env_get(service.get("environment"), "TYPE") or ""
+    return apply(service, server_type.upper() == "BEDROCK")
+
+
+def forget_rcon_password(service: dict) -> None:
+    """Drop the RCON password from a copied service, so apply() gives the copy its own."""
+    env = service.get("environment")
+    if isinstance(env, dict):
+        env.pop("RCON_PASSWORD", None)
+    elif isinstance(env, list):
+        service["environment"] = [e for e in env if not (isinstance(e, str) and e.startswith("RCON_PASSWORD="))]
+
+
+def prepare_data_dir(data_dir: str) -> int:
+    """Hand everything in a server's data folder to SERVER_USER. Returns how many entries changed.
+
+    The server can't chown files itself any more, and the backend (root) writes into this
+    folder too: mods, users.json, the server icon. Only entries owned by someone else are
+    touched, so a folder that's already right costs one stat per file.
+    """
+    os.makedirs(data_dir, exist_ok=True)
+    changed = 0
+
+    def fix(path: str) -> None:
+        nonlocal changed
+        try:
+            st = os.lstat(path)
+            if st.st_uid != SERVER_UID or st.st_gid != SERVER_GID:
+                os.lchown(path, SERVER_UID, SERVER_GID)
+                changed += 1
+        except OSError as e:
+            print(f"Couldn't hand {path} to the server user: {e}")
+
+    fix(data_dir)
+    for root, dirs, files in os.walk(data_dir):
+        for name in dirs + files:
+            fix(os.path.join(root, name))
+    return changed

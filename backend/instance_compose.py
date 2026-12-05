@@ -5,6 +5,8 @@ import tempfile
 
 import yaml
 
+from . import server_hardening
+
 
 def uses_host_docker() -> bool:
     return os.getenv("ISOPOD_DOCKER_MODE") == "host"
@@ -36,7 +38,11 @@ def write_yaml(path: str, data, sort_keys: bool = True) -> None:
     Writing in place truncates the file first. A request that read it meanwhile got only
     the first part, and saving that back dropped everything after the cut, including the
     image key that sorts after a modpack's long environment (#255).
+
+    Every server's compose file is written through here, so each write also applies the
+    container hardening (#237).
     """
+    server_hardening.apply_to_compose(data)
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".docker-compose.", suffix=".tmp", dir=folder)
     try:

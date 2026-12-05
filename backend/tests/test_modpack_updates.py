@@ -105,8 +105,11 @@ class MergeExcludesTests(unittest.TestCase):
 
 class ImageTests(unittest.TestCase):
     def test_java_tag_follows_the_minecraft_version(self):
-        self.assertEqual(main.image_for_mc_version("itzg/minecraft-server:java17", "1.21.1"), "itzg/minecraft-server:java21")
-        self.assertEqual(main.image_for_mc_version("itzg/minecraft-server", "1.20.1"), "itzg/minecraft-server:java17")
+        pinned = main.server_hardening.java_image
+        self.assertEqual(main.image_for_mc_version("itzg/minecraft-server:java17", "1.21.1"), pinned("java21"))
+        self.assertEqual(main.image_for_mc_version("itzg/minecraft-server", "1.20.1"), pinned("java17"))
+        self.assertEqual(main.image_for_mc_version(pinned("java17"), "1.21.1"), pinned("java21"))
+        self.assertEqual(main.image_for_mc_version(pinned("java21"), "1.21.1"), pinned("java21"))
 
     def test_a_variant_of_the_right_java_is_kept(self):
         self.assertEqual(main.image_for_mc_version("itzg/minecraft-server:java21-graalvm", "1.21.1"), "itzg/minecraft-server:java21-graalvm")
@@ -241,7 +244,7 @@ class ModpackEndpointTests(unittest.TestCase):
         self.assertEqual(env["ISOPOD_MODPACK_LOADER"], "FABRIC")
         self.assertCountEqual(env["MODRINTH_EXCLUDE_FILES"].split(","), ["hud-2.jar", "typed"])
         self.assertEqual(env["EULA"], "TRUE")
-        self.assertEqual(service["image"], "itzg/minecraft-server:java21")
+        self.assertEqual(service["image"], main.server_hardening.java_image("java21"))
         self.assertEqual(res.json()["image"], service["image"])
         self.assertEqual(res.json()["environment"]["MODRINTH_VERSION"], "new22222")
 

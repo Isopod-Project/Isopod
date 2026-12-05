@@ -23,6 +23,7 @@ import time
 from . import resource_packs as rp
 from . import backups
 from . import instance_compose
+from . import server_hardening
 from . import exported_compose
 from . import resource_usage
 from . import players
@@ -592,8 +593,8 @@ def default_java_image(env: dict) -> str:
     version = env.get("VERSION", "")
     if version and version.lower() != "latest":
         # The same tag a new server for this version gets
-        return f"itzg/minecraft-server:{get_java_tag_for_mc_version(version) or 'java21'}"
-    return "itzg/minecraft-server"
+        return server_hardening.java_image(get_java_tag_for_mc_version(version) or "java21")
+    return server_hardening.java_image("latest")
 
 
 def repair_compose_service(instance_path: str) -> List[str]:
@@ -617,12 +618,11 @@ def repair_compose_service(instance_path: str) -> List[str]:
 
     env = env_as_dict(service.get("environment"))
     is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
-    image = bedrock.BEDROCK_IMAGE if is_bedrock_server else default_java_image(env)
+    image = server_hardening.pin_image(bedrock.BEDROCK_IMAGE, True) if is_bedrock_server else default_java_image(env)
     defaults = {
         "image": image,
         "container_name": f"isopod_{os.path.basename(instance_path)}",
         "volumes": ["./data:/data"],
-        "dns": ["8.8.8.8", "1.1.1.1"],
         "restart": "unless-stopped",
     }
     if is_bedrock_server:
@@ -653,6 +653,9 @@ async def start_instance(instance_id: str):
 
     with open(compose_path, "r") as f:
         config = yaml.safe_load(f)
+    # Servers made before #237 pick up the hardening and their own RCON password here
+    if server_hardening.apply_to_compose(config):
+        instance_compose.write_yaml(compose_path, config)
     
     services = config.get("services", {})
     if not services:
@@ -767,6 +770,9 @@ async def start_instance(instance_id: str):
 
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
+
+    # The server runs as its own user and can't chown /data itself (#237)
+    await asyncio.to_thread(server_hardening.prepare_data_dir, os.path.join(path, "data"))
 
     # Start all services
     result = subprocess.run(instance_compose.command(path, "up", "-d"), cwd=path, capture_output=True, text=True)
@@ -2301,7 +2307,7 @@ async def _create_instance(req):
     compose_content = {
         "services": {
             "mc": {
-                "image": "itzg/minecraft-server",
+                "image": server_hardening.java_image("latest"),
                 "container_name": f"isopod_{slug}",
                 "ports": [f"{req.port}:25565"],
                 "environment": [
@@ -2311,7 +2317,6 @@ async def _create_instance(req):
                     f"MEMORY={req.memory or '1G'}",
                     f"MOTD={req.name} Hosted by Isopod",
                     "ENABLE_RCON=true",
-                    "RCON_PASSWORD=isopod",
                     f"SEED={req.seed or ''}",
                     f"LEVEL_TYPE={req.level_type or 'DEFAULT'}",
                     f"DIFFICULTY={req.difficulty or 'easy'}",
@@ -2321,7 +2326,6 @@ async def _create_instance(req):
                     "MODRINTH_ALLOWED_VERSION_TYPE=alpha"
                 ],
                 "volumes": ["./data:/data"],
-                "dns": ["8.8.8.8", "1.1.1.1"],
                 "restart": "unless-stopped"
             }
         }
@@ -2479,7 +2483,7 @@ async def _create_instance(req):
     # Set correct java version and Minecraft version based on resolved version
     if mc_version:
         java_tag = get_java_tag_for_mc_version(mc_version)
-        compose_content["services"]["mc"]["image"] = f"itzg/minecraft-server:{java_tag}"
+        compose_content["services"]["mc"]["image"] = server_hardening.java_image(java_tag)
         for i, val in enumerate(env):
             if val.startswith("VERSION="):
                 env[i] = f"VERSION={mc_version}"
@@ -2689,7 +2693,9 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
                 service_name = "mc" if "mc" in services else list(services.keys())[0]
                 service = services[service_name]
                 service["container_name"] = f"isopod_{new_slug}"
-                
+                # No two servers share an RCON password; write_yaml gives the copy a new one
+                server_hardening.forget_rcon_password(service)
+
                 # Move every published port (game port, cross-play UDP port) to a free one
                 bedrock.reassign_ports(service, used_ports)
                 sync_bedrock_port_env(service)
@@ -2711,6 +2717,28 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
             print(f"Error updating compose after duplication: {e}")
             
     return {"id": new_slug, "message": "Instance duplicated"}
+
+# Files itzg writes into /data with the RCON password in them, for rcon-cli
+RCON_SECRET_FILES = {os.path.join("data", ".rcon-cli.env"), os.path.join("data", ".rcon-cli.yaml")}
+
+
+def exported_compose_text(compose_path: str) -> str:
+    """The instance's docker-compose.yml without its RCON password. An import makes a new one."""
+    with open(compose_path, "r") as f:
+        config = yaml.safe_load(f) or {}
+    for service in (config.get("services") or {}).values():
+        if isinstance(service, dict):
+            server_hardening.forget_rcon_password(service)
+    return yaml.dump(config, default_flow_style=False)
+
+
+def exported_properties_text(properties_path: str) -> str:
+    """server.properties with rcon.password blanked. The server writes its own back on start."""
+    with open(properties_path, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines(keepends=True)
+    return "".join("rcon.password=\n" if line.split("=", 1)[0].strip() == "rcon.password" else line
+                   for line in lines)
+
 
 @app.get("/api/instances/{instance_id}/export")
 def export_instance(
@@ -2778,7 +2806,17 @@ def export_instance(
                         if configs:
                             include = True
                             
-                    if include:
+                    if not include or rel_path in RCON_SECRET_FILES:
+                        continue
+                    # Exports are shared; the server's RCON password stays with it (#237)
+                    if rel_path == "docker-compose.yml":
+                        try:
+                            zipf.writestr(rel_path, exported_compose_text(file_path))
+                        except yaml.YAMLError as e:
+                            print(f"Left docker-compose.yml out of the {instance_id} export: {e}")
+                    elif rel_path == os.path.join("data", "server.properties"):
+                        zipf.writestr(rel_path, exported_properties_text(file_path))
+                    else:
                         zipf.write(file_path, rel_path)
         
         return FileResponse(
@@ -2951,7 +2989,7 @@ async def import_instance(
             compose_content = {
                 "services": {
                     "mc": {
-                        "image": "itzg/minecraft-server",
+                        "image": server_hardening.java_image("latest"),
                         "container_name": f"isopod_{new_slug}",
                         "ports": [f"{new_port}:25565"],
                         "environment": [
@@ -2961,8 +2999,7 @@ async def import_instance(
                             f"MEMORY={memory or '2G'}",
                             f"MOTD={base_name} Hosted by Isopod",
                             "ENABLE_RCON=true",
-                            "RCON_PASSWORD=isopod",
-                            f"SEED={seed or ''}",
+                                    f"SEED={seed or ''}",
                             f"LEVEL_TYPE={level_type or 'DEFAULT'}",
                             f"DIFFICULTY={difficulty or 'easy'}",
                             f"MODE={gamemode or 'survival'}",
@@ -3527,11 +3564,11 @@ def modpack_env(path: str) -> Tuple[dict, str]:
 
 def image_for_mc_version(image: str, mc_version: str) -> str:
     """The itzg image tag with the Java that Minecraft version needs. Other images and tags for that Java stay."""
-    repo, _, tag = image.partition(":")
-    if repo != "itzg/minecraft-server":
+    if image.partition(":")[0] != server_hardening.JAVA_REPO:
         return image
     java_tag = get_java_tag_for_mc_version(mc_version)
-    return image if tag.startswith(java_tag) else f"{repo}:{java_tag}"
+    variant = server_hardening.java_variant(image) or ""
+    return image if variant.startswith(java_tag) else server_hardening.java_image(java_tag)
 
 def set_compose_image(instance_path: str, image: str) -> None:
     compose_path = os.path.join(instance_path, "docker-compose.yml")
@@ -3540,8 +3577,7 @@ def set_compose_image(instance_path: str, image: str) -> None:
     services = cdata.get("services") or {}
     if services:
         (services.get("mc") or list(services.values())[0])["image"] = image
-        with open(compose_path, "w") as f:
-            yaml.dump(cdata, f, default_flow_style=False)
+        instance_compose.write_yaml(compose_path, cdata)
 
 def compose_image(instance_path: str) -> str:
     with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
