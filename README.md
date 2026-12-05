@@ -61,9 +61,24 @@
 - **Modern UI**: Dark-mode, glassmorphic design built with React, Tailwind, and Lucide icons.
 
 ## 🚀 Quick Start
+
+### Linux one-command install (Ubuntu/Debian)
+
+Download and read the installer, then run it with sudo.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Isopod-Project/Isopod/main/scripts/install-linux.sh
+less install-linux.sh
+sudo bash install-linux.sh
+```
+
+Open the dashboard at `http://localhost:8000`. Run the installer again to update. See the [installation guide](documentation/everyone/getting-started.md#-installation) for options.
+
+### Manual installation
+
 1. Ensure you have **Docker** and **Docker Compose** installed.
 2. Clone this repository: `git clone https://github.com/Isopod-Project/Isopod.git`
-3. On Linux, start the application with `docker compose up -d --build`. Minecraft servers run on the host Docker daemon and stay up when the dashboard stops. If you already run Isopod with Docker-in-Docker, follow the [migration guide](documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) first.
+3. From the cloned directory on Linux, start the application with `docker compose up -d --build`. Minecraft servers run on the host Docker daemon and stay up when the dashboard stops. If you already run Isopod with Docker-in-Docker, follow the [migration guide](documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) first.
    - On macOS, first run `echo "COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml" > .env` once, then start with plain `docker compose up -d --build`. See [Running on macOS](documentation/everyone/getting-started.md#-running-on-macos).
    - On Windows, `scripts\start-isopod.ps1` starts the Docker-in-Docker setup and opens the dashboard in your default browser.
 4. Access the dashboard at `http://localhost:8000`.
