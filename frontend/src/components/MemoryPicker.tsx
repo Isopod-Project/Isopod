@@ -56,9 +56,9 @@ interface Props {
 /** RAM (Java heap) for a server, with presets and the backend's suggestion. */
 export default function MemoryPicker({ value, onChange, advice: rawAdvice, loading, compact, instanceId }: Props) {
    const size = gb(value);
-   const [warning, setWarning] = useState("");
+   const [result, setResult] = useState<{ value: string; instanceId?: string; message: string }>();
+   const warning = result && result.value === value && result.instanceId === instanceId && result.message;
    useEffect(() => {
-      setWarning("");
       if (!isValidMemory(value)) return;
       const controller = new AbortController();
       const query = new URLSearchParams({ memory: value });
@@ -68,7 +68,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
             const res = await fetch(`/api/system/memory-check?${query}`, { signal: controller.signal });
             if (res.ok) {
                const check = await res.json();
-               if (!controller.signal.aborted && check.overcommitted) setWarning(check.message);
+               if (!controller.signal.aborted) setResult({ value, instanceId, message: check.overcommitted ? check.message : "" });
             }
          } catch { /* The capacity check is advisory. */ }
       }, 250);

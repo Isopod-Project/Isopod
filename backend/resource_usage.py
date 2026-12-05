@@ -11,6 +11,7 @@ from . import instance_compose, server_memory
 
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 
+
 def memory_used(stats: dict) -> int:
     """Container memory in use, minus reclaimable cache (cgroup v1 and v2)."""
     mem = stats.get("memory_stats") or {}
@@ -48,12 +49,11 @@ def running_instances(client, instance_ids):
         for name in instance_compose.project_names(instance_id):
             project_to_instance.setdefault(name, instance_id)
 
-    containers = [
-        c for c in client.containers.list(filters={"label": COMPOSE_PROJECT_LABEL})
-        if c.labels.get(COMPOSE_PROJECT_LABEL) in project_to_instance
-    ]
-
-    return {c: project_to_instance[c.labels[COMPOSE_PROJECT_LABEL]] for c in containers}
+    return {
+        container: project_to_instance[container.labels[COMPOSE_PROJECT_LABEL]]
+        for container in client.containers.list(filters={"label": COMPOSE_PROJECT_LABEL})
+        if container.labels.get(COMPOSE_PROJECT_LABEL) in project_to_instance
+    }
 
 
 def host_memory():

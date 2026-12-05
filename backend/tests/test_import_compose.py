@@ -94,7 +94,7 @@ class ImportComposeTests(unittest.TestCase):
                 self.assertEqual(service["volumes"], ["./data:/data"])
                 self.assertTrue(service["image"].startswith("itzg/minecraft-server"))
                 self.assertEqual(set(service), {"image", "container_name", "ports", "environment",
-                                                "volumes", "restart", *HARDENING_KEYS})
+                                                "volumes", "restart", "mem_limit", "memswap_limit", *HARDENING_KEYS})
                 self.assertEqual(service["user"], main.server_hardening.SERVER_USER)
                 self.assertEqual(service["cap_drop"], ["ALL"])
                 self.assertIn("weren't imported", result["warning"])

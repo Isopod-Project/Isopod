@@ -15,6 +15,7 @@ test.describe("Resource usage", () => {
     await page.route("**/api/resources", (route) =>
       route.fulfill({
         json: {
+          memory_check: { overcommitted: true, message: "Run fewer servers at once." },
           instances: { alpha: { cpu_percent: 7.3, memory_used: 1.5 * GB, memory_allocated: 2 * GB } },
           total: { cpu_percent: 7.3, memory_used: 1.5 * GB, memory_allocated: 2 * GB, host_memory: 16 * GB, host_cpus: 8 },
         },
@@ -25,6 +26,7 @@ test.describe("Resource usage", () => {
   })
 
   test("side panel shows CPU and RAM for the selected running server", async ({ page, errors }) => {
+    await expect(page.getByRole("main").getByText("Run fewer servers at once.")).toBeVisible()
     const panel = page.getByTestId("instance-resources")
     await expect(panel).toContainText("7.3%")
     await expect(panel).toContainText("1.5 GB used · 2.0 GB heap")

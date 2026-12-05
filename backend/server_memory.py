@@ -12,11 +12,15 @@ def parse_memory(value: Optional[str]) -> Optional[int]:
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([BKMGT]?)B?\s*", str(value).upper())
     if not m:
         return None
-    return int(float(m.group(1)) * MEMORY_UNITS[m.group(2)])
+    try:
+        return int(float(m.group(1)) * MEMORY_UNITS[m.group(2)])
+    except OverflowError:
+        return None
 
 
 def container_limit(memory: Optional[str]) -> Optional[int]:
     heap = parse_memory(memory)
     if not heap:
         return None
-    return heap + max(heap // 4, 512 * 1024 ** 2)
+    limit = heap + max(heap // 4, 512 * 1024 ** 2)
+    return limit if limit < 2 ** 63 else None

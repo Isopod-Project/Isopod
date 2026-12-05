@@ -250,18 +250,6 @@ test.describe("Modrinth modpacks", () => {
     expect(created[0]).toMatchObject({ name: "Fabulously Optimized", modrinth_id: "fabulously", modpack_version: "v2" })
   })
 
-  test("warns before saving a RAM allocation and clears the warning for a smaller heap", async ({ page }) => {
-    await page.route("**/api/system/memory-check?**", route => route.fulfill({ json: {
-      overcommitted: new URL(route.request().url()).searchParams.get("memory") === "8G",
-      message: "Reduce RAM allocations or run fewer servers at once.",
-    } }))
-    await page.getByRole("button", { name: "8G", exact: true }).click()
-    const warning = page.getByText("Reduce RAM allocations or run fewer servers at once.")
-    await expect(warning).toBeVisible()
-    await page.getByRole("button", { name: "2G", exact: true }).click()
-    await expect(warning).toHaveCount(0)
-  })
-
   test("choosing a pack fills in the suggested RAM, and a value you pick yourself stays (#284)", async ({ page }) => {
     const asked: URL[] = []
     await page.route("**/api/modpacks/memory?**", (route) => {

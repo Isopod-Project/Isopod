@@ -25,7 +25,7 @@ export const crashSummary = (crash: CrashInfo) => {
    const hint = crash.oom_killed ? RAM_HINT : "";
    if (crash.state === "halted") {
       if (crash.oom_killed) {
-         return `The server ran out of memory ${crash.count ?? "several"} times within 2 minutes, so Isopod stopped restarting it.${RAM_HINT}`;
+         return `The server ran out of memory. Isopod stopped restarting it after ${crash.count ?? "several"} crashes within 2 minutes.${RAM_HINT}`;
       }
       return `The server crashed ${crash.count ?? "several"} times within 2 minutes, so Isopod stopped restarting it. Check the crash report, then start it again when it's fixed.`;
    }
