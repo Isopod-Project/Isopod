@@ -120,5 +120,40 @@ class HeapExhaustedTests(unittest.TestCase):
         self.assertTrue(saved["last_crash"]["oom_killed"])
 
 
+    def test_watchdog_reads_container_output_when_java_exits_first(self):
+        # With -XX:+ExitOnOutOfMemoryError the game log never records the error
+        self.write_log("[main/INFO]: Preparing spawn area: 0%\n")
+        saved = {}
+        watchdog = crashes.CrashWatchdog(
+            resolve_instance=lambda project: self.path,
+            save_meta=lambda path, meta: saved.update(meta),
+            get_policy=lambda path: "always",
+            halt=lambda path: None,
+            container_log=lambda cid: "Terminating due to java.lang.OutOfMemoryError: Java heap space\n",
+        )
+        event = {"Type": "container", "Action": "die",
+                 "Actor": {"ID": "c1", "Attributes": {"com.docker.compose.project": "p2", "exitCode": "3"}}}
+        self.assertTrue(watchdog.handle_event(event, now=1000.0)["oom_killed"])
+
+
+class ExitOnOomTests(unittest.TestCase):
+    def test_added_once_and_keeps_user_options(self):
+        env = {"JVM_XX_OPTS": "-XX:+UseZGC"}
+        self.assertTrue(crashes.exit_on_oom(env))
+        self.assertEqual(env["JVM_XX_OPTS"], "-XX:+UseZGC -XX:+ExitOnOutOfMemoryError")
+        self.assertFalse(crashes.exit_on_oom(env))
+
+    def test_start_repair_adds_it_to_java_servers_only(self):
+        from backend import main
+        java = {"services": {"mc": {"image": "itzg/minecraft-server:2026.11.1-java21",
+                                    "environment": ["TYPE=FABRIC", "MEMORY=4G"]}}}
+        self.assertIn("JVM_XX_OPTS", main.repair_install_settings(java))
+        self.assertIn("JVM_XX_OPTS=-XX:+ExitOnOutOfMemoryError", java["services"]["mc"]["environment"])
+        self.assertEqual(main.repair_install_settings(java), [])
+        bedrock = {"services": {"mc": {"image": "itzg/minecraft-bedrock-server:2026.11.1",
+                                       "environment": ["EULA=TRUE"]}}}
+        self.assertEqual(main.repair_install_settings(bedrock), [])
+
+
 if __name__ == "__main__":
     unittest.main()

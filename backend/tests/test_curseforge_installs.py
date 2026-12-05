@@ -116,8 +116,10 @@ class CurseForgeInstallTests(unittest.TestCase):
                 with self.subTest(mapping=mapping, variant=variant):
                     config = compose(variant, mapping)
                     expected = {"TYPE": "AUTO_CURSEFORGE", "EULA": "TRUE",
-                                "CF_SLUG": "x", "CF_EXCLUDE_MODS": "394468"}
-                    keys = ["CF_EXCLUDE_MODS"]
+                                "CF_SLUG": "x", "CF_EXCLUDE_MODS": "394468",
+                                # Java exits instead of hanging when it runs out of heap (#284)
+                                "JVM_XX_OPTS": "-XX:+ExitOnOutOfMemoryError"}
+                    keys = ["CF_EXCLUDE_MODS", "JVM_XX_OPTS"]
                     if variant == "java8":
                         keys.append("JVM_OPTS")
                     else:

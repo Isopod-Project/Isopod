@@ -726,6 +726,10 @@ def repair_install_settings(config: dict) -> List[str]:
     image = service.get("image")
     variant = server_hardening.java_variant(image) if isinstance(image, str) else None
     changed = curseforge_installs.repair_env(env, variant)
+    # A Java server out of heap could hang instead of exiting (#284)
+    is_java = isinstance(image, str) and server_hardening.JAVA_REPO in image
+    if is_java and crashes.exit_on_oom(env):
+        changed.append("JVM_XX_OPTS")
     if changed:
         if isinstance(raw_env, dict):
             service["environment"] = env
@@ -3486,6 +3490,12 @@ def _docker_time(value: Optional[str]) -> float:
     except ValueError:
         return 0
 
+def _safe_logs(container) -> str:
+    try:
+        return container.logs(tail=200).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
 def current_crash_state(path: str, containers, is_running: bool) -> Optional[dict]:
     """What the dashboard should say about crashes: crashed, restarting, halted, recovered, or nothing."""
     meta = get_instance_meta(path)
@@ -3507,7 +3517,8 @@ def current_crash_state(path: str, containers, is_running: bool) -> Optional[dic
                     "state": "crashed",
                     "time": finished,
                     "exit_code": state.get("ExitCode"),
-                    "oom_killed": bool(state.get("OOMKilled")) or crashes.heap_exhausted(path),
+                    "oom_killed": bool(state.get("OOMKilled")) or crashes.heap_exhausted(path)
+                                  or crashes.HEAP_OOM in _safe_logs(c),
                 }
     return None
 
@@ -3684,11 +3695,18 @@ def _halt_crash_loop(path: str) -> None:
     if result.returncode != 0:
         print(f"[watchdog] Failed to stop {os.path.basename(path)}: {result.stderr.strip()}")
 
+def _container_log_tail(container_id: str) -> str:
+    client = get_docker_client()
+    if not client:
+        return ""
+    return client.containers.get(container_id).logs(tail=200).decode("utf-8", errors="replace")
+
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
     save_meta=save_instance_meta,
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
+    container_log=_container_log_tail,
 )
 
 async def backup_schedule_loop():

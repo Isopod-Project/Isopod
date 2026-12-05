@@ -9,6 +9,7 @@ A modpack that states its own recommended RAM (CurseForge's manifest.json can ca
 of server-side mods. It is capped to the memory Docker has, leaving room for the JVM's own
 memory outside the heap and for Isopod, so it never suggests more than the machine can start.
 """
+import asyncio
 import io
 import json
 import math
@@ -30,7 +31,7 @@ LARGEST_PACK_GB = 8
 HOST_RESERVE_GB = 2
 MIN_GB = 1
 
-# Modpack archives are a few MB; anything far bigger is not worth reading for a suggestion.
+# Without range requests the whole archive is downloaded; past this it isn't worth it.
 MAX_ARCHIVE_BYTES = 256 * MIB
 
 # (source, version id) -> (mod count, recommended MB or None)
@@ -72,9 +73,13 @@ def suggest(mod_count: int, recommended_mb: Optional[int] = None, host_memory: O
     }
 
 
-def mrpack_counts(data: bytes) -> Tuple[int, Optional[int]]:
+def _zip(data):
+    return zipfile.ZipFile(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
+
+
+def mrpack_counts(data) -> Tuple[int, Optional[int]]:
     """Server-side mods in a Modrinth .mrpack. Modrinth packs don't state a recommended RAM."""
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
+    with _zip(data) as z:
         index = json.loads(z.read("modrinth.index.json").decode("utf-8"))
     count = 0
     for entry in index.get("files") or []:
@@ -85,9 +90,9 @@ def mrpack_counts(data: bytes) -> Tuple[int, Optional[int]]:
     return count, None
 
 
-def cf_manifest_counts(data: bytes) -> Tuple[int, Optional[int]]:
+def cf_manifest_counts(data) -> Tuple[int, Optional[int]]:
     """Mods in a CurseForge modpack zip, and its recommendedRam in MB when it has one."""
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
+    with _zip(data) as z:
         manifest = json.loads(z.read("manifest.json").decode("utf-8"))
         overrides = str(manifest.get("overrides") or "overrides").strip("/")
         bundled = sum(1 for n in z.namelist()
@@ -101,17 +106,60 @@ def cf_manifest_counts(data: bytes) -> Tuple[int, Optional[int]]:
     return len(files) + bundled, recommended
 
 
-async def _download(client: httpx.AsyncClient, url: str) -> bytes:
-    async with client.stream("GET", url, follow_redirects=True, timeout=60.0) as res:
+class RangeFile(io.RawIOBase):
+    """A remote file read with HTTP range requests, so zipfile can pull one entry out of a
+    large archive. CurseForge packs can be hundreds of MB of bundled files; the manifest is a
+    few KB near the end."""
+
+    def __init__(self, client: httpx.Client, url: str, size: int):
+        self.client, self.url, self.size, self.pos = client, url, size, 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}[whence]
+        self.pos = max(0, base + offset)
+        return self.pos
+
+    def readinto(self, buffer):
+        if self.pos >= self.size or not len(buffer):
+            return 0
+        end = min(self.pos + len(buffer), self.size) - 1
+        res = self.client.get(self.url, headers={"Range": f"bytes={self.pos}-{end}"}, timeout=30.0)
+        if res.status_code != 206:
+            raise ValueError(f"range request returned {res.status_code}")
+        data = res.content[: len(buffer)]
+        buffer[: len(data)] = data
+        self.pos += len(data)
+        return len(data)
+
+
+def _read_archive(url: str, reader) -> Tuple[int, Optional[int]]:
+    """reader(zip bytes or file) for the archive at url, fetching only what it needs."""
+    with httpx.Client(headers={"User-Agent": "Isopod-Project/Isopod"}, follow_redirects=True) as client:
+        # Some CDNs refuse ranges on the address they redirect from, so ask where it lands first
+        head = client.head(url, timeout=20.0)
+        if head.status_code != 200:
+            raise ValueError(f"download returned {head.status_code}")
+        final_url = str(head.url)
+        size = int(head.headers.get("content-length") or 0)
+        if size and "bytes" in head.headers.get("accept-ranges", "").lower():
+            return reader(io.BufferedReader(RangeFile(client, final_url, size), buffer_size=256 * 1024))
+        if size > MAX_ARCHIVE_BYTES:
+            raise ValueError("modpack archive is too large to inspect")
+        res = client.get(final_url, timeout=60.0)
         if res.status_code != 200:
             raise ValueError(f"download returned {res.status_code}")
-        chunks, size = [], 0
-        async for chunk in res.aiter_bytes():
-            size += len(chunk)
-            if size > MAX_ARCHIVE_BYTES:
-                raise ValueError("modpack archive is too large to inspect")
-            chunks.append(chunk)
-    return b"".join(chunks)
+        if len(res.content) > MAX_ARCHIVE_BYTES:
+            raise ValueError("modpack archive is too large to inspect")
+        return reader(io.BytesIO(res.content))
 
 
 async def modrinth_pack(client: httpx.AsyncClient, version_id: str) -> Tuple[int, Optional[int]]:
@@ -124,7 +172,7 @@ async def modrinth_pack(client: httpx.AsyncClient, version_id: str) -> Tuple[int
         url = next((f.get("url") for f in files if str(f.get("filename", "")).lower().endswith(".mrpack")), None)
         if not url:
             raise ValueError("this version has no .mrpack file")
-        _pack_cache[key] = mrpack_counts(await _download(client, url))
+        _pack_cache[key] = await asyncio.to_thread(_read_archive, url, mrpack_counts)
     return _pack_cache[key]
 
 
@@ -139,5 +187,5 @@ async def curseforge_pack(client: httpx.AsyncClient, api_base: str, headers: dic
         url = res.json().get("data")
         if not url:
             raise ValueError("CurseForge gave no download link for this file")
-        _pack_cache[key] = cf_manifest_counts(await _download(client, url))
+        _pack_cache[key] = await asyncio.to_thread(_read_archive, url, cf_manifest_counts)
     return _pack_cache[key]
