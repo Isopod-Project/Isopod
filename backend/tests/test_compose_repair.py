@@ -117,7 +117,7 @@ class RepairTests(unittest.TestCase):
         main.repair_compose_service(self.instance)
         service = read(self.compose)["services"]["mc"]
         self.assertEqual(service["image"], main.server_hardening.pin_image(main.bedrock.BEDROCK_IMAGE, True))
-        self.assertEqual(service["ports"], ["19132:19132/udp"])
+        self.assertEqual(service["ports"], ["19132:19132/udp", "19132:19132/tcp"])
         self.assertTrue(service["stdin_open"])
 
     def test_healthy_file_is_left_untouched(self):

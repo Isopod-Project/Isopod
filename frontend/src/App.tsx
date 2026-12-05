@@ -40,8 +40,9 @@ interface InstanceStatus {
    version?: string;
    type?: string;
    port?: number;
-   // UDP port Bedrock players join on; set for Bedrock servers and Java servers with cross-play
+   // Port (TCP and UDP) Bedrock players join on; set for Bedrock servers and Java servers with cross-play
    bedrock_port?: number | null;
+   bedrock_address?: string | null;
    public_ip?: string;
    last_online?: number;
    containers: unknown[];
@@ -117,7 +118,7 @@ function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean })
    const last = first + 20;
    if (!port || (port >= first && port <= last)) return null;
    return <p role="status" className="text-xs text-amber-400 mt-1">
-      Port {port} is outside {first}–{last}, the {bedrock ? "UDP" : "TCP"} range published by the standard Docker-in-Docker install.
+      Port {port} is outside {first}–{last}, the {bedrock ? "Bedrock" : "TCP"} range published by the standard Docker-in-Docker install.
       Host Docker can publish this port directly.
    </p>;
 }
@@ -404,7 +405,8 @@ export default function App() {
       defaultWhitelistEnabled: false,
       defaultWhitelistUsers: [] as string[],
       dockerSocket: '/var/run/docker.sock',
-      backupsPath: ''
+      backupsPath: '',
+      bedrockAddress: ''
    });
    const [originalGlobalSettings, setOriginalGlobalSettings] = useState("");
    const [isSavingGlobal, setIsSavingGlobal] = useState(false);
@@ -2930,6 +2932,8 @@ export default function App() {
 
    const selectedInstance = instances.find(i => i.id === selectedId);
    const selectedStatus = selectedId ? statuses[selectedId] : null;
+   const bedrockAddress = selectedStatus?.bedrock_address ?? selectedStatus?.public_ip;
+   const serverAddress = isBedrockType(selectedStatus?.type) ? bedrockAddress : selectedStatus?.public_ip;
    // Read when User Management opens; drives the Banned Players list and each row's Ban/Unban button
    const banList = useBans(selectedId ?? undefined);
 
@@ -3623,9 +3627,9 @@ export default function App() {
                   </div>
 
                   <div className="mt-auto p-4 bg-[#2D2D2D] border-t border-[#3A3A3A] space-y-3">
-                     {selectedStatus?.public_ip && (
+                     {serverAddress && (
                         <div
-                           onClick={() => copyToClipboard(`${selectedStatus.public_ip}:${selectedStatus.port || 25565}`, 'sidebar')}
+                           onClick={() => copyToClipboard(`${serverAddress}:${selectedStatus?.port || 25565}`, 'sidebar')}
                            className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-[#323232] p-1.5 -mx-1.5 rounded-md transition group"
                            title="Click to copy server address"
                         >
@@ -3635,23 +3639,23 @@ export default function App() {
                            </span>
                            <div className="flex items-center gap-1.5">
                               <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar' ? 'text-emerald-400' : 'text-emerald-500 group-hover:underline'}`}>
-                                 {copiedId === 'sidebar' ? 'COPIED!' : `${selectedStatus.public_ip}:${selectedStatus.port || 25565}`}
+                                 {copiedId === 'sidebar' ? 'COPIED!' : `${serverAddress}:${selectedStatus?.port || 25565}`}
                               </span>
                               <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar' ? 'text-emerald-400' : 'text-neutral-600 group-hover:text-emerald-400'} mt-[-2px]`} />
                            </div>
                         </div>
                      )}
-                     {selectedStatus?.public_ip && selectedStatus.bedrock_port && !isBedrockType(selectedStatus.type) && (
+                     {bedrockAddress && selectedStatus?.bedrock_port && !isBedrockType(selectedStatus.type) && (
                         <div
-                           onClick={() => copyToClipboard(`${selectedStatus.public_ip}:${selectedStatus.bedrock_port}`, 'sidebar-bedrock')}
+                           onClick={() => copyToClipboard(`${bedrockAddress}:${selectedStatus.bedrock_port}`, 'sidebar-bedrock')}
                            className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-[#323232] p-1.5 -mx-1.5 rounded-md transition group"
-                           title="Bedrock players join with this address and port (UDP)"
+                           title="Bedrock players join with this address and port (TCP and UDP)"
                            data-testid="bedrock-address"
                         >
                            <span className="text-neutral-500 uppercase font-bold tracking-wider">Bedrock</span>
                            <div className="flex items-center gap-1.5">
                               <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-emerald-400' : 'text-emerald-500 group-hover:underline'}`}>
-                                 {copiedId === 'sidebar-bedrock' ? 'COPIED!' : `${selectedStatus.public_ip}:${selectedStatus.bedrock_port}`}
+                                 {copiedId === 'sidebar-bedrock' ? 'COPIED!' : `${bedrockAddress}:${selectedStatus.bedrock_port}`}
                               </span>
                               <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-emerald-400' : 'text-neutral-600 group-hover:text-emerald-400'} mt-[-2px]`} />
                            </div>
@@ -7335,7 +7339,7 @@ export default function App() {
                      const version = config.environment?.["VERSION"] || status?.version || "Unknown";
                      const loader = config.environment?.["TYPE"] || "VANILLA";
                      const port = status?.port || config.environment?.["SERVER_PORT"] || 25565;
-                     const address = status?.public_ip ? `${status.public_ip}:${port}` : `localhost:${port}`;
+                     const address = `${serverAddress}:${port}`;
 
                      return (
                         <div role="region" aria-label="Server controls" className="bg-[#1C1C1C] border-t border-[#3A3A3A] px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
@@ -7401,7 +7405,7 @@ export default function App() {
                                  </div>
 
                                  {/* Address Pill */}
-                                 {status?.public_ip && (
+                                 {serverAddress && (
                                     <button
                                        onClick={() => copyToClipboard(address, 'statusBar')}
                                        className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#242424] hover:bg-[#2A2A2A] border border-[#333] hover:border-[#444] text-[11px] font-mono transition group"
@@ -7416,15 +7420,15 @@ export default function App() {
                                  )}
 
                                  {/* Bedrock players' address when cross-play is on */}
-                                 {status?.public_ip && status.bedrock_port && !isBedrockType(status.type) && (
+                                 {bedrockAddress && status?.bedrock_port && !isBedrockType(status.type) && (
                                     <button
-                                       onClick={() => copyToClipboard(`${status.public_ip}:${status.bedrock_port}`, 'statusBarBedrock')}
+                                       onClick={() => copyToClipboard(`${bedrockAddress}:${status.bedrock_port}`, 'statusBarBedrock')}
                                        className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#242424] hover:bg-[#2A2A2A] border border-[#333] hover:border-[#444] text-[11px] font-mono transition group"
-                                       title="Bedrock players join with this address and port (UDP)"
+                                       title="Bedrock players join with this address and port (TCP and UDP)"
                                     >
                                        <span className="text-neutral-500 font-bold text-[10px]">BEDROCK:</span>
                                        <span className={copiedId === 'statusBarBedrock' ? 'text-emerald-400 font-bold' : 'text-neutral-300'}>
-                                          {copiedId === 'statusBarBedrock' ? 'COPIED!' : `${status.public_ip}:${status.bedrock_port}`}
+                                          {copiedId === 'statusBarBedrock' ? 'COPIED!' : `${bedrockAddress}:${status.bedrock_port}`}
                                        </span>
                                        <Copy className={`w-3 h-3 ${copiedId === 'statusBarBedrock' ? 'text-emerald-400' : 'text-neutral-500 group-hover:text-[#3E8ED0]'}`} />
                                     </button>
@@ -7712,6 +7716,20 @@ export default function App() {
                                        placeholder="/servers/<instance>/backups"
                                        value={globalSettings.backupsPath || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, backupsPath: e.target.value })}
+                                       className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-xs font-mono text-neutral-300"
+                                    />
+                                 </div>
+                                 <div className="flex flex-col gap-2 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                    <label htmlFor="bedrock-address" className="font-bold text-sm">Bedrock Address</label>
+                                    <span className="text-xs text-neutral-500">
+                                       The IP address Bedrock players are told to connect to. Leave empty to use your public IP, which works for players outside your network once the port is forwarded. Enter your server's LAN IP (like 192.168.1.20) if only players on your network will join. Restart Bedrock servers after changing it.
+                                    </span>
+                                    <input
+                                       id="bedrock-address"
+                                       type="text"
+                                       placeholder="Public IP (automatic)"
+                                       value={globalSettings.bedrockAddress || ""}
+                                       onChange={(e) => setGlobalSettings({ ...globalSettings, bedrockAddress: e.target.value })}
                                        className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-xs font-mono text-neutral-300"
                                     />
                                  </div>

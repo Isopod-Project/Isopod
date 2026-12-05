@@ -1,8 +1,12 @@
 """Bedrock Edition support: native Bedrock Dedicated Server instances and Geyser/Floodgate cross-play.
 
 A Bedrock instance (TYPE=BEDROCK) runs itzg/minecraft-bedrock-server instead of
-itzg/minecraft-server. It speaks UDP on 19132, has no RCON (commands go through the
+itzg/minecraft-server. It listens on 19132, has no RCON (commands go through the
 image's send-command helper), and keeps its worlds under data/worlds/.
+
+Bedrock 26.60 clients only connect over NetherNet (#176): HTTP signaling over TCP on the
+server port, then WebRTC over UDP. Each Bedrock port is published for both protocols, and
+the server is told the one address players reach it on (see apply_transport).
 
 Cross-play lets Bedrock players join a Java server. Turning it on (ISOPOD_CROSSPLAY=true)
 adds Geyser and Floodgate from GeyserMC's download API to the PLUGINS or MODS list and
@@ -12,6 +16,7 @@ import os
 import re
 import subprocess
 import time
+import ipaddress
 from typing import Dict, List, Optional, Tuple
 
 from . import instance_compose
@@ -89,12 +94,10 @@ def compose_service(slug: str, name: str, port: int, version: Optional[str], see
         f"LEVEL_TYPE={level_type if level_type in LEVEL_TYPES else 'DEFAULT'}",
         f"DIFFICULTY={difficulty or 'easy'}",
         f"GAMEMODE={gamemode if gamemode in GAMEMODES else 'survival'}",
-        # BDS 1.26+ defaults to NetherNet, which negotiates extra UDP ports through a signaling
-        # service and fails behind Isopod's nested NAT. RakNet answers on the one published port.
-        "TRANSPORT=raknet",
+        f"TRANSPORT={'nethernet' if uses_nethernet(version) else 'raknet'}",
     ]
-    if allow_list_enabled or allow_list_users:
-        env.append(f"ALLOW_LIST={'true' if allow_list_enabled else 'false'}")
+    # Always set: current BDS turns the allowlist on when server.properties doesn't say (#176)
+    env.append(f"ALLOW_LIST={'true' if allow_list_enabled else 'false'}")
     # The entrypoint turns the allowlist on whenever ALLOW_LIST_USERS has names, so it's only
     # set while the allowlist is on. users.json keeps the names either way.
     if allow_list_enabled and allow_list_users:
@@ -102,7 +105,7 @@ def compose_service(slug: str, name: str, port: int, version: Optional[str], see
     return {
         "image": BEDROCK_IMAGE,
         "container_name": f"isopod_{slug}",
-        "ports": [f"{port}:{BEDROCK_CONTAINER_PORT}/udp"],
+        "ports": with_signaling_ports([f"{port}:{BEDROCK_CONTAINER_PORT}/udp"]),
         "environment": env,
         "volumes": ["./data:/data"],
         "restart": "unless-stopped",
@@ -136,9 +139,10 @@ def reassign_ports(service: dict, used_ports: set, game_port: Optional[int] = No
     """Move every published port to a free host port, keeping its container side and protocol.
 
     The first mapping is the game port; game_port, when given, is tried for it first.
+    A Bedrock port's TCP signaling mapping moves with it.
     """
     new_ports = []
-    for i, mapping in enumerate(service.get("ports") or []):
+    for i, mapping in enumerate(p for p in service.get("ports") or [] if not is_signaling_mapping(p)):
         current = host_port(mapping)
         if current is None:
             new_ports.append(mapping)
@@ -149,7 +153,139 @@ def reassign_ports(service: dict, used_ports: set, game_port: Optional[int] = No
         used_ports.add(port)
         container_side = str(mapping).split(":", 1)[1] if ":" in str(mapping) else str(mapping)
         new_ports.append(f"{port}:{container_side}")
-    service["ports"] = new_ports
+    service["ports"] = with_signaling_ports(new_ports)
+
+
+# NetherNet (#176). BDS made it the default in 1.26.50, and 26.60 clients can't use RakNet.
+NETHERNET_MIN_VERSION = (1, 26, 50)
+# Bedrock ports are published over TCP too, for NetherNet's HTTP signaling
+SIGNALING_SUFFIX = f":{BEDROCK_CONTAINER_PORT}/tcp"
+# The -D options Isopod sets on a cross-play server through itzg's JVM_DD_OPTS
+GEYSER_DD_OPTS = ("geyserTransport", "geyserAdvertiseAddresses")
+
+
+def uses_nethernet(version: Optional[str]) -> bool:
+    """True unless VERSION pins a BDS release older than NetherNet, which only speaks RakNet."""
+    numbers = [int(n) for n in re.findall(r"\d+", version or "")[:3]]
+    if not numbers:
+        # LATEST, PREVIEW, or anything else itzg resolves to a current release
+        return True
+    # Releases are numbered 1.26.x; a bare 26.x or later is newer than any of them
+    return numbers[0] >= 2 or tuple(numbers) >= NETHERNET_MIN_VERSION
+
+
+def is_signaling_mapping(mapping) -> bool:
+    return str(mapping).endswith(SIGNALING_SUFFIX)
+
+
+def with_signaling_ports(ports: List) -> List:
+    """ports with a TCP mapping right after each Bedrock UDP one, on the same host port, and no others."""
+    result = []
+    for mapping in ports or []:
+        if is_signaling_mapping(mapping):
+            continue
+        result.append(mapping)
+        port = host_port(mapping) if is_bedrock_mapping(mapping) else None
+        if port is not None:
+            result.append(f"{port}{SIGNALING_SUFFIX}")
+    return result
+
+
+def valid_address(address: str) -> bool:
+    """True for an IP literal. BDS refuses host names in server-udp-ports."""
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return True
+
+
+def _ip_part(address: str) -> str:
+    return f"[{address}]" if ":" in address else address
+
+
+def udp_ports_setting(address: Optional[str], public_port: int) -> str:
+    """server-udp-ports for one UDP port shared by every player.
+
+    BDS tells players to connect to address:public_port, and listens on the container's
+    Bedrock port, which Docker publishes as public_port. Without an address BDS offers its
+    own container address, which only works with host networking.
+    """
+    ports = f"{public_port}:{BEDROCK_CONTAINER_PORT}"
+    return f"{_ip_part(address)}:{ports}" if address else ports
+
+
+def _env_set(service: dict, values: Dict[str, Optional[str]]) -> bool:
+    """Set (or, for None, remove) environment variables, keeping the list or mapping form."""
+    raw = service.get("environment")
+    items = list(raw.items()) if isinstance(raw, dict) else [
+        tuple(str(e).split("=", 1)) if "=" in str(e) else (str(e), None) for e in raw or []]
+    current = dict(items)
+    if all(current.get(k) == v and (v is not None or k not in current) for k, v in values.items()):
+        return False
+    kept = [(k, v) for k, v in items if k not in values]
+    kept += [(k, v) for k, v in values.items() if v is not None]
+    if isinstance(raw, dict):
+        service["environment"] = dict(kept)
+    else:
+        service["environment"] = [k if v is None else f"{k}={v}" for k, v in kept]
+    return True
+
+
+def _geyser_dd_opts(current: Optional[str], address: Optional[str], public_port: Optional[int]) -> Optional[str]:
+    """JVM_DD_OPTS with Isopod's Geyser options replaced. None when nothing is left."""
+    opts = [o for o in (current or "").split() if o.split(":", 1)[0] not in GEYSER_DD_OPTS]
+    if public_port is not None:
+        opts.append("geyserTransport:nethernet")
+        if address:
+            # The port players reach Geyser on, which Docker maps to the container's 19132
+            opts.append(f"geyserAdvertiseAddresses:{_ip_part(address)}:{public_port}")
+    return " ".join(opts) or None
+
+
+def apply_transport(service: dict, address: Optional[str]) -> bool:
+    """Set a server up for the transport current Bedrock clients use. Returns True if it changed.
+
+    Runs before every start, so existing servers move to NetherNet and pick up a new port or
+    address. address is the IP players connect to (the public IP or the user's choice), or
+    None if it isn't known.
+    """
+    ports = with_signaling_ports(service.get("ports") or [])
+    changed = ports != (service.get("ports") or [])
+    service["ports"] = ports
+    env = dict(
+        (str(e).split("=", 1) + [""])[:2] for e in service.get("environment") or []
+    ) if isinstance(service.get("environment"), list) else dict(service.get("environment") or {})
+    port = bedrock_port(service)
+
+    if is_bedrock(env.get("TYPE")):
+        if uses_nethernet(env.get("VERSION")) and port is not None:
+            values = {"TRANSPORT": "nethernet", "SERVER_UDP_PORTS": udp_ports_setting(address, port)}
+        else:
+            values = {"TRANSPORT": "raknet", "SERVER_UDP_PORTS": None}
+        return _env_set(service, values) or changed
+
+    # A Java server: Geyser's options while cross-play is on, none of them after
+    enabled = crossplay_enabled(env) and port is not None
+    dd_opts = _geyser_dd_opts(env.get("JVM_DD_OPTS"), address, port if enabled else None)
+    if dd_opts == (env.get("JVM_DD_OPTS") or None):
+        return changed
+    return _env_set(service, {"JVM_DD_OPTS": dd_opts}) or changed
+
+
+def repair_allow_list(service: dict) -> bool:
+    """Turn the allowlist off on a Bedrock server that never set ALLOW_LIST. Returns True if it changed.
+
+    Isopod used to leave ALLOW_LIST out while the allowlist was off, and current BDS
+    releases then turn it on with nobody on it, so no one can join (#176). The dashboard
+    already shows such a server's allowlist as off.
+    """
+    raw = service.get("environment")
+    names = list(raw) if isinstance(raw, dict) else [str(e).split("=", 1)[0] for e in raw or []]
+    env = raw if isinstance(raw, dict) else dict(str(e).split("=", 1) for e in raw or [] if "=" in str(e))
+    if not is_bedrock(env.get("TYPE")) or "ALLOW_LIST" in names or _split_list(env.get("ALLOW_LIST_USERS")):
+        return False
+    return _env_set(service, {"ALLOW_LIST": "false"})
 
 
 def _split_list(value: Optional[str]) -> List[str]:
@@ -177,7 +313,7 @@ def apply_crossplay(service: dict, env: dict, data_dir: str, was_enabled: bool) 
             env[key] = ",".join(kept)
         else:
             env.pop(key, None)
-    ports = [p for p in (service.get("ports") or []) if not is_bedrock_mapping(p)]
+    ports = [p for p in (service.get("ports") or []) if not is_bedrock_mapping(p) and not is_signaling_mapping(p)]
 
     if enabled:
         try:
@@ -198,7 +334,7 @@ def apply_crossplay(service: dict, env: dict, data_dir: str, was_enabled: bool) 
     else:
         remove_crossplay_jars(data_dir)
 
-    service["ports"] = ports
+    service["ports"] = with_signaling_ports(ports)
 
 
 def remove_crossplay_jars(data_dir: str) -> List[str]:
