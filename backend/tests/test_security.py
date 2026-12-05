@@ -1,10 +1,10 @@
-"""Cross-origin protection (#144).
+"""Cross-origin protection (#144) and browser security headers (#261).
 
 Run from the repo root: python -m unittest discover backend/tests
 """
 import unittest
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, Response, WebSocket
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
 
@@ -30,8 +30,28 @@ def make_app(allowed=()):
         await websocket.send_text("hi")
         await websocket.close()
 
+    @app.get("/api/framed")
+    def framed():
+        return Response("ok", headers={"X-Frame-Options": "SAMEORIGIN"})
+
     app.add_middleware(security.OriginGuardMiddleware, allowed_origins=allowed)
+    app.add_middleware(security.SecurityHeadersMiddleware)
     return app
+
+
+EXPECTED_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "same-origin",
+    "x-frame-options": "DENY",
+}
+
+
+def assert_security_headers(test, res):
+    for name, value in EXPECTED_HEADERS.items():
+        test.assertEqual(res.headers.get(name), value, name)
+    csp = res.headers.get("content-security-policy", "")
+    test.assertIn("frame-ancestors 'none'", csp)
+    test.assertIn("script-src 'self'", csp)
 
 
 class ParseOriginsTests(unittest.TestCase):
@@ -92,6 +112,31 @@ class MiddlewareTests(unittest.TestCase):
             self.assertEqual(ws.receive_text(), "hi")
 
 
+class SecurityHeadersTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(make_app(), base_url="http://isopod.lan:8000")
+
+    def test_headers_on_normal_response(self):
+        assert_security_headers(self, self.client.get("/api/thing"))
+
+    def test_headers_on_origin_guard_rejection(self):
+        res = self.client.post("/api/thing", headers={"Origin": EVIL})
+        self.assertEqual(res.status_code, 403)
+        assert_security_headers(self, res)
+
+    def test_headers_on_404(self):
+        assert_security_headers(self, self.client.get("/api/missing"))
+
+    def test_route_header_is_kept_and_not_duplicated(self):
+        res = self.client.get("/api/framed")
+        self.assertEqual(res.headers.get_list("x-frame-options"), ["SAMEORIGIN"])
+        self.assertEqual(res.headers.get("x-content-type-options"), "nosniff")
+
+    def test_websocket_still_connects(self):
+        with self.client.websocket_connect("ws://isopod.lan:8000/api/ws", headers={"Origin": "http://isopod.lan:8000"}) as ws:
+            self.assertEqual(ws.receive_text(), "hi")
+
+
 class MainAppTests(unittest.TestCase):
     def test_main_app_has_no_wildcard_cors(self):
         from backend import main
@@ -100,6 +145,18 @@ class MainAppTests(unittest.TestCase):
         self.assertNotEqual(res.headers.get("access-control-allow-origin"), "*")
         self.assertNotEqual(res.headers.get("access-control-allow-origin"), EVIL)
         self.assertEqual(client.post("/api/settings", json={}, headers={"Origin": EVIL}).status_code, 403)
+
+    def test_main_app_sends_security_headers(self):
+        from backend import main
+        client = TestClient(main.app)
+        index = client.get("/")
+        self.assertEqual(index.status_code, 200)
+        self.assertIn("text/html", index.headers["content-type"])
+        assert_security_headers(self, index)
+        # A public API route, a login-protected one (401 without a session) and a blocked one
+        assert_security_headers(self, client.get("/api/auth/status"))
+        assert_security_headers(self, client.get("/api/settings"))
+        assert_security_headers(self, client.post("/api/settings", json={}, headers={"Origin": EVIL}))
 
 
 if __name__ == "__main__":

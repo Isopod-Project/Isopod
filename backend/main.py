@@ -109,7 +109,7 @@ app.add_middleware(AuthorizationMiddleware)
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 
-# Middleware added last runs first: CORS, then the cross-origin guard, then the login check.
+# Middleware added last runs first: security headers, CORS, then the cross-origin guard, then the login check.
 # Every /api route needs a session from the dashboard login (backend/auth.py).
 auth_store = auth.AuthStore(os.path.join(SERVERS_DIR, ".isopod_auth.json"))
 app.include_router(auth.create_router(auth_store))
@@ -127,6 +127,9 @@ if CORS_ORIGINS:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+# Added last so it runs first and wraps every response, including the early rejections above (#261).
+app.add_middleware(security.SecurityHeadersMiddleware)
 
 def get_current_version() -> str:
     # The code that's actually running. Older versions wrote .isopod_version before updating,
