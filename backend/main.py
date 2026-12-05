@@ -28,6 +28,7 @@ from . import exported_compose
 from . import resource_usage
 from . import players
 from . import modpacks
+from . import memory_advice
 from . import curseforge_key
 from . import curseforge_installs
 from . import crashes
@@ -372,6 +373,49 @@ def get_resource_usage():
     instances = list_instances()
     allocated = {inst.id: resource_usage.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
+
+def docker_host_memory() -> Optional[int]:
+    """Memory the Docker daemon's host has, in bytes, or None when Docker can't say."""
+    client = get_docker_client()
+    if not client:
+        return None
+    try:
+        return client.info().get("MemTotal") or None
+    except Exception:
+        return None
+
+@app.get("/api/modpacks/memory")
+async def suggest_modpack_memory(source: str, project: str, version: str):
+    """RAM to suggest for a new server from this modpack version (#284)."""
+    host_memory = await asyncio.to_thread(docker_host_memory)
+    try:
+        async with httpx.AsyncClient(headers=modpacks.HEADERS) as client:
+            if source == "modrinth":
+                counts = await memory_advice.modrinth_pack(client, url_segment(version, "modpack version"))
+            elif source == "curseforge":
+                if not cf_api_key():
+                    raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+                counts = await memory_advice.curseforge_pack(
+                    client, CF_API_BASE, cf_api_headers(),
+                    cf_numeric_id(project, "project"), cf_numeric_id(version, "file"))
+            else:
+                raise HTTPException(status_code=400, detail="Source must be modrinth or curseforge.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Couldn't read the modpack to suggest RAM: {e}")
+    return memory_advice.suggest(counts[0], counts[1], host_memory)
+
+@app.get("/api/instances/{instance_id}/memory")
+def suggest_instance_memory(instance_id: str):
+    """The server's RAM setting, and RAM to suggest from the mods it has installed (#284)."""
+    path = get_instance_path(instance_id)
+    mods_dir = get_instance_mods_dir(instance_id, create=False)
+    mods = 0
+    if os.path.isdir(mods_dir) and not is_plugin_server(read_compose_env(path).get("TYPE")):
+        mods = sum(1 for e in os.scandir(mods_dir) if e.is_file() and e.name.lower().endswith(".jar"))
+    return {**memory_advice.suggest(mods, None, docker_host_memory()),
+            "current": get_instance_memory_setting(path)}
 
 @app.get("/api/groups")
 def list_groups():
@@ -3463,7 +3507,7 @@ def current_crash_state(path: str, containers, is_running: bool) -> Optional[dic
                     "state": "crashed",
                     "time": finished,
                     "exit_code": state.get("ExitCode"),
-                    "oom_killed": bool(state.get("OOMKilled")),
+                    "oom_killed": bool(state.get("OOMKilled")) or crashes.heap_exhausted(path),
                 }
     return None
 

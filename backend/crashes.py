@@ -80,6 +80,8 @@ class CrashWatchdog:
         path = self.resolve_instance(project)
         if not path:
             return None
+        # Java running out of heap exits with code 1; only the log says why (#284)
+        out_of_memory = out_of_memory or heap_exhausted(path)
 
         history = [t for t in self._crashes.get(path, []) if now - t < CRASH_LOOP_WINDOW] + [now]
         self._crashes[path] = history
@@ -114,6 +116,24 @@ class CrashWatchdog:
             except Exception as e:
                 print(f"[watchdog] Docker event stream ended ({e}); reconnecting.")
             time.sleep(5)
+
+
+# Java's heap filling up. Docker's OOM kill is the other way a server runs out of memory.
+HEAP_OOM = "java.lang.OutOfMemoryError"
+LOG_TAIL_BYTES = 512 * 1024
+
+
+def heap_exhausted(instance_path: str) -> bool:
+    """Whether the server's latest log ends in Java running out of heap."""
+    log = os.path.join(instance_path, "data", "logs", "latest.log")
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - LOG_TAIL_BYTES))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return HEAP_OOM in tail
 
 
 # --- Crash reports ------------------------------------------------------------------

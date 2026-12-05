@@ -13,6 +13,7 @@ import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
+import MemoryPicker, { isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { crashLabel, crashSummary, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceResources, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
@@ -259,6 +260,12 @@ export default function App() {
    const [newGamemode, setNewGamemode] = useState("survival");
    const [newGenerateStructures, setNewGenerateStructures] = useState(true);
    const [newMemory, setNewMemory] = useState("1G");
+   // RAM suggested for the selected modpack; it fills newMemory until the user picks their own (#284)
+   const [memoryAdvice, setMemoryAdvice] = useState<MemoryAdvice | null>(null);
+   const [memoryAdviceLoading, setMemoryAdviceLoading] = useState(false);
+   const memoryTouched = useRef(false);
+   // RAM suggested from the installed mods, for the Configuration tab
+   const [instanceMemoryAdvice, setInstanceMemoryAdvice] = useState<MemoryAdvice | null>(null);
    // server.properties settings from the Advanced section, as itzg env vars (#89)
    const [newProperties, setNewProperties] = useState<Record<string, string>>({});
    const [showNewProperties, setShowNewProperties] = useState(false);
@@ -692,6 +699,40 @@ export default function App() {
       }
    };
 
+   // Suggest RAM from the installed mods when the Configuration tab opens (#284)
+   useEffect(() => {
+      if (!isEditModalOpen || editTab !== "config" || !selectedId) return;
+      let cancelled = false;
+      fetch(`/api/instances/${selectedId}/memory`)
+         .then(res => res.ok ? res.json() : null)
+         .then((advice: MemoryAdvice | null) => { if (!cancelled) setInstanceMemoryAdvice(advice); })
+         .catch(() => { if (!cancelled) setInstanceMemoryAdvice(null); });
+      return () => { cancelled = true; };
+   }, [isEditModalOpen, editTab, selectedId]);
+
+   // Suggest RAM from the selected modpack version's mods (#284)
+   useEffect(() => {
+      const source = addTab === "modrinth" || addTab === "curseforge" ? addTab : null;
+      if (!source || !selectedModpack || !selectedModpackVersion) {
+         setMemoryAdvice(null);
+         setMemoryAdviceLoading(false);
+         return;
+      }
+      let cancelled = false;
+      setMemoryAdviceLoading(true);
+      const params = new URLSearchParams({ source, project: String(selectedModpack.id), version: String(selectedModpackVersion) });
+      fetch(`/api/modpacks/memory?${params}`)
+         .then(res => res.ok ? res.json() : null)
+         .then((advice: MemoryAdvice | null) => {
+            if (cancelled) return;
+            setMemoryAdvice(advice);
+            if (advice && !memoryTouched.current) setNewMemory(advice.memory);
+         })
+         .catch(() => { if (!cancelled) setMemoryAdvice(null); })
+         .finally(() => { if (!cancelled) setMemoryAdviceLoading(false); });
+      return () => { cancelled = true; };
+   }, [addTab, selectedModpack?.id, selectedModpackVersion]);
+
    const fetchModpackVersions = async (packId: string, provider: string) => {
       setIsModpackVersionsLoading(true);
       try {
@@ -775,7 +816,7 @@ export default function App() {
             if (newSeed) formData.append("seed", newSeed);
             if (newLevelType) formData.append("level_type", newLevelType);
             formData.append("generate_structures", String(newGenerateStructures));
-            if (newMemory) formData.append("memory", newMemory);
+            // The import form has no RAM field; an export keeps its own RAM (#284)
             formData.append("group", newGroup);
             formData.append("eula_accepted", "true");
             formData.append("properties", JSON.stringify(filledNewProperties()));
@@ -890,6 +931,7 @@ export default function App() {
          setNewGamemode("survival");
          setNewGenerateStructures(true);
          setNewMemory(globalSettings.defaultMemory || "1G");
+         memoryTouched.current = false;
          setNewProperties({});
          setShowNewProperties(false);
          setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
@@ -3128,6 +3170,7 @@ export default function App() {
                         fetchLoaderVersions(initialLoader, defaultVer === "latest" ? "" : defaultVer);
                      }
                      setNewMemory(globalSettings.defaultMemory || "1G");
+                     memoryTouched.current = false;
                      setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
                      setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
                      setModalWhitelistUserDraft("");
@@ -3745,7 +3788,8 @@ export default function App() {
                               <PortRangeWarning port={Number(newPort)} bedrock={addingBedrock} />
                            </div>
                         </div>
-                        <div>
+                        <div className="flex items-start gap-4">
+                        <div className="flex-1">
                            <label className="block text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">Group</label>
                            <select
                               aria-label="Group"
@@ -3761,6 +3805,18 @@ export default function App() {
                               {Array.from(new Set(["No group", ...groups, newGroup])).map(g => <option key={g} value={g}>{g}</option>)}
                               <option value={NEW_GROUP_OPTION}>{NEW_GROUP_OPTION}</option>
                            </select>
+                        </div>
+                        {!addingBedrock && addTab !== "import" && (
+                           <div className="max-w-sm">
+                              <label className="block text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">RAM</label>
+                              <MemoryPicker
+                                 value={newMemory}
+                                 onChange={(m) => { memoryTouched.current = true; setNewMemory(m); }}
+                                 advice={memoryAdvice}
+                                 loading={memoryAdviceLoading}
+                              />
+                           </div>
+                        )}
                         </div>
                      </div>
                   </div>
@@ -4485,8 +4541,8 @@ export default function App() {
                         {addStep === 1 ? (
                            <button
                               onClick={() => setAddStep(2)}
-                              disabled={!newName || !portValid || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
-                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
+                              disabled={!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
+                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
                                  }`}
                            >
                               Next <ChevronRight className="w-4 h-4" />
@@ -7215,6 +7271,23 @@ export default function App() {
                                           onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
                                     </label>}
                                     {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
+                                    {!editingBedrock && (
+                                       <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-start justify-between gap-4">
+                                          <div>
+                                             <label className="text-sm font-bold text-white">RAM</label>
+                                             <p className="text-xs text-neutral-500">
+                                                Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods. Takes effect the next time the server starts.
+                                             </p>
+                                          </div>
+                                          <div className="shrink-0 max-w-sm">
+                                             <MemoryPicker
+                                                value={config.environment.MEMORY || ""}
+                                                onChange={(m) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, MEMORY: m } }))}
+                                                advice={instanceMemoryAdvice}
+                                             />
+                                          </div>
+                                       </div>
+                                    )}
                                     <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-center justify-between gap-4">
                                        <div>
                                           <label htmlFor="restart-policy" className="text-sm font-bold text-white">Restart automatically</label>
