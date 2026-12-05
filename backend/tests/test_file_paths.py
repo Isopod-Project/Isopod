@@ -1,0 +1,267 @@
+"""File routes and mod writes stay inside their folder, even through symlinks a server plants (#221).
+
+Run from the repo root: python -m unittest discover backend/tests
+"""
+import asyncio
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+import httpx
+from fastapi import BackgroundTasks, HTTPException, UploadFile
+
+from backend import main
+
+
+def upload(name, data=b"data"):
+    return UploadFile(file=io.BytesIO(data), filename=name)
+
+
+class FilePathTestCase(unittest.TestCase):
+    """servers/inst is the instance, servers/inst2 a sibling, outside/ is beyond SERVERS_DIR."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = os.path.realpath(tmp.name)
+        self.servers = os.path.join(self.root, "servers")
+        self.inst = os.path.join(self.servers, "inst")
+        self.sibling = os.path.join(self.servers, "inst2")
+        self.outside = os.path.join(self.root, "outside")
+        for d in (os.path.join(self.inst, "data", "mods"), self.sibling, self.outside):
+            os.makedirs(d)
+        self.write(os.path.join(self.inst, "data", "server.properties"), "motd=hi\n")
+        self.write(os.path.join(self.sibling, "secret.txt"), "sibling secret")
+        self.write(os.path.join(self.outside, "secret.txt"), "outside secret")
+        # What a server could create in its own data folder
+        os.symlink(self.outside, os.path.join(self.inst, "data", "out-dir"))
+        os.symlink(os.path.join(self.outside, "secret.txt"), os.path.join(self.inst, "data", "out-file"))
+
+        for patcher in (
+            mock.patch.object(main, "SERVERS_DIR", self.servers),
+            mock.patch.object(main, "get_instance_path", side_effect=self.instance_path),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def instance_path(self, instance_id):
+        return os.path.join(self.servers, instance_id)
+
+    def write(self, path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def assert_status(self, status, fn, *args, **kwargs):
+        with self.assertRaises(HTTPException) as caught:
+            fn(*args, **kwargs)
+        self.assertEqual(caught.exception.status_code, status)
+
+
+class ListAndReadTests(FilePathTestCase):
+    def test_ordinary_paths_still_work(self):
+        names = [i["name"] for i in main.list_instance_files("inst", "data")["items"]]
+        self.assertIn("server.properties", names)
+        self.assertIn("out-file", names)  # A link is listed, just not followed
+        self.assertEqual(main.get_file_content("inst", "data/server.properties")["content"], "motd=hi\n")
+        self.assertIn("inst", [i["name"] for i in main.list_global_files(".")["items"]])
+        self.assertEqual(main.get_global_file_content("inst/data/server.properties")["content"], "motd=hi\n")
+
+    def test_link_inside_the_folder_is_followed(self):
+        os.symlink(os.path.join(self.inst, "data", "mods"), os.path.join(self.inst, "data", "mods-link"))
+        self.assertEqual(main.list_instance_files("inst", "data/mods-link")["items"], [])
+
+    def test_symlinks_out_are_refused(self):
+        self.assert_status(403, main.list_instance_files, "inst", "data/out-dir")
+        self.assert_status(403, main.get_file_content, "inst", "data/out-file")
+        self.assert_status(403, main.get_file_content, "inst", "data/out-dir/secret.txt")
+        os.symlink(self.outside, os.path.join(self.servers, "out-dir"))
+        self.assert_status(403, main.list_global_files, "out-dir")
+        self.assert_status(403, main.get_global_file_content, "inst/data/out-file")
+
+    def test_traversal_and_sibling_folders_are_refused(self):
+        for path in ("..", "../inst2", "../inst2/secret.txt", "data/../../inst2", "/../inst2"):
+            with self.subTest(path=path):
+                self.assert_status(403, main.list_instance_files, "inst", path)
+                self.assert_status(403, main.get_file_content, "inst", path)
+        self.assert_status(403, main.list_global_files, "../outside")
+        self.assert_status(403, main.get_global_file_content, "../outside/secret.txt")
+
+    def test_listing_a_file_is_a_400(self):
+        self.assert_status(400, main.list_instance_files, "inst", "data/server.properties")
+        self.assert_status(400, main.list_global_files, "inst/data/server.properties")
+        self.assert_status(404, main.list_instance_files, "inst", "missing")
+
+    def test_links_out_do_not_show_their_target_details(self):
+        items = {i["name"]: i for i in main.list_instance_files("inst", "data")["items"]}
+        self.assertFalse(items["out-dir"]["is_dir"])
+        self.assertEqual(items["out-file"]["size"], os.lstat(os.path.join(self.inst, "data", "out-file")).st_size)
+        self.assertEqual(items["out-file"]["ext"], "")
+
+    def test_dangling_link_does_not_break_the_listing(self):
+        os.symlink(os.path.join(self.root, "gone"), os.path.join(self.inst, "data", "dangling"))
+        names = [i["name"] for i in main.list_instance_files("inst", "data")["items"]]
+        self.assertIn("dangling", names)
+
+
+class MutationTests(FilePathTestCase):
+    def test_upload_writes_ordinary_files(self):
+        res = main.instance_upload_files("inst", [upload("a.txt", b"one")], "data", "overwrite")
+        self.assertEqual(res["uploaded"], ["a.txt"])
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "a.txt")), "one")
+        res = main.instance_upload_files("inst", [upload("a.txt", b"two")], "data", "rename_new")
+        self.assertEqual(res["uploaded"], ["a (1).txt"])
+
+    def test_upload_keeps_only_the_base_name(self):
+        main.instance_upload_files("inst", [upload("../../inst2/x.txt"), upload("..\\..\\y.txt")], "data", "overwrite")
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "data", "x.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "data", "y.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.sibling, "x.txt")))
+
+    def test_upload_refuses_bad_names_and_links_out(self):
+        for name in ("..", ".", "dir/"):
+            with self.subTest(name=name):
+                self.assert_status(400, main.instance_upload_files, "inst", [upload(name)], "data", "overwrite")
+        self.assert_status(403, main.instance_upload_files, "inst", [upload("out-file", b"pwned")], "data", "overwrite")
+        self.assert_status(403, main.instance_upload_files, "inst", [upload("x.txt")], "data/out-dir", "overwrite")
+        self.assert_status(403, main.instance_upload_files, "inst", [upload("x.txt")], "../inst2", "overwrite")
+        self.assertEqual(self.read(os.path.join(self.outside, "secret.txt")), "outside secret")
+        self.assertEqual(os.listdir(self.outside), ["secret.txt"])
+
+    def test_upload_does_not_write_through_a_dangling_link(self):
+        os.symlink(os.path.join(self.outside, "new.txt"), os.path.join(self.inst, "data", "new.txt"))
+        self.assert_status(403, main.instance_upload_files, "inst", [upload("new.txt")], "data", "overwrite")
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "new.txt")))
+
+    def test_create_rename_move_copy_refuse_escapes(self):
+        self.assert_status(403, main.instance_create_file, "inst", main.FileCreateRequest(path="data/out-dir", name="x"))
+        self.assert_status(403, main.instance_create_file, "inst", main.FileCreateRequest(path="..", name="inst2/x"))
+        self.assert_status(403, main.instance_rename_file, "inst", main.FileRenameRequest(path="data/server.properties", new_name="../../inst2/p"))
+        self.assert_status(403, main.instance_move_files, "inst", main.FileMoveCopyRequest(source_paths=["data/server.properties"], destination_dir="data/out-dir"))
+        self.assert_status(403, main.instance_copy_files, "inst", main.FileMoveCopyRequest(source_paths=["data/out-file"], destination_dir="."))
+        self.assert_status(403, main.instance_copy_files, "inst", main.FileMoveCopyRequest(source_paths=["../inst2/secret.txt"], destination_dir="."))
+        self.assertEqual(os.listdir(self.outside), ["secret.txt"])
+
+    def test_create_rename_move_copy_still_work(self):
+        main.instance_create_file("inst", main.FileCreateRequest(path="data", name="notes", is_dir=True))
+        main.instance_rename_file("inst", main.FileRenameRequest(path="data/server.properties", new_name="old.properties"))
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(source_paths=["data/old.properties"], destination_dir="data/notes"))
+        main.instance_move_files("inst", main.FileMoveCopyRequest(source_paths=["data/old.properties"], destination_dir="."))
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "data", "notes", "old.properties")))
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "old.properties")))
+
+    def test_copying_a_folder_keeps_links_as_links(self):
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(source_paths=["data"], destination_dir=".", collision_strategy="rename_new"))
+        copied = os.path.join(self.inst, "data (1)", "out-file")
+        self.assertTrue(os.path.islink(copied))
+        self.assert_status(403, main.get_file_content, "inst", "data (1)/out-file")
+
+    def test_delete_and_rename_act_on_the_link_not_its_target(self):
+        main.instance_rename_file("inst", main.FileRenameRequest(path="data/out-file", new_name="renamed"))
+        self.assertTrue(os.path.islink(os.path.join(self.inst, "data", "renamed")))
+        res = main.instance_delete_files("inst", main.FileDeleteRequest(paths=["data/renamed", "data/out-dir"]))
+        self.assertEqual(res["deleted"], ["data/renamed", "data/out-dir"])
+        self.assertFalse(os.path.lexists(os.path.join(self.inst, "data", "out-dir")))
+        self.assertEqual(sorted(os.listdir(self.outside)), ["secret.txt"])
+        self.assertEqual(self.read(os.path.join(self.outside, "secret.txt")), "outside secret")
+
+    def test_delete_refuses_the_base_folder_and_escapes(self):
+        for path in (".", "", "/"):
+            with self.subTest(path=path):
+                self.assert_status(400, main.instance_delete_files, "inst", main.FileDeleteRequest(paths=[path]))
+        self.assert_status(403, main.instance_delete_files, "inst", main.FileDeleteRequest(paths=["../inst2/secret.txt"]))
+        self.assert_status(403, main.instance_delete_files, "inst", main.FileDeleteRequest(paths=["data/out-dir/secret.txt"]))
+        self.assertTrue(os.path.isdir(self.inst))
+        self.assertTrue(os.path.isfile(os.path.join(self.sibling, "secret.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(self.outside, "secret.txt")))
+
+
+class DownloadTests(FilePathTestCase):
+    def zip_names(self, response):
+        with zipfile.ZipFile(response.path) as z:
+            return z.namelist()
+
+    def test_folder_zip_leaves_out_links_that_point_outside(self):
+        names = self.zip_names(main.instance_download_files("inst", BackgroundTasks(), "data"))
+        self.assertIn("server.properties", names)
+        self.assertNotIn("out-file", names)
+        self.assertFalse(any(n.startswith("out-dir") for n in names))
+
+    def test_multi_item_zip_leaves_them_out_too(self):
+        names = self.zip_names(main.instance_download_files("inst", BackgroundTasks(), ".", "data"))
+        self.assertIn("data/server.properties", names)
+        self.assertNotIn("data/out-file", names)
+
+    def test_single_link_download_is_refused(self):
+        self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/out-file")
+        self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "../inst2/secret.txt")
+
+
+class ModFilenameTests(FilePathTestCase):
+    def setUp(self):
+        super().setUp()
+        self.mods = os.path.join(self.inst, "data", "mods")
+        for patcher in (
+            mock.patch.object(main, "get_instance_mods_dir", return_value=self.mods),
+            mock.patch.object(main, "take_pre_update_snapshot"),
+            mock.patch.object(main, "parse_mod_jar_metadata", return_value={"name": None, "version": None, "id": None}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def upload_mod(self, name):
+        return asyncio.run(main.upload_instance_mod("inst", upload(name, b"jar")))
+
+    def test_ordinary_mod_upload(self):
+        self.assertEqual(self.upload_mod("sodium.jar")["filename"], "sodium.jar")
+        self.assertTrue(os.path.isfile(os.path.join(self.mods, "sodium.jar")))
+
+    def test_mod_upload_keeps_only_the_base_name(self):
+        self.assertEqual(self.upload_mod("../../../inst2/evil.jar")["filename"], "evil.jar")
+        self.assertTrue(os.path.isfile(os.path.join(self.mods, "evil.jar")))
+        self.assertFalse(os.path.exists(os.path.join(self.sibling, "evil.jar")))
+
+    def test_mod_upload_refuses_links_out(self):
+        os.symlink(os.path.join(self.outside, "planted.jar"), os.path.join(self.mods, "planted.jar"))
+        with self.assertRaises(HTTPException) as caught:
+            self.upload_mod("planted.jar")
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "planted.jar")))
+
+    def sync_modrinth(self, filename):
+        def handler(request):
+            if request.url.host == "cdn.modrinth.com":
+                return httpx.Response(200, content=b"jar")
+            return httpx.Response(200, json=[{"files": [{"primary": True, "url": "https://cdn.modrinth.com/x.jar", "filename": filename}]}])
+        factory = httpx.AsyncClient
+        with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: factory(transport=httpx.MockTransport(handler), **kw)):
+            return asyncio.run(main.sync_instance_mods_to_disk("inst", {"TYPE": "FABRIC", "MODRINTH_PROJECTS": "somemod"}))
+
+    def test_modrinth_file_name_is_used_inside_the_mods_folder(self):
+        self.assertEqual(self.sync_modrinth("somemod-1.0.jar")["downloaded"], ["somemod"])
+        self.assertTrue(os.path.isfile(os.path.join(self.mods, "somemod-1.0.jar")))
+
+    def test_modrinth_file_name_cannot_leave_the_mods_folder(self):
+        for name in ("../../../inst2/evil.jar", "/etc/evil.jar", "..", "sub/evil.jar"):
+            with self.subTest(name=name):
+                self.assertEqual(self.sync_modrinth(name)["failed"], ["somemod"])
+        self.assertEqual(os.listdir(self.mods), [])
+        self.assertEqual(os.listdir(self.sibling), ["secret.txt"])
+
+
+class IconTests(FilePathTestCase):
+    def test_icon_does_not_write_through_a_planted_link(self):
+        os.symlink(os.path.join(self.outside, "victim.png"), os.path.join(self.inst, "data", "server-icon.png"))
+        with self.assertRaises(OSError):
+            asyncio.run(main.upload_icon("inst", upload("icon.png", b"not an image")))
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "victim.png")))
+
+
+if __name__ == "__main__":
+    unittest.main()
