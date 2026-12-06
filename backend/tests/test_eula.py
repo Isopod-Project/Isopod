@@ -91,7 +91,7 @@ class EulaTests(unittest.TestCase):
     def write_compose(self, slug, env):
         os.makedirs(os.path.join(self.folder, slug))
         with open(os.path.join(self.folder, slug, "docker-compose.yml"), "w") as f:
-            yaml.dump({"services": {"mc": {"image": "itzg/minecraft-server", "environment": env}}}, f)
+            yaml.dump({"services": {"mc": {"image": "itzg/minecraft-server", "volumes": ["./data:/data"], "environment": env}}}, f)
 
     def save_config(self, slug, env):
         with patch.object(main, "sync_instance_mods_to_disk", new=AsyncMock(return_value={})), \

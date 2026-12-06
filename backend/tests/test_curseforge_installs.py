@@ -30,6 +30,7 @@ def compose(variant="java8", mapping=False):
            "CF_EXCLUDE_MODS": "sodium", "JVM_OPTS": ADD_OPENS}
     return {"services": {"mc": {
         "image": f"itzg/minecraft-server:2026.11.1-{variant}",
+        "volumes": ["./data:/data"],
         "environment": env if mapping else [f"{k}={v}" for k, v in env.items()],
     }}}
 

@@ -24,10 +24,13 @@ def project_names(instance_id: str) -> tuple[str, ...]:
     return (name, instance_id)
 
 
-def command(instance_path: str, *args: str) -> list[str]:
+def command(instance_path: str, *args: str, from_stdin: bool = False) -> list[str]:
     cmd = ["docker", "compose"]
     if uses_host_docker():
         cmd += ["--project-name", project_name(os.path.basename(instance_path))]
+    if from_stdin:
+        # Launch the exact configuration checked by Start, with paths relative to cwd.
+        return cmd + ["--env-file", os.devnull, "-f", "-"] + list(args)
     # Named, so Compose never picks up a compose.yaml or override file left in the folder (#259)
     return cmd + ["-f", "docker-compose.yml"] + list(args)
 
