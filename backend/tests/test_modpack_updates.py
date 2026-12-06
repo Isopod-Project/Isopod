@@ -151,7 +151,7 @@ class ModpackEndpointTests(unittest.TestCase):
     def post_update(self, body=None, running=False, restart_error=None):
         index = {
             "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16"},
-            "files": [cdn_file("foo", "v2", "foo-2.jar"), cdn_file("hud", "v2", "hud-2.jar", server="unsupported")],
+            "files": [cdn_file("foo", "v2", "foo-2.jar"), cdn_file("hud", "v2", "hud-${PACK_FILE}.jar", server="unsupported")],
         }
         new_mods = [{"filename": "foo-2.jar", "project_id": "foo"}]
 
@@ -231,7 +231,7 @@ class ModpackEndpointTests(unittest.TestCase):
         self.write_compose(env=["TYPE=MODRINTH", "VERSION=1.20.1", "MODRINTH_MODPACK=my-pack", "MODRINTH_VERSION=old11111"])
         self.assertEqual(self.post_update().status_code, 200)
         env = dict(item.split("=", 1) for item in self.read_compose()["environment"])
-        self.assertCountEqual(env["MODRINTH_EXCLUDE_FILES"].split(","), ["hud-2.jar", "foo-2.jar"])
+        self.assertCountEqual(env["MODRINTH_EXCLUDE_FILES"].split(","), ["hud-$${PACK_FILE}.jar", "foo-2.jar"])
 
     def test_update_rewrites_the_compose_file(self):
         res = self.post_update()
@@ -242,7 +242,7 @@ class ModpackEndpointTests(unittest.TestCase):
         self.assertEqual(env["VERSION"], "1.21.1")
         self.assertEqual(env["MODRINTH_FORCE_SYNCHRONIZE"], "true")
         self.assertEqual(env["ISOPOD_MODPACK_LOADER"], "FABRIC")
-        self.assertCountEqual(env["MODRINTH_EXCLUDE_FILES"].split(","), ["hud-2.jar", "typed"])
+        self.assertCountEqual(env["MODRINTH_EXCLUDE_FILES"].split(","), ["hud-$${PACK_FILE}.jar", "typed"])
         self.assertEqual(env["EULA"], "TRUE")
         self.assertEqual(service["image"], main.server_hardening.java_image("java21"))
         self.assertEqual(res.json()["image"], service["image"])
