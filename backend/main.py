@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import List, Optional, Dict, Any, Union, Tuple
+from typing import List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -696,7 +696,8 @@ def repair_compose_service(instance_path: str) -> List[str]:
             config = yaml.safe_load(f) or {}
     except (OSError, yaml.YAMLError):
         return []
-    service = (config.get("services") or {}).get("mc")
+    services = config.get("services") if isinstance(config, dict) else None
+    service = services.get("mc") if isinstance(services, dict) else None
     # The image sorts first of the keys a torn save drops, so a file that still has one is
     # whole, and anything else it lacks was left out on purpose.
     if not isinstance(service, dict) or service.get("build") or str(service.get("image") or "").strip():
@@ -763,14 +764,41 @@ def repair_install_settings(config: dict) -> List[str]:
     return changed
 
 
+def validate_start_compose(config, path: str) -> None:
+    services = config.get("services") if isinstance(config, dict) else None
+    if (not isinstance(services, dict) or set(services) != {"mc"}
+            or set(config) - {"services", "version"} or not isinstance(services["mc"], dict)):
+        raise HTTPException(status_code=400, detail="Expected a Compose file with only the mc service.")
+    service = services["mc"]
+    env = service.get("environment") or {}
+    if not isinstance(env, (dict, list)):
+        raise HTTPException(status_code=400, detail="Invalid Compose environment.")
+    is_bedrock = bedrock.is_bedrock(env_as_dict(env).get("TYPE"))
+    if not exported_compose.allowed_image(service.get("image"), is_bedrock):
+        raise HTTPException(status_code=400, detail="The Compose image must be the supported itzg image for this server type.")
+    if service.get("volumes") != ["./data:/data"] or os.path.islink(os.path.join(path, "data")):
+        raise HTTPException(status_code=400, detail="The server's only volume must be ./data:/data using its own data directory.")
+    # Reject directives such as build or extends that could replace the checked
+    # image or introduce other mounts when Compose loads the service.
+    supported = {"image", "container_name", "ports", "environment", "volumes", "restart",
+                 "dns", "stdin_open", "tty", "user", "cap_drop", "cap_add", "security_opt",
+                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit"}
+    if set(service) - supported:
+        raise HTTPException(status_code=400, detail="The server's Compose file contains unsupported service settings.")
+
+
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
     path = get_instance_path(instance_id)
     compose_path = os.path.join(path, "docker-compose.yml")
     repair_compose_service(path)
 
-    with open(compose_path, "r") as f:
-        config = yaml.safe_load(f)
+    try:
+        with open(compose_path) as f:
+            config = yaml.safe_load(f)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise HTTPException(status_code=400, detail="Cannot read the server's Compose file.") from exc
+    validate_start_compose(config, path)
     # Servers made before #237 pick up the hardening and their own RCON password here
     if server_hardening.apply_to_compose(config):
         instance_compose.write_yaml(compose_path, config)
@@ -902,7 +930,8 @@ async def start_instance(instance_id: str):
     await asyncio.to_thread(server_hardening.prepare_data_dir, os.path.join(path, "data"))
 
     # Start all services
-    result = subprocess.run(instance_compose.command(path, "up", "-d"), cwd=path, capture_output=True, text=True)
+    result = subprocess.run(instance_compose.command(path, "up", "-d", from_stdin=True),
+                            input=yaml.safe_dump(config), cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
@@ -5102,6 +5131,26 @@ MAX_EDIT_BYTES = 1 * 1024 * 1024
 # mounts (#259), so they're changed through the Config tab instead.
 COMPOSE_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", ".env"}
 
+COMPOSE_FILE_ERROR = "The server's compose files can't be edited here. Use the Config tab to change its settings."
+
+
+def check_file_destination(base_path: str, target: str, source: Optional[str] = None) -> None:
+    """Protect the same instance-root entries through either file manager."""
+    base = os.path.realpath(base_path)
+    parts = os.path.relpath(target, base).split(os.sep)
+    if base == os.path.realpath(SERVERS_DIR):
+        # Placing a whole folder under SERVERS_DIR also places its immediate children
+        # in an instance root, even if the folder is new.
+        if len(parts) == 1 and source and os.path.islink(source):
+            raise HTTPException(status_code=400, detail=COMPOSE_FILE_ERROR)
+        if len(parts) == 1 and source and os.path.isdir(source):
+            if any(name.lower() in COMPOSE_FILES for name in os.listdir(source)):
+                raise HTTPException(status_code=400, detail=COMPOSE_FILE_ERROR)
+        parts = parts[1:]
+    if parts and parts[0].lower() in COMPOSE_FILES:
+        raise HTTPException(status_code=400, detail=COMPOSE_FILE_ERROR)
+
+
 def instance_is_running(instance_id: str) -> bool:
     client = get_docker_client()
     if not client:
@@ -5145,8 +5194,7 @@ def save_file_content(instance_id: str, req: FileWriteRequest):
     target = get_safe_target_path(base_path, req.path)
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="That file doesn't exist anymore.")
-    if os.path.dirname(target) == base_path and os.path.basename(target).lower() in COMPOSE_FILES:
-        raise HTTPException(status_code=400, detail="The server's compose files can't be edited here. Use the Config tab to change its settings.")
+    check_file_destination(base_path, target)
     if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
         raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
 
@@ -5192,7 +5240,7 @@ class FileRenameRequest(BaseModel):
 class FileMoveCopyRequest(BaseModel):
     source_paths: List[str]
     destination_dir: str = "."
-    collision_strategy: str = "fail"  # "fail", "overwrite", "rename_new"
+    collision_strategy: Literal["fail", "overwrite", "rename_new"] = "fail"
 
 class FileDeleteRequest(BaseModel):
     paths: List[str]
@@ -5276,9 +5324,8 @@ def cleanup_temp_file(path: str):
 
 def core_create_file_or_dir(base_path: str, req: FileCreateRequest):
     target_dir = get_safe_target_path(base_path, req.path)
-    if not os.path.exists(target_dir):
-        os.makedirs(target_dir, exist_ok=True)
     target = get_safe_target_path(target_dir, req.name)
+    check_file_destination(base_path, target)
     if os.path.exists(target):
         raise HTTPException(status_code=409, detail="An item with that name already exists")
     if req.is_dir:
@@ -5297,6 +5344,7 @@ def core_rename_file_or_dir(base_path: str, req: FileRenameRequest):
         raise HTTPException(status_code=404, detail="Item not found")
     parent_rel = os.path.relpath(os.path.dirname(src), os.path.realpath(base_path))
     dst = get_safe_target_path(base_path, os.path.join(parent_rel, req.new_name))
+    check_file_destination(base_path, dst, src)
     if os.path.lexists(dst):
         raise HTTPException(status_code=409, detail="An item with that name already exists")
     os.rename(src, dst)
@@ -5307,6 +5355,10 @@ def core_move_files(base_path: str, req: FileMoveCopyRequest):
     if not os.path.isdir(dst_dir):
         raise HTTPException(status_code=400, detail="Destination must be a directory")
     
+    for p in req.source_paths:
+        src = get_safe_entry_path(base_path, p)
+        check_file_destination(base_path, child_path(dst_dir, os.path.basename(src)), src)
+
     if req.collision_strategy == "fail":
         conflicts = [
             os.path.basename(p.rstrip("/\\"))
@@ -5340,6 +5392,10 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
     dst_dir = get_safe_target_path(base_path, req.destination_dir)
     if not os.path.isdir(dst_dir):
         raise HTTPException(status_code=400, detail="Destination must be a directory")
+
+    for p in req.source_paths:
+        src = get_safe_target_path(base_path, p)
+        check_file_destination(base_path, child_path(dst_dir, os.path.basename(src)), src)
 
     if req.collision_strategy == "fail":
         conflicts = [
@@ -5385,6 +5441,9 @@ def core_delete_files(base_path: str, req: FileDeleteRequest):
 
 def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", collision_strategy: str = "overwrite"):
     dst_dir = get_safe_target_path(base_path, path)
+    for f in files:
+        filename = safe_file_name(f.filename or "uploaded_file")
+        check_file_destination(base_path, get_safe_target_path(dst_dir, filename))
     os.makedirs(dst_dir, exist_ok=True)
     uploaded = []
     for f in files:
