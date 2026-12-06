@@ -314,6 +314,42 @@ test.describe("Server Settings tab", () => {
     expect(env).toMatchObject({ MAX_PLAYERS: "8", DIFFICULTY: "peaceful", MODE: "adventure" })
   })
 
+  test("out-of-range values are marked and block saving until fixed (#296)", async ({ page }) => {
+    await routeServerProperties(page)
+    await openEdit(page)
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    const maxPlayers = page.getByLabel("Max players")
+    const viewDistance = page.getByLabel("View distance")
+    const save = page.getByRole("button", { name: "Save Changes" })
+    await maxPlayers.fill("-5")
+    await viewDistance.fill("999")
+    await expect(maxPlayers).toHaveAttribute("aria-invalid", "true")
+    await expect(maxPlayers).toHaveAccessibleDescription("Max players must be between 1 and 10000.")
+    await expect(viewDistance).toHaveAccessibleDescription("View distance must be between 2 and 32.")
+    await expect(save).toBeDisabled()
+    // The reason stays next to the button on other tabs
+    await page.getByRole("button", { name: "Configuration" }).click()
+    await expect(page.getByRole("alert").filter({ hasText: "View distance must be between 2 and 32." })).toBeVisible()
+    await expect(save).toBeDisabled()
+
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    await maxPlayers.fill("5-")
+    await expect(maxPlayers).toHaveAccessibleDescription("Max players must be a whole number between 1 and 10000.")
+    await maxPlayers.fill("30")
+    await viewDistance.fill("32")
+    await expect(maxPlayers).not.toHaveAttribute("aria-invalid")
+    await expect(page.getByText(/must be/)).toHaveCount(0)
+    expect(await saveAndConfirm(page)).toMatchObject({ MAX_PLAYERS: "30", VIEW_DISTANCE: "32" })
+  })
+
+  test("an unchanged value outside the limits doesn't block other changes", async ({ page }) => {
+    await routeServerProperties(page)
+    await openEdit(page, { ...ENV, VIEW_DISTANCE: "48" })
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    await page.getByLabel("Max players").fill("8")
+    expect(await saveAndConfirm(page)).toMatchObject({ MAX_PLAYERS: "8", VIEW_DISTANCE: "48" })
+  })
+
   test("a cleared field is left to server.properties", async ({ page }) => {
     await routeServerProperties(page)
     await openEdit(page, { ...ENV, MAX_PLAYERS: "20" })

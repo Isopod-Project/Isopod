@@ -1,8 +1,8 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
 import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
-import { ServerPropertiesForm } from "./components/ServerPropertiesForm";
-import { useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
+import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
+import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
 import { AccountSettings } from "./components/AuthGate";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
@@ -761,6 +761,8 @@ export default function App() {
    // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
    const filledNewProperties = () => Object.fromEntries(
       Object.entries(newProperties).filter(([env, value]) => value.trim() && newPropertyFields.some(f => f.env === env)));
+   const newPropertyErrors = serverPropertyErrors(newPropertyFields, newProperties);
+   const newPropertiesInvalid = Object.keys(newPropertyErrors).length > 0;
 
    const [portBounds, setPortBounds] = useState({ min: 1, max: 65535 });
    const portValid = Number.isInteger(Number(newPort)) && Number(newPort) >= portBounds.min && Number(newPort) <= portBounds.max;
@@ -799,7 +801,7 @@ export default function App() {
 
    const handleAddInstance = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (!eulaAccepted) return;
+      if (!eulaAccepted || newPropertiesInvalid) return;
       setIsCreating(true);
       try {
          if (addTab === 'import') {
@@ -1289,8 +1291,18 @@ export default function App() {
    };
 
 
+   // Server Settings values the backend would reject. Like the backend, only changed values are checked:
+   // unchanged ones may be other forms itzg accepts, like MODE=0
+   const editPropertyErrors = (() => {
+      if (!instanceProperties || instanceProperties.id !== selectedId) return {};
+      const saved: Record<string, string> = originalConfig ? JSON.parse(originalConfig).environment || {} : {};
+      const changed = Object.entries(config.environment || {}).filter(([env, value]) => value !== saved[env]);
+      return serverPropertyErrors(instanceProperties.fields, Object.fromEntries(changed));
+   })();
+   const editPropertiesInvalid = Object.keys(editPropertyErrors).length > 0;
+
    const handleSaveConfig = async () => {
-      if (!selectedId || !config) return;
+      if (!selectedId || !config || editPropertiesInvalid) return;
 
       // IMPORTANT: Do NOT delete RESOURCE_PACK_ID — set it to empty string instead.
       // The itzg image only overwrites server.properties values for env vars that are present.
@@ -4354,6 +4366,7 @@ export default function App() {
                                           <ServerPropertiesForm
                                              fields={newPropertyFields}
                                              values={newProperties}
+                                             errors={newPropertyErrors}
                                              allowBlank
                                              exclude={["DIFFICULTY", "MODE", "GAMEMODE"]}
                                              onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
@@ -4512,6 +4525,7 @@ export default function App() {
                   <div className="p-4 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-6">
                      <div className="flex items-center gap-4">
                         <HelpButton topic={`new-${addTab}`} label="Help" className="text-xs font-medium" />
+                        {addStep === 2 && <ServerPropertyErrorSummary errors={newPropertyErrors} />}
                         {isCreating && addTab === 'import' && (
                            <div className="flex flex-col gap-1.5 w-64 md:w-80">
                               <div className="flex justify-between text-xs font-semibold text-neutral-300">
@@ -4554,9 +4568,9 @@ export default function App() {
                         ) : (
                            <button
                               onClick={handleAddInstance}
-                              disabled={isCreating || !newName || !eulaAccepted}
+                              disabled={isCreating || !newName || !eulaAccepted || newPropertiesInvalid}
                               title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
-                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
+                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted || newPropertiesInvalid ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
                                  }`}
                            >
                               {isCreating ? "Creating..." : "Create Instance"}
@@ -4724,11 +4738,12 @@ export default function App() {
                                  <AlertCircle className="w-3 h-3" /> Unsaved Changes
                               </div>
                            )}
+                           {!isGlobalBrowser && <ServerPropertyErrorSummary errors={editPropertyErrors} className="mb-1" />}
                            {!isGlobalBrowser && (
                               <button
                                  onClick={handleSaveConfig}
-                                 disabled={isSaving || JSON.stringify(config) === originalConfig}
-                                 className={`w-full flex items-center justify-center gap-2 font-bold py-2 rounded shadow-lg transition-all ${JSON.stringify(config) === originalConfig
+                                 disabled={isSaving || editPropertiesInvalid || JSON.stringify(config) === originalConfig}
+                                 className={`w-full flex items-center justify-center gap-2 font-bold py-2 rounded shadow-lg transition-all ${editPropertiesInvalid || JSON.stringify(config) === originalConfig
                                        ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed opacity-50'
                                        : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white'
                                     }`}
@@ -5654,6 +5669,7 @@ export default function App() {
                                           .filter(f => config.environment[f.env] !== undefined)
                                           .map(f => [f.env, config.environment[f.env].replace(/\$\$/g, "$")]))}
                                        current={instanceProperties.current}
+                                       errors={editPropertyErrors}
                                        onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value.replace(/\$/g, "$$$$") } }))}
                                     />
                                  ) : (

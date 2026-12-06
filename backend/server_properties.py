@@ -16,7 +16,8 @@ MAX_TEXT_LENGTH = 512
 
 def _field(key, env, label, kind, default, help, options=None, min=None, max=None):
     return {"key": key, "env": env, "label": label, "type": kind, "default": default,
-            "help": help, "options": options, "min": min, "max": max}
+            "help": help, "options": options, "min": min, "max": max,
+            "max_length": MAX_TEXT_LENGTH if kind == "text" else None}
 
 
 JAVA_FIELDS = [

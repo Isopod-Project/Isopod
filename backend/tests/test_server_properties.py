@@ -64,6 +64,16 @@ class ValidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server_properties.validate({"MODE": "creative"}, True)
 
+    def test_fields_send_the_limits_that_are_checked(self):
+        for bedrock_server in (False, True):
+            for field in server_properties.fields(bedrock_server):
+                with self.subTest(env=field["env"], bedrock=bedrock_server):
+                    if field["type"] == "number":
+                        self.assertIsNotNone(field["min"])
+                        self.assertIsNotNone(field["max"])
+                    self.assertEqual(field["max_length"],
+                                     server_properties.MAX_TEXT_LENGTH if field["type"] == "text" else None)
+
 
 class InstanceTests(unittest.TestCase):
     def setUp(self):
