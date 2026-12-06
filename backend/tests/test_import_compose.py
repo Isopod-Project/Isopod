@@ -51,7 +51,9 @@ HOSTILE_KEYS = {
     "entrypoint": ["/bin/sh", "-c"],
     "command": "cat /host/etc/shadow",
     "image": "alpine:latest",
-    "user": "root",
+    "user": "0:0",
+    "mem_limit": "64G",
+    "read_only": False,
     "env_file": [".env"],
     "extra_hosts": ["x:1.2.3.4"],
 }
@@ -97,6 +99,8 @@ class ImportComposeTests(unittest.TestCase):
                                                 "volumes", "restart", "mem_limit", "memswap_limit", *HARDENING_KEYS})
                 self.assertEqual(service["user"], main.server_hardening.SERVER_USER)
                 self.assertEqual(service["cap_drop"], ["ALL"])
+                self.assertIs(service["read_only"], True)
+                self.assertEqual(service["mem_limit"], 5 * 1024 ** 3)
                 self.assertIn("weren't imported", result["warning"])
                 self.assertTrue(any(key in item for item in result["dropped"]), result["dropped"])
 
@@ -158,6 +162,18 @@ class ImportComposeTests(unittest.TestCase):
         self.assertEqual(service["restart"], "on-failure")
         self.assertEqual(without_rcon_password(service), main.env_as_dict(JAVA["environment"]))
         self.assertTrue(os.path.exists(os.path.join(self.folder, result["id"], "data", "world", "level.dat")))
+
+    def test_hardened_exports_round_trip_without_warnings(self):
+        bed = main.bedrock.compose_service("bed", "Bed", 19132, None, None, None, None, None, False, [])
+        autopause = {**JAVA, "environment": JAVA["environment"] + ["ENABLE_AUTOPAUSE=true"]}
+        for name, service in (("java", JAVA), ("paused", autopause), ("bed", bed)):
+            with self.subTest(name=name):
+                first = self.import_zip({"docker-compose.yml": export(service)}, name=name)
+                path = os.path.join(self.folder, first["id"], "docker-compose.yml")
+                second = self.import_zip({"docker-compose.yml": main.exported_compose_text(path)}, name=name + " copy")
+                self.assertNotIn("warning", second)
+                if name != "bed":
+                    self.assertEqual(self.service(second["id"])["mem_limit"], 5 * 1024 ** 3)
 
     def test_import_form_overrides_still_apply(self):
         result = self.import_zip({"docker-compose.yml": export(JAVA)}, difficulty="peaceful", memory="6G",

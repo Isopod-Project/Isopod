@@ -865,7 +865,8 @@ export default function App() {
 
             const data = await promise;
             if (data?.id) await uploadNewInstanceIcon(data.id);
-            setInstances((prev: Instance[]) => [...prev, data]);
+            await fetchInstances();
+            if (data?.id) setSelectedId(data.id);
             setIsAddModalOpen(false);
             setImportFile(null);
             setNewName("");
@@ -875,9 +876,6 @@ export default function App() {
                data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
                data?.warning ? "Imported with changes" : "Success",
             );
-            // Await the refresh before selecting so its first-instance fallback doesn't override the new selection
-            await fetchInstances();
-            if (data?.id) setSelectedId(data.id);
             setIsCreating(false);
             return;
          }
