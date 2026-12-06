@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures"
+import { test, expect, MOCK_INSTANCES } from "./fixtures"
 
 test.describe("Add Instance modal", () => {
   test.beforeEach(async ({ page }) => {
@@ -60,13 +60,16 @@ test.describe("Add Instance group", () => {
     imported = []
     await page.route("**/api/groups", (route) => route.fulfill({ json: ["No group", "Survival"] }))
     await page.route("**/api/instances", (route) => {
-      if (route.request().method() !== "POST") return route.fallback()
+      if (route.request().method() !== "POST") {
+        if (!imported.length) return route.fallback()
+        return route.fulfill({ json: [...MOCK_INSTANCES, { ...MOCK_INSTANCES[0], id: "new-server", name: "Imported World" }] })
+      }
       created.push(route.request().postDataJSON())
       return route.fulfill({ json: { id: "new-server", name: "New Server" } })
     })
     await page.route("**/api/instances/import", (route) => {
       imported.push(route.request().postData() || "")
-      return route.fulfill({ json: { id: "new-server", message: "Instance imported successfully" } })
+      return route.fulfill({ json: { id: "new-server", warning: "Dropped volumes." } })
     })
     await page.goto("/")
     await expect(page.getByText("Alpha Server").first()).toBeVisible()
@@ -106,6 +109,8 @@ test.describe("Add Instance group", () => {
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => imported.length).toBe(1)
+    await expect(page.getByText("Imported with changes", { exact: true })).toBeVisible()
+    await expect(page.getByText("Imported World", { exact: true }).first()).toBeVisible()
     expect(imported[0]).toMatch(/name="group"\r\n\r\nSurvival\r\n/)
   })
 

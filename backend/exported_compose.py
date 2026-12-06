@@ -9,7 +9,7 @@ environment variables. Everything else is reported back as dropped.
 import re
 from typing import Callable, List, Optional, Tuple
 
-from . import bedrock, crashes
+from . import bedrock, crashes, server_hardening
 from .instance_compose import CF_API_KEY_REF
 
 JAVA_IMAGE = "itzg/minecraft-server"
@@ -103,7 +103,6 @@ def rebuild(config, slug: str, default_image: Callable[[dict], str],
         dropped.append("volumes")
     kept = {"image", "container_name", "ports", "environment", "volumes", "dns", "restart",
             "stdin_open", "tty"}
-    dropped += sorted(str(key) for key in old if key not in kept)
     dropped += dropped_env
 
     if old.get("dns") not in (None, ["8.8.8.8", "1.1.1.1"]):
@@ -143,6 +142,14 @@ def rebuild(config, slug: str, default_image: Callable[[dict], str],
     }
     if is_bedrock:
         service.update({"stdin_open": True, "tty": True})
+    # Compare against our policy only after rebuilding. Archive values never enter
+    # the service, even when they happen to match the policy.
+    expected = {"environment": service["environment"]}
+    server_hardening.apply(expected, is_bedrock)
+    dropped += sorted(
+        str(key) for key, value in old.items()
+        if key not in kept and (key not in expected or type(value) is not type(expected[key]) or value != expected[key])
+    )
     return {"services": {"mc": service}}, dropped
 
 
