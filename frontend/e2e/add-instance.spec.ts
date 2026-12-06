@@ -180,3 +180,39 @@ test.describe("Add Instance EULA", () => {
     await expect(eula(page)).not.toBeChecked()
   })
 })
+
+test.describe("Add Instance server settings", () => {
+  test("an out-of-range value blocks Create until fixed (#296)", async ({ page }) => {
+    const created: { properties: Record<string, string> }[] = []
+    await page.route("**/api/server-properties/fields*", (route) => route.fulfill({ json: { fields: [
+      { key: "view-distance", env: "VIEW_DISTANCE", label: "View distance", type: "number", default: "10", help: "", options: null, min: 2, max: 32, max_length: null },
+    ] } }))
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() !== "POST") return route.fallback()
+      created.push(route.request().postDataJSON())
+      return route.fulfill({ json: { id: "new-server", name: "New Server" } })
+    })
+    await page.goto("/")
+    await expect(page.getByText("Alpha Server").first()).toBeVisible()
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.getByPlaceholder("e.g. My Modded World").fill("New Server")
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    const advanced = page.getByRole("button", { name: /Advanced: server settings/ })
+    const create = page.getByRole("button", { name: "Create Instance" })
+    const viewDistance = page.getByLabel("View distance")
+    await advanced.click()
+    await viewDistance.fill("999")
+    await expect(viewDistance).toHaveAccessibleDescription("View distance must be between 2 and 32.")
+    await expect(create).toBeDisabled()
+    // Still named with the section closed
+    await advanced.click()
+    await expect(page.getByRole("alert")).toHaveText("View distance must be between 2 and 32.")
+
+    await advanced.click()
+    await viewDistance.fill("12")
+    await expect(page.getByText(/must be/)).toHaveCount(0)
+    await create.click()
+    await expect.poll(() => created.map((c) => c.properties)).toEqual([{ VIEW_DISTANCE: "12" }])
+  })
+})
