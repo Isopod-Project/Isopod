@@ -10,12 +10,24 @@ export function formatBytes(bytes: number) {
   return `${Math.round(bytes / 1024 ** 2)} MB`
 }
 
+const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i
+
 // Player names come from user input and server files, so they're encoded before going into a URL
 export function playerAvatarUrl(identifier: string, size = 32) {
-  return `https://mc-heads.net/avatar/${encodeURIComponent(identifier || "steve")}/${size}`
+  // crafthead.net answers 404 for anything too long to be a player name, unless it's a UUID
+  const player = identifier && (identifier.length <= 16 || UUID.test(identifier)) ? identifier : "steve"
+  return `https://crafthead.net/avatar/${encodeURIComponent(player)}/${size}`
 }
 
-/** Second avatar source, for an <img> onError when mc-heads.net doesn't answer. */
+/** Second avatar source, for when crafthead.net doesn't answer. */
 export function fallbackAvatarUrl(name: string, size = 32) {
-  return `https://crafthead.net/avatar/${encodeURIComponent(name)}/${size}`
+  // minotar.net answers 404 for anything but a Java username, such as a Bedrock gamertag
+  const player = /^\w{1,16}$/.test(name) ? name : "steve"
+  return `https://minotar.net/avatar/${player}/${size}`
+}
+
+/** For an avatar <img>'s onError. Tries the second source once, so both being down doesn't loop. */
+export function showFallbackAvatar(img: HTMLImageElement, name: string, size = 32) {
+  const url = fallbackAvatarUrl(name, size)
+  if (img.src !== url) img.src = url
 }

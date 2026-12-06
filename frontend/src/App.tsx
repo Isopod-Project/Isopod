@@ -20,7 +20,7 @@ import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, Pl
 import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
-import { fallbackAvatarUrl, formatBytes, playerAvatarUrl } from "./lib/utils";
+import { formatBytes, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 
 interface Instance {
    id: string;
@@ -4437,7 +4437,7 @@ export default function App() {
                                                          alt=""
                                                          className="w-4 h-4 rounded-sm"
                                                          onError={(e) => {
-                                                            e.currentTarget.src = fallbackAvatarUrl(u, 24);
+                                                            showFallbackAvatar(e.currentTarget, u, 24);
                                                          }}
                                                       />
                                                       <span>{u}</span>
@@ -5105,7 +5105,7 @@ export default function App() {
                                                       alt=""
                                                       className="w-full h-full"
                                                       onError={(e) => {
-                                                         e.currentTarget.src = fallbackAvatarUrl(userSearchPreview.name, 32);
+                                                         showFallbackAvatar(e.currentTarget, userSearchPreview.name, 32);
                                                       }}
                                                    />
                                                 ) : (
@@ -5192,7 +5192,7 @@ export default function App() {
                                                                alt=""
                                                                className="w-7 h-7 rounded-md border border-[#444] shadow-sm shrink-0 bg-[#141414]"
                                                                onError={(e) => {
-                                                                  e.currentTarget.src = fallbackAvatarUrl(sug.name, 32);
+                                                                  showFallbackAvatar(e.currentTarget, sug.name, 32);
                                                                }}
                                                             />
                                                             <div className="flex flex-col min-w-0">
@@ -5290,7 +5290,7 @@ export default function App() {
                                                                alt=""
                                                                className="w-7 h-7 rounded bg-[#141414] border border-[#333]"
                                                                onError={(e) => {
-                                                                  e.currentTarget.src = fallbackAvatarUrl(user.name, 32);
+                                                                  showFallbackAvatar(e.currentTarget, user.name, 32);
                                                                }}
                                                             />
                                                          )}
@@ -7943,7 +7943,7 @@ export default function App() {
                                                          alt=""
                                                          className="w-full h-full"
                                                          onError={(e) => {
-                                                            e.currentTarget.src = fallbackAvatarUrl(newWhitelistUser, 32);
+                                                            showFallbackAvatar(e.currentTarget, newWhitelistUser, 32);
                                                          }}
                                                       />
                                                    ) : (
@@ -7987,7 +7987,7 @@ export default function App() {
                                                             }}
                                                             className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#333] cursor-pointer border-b border-[#282828] last:border-0 group"
                                                          >
-                                                            <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(p.name, 16); }} />
+                                                            <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { showFallbackAvatar(e.currentTarget, p.name, 16); }} />
                                                             <span className="text-sm font-medium text-neutral-300 group-hover:text-white truncate min-w-0" title={p.name}>{p.name}</span>
                                                             <span className="text-[10px] text-neutral-600 font-mono ml-auto shrink-0">RECENT</span>
                                                          </div>
@@ -8018,7 +8018,7 @@ export default function App() {
                                              ) : (
                                                 globalSettings.defaultWhitelistUsers.map(user => (
                                                    <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-[#242424] border border-[#333] rounded-md text-xs group hover:border-amber-500/30 transition-colors max-w-full min-w-0">
-                                                      <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(user, 16); }} />
+                                                      <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { showFallbackAvatar(e.currentTarget, user, 16); }} />
                                                       <span className="text-neutral-300 font-medium truncate min-w-0" title={user}>{user}</span>
                                                       <button
                                                          onClick={() => {

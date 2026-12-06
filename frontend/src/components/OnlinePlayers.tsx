@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Ban, Crown, LogOut, MessageSquare, Navigation, RefreshCw, ShieldCheck, ShieldOff, Undo2, Users } from "lucide-react";
 import { HelpButton } from "./HelpButton";
 import { usePlayerActions, type BannedPlayer, type PlayerDialogs } from "./usePlayerActions";
-import { fallbackAvatarUrl, playerAvatarUrl } from "../lib/utils";
+import { playerAvatarUrl, showFallbackAvatar } from "../lib/utils";
 
 export interface PlayerList {
    /** False when RCON couldn't be reached, e.g. the server is still finishing startup. */
@@ -242,7 +242,7 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                         src={playerAvatarUrl(b.uuid || b.name, 32)}
                         alt=""
                         className="w-7 h-7 rounded bg-[#141414] border border-[#333] shrink-0"
-                        onError={(e) => { e.currentTarget.src = fallbackAvatarUrl(b.name, 32); }}
+                        onError={(e) => { showFallbackAvatar(e.currentTarget, b.name, 32); }}
                      />
                      <div className="flex flex-col min-w-0 flex-1">
                         <span className="text-sm font-bold text-neutral-200 truncate" title={b.name}>{b.name}</span>

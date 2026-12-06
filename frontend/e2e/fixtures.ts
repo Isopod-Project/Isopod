@@ -46,6 +46,12 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   return []
 }
 
+/** A 1x1 PNG standing in for the player avatar services. */
+const AVATAR_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+)
+
 async function handleApi(route: Route) {
   const url = new URL(route.request().url())
   const body = jsonFor(url.pathname, url.searchParams)
@@ -99,6 +105,9 @@ export const test = base.extend<Fixtures>({
     // External lookups (player/mod metadata) should never leave the test run.
     await page.route(/https?:\/\/(playerdb\.co|api\.modrinth\.com|piston-meta\.mojang\.com)\/.*/, (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "{}" }),
+    )
+    await page.route(/https:\/\/(crafthead\.net|minotar\.net)\/.*/, (route) =>
+      route.fulfill({ status: 200, contentType: "image/png", body: AVATAR_PNG }),
     )
     await use()
   }, { auto: true }],
