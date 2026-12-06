@@ -63,3 +63,17 @@ class ComposeGuardTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400, response.text)
                 self.assertIn(detail, response.json()["detail"])
                 run.assert_not_called()
+
+    def test_start_hands_compose_escaped_settings(self):
+        # Start reads settings as typed (#289) and must escape them again for Compose
+        stored = {"services": {"mc": {"image": "itzg/minecraft-server", "volumes": ["./data:/data"],
+                                      "environment": ["EULA=TRUE", "MOTD=Lobby $${SERVERS_DIR}"]}}}
+        (self.root / "docker-compose.yml").write_text(yaml.safe_dump(stored))
+        with patch.object(main.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            response = self.client.post("/api/instances/test/start")
+        self.assertEqual(response.status_code, 200, response.text)
+        up = [c for c in run.call_args_list if "up" in c.args[0]]
+        self.assertEqual(len(up), 1)
+        env = yaml.safe_load(up[0].kwargs["input"])["services"]["mc"]["environment"]
+        self.assertIn("MOTD=Lobby $${SERVERS_DIR}", env)

@@ -17,6 +17,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
+from . import instance_compose
+
 # Dependencies on the game or the loader itself, not on another mod.
 PLATFORM_IDS = {
     "minecraft", "java", "fabricloader", "fabric-loader", "quilt_loader", "quilt-loader",
@@ -199,7 +201,7 @@ def read_snapshot(zip_path: str, folder: str) -> Tuple[Dict[str, dict], Dict[str
 def compose_env(text: str) -> Dict[str, str]:
     """The mc service's environment in a docker-compose.yml."""
     try:
-        services = (yaml.safe_load(text) or {}).get("services") or {}
+        services = (instance_compose.read_yaml(text) or {}).get("services") or {}
     except yaml.YAMLError:
         return {}
     service = services.get("mc") or (next(iter(services.values()), None) if services else None) or {}

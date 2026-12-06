@@ -158,6 +158,24 @@ class InstanceTests(unittest.TestCase):
         self.assertEqual(env["DIFFICULTY"], "hard")
         self.assertNotIn("PVP", env)
 
+    def test_create_and_config_keep_literal_environment(self):
+        name = "Lobby ${SERVERS_DIR}"
+        seed = "cost $$5"
+        result = asyncio.run(main.create_instance(main.CreateInstanceRequest(
+            name=name, template="vanilla", port=25565, eula_accepted=True, seed=seed)))
+        slug = result["id"]
+        self.assertEqual(compose_env(self.folder, slug)["MOTD"], "Lobby $${SERVERS_DIR} Hosted by Isopod")
+        self.assertEqual(compose_env(self.folder, slug)["SEED"], "cost $$$$5")
+        for _ in range(2):
+            config = main.get_config(slug)
+            env = config["environment"]
+            self.assertEqual(env["SEED"], seed)
+            self.assertEqual(env["MOTD"], name + " Hosted by Isopod")
+            env["CUSTOM"] = "${CF_API_KEY} $$ $HOME"
+            asyncio.run(main.update_config(slug, main.InstanceConfig(**config)))
+            self.assertEqual(compose_env(self.folder, slug)["CUSTOM"], "$${CF_API_KEY} $$$$ $$HOME")
+            self.assertEqual(main.get_config(slug)["environment"]["CUSTOM"], env["CUSTOM"])
+
     def test_create_bedrock_applies_its_settings(self):
         asyncio.run(main.create_instance(main.CreateInstanceRequest(
             name="Bed", template="bedrock", port=19132, eula_accepted=True,

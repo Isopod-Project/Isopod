@@ -362,7 +362,7 @@ def get_instance_memory_setting(instance_path: str) -> Optional[str]:
     """The MEMORY value from an instance's docker-compose.yml, e.g. "2G"."""
     try:
         with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
-            services = (yaml.safe_load(f) or {}).get("services", {})
+            services = (instance_compose.read_yaml(f) or {}).get("services", {})
         mc_config = services.get("mc") or list(services.values())[0]
         env = mc_config.get("environment", {})
         if isinstance(env, list):
@@ -594,7 +594,7 @@ async def get_instance_status(instance_id: str):
         compose_path = os.path.join(path, "docker-compose.yml")
         if os.path.exists(compose_path):
            with open(compose_path, 'r') as f:
-               cdata = yaml.safe_load(f)
+               cdata = instance_compose.read_yaml(f)
                services = cdata.get("services", {})
                # Support both top-level services or nested keys
                mc_config = services.get("mc") or list(services.values())[0]
@@ -693,7 +693,8 @@ def repair_compose_service(instance_path: str) -> List[str]:
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     try:
         with open(compose_path, "r") as f:
-            config = yaml.safe_load(f) or {}
+            stored = yaml.safe_load(f) or {}
+            config = instance_compose.environment_values(stored, encode=False)
     except (OSError, yaml.YAMLError):
         return []
     services = config.get("services") if isinstance(config, dict) else None
@@ -701,6 +702,8 @@ def repair_compose_service(instance_path: str) -> List[str]:
     # The image sorts first of the keys a torn save drops, so a file that still has one is
     # whole, and anything else it lacks was left out on purpose.
     if not isinstance(service, dict) or service.get("build") or str(service.get("image") or "").strip():
+        if instance_compose.environment_values(config, encode=True) != stored:
+            instance_compose.write_yaml(compose_path, config)
         return []
 
     env = env_as_dict(service.get("environment"))
@@ -795,7 +798,7 @@ async def start_instance(instance_id: str):
 
     try:
         with open(compose_path) as f:
-            config = yaml.safe_load(f)
+            config = instance_compose.read_yaml(f)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise HTTPException(status_code=400, detail="Cannot read the server's Compose file.") from exc
     validate_start_compose(config, path)
@@ -931,7 +934,9 @@ async def start_instance(instance_id: str):
 
     # Start all services
     result = subprocess.run(instance_compose.command(path, "up", "-d", from_stdin=True),
-                            input=yaml.safe_dump(config), cwd=path, capture_output=True, text=True)
+                            # config holds settings as typed; Compose gets them escaped, as on disk (#289)
+                            input=yaml.safe_dump(instance_compose.environment_values(config, encode=True)),
+                            cwd=path, capture_output=True, text=True)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
@@ -972,7 +977,7 @@ def get_config(instance_id: str):
         raise HTTPException(status_code=404, detail="docker-compose.yml not found")
         
     with open(compose_path, "r") as f:
-        config = yaml.safe_load(f)
+        config = instance_compose.read_yaml(f)
         
     services = config.get("services", {})
     if not services:
@@ -1011,7 +1016,7 @@ def used_host_ports(exclude=None):
             continue
         try:
             with open(os.path.join(entry.path, "docker-compose.yml")) as stream:
-                compose = yaml.safe_load(stream) or {}
+                compose = instance_compose.read_yaml(stream) or {}
             for service in compose.get("services", {}).values():
                 for mapping in service.get("ports") or []:
                     port = bedrock.host_port(mapping)
@@ -1069,7 +1074,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         raise HTTPException(status_code=404, detail="docker-compose.yml not found")
         
     with open(compose_path, "r") as f:
-        config = yaml.safe_load(f)
+        config = instance_compose.read_yaml(f)
         
     services = config.get("services", {})
     snapshot = None
@@ -1079,7 +1084,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         # The server downloads CURSEFORGE_FILES itself. Compose fills the key in, so the file never holds the secret.
         # Added before comparing: the dashboard's copy of the config may not have it, and that isn't a change.
         if cf_api_key() and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
-            new_config.environment["CF_API_KEY"] = "${CF_API_KEY}"
+            new_config.environment["CF_API_KEY"] = instance_compose.CF_API_KEY_REF
         reason = describe_update(old_env, new_config.environment)
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
@@ -1193,7 +1198,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             services = config.get("services", {})
             if services:
                 first_service = list(services.keys())[0]
@@ -1532,7 +1537,7 @@ def update_instance_users(
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             services = config.get("services", {})
             if services:
                 first_service_name = list(services.keys())[0]
@@ -2695,7 +2700,7 @@ async def _create_instance(req):
                 env[i] = "TYPE=AUTO_CURSEFORGE"
                 break
         env.append(f"CF_SLUG={cf_slug}")
-        env.append("CF_API_KEY=${CF_API_KEY}")
+        env.append(f"CF_API_KEY={instance_compose.CF_API_KEY_REF}")
         if req.modpack_version:
             env.append(f"CF_FILE_ID={req.modpack_version}")
         
@@ -2843,7 +2848,7 @@ def rename_instance(instance_id: str, req: RenameInstanceRequest):
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             
             services = config.get("services", {})
             if services:
@@ -2907,7 +2912,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             
             services = config.get("services", {})
             if services:
@@ -2950,11 +2955,11 @@ RCON_SECRET_FILES = {os.path.join("data", ".rcon-cli.env"), os.path.join("data",
 def exported_compose_text(compose_path: str) -> str:
     """The instance's docker-compose.yml without its RCON password. An import makes a new one."""
     with open(compose_path, "r") as f:
-        config = yaml.safe_load(f) or {}
+        config = instance_compose.read_yaml(f) or {}
     for service in (config.get("services") or {}).values():
         if isinstance(service, dict):
             server_hardening.forget_rcon_password(service)
-    return yaml.dump(config, default_flow_style=False)
+    return yaml.dump(instance_compose.environment_values(config, encode=True), default_flow_style=False)
 
 
 def exported_properties_text(properties_path: str) -> str:
@@ -3148,7 +3153,7 @@ async def import_instance(
             # The export's compose file is untrusted: rebuild it from what an Isopod server can have (#259)
             try:
                 with open(compose_file_found, "r") as f:
-                    exported = yaml.safe_load(f)
+                    exported = instance_compose.read_yaml(f)
                 config, dropped = exported_compose.rebuild(
                     exported, new_slug, default_java_image, port_limits)
             except (yaml.YAMLError, UnicodeDecodeError, ValueError) as e:
@@ -3177,7 +3182,7 @@ async def import_instance(
                          "LEVEL_TYPE": level_type, "MEMORY": memory}
             if generate_structures is not None:
                 overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
-            env.update({k: exported_compose.literal(v) for k, v in overrides.items() if v})
+            env.update({k: v for k, v in overrides.items() if v})
             try:
                 # The import form can't tell a Bedrock export from a Java one, so it offers the Java
                 # settings; only the ones this server has are applied
@@ -3187,7 +3192,7 @@ async def import_instance(
                     {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
-            env.update({k: exported_compose.literal(v) for k, v in props.items()})
+            env.update(props)
             service["environment"] = [f"{k}={v}" for k, v in env.items()]
             instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             warning = exported_compose.describe(dropped)
@@ -3238,7 +3243,6 @@ async def import_instance(
             }
             # The MOTD comes from the uploaded file's name, which whoever shared it chose
             service = compose_content["services"]["mc"]
-            service["environment"] = [exported_compose.literal(item) for item in service["environment"]]
             try:
                 props = server_properties.validate(requested_properties, False)
             except ValueError as e:
@@ -3744,7 +3748,7 @@ def _instance_path_for_project(project: str) -> Optional[str]:
 def _instance_restart_policy(path: str) -> str:
     try:
         with open(os.path.join(path, "docker-compose.yml"), "r") as f:
-            services = (yaml.safe_load(f) or {}).get("services") or {}
+            services = (instance_compose.read_yaml(f) or {}).get("services") or {}
         service = services.get("mc") or (list(services.values())[0] if services else {})
         return crashes.policy_from_compose(service.get("restart"))
     except Exception:
@@ -3812,7 +3816,7 @@ def image_for_mc_version(image: str, mc_version: str) -> str:
 def set_compose_image(instance_path: str, image: str) -> None:
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     with open(compose_path, "r") as f:
-        cdata = yaml.safe_load(f) or {}
+        cdata = instance_compose.read_yaml(f) or {}
     services = cdata.get("services") or {}
     if services:
         (services.get("mc") or list(services.values())[0])["image"] = image
@@ -3820,7 +3824,7 @@ def set_compose_image(instance_path: str, image: str) -> None:
 
 def compose_image(instance_path: str) -> str:
     with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
-        services = (yaml.safe_load(f) or {}).get("services") or {}
+        services = (instance_compose.read_yaml(f) or {}).get("services") or {}
     return (services.get("mc") or list(services.values())[0]).get("image", "") if services else ""
 
 def is_instance_up(instance_path: str) -> bool:
@@ -4075,18 +4079,17 @@ async def get_mod_conflicts(provider: str, project_id: str, current_mods: str = 
 # ==========================================
 
 def apply_env_overrides(env: list, values: dict) -> list:
-    """A compose environment list with values set, replacing any entries for the same names.
-    Values are user text, so `$` is escaped for Compose."""
+    """A compose environment list with values set, replacing any entries for the same names."""
     if not values:
         return env
     kept = [item for item in env if str(item).split("=", 1)[0] not in values]
-    return kept + [f"{k}={exported_compose.literal(v)}" for k, v in values.items()]
+    return kept + [f"{k}={v}" for k, v in values.items()]
 
 def set_compose_env(instance_path: str, values: dict) -> None:
     """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form."""
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     with open(compose_path, "r") as f:
-        cdata = yaml.safe_load(f) or {}
+        cdata = instance_compose.read_yaml(f) or {}
     services = cdata.get("services") or {}
     if not services:
         return
@@ -4104,7 +4107,7 @@ def read_compose_env(instance_path: str) -> dict:
     """The mc service's environment from docker-compose.yml, as a dict ({} if unreadable)."""
     try:
         with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
-            cdata = yaml.safe_load(f) or {}
+            cdata = instance_compose.read_yaml(f) or {}
         services = cdata.get("services") or {}
         service = services.get("mc") or (list(services.values())[0] if services else {})
         return env_as_dict(service.get("environment"))
@@ -4392,7 +4395,7 @@ async def list_instance_mods(instance_id: str):
         env_dict = {}
         if os.path.exists(compose_path):
             with open(compose_path, 'r') as f:
-                cdata = yaml.safe_load(f) or {}
+                cdata = instance_compose.read_yaml(f) or {}
             env = cdata.get("services", {}).get("mc", {}).get("environment", {})
             if isinstance(env, list):
                 for item in env:
@@ -4515,7 +4518,7 @@ def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded
 
     compose_path = os.path.join(base_path, "docker-compose.yml")
     with open(compose_path, 'r') as f:
-        cdata = yaml.safe_load(f) or {}
+        cdata = instance_compose.read_yaml(f) or {}
     service = cdata.get("services", {}).get("mc", {})
     env = service.get("environment") or []
     env_map = dict(item.split("=", 1) for item in env if "=" in item) if isinstance(env, list) else dict(env)
@@ -4607,7 +4610,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
         compose_path = os.path.join(base_path, "docker-compose.yml")
         if os.path.exists(compose_path):
             with open(compose_path, 'r') as f:
-                cdata = yaml.safe_load(f) or {}
+                cdata = instance_compose.read_yaml(f) or {}
             service = cdata.get("services", {}).get("mc", {})
             env = service.get("environment")
 
@@ -4712,7 +4715,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
         compose_path = os.path.join(base_path, "docker-compose.yml")
         if os.path.exists(compose_path):
             with open(compose_path, 'r') as f:
-                cdata = yaml.safe_load(f) or {}
+                cdata = instance_compose.read_yaml(f) or {}
             service = cdata.get("services", {}).get("mc", {})
             env = service.get("environment")
 
@@ -4867,7 +4870,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         if not os.path.exists(compose_path):
             return {"downloaded": [], "failed": []}
         with open(compose_path, "r") as f:
-            cdata = yaml.safe_load(f) or {}
+            cdata = instance_compose.read_yaml(f) or {}
         env_raw = cdata.get("services", {}).get("mc", {}).get("environment", {})
         env = {}
         if isinstance(env_raw, list):
@@ -5203,10 +5206,9 @@ def save_file_content(instance_id: str, req: FileWriteRequest):
     synced = []
     if target == os.path.join(base_path, "data", "server.properties"):
         env = read_compose_env(base_path)
-        compose_env = {k: v.replace("$$", "$") for k, v in env.items()}
-        updates = server_properties.env_updates(req.content, compose_env, bedrock.is_bedrock(env.get("TYPE")))
+        updates = server_properties.env_updates(req.content, env, bedrock.is_bedrock(env.get("TYPE")))
         if updates:
-            set_compose_env(base_path, {k: exported_compose.literal(v) for k, v in updates.items()})
+            set_compose_env(base_path, updates)
             synced = sorted(updates)
     return {"message": "Saved", "restart_required": instance_is_running(instance_id), "synced_env": synced}
 

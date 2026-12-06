@@ -85,6 +85,15 @@ class RepairTests(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
+    def test_legacy_settings_are_escaped_before_compose_runs(self):
+        write(self.compose, {"services": {"mc": {"image": "itzg/minecraft-server",
+              "environment": ["MOTD=${SERVERS_DIR}", "SEED=Cost $$5"]}}})
+        for _ in range(2):
+            main.repair_compose_service(self.instance)
+            env = main.env_as_dict(read(self.compose)["services"]["mc"]["environment"])
+            self.assertEqual(env["MOTD"], "$${SERVERS_DIR}")
+            self.assertEqual(env["SEED"], "Cost $$5")
+
     def test_restores_what_a_torn_save_dropped(self):
         write(self.compose, TORN)
         restored = main.repair_compose_service(self.instance)

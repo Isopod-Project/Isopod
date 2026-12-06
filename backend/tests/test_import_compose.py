@@ -204,10 +204,10 @@ class ImportComposeTests(unittest.TestCase):
         self.assertEqual(main.env_as_dict(rebuilt["environment"])["ISOPOD_BEDROCK_PORT"], "19133")
 
     def test_dollars_survive_export_and_import_again(self):
-        first = self.import_zip({"docker-compose.yml": export({**JAVA, "environment": ["MOTD=Win $5"]})}, name="one")
-        text = open(os.path.join(self.folder, first["id"], "docker-compose.yml")).read()
+        first = self.import_zip({"docker-compose.yml": export({**JAVA, "environment": ["MOTD=Win $5 or $$$$10"]})}, name="one")
+        text = main.exported_compose_text(os.path.join(self.folder, first["id"], "docker-compose.yml"))
         second = self.import_zip({"docker-compose.yml": text}, name="two")
-        self.assertEqual(main.env_as_dict(self.service(second["id"])["environment"])["MOTD"], "Win $$5")
+        self.assertEqual(main.env_as_dict(self.service(second["id"])["environment"])["MOTD"], "Win $$5 or $$$$10")
 
     def test_world_named_after_a_variable_cannot_read_it(self):
         result = asyncio.run(main.import_instance(

@@ -35,6 +35,47 @@ def command(instance_path: str, *args: str, from_stdin: bool = False) -> list[st
     return cmd + ["-f", "docker-compose.yml"] + list(args)
 
 
+CF_API_KEY_REF = "${CF_API_KEY}"
+
+
+def _environment(raw, encode):
+    if isinstance(raw, list):
+        entries = [item.partition("=") if isinstance(item, str) else (item, "", None) for item in raw]
+        values = {k: v for k, sep, v in entries if sep}
+    elif isinstance(raw, dict):
+        values = raw
+    else:
+        return raw
+
+    curseforge = str(values.get("TYPE", "")).upper() == "AUTO_CURSEFORGE" or values.get("CURSEFORGE_FILES")
+
+    def convert(key, value):
+        if not isinstance(value, str):
+            return value
+        if encode and curseforge and key == "CF_API_KEY" and value == CF_API_KEY_REF:
+            return value
+        return value.replace("$", "$$") if encode else value.replace("$$", "$")
+
+    if isinstance(raw, list):
+        return [f"{k}={convert(k, v)}" if sep else k for k, sep, v in entries]
+    return {k: convert(k, v) for k, v in values.items()}
+
+
+def environment_values(config, *, encode):
+    """Convert between Compose escaping on disk and literal settings in memory."""
+    if not isinstance(config, dict) or not isinstance(config.get("services"), dict):
+        return config
+    services = config["services"].copy()
+    for name, service in services.items():
+        if isinstance(service, dict) and "environment" in service:
+            services[name] = {**service, "environment": _environment(service["environment"], encode)}
+    return {**config, "services": services}
+
+
+def read_yaml(stream):
+    return environment_values(yaml.safe_load(stream), encode=False)
+
+
 def write_yaml(path: str, data, sort_keys: bool = True) -> None:
     """Replace a compose file in one step, so a reader never sees it half-written.
 
@@ -50,7 +91,7 @@ def write_yaml(path: str, data, sort_keys: bool = True) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".docker-compose.", suffix=".tmp", dir=folder)
     try:
         with os.fdopen(fd, "w") as f:
-            yaml.dump(data, f, default_flow_style=False, sort_keys=sort_keys)
+            yaml.dump(environment_values(data, encode=True), f, default_flow_style=False, sort_keys=sort_keys)
             f.flush()
             os.fsync(f.fileno())
         # A new file keeps mkstemp's owner-only mode: it holds the RCON password, and only

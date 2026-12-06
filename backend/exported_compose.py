@@ -10,6 +10,7 @@ import re
 from typing import Callable, List, Optional, Tuple
 
 from . import bedrock, crashes
+from .instance_compose import CF_API_KEY_REF
 
 JAVA_IMAGE = "itzg/minecraft-server"
 
@@ -21,22 +22,12 @@ ROOT_ENTRIES = {"data", "docker-compose.yml", "isopod-meta.json", "icon.png", "m
 _TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# Compose fills this in from Isopod's own environment. Servers that download from
-# CurseForge get it, as a newly created one would.
-CF_API_KEY_REF = "${CF_API_KEY}"
-
 
 def allowed_image(image, bedrock_server: bool) -> bool:
     """True for the itzg image a server of this kind runs, with or without a tag."""
     repo = bedrock.BEDROCK_IMAGE if bedrock_server else JAVA_IMAGE
     return isinstance(image, str) and re.fullmatch(
         rf"(?:docker\.io/)?{re.escape(repo)}(?::{_TAG})?", image.strip()) is not None
-
-
-def literal(value: str) -> str:
-    """value with every `$` escaped for Compose. An already escaped `$$` stays as it is,
-    so a server exported and imported again doesn't gain a `$` each time."""
-    return re.sub(r"\$\$|\$", "$$", value)
 
 
 def _env_items(raw) -> List[Tuple[object, object]]:
@@ -53,11 +44,7 @@ def _env_items(raw) -> List[Tuple[object, object]]:
 
 
 def environment(raw) -> Tuple[dict, List[str]]:
-    """The export's variables that can be kept, and the names of the ones that can't.
-
-    Values are escaped so Compose doesn't fill `${...}` in from Isopod's own environment,
-    which would show its secrets to anyone who can read the server's MOTD or console.
-    """
+    """The export's variables that can be kept, and the names of the ones that can't."""
     env, dropped = {}, []
     for key, value in _env_items(raw):
         if not isinstance(key, str) or not ENV_NAME_RE.fullmatch(key) or value is None \
@@ -66,7 +53,7 @@ def environment(raw) -> Tuple[dict, List[str]]:
             continue
         if isinstance(value, bool):
             value = "true" if value else "false"
-        env[key] = literal(str(value))
+        env[key] = str(value)
     env.pop("CF_API_KEY", None)
     # Every server gets its own RCON password; the imported one is replaced on write (#237)
     env.pop("RCON_PASSWORD", None)
