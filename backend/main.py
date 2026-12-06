@@ -51,7 +51,9 @@ for stream in (sys.stdout, sys.stderr):
 
 load_dotenv()
 
-app = FastAPI(title="Isopod Backend")
+# FastAPI's /docs, /redoc and /openapi.json are off: they sit outside /api, so they'd show the whole
+# API to anyone who can reach the port, and nothing in Isopod uses them (#290).
+app = FastAPI(title="Isopod Backend", docs_url=None, redoc_url=None, openapi_url=None)
 
 ISOPOD_VERSION = "v0.5.0"
 GITHUB_REPO = os.getenv("GITHUB_REPO", "Isopod-Project/Isopod")

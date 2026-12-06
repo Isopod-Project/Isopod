@@ -146,6 +146,12 @@ class MainAppTests(unittest.TestCase):
         self.assertNotEqual(res.headers.get("access-control-allow-origin"), EVIL)
         self.assertEqual(client.post("/api/settings", json={}, headers={"Origin": EVIL}).status_code, 403)
 
+    def test_main_app_serves_no_api_docs_when_logged_out(self):
+        from backend import main
+        client = TestClient(main.app)
+        for path in ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"):
+            self.assertEqual(client.get(path).status_code, 404, path)
+
     def test_main_app_sends_security_headers(self):
         from backend import main
         client = TestClient(main.app)
