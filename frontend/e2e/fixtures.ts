@@ -103,10 +103,10 @@ export const test = base.extend<Fixtures>({
   mockApi: [async ({ page }, use) => {
     await page.route("**/api/**", handleApi)
     // External lookups (player/mod metadata) should never leave the test run.
-    await page.route(/https?:\/\/(playerdb\.co|api\.modrinth\.com|piston-meta\.mojang\.com)\/.*/, (route) =>
+    await page.route(/^https?:\/\/(playerdb\.co|api\.modrinth\.com|piston-meta\.mojang\.com)\/.*/, (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "{}" }),
     )
-    await page.route(/https:\/\/(crafthead\.net|minotar\.net)\/.*/, (route) =>
+    await page.route(/^https:\/\/(crafthead\.net|minotar\.net)\/.*/, (route) =>
       route.fulfill({ status: 200, contentType: "image/png", body: AVATAR_PNG }),
     )
     await use()
