@@ -37,8 +37,9 @@ async function openEdit(page: Page) {
   await page.getByRole("button", { name: "Edit" }).first().click()
 }
 
-const closeButton = (page: Page) => page.getByTitle("Close", { exact: true })
-const editHeading = (page: Page) => page.getByRole("button", { name: "Configuration" })
+const closeButton = (page: Page) => editHeading(page)
+  .locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByTitle("Close", { exact: true })
+const editHeading = (page: Page) => page.getByRole("heading", { name: "Editing: Alpha Server" })
 
 test.describe("Edit window saving", () => {
   test.beforeEach(async ({ page }) => {

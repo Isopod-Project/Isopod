@@ -132,6 +132,6 @@ test("Advanced downloads the application logs", async ({ page }) => {
   )
   await tab(page, "Advanced").click()
   const download = page.waitForEvent("download")
-  await page.getByRole("button", { name: /Export.*Logs/i }).click()
+  await page.getByRole("button", { name: "EXPORT ISOPOD'S APPLICATION LOG" }).click()
   expect((await download).url()).toContain("/api/system/logs/export")
 })
