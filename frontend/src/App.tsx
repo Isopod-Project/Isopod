@@ -364,6 +364,8 @@ export default function App() {
    const [commandsReady, setCommandsReady] = useState<Record<string, boolean>>({});
    // Per server: the run the console last showed, so a reconnect to the same run keeps command output
    const consoleRunRef = useRef<Record<string, string>>({});
+   // Per server: the console text as the stream last left it, so appends don't wait on a render
+   const consoleTextRef = useRef<Record<string, string>>({});
    // Bumping it reconnects the console stream (the Refresh button)
    const [consoleStreamKey, setConsoleStreamKey] = useState(0);
 
@@ -2888,6 +2890,7 @@ export default function App() {
          const run = (e as MessageEvent).data as string;
          const sameRun = consoleRunRef.current[id] === run;
          consoleRunRef.current[id] = run;
+         consoleTextRef.current[id] = "";
          setServerLogs(prev => ({ ...prev, [id]: "" }));
          setClearedLogsOffset(prev => ({ ...prev, [id]: 0 }));
          // A reconnect to the same run keeps what commands printed; a new run starts clean
@@ -2901,12 +2904,10 @@ export default function App() {
       });
       source.onmessage = (e) => {
          const chunk = e.data as string;
-         let dropped = 0;
-         setServerLogs(prev => {
-            const next = appendConsole(prev[id] || "", chunk);
-            dropped = next.dropped;
-            return { ...prev, [id]: next.text };
-         });
+         const { text, dropped } = appendConsole(consoleTextRef.current[id] || "", chunk);
+         consoleTextRef.current[id] = text;
+         setServerLogs(prev => ({ ...prev, [id]: text }));
+         // Lines that fell off the top move Clear's cut-off point back with them
          if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (prev[id] || 0) - dropped) }));
          if (commandsReadyIn(chunk)) setCommandsReady(prev => ({ ...prev, [id]: true }));
       };
@@ -3012,7 +3013,7 @@ export default function App() {
    const selectedStatus = selectedId ? statuses[selectedId] : null;
    // Commands go over RCON, so they work from the moment it's up; the status poll is the fallback
    const commandsAccepted = !!selectedStatus?.is_running && (!!selectedStatus?.is_ready || !!(selectedId && commandsReady[selectedId]));
-   const serverStarting = !!selectedStatus?.is_running && selectedStatus?.startup_status !== "Stopping...";
+   const serverStopping = selectedStatus?.startup_status === "Stopping...";
    const bedrockAddress = selectedStatus?.bedrock_address ?? selectedStatus?.public_ip;
    const serverAddress = isBedrockType(selectedStatus?.type) ? bedrockAddress : selectedStatus?.public_ip;
    // Read when User Management opens; drives the Banned Players list and each row's Ban/Unban button
@@ -5132,13 +5133,13 @@ export default function App() {
                               <div className="flex items-center bg-[#1A1A1A] p-3 gap-3 border-t border-[#2C2C2C]">
                                  {!commandsAccepted && (
                                     <span className="text-xs font-medium text-amber-500 whitespace-nowrap" role="note" data-testid="command-unavailable">
-                                       {serverStarting ? "Server starting" : "Server offline"}
+                                       {!selectedStatus?.is_running ? "Server offline" : serverStopping ? "Server stopping" : "Server starting"}
                                     </span>
                                  )}
                                  <input
                                     type="text"
                                     aria-label="Console command"
-                                    placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : (serverStarting ? "Commands open once the server is up" : "Start the server to send commands")}
+                                    placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : (selectedStatus?.is_running ? "Commands open once the server is up" : "Start the server to send commands")}
                                     className="flex-1 bg-[#121212] border border-[#333] px-3 py-2 rounded text-emerald-400 font-mono text-sm focus:outline-none focus:border-[#3E8ED0]"
                                     value={consoleCommand}
                                     onChange={(e) => setConsoleCommand(e.target.value)}
