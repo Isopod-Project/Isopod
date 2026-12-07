@@ -121,8 +121,9 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 - **Modpacks**: Create a server from a **Modrinth** or **CurseForge** modpack. CurseForge needs a free API key, see [CurseForge Modpacks](#-curseforge-modpacks). Modrinth packs can be updated from the dashboard, see [Updating a Modrinth Modpack](#-updating-a-modrinth-modpack).
 - **Mod Management**: Search and install mods from Modrinth or CurseForge. Mods install as soon as you click **Add**, and **Add with Deps** also installs the mods they need. CurseForge needs a free API key, see [CurseForge Mods](#-curseforge-mods).
 - **Desktop-Grade File Explorer**: Right-click context menus, drag-and-drop file moves & direct OS uploads, breadcrumb navigation, inline renaming/creation, multi-select, and conflict resolution.
-- **Live Console**: Watch your server logs in real-time.
+- **Live Console**: Watch a server's output live from the moment it starts, including setup, mod downloads and world loading. Scroll up to read and the console stops following; **Jump to latest** takes you back. The command box opens as soon as the server accepts commands and shows **Server starting** until then.
 - **RCON Support**: Send commands to your server without leaving the dashboard. If a command fails, it stays in the input box so you can retry it, and the console shows why.
+- **Layout**: **Settings → General → Layout** picks how servers open. **Instance view** (the default) works like Prism Launcher: open a server's console and settings from **Edit**. **Console view** works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with **Mods**, **Files**, **Server Settings** and **Backups** as tabs.
 - **Resource Usage**: See live CPU and RAM use for each running server and for all of them combined.
 
 ## 📂 File Explorer Shortcuts & Actions
