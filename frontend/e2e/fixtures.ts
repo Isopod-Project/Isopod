@@ -38,7 +38,6 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
       total: { cpu_percent: 12.5, memory_used: 3 * 1024 ** 3, memory_allocated: 0, host_memory: 16 * 1024 ** 3, host_cpus: 8 },
     }
   if (path.endsWith("/status")) return { instance_id: "alpha", is_running: false, is_ready: false, containers: [] }
-  if (path.endsWith("/logs")) return { logs: "" }
   if (path.endsWith("/players")) return { available: false, online: 0, max: 0, players: [] }
   if (path.endsWith("/users")) return { whitelist: [], ops: [], banned: [] }
   if (path.endsWith("/mods")) return []
@@ -52,8 +51,15 @@ const AVATAR_PNG = Buffer.from(
   "base64",
 )
 
+export function consoleStream(run: string, status: "running" | "stopped", output = "") {
+  const events = ["retry: 60000", `event: reset\ndata: ${run}`, `event: status\ndata: ${status}`]
+  if (output) events.push(output.split("\n").map(line => `data: ${line}`).join("\n"))
+  return { contentType: "text/event-stream", body: events.join("\n\n") + "\n\n" }
+}
+
 async function handleApi(route: Route) {
   const url = new URL(route.request().url())
+  if (url.pathname.endsWith("/console/stream")) return route.fulfill(consoleStream("run1", "stopped"))
   const body = jsonFor(url.pathname, url.searchParams)
   await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
 }

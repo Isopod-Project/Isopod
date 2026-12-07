@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
@@ -37,6 +37,7 @@ from . import rollback
 from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
+from . import console_stream
 from . import security
 from . import autopause
 from . import auth
@@ -1804,7 +1805,9 @@ DEFAULT_SETTINGS = {
     "dockerSocket": "/var/run/docker.sock",
     "backupsPath": "",
     # The IP Bedrock players are told to connect to; empty means the public IP (#176)
-    "bedrockAddress": ""
+    "bedrockAddress": "",
+    # "instance" (Prism Launcher style) or "console" (console on the main page) (#210)
+    "layout": "instance"
 }
 
 def get_backup_root() -> Optional[str]:
@@ -1839,6 +1842,8 @@ def update_settings(new_settings: Dict[str, Any]):
     bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
     if bedrock_address and not bedrock.valid_address(bedrock_address):
         raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
+    if new_settings.get("layout", "instance") not in ("instance", "console"):
+        raise HTTPException(status_code=400, detail="Layout must be instance or console.")
     if "bedrockAddress" in new_settings:
         new_settings["bedrockAddress"] = bedrock_address
     settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
@@ -3272,20 +3277,32 @@ async def import_instance(
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
-@app.get("/api/instances/{instance_id}/logs")
-def get_instance_logs(instance_id: str, tail: int = 200):
-    path = get_instance_path(instance_id)
-    try:
-        result = subprocess.run(
-            instance_compose.command(path, "logs", f"--tail={tail}"),
-            cwd=path,
-            capture_output=True,
-            text=True
-        )
-        return {"logs": result.stdout + result.stderr}
-    except Exception as e:
-        print(f"Failed to fetch logs for {instance_id}: {e}")
-        return {"logs": "Couldn't fetch the server logs."}
+def find_mc_container(instance_id: str):
+    """The instance's `mc` container, running or not, or None if it has none."""
+    client = get_docker_client()
+    if not client:
+        return None
+    for project in instance_compose.project_names(instance_id):
+        filters = {"label": [f"com.docker.compose.project={project}", "com.docker.compose.service=mc"]}
+        try:
+            containers = client.containers.list(all=True, filters=filters)
+        except Exception:
+            return None
+        if containers:
+            # A recreate can briefly leave the old container next to the new one
+            return max(containers, key=console_stream.started_at)
+    return None
+
+@app.get("/api/instances/{instance_id}/console/stream")
+async def stream_console(instance_id: str, request: Request):
+    """The server's console output from container start, live (#210). See backend/console_stream.py."""
+    get_instance_path(instance_id)
+    return StreamingResponse(
+        console_stream.stream(lambda: find_mc_container(instance_id), request.is_disconnected),
+        media_type="text/event-stream",
+        # No buffering in nginx and the like, or the console arrives in lumps
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 @app.post("/api/instances/{instance_id}/command")
 def execute_command(instance_id: str, req: CommandRequest):
