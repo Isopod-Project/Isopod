@@ -9,6 +9,7 @@ const WIKI_URL = "https://isopod-project.github.io/Isopod-Website/#/wiki";
 const HELP_TOPICS = {
    dashboard: "dashboard-guide/manage-instances",
    networking: "port-forwarding",
+   layout: "console-rcon/layouts",
 
    // New Instance modal tabs
    "new-custom": "dashboard-guide/create-instance",

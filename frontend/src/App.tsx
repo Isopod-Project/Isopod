@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
@@ -21,6 +22,10 @@ import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { formatBytes, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
+import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
+
+// Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
+const EMBEDDED_TABS = ["logs", "mods", "files", "properties", "backups"];
 
 interface Instance {
    id: string;
@@ -352,11 +357,17 @@ export default function App() {
    const [historyIndex, setHistoryIndex] = useState<number>(-1);
    const [commandDraft, setCommandDraft] = useState("");
    const [isExecuting, setIsExecuting] = useState(false);
-   const [autoScrollEnabled, setAutoScrollEnabled] = useState(true);
+   // The console follows new output until the user scrolls up to read (#210)
+   const [followLatest, setFollowLatest] = useState(true);
    const scrollRef = useRef<HTMLPreElement>(null);
+   // Per server: whether it takes commands yet (RCON up), from the live console
+   const [commandsReady, setCommandsReady] = useState<Record<string, boolean>>({});
+   // Per server: the run the console last showed, so a reconnect to the same run keeps command output
+   const consoleRunRef = useRef<Record<string, string>>({});
+   // Bumping it reconnects the console stream (the Refresh button)
+   const [consoleStreamKey, setConsoleStreamKey] = useState(0);
 
    // Prism Launcher Console Controls
-   const [logKeepUpdating, setLogKeepUpdating] = useState(true);
    const [logWrapLines, setLogWrapLines] = useState(true);
    const [logColorLines, setLogColorLines] = useState(true);
    const [logSearchQuery, setLogSearchQuery] = useState("");
@@ -413,7 +424,8 @@ export default function App() {
       defaultWhitelistUsers: [] as string[],
       dockerSocket: '/var/run/docker.sock',
       backupsPath: '',
-      bedrockAddress: ''
+      bedrockAddress: '',
+      layout: 'instance' as 'instance' | 'console'
    });
    const [originalGlobalSettings, setOriginalGlobalSettings] = useState("");
    const [isSavingGlobal, setIsSavingGlobal] = useState(false);
@@ -699,16 +711,24 @@ export default function App() {
       }
    };
 
+   // Console view (#210): the selected server's console and tabs sit on the main page. The
+   // Edit window still opens over it with every tab; while it's open, it owns the editor.
+   const consoleLayout = globalSettings.layout === "console";
+   const embeddedEditor = consoleLayout && !isEditModalOpen && !!selectedId && instances.some(i => i.id === selectedId);
+   // The editor's tabs are on screen, in the Edit window or on the main page
+   const editorOpen = isEditModalOpen || embeddedEditor;
+   const [editorSlot, setEditorSlot] = useState<HTMLDivElement | null>(null);
+
    // Suggest RAM from the installed mods when the Configuration tab opens (#284)
    useEffect(() => {
-      if (!isEditModalOpen || editTab !== "config" || !selectedId) return;
+      if (!editorOpen || editTab !== "config" || !selectedId) return;
       let cancelled = false;
       fetch(`/api/instances/${selectedId}/memory`)
          .then(res => res.ok ? res.json() : null)
          .then(data => { if (!cancelled) setInstanceMemoryAdvice(asAdvice(data)); })
          .catch(() => { if (!cancelled) setInstanceMemoryAdvice(null); });
       return () => { cancelled = true; };
-   }, [isEditModalOpen, editTab, selectedId]);
+   }, [editorOpen, editTab, selectedId]);
 
    // Suggest RAM from the selected modpack version's mods (#284)
    useEffect(() => {
@@ -1097,24 +1117,6 @@ export default function App() {
          await showAlert(`The instance was not deleted: ${errorMessage(err)}`, "Delete Error");
       }
    };
-
-   const fetchLogs = React.useCallback(async (id: string) => {
-      setIsLogsLoading(true);
-      try {
-         const res = await fetch(`/api/instances/${id}/logs`);
-         const data = await res.json();
-
-         // We strip ANSI codes here because they never look good in <pre>
-         // but we keep all lines; filtering happens in the UI based on isVerbose
-         const cleanLogs = (data.logs || "").replace(/\x1B\[[0-9;]*[mK]/g, "");
-         setServerLogs(prev => ({ ...prev, [id]: cleanLogs }));
-      } catch (e) {
-         console.error(e);
-         setServerLogs(prev => ({ ...prev, [id]: "Failed to load logs." }));
-      } finally {
-         setIsLogsLoading(false);
-      }
-   }, []);
 
    const fetchConfig = async (id: string) => {
       try {
@@ -2242,7 +2244,7 @@ export default function App() {
    }, [selectedId]);
 
    useEffect(() => {
-      if (!isEditModalOpen || editTab !== "mods" || editingBedrock || modListView !== "list" || dialog) return;
+      if (!editorOpen || editTab !== "mods" || editingBedrock || modListView !== "list" || dialog) return;
       const handleKeyDown = (e: KeyboardEvent) => {
          const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
          if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
@@ -2258,7 +2260,7 @@ export default function App() {
       };
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
-   }, [isEditModalOpen, editTab, modListView, dialog, filteredInstanceMods, selectedMods]);
+   }, [editorOpen, editTab, modListView, dialog, filteredInstanceMods, selectedMods]);
 
    const handleResourcePackSearch = async (query: string, provider: string) => {
       setIsResourcePackSearching(true);
@@ -2668,8 +2670,7 @@ export default function App() {
       setIsEditModalOpen(true);
       setEditTab("logs");
       setLogView("console");
-      setAutoScrollEnabled(true);
-      fetchLogs(selectedId);
+      setFollowLatest(true);
       fetchConfig(selectedId);
       fetchMcVersions();
       fetchInstanceMods(selectedId, true);
@@ -2796,10 +2797,10 @@ export default function App() {
    };
 
    useEffect(() => {
-      if (logKeepUpdating && scrollRef.current) {
+      if (followLatest && scrollRef.current) {
          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       }
-   }, [serverLogs, manualLogs, editTab, logKeepUpdating]);
+   }, [serverLogs, manualLogs, editTab, logView, followLatest, isVerbose, embeddedEditor]);
 
    useEffect(() => {
       fetchInstances();
@@ -2857,7 +2858,7 @@ export default function App() {
 
    // Real-time Status & Progress Bar Polling in Editing View
    useEffect(() => {
-      if (!isEditModalOpen || !selectedId || isGlobalBrowser) return;
+      if (!editorOpen || !selectedId || isGlobalBrowser) return;
       const id = selectedId;
       fetchStatus(id);
 
@@ -2874,24 +2875,48 @@ export default function App() {
       }, pollRate);
 
       return () => clearInterval(interval);
-   }, [isEditModalOpen, selectedId, isGlobalBrowser, statuses[selectedId || ""]?.is_running, statuses[selectedId || ""]?.is_ready, statuses[selectedId || ""]?.startup_status]);
+   }, [editorOpen, selectedId, isGlobalBrowser, statuses[selectedId || ""]?.is_running, statuses[selectedId || ""]?.is_ready, statuses[selectedId || ""]?.startup_status]);
 
-   // Live Logs Polling
+   // Live console: everything since the container started, then new output as it comes (#210)
+   const consoleVisible = editorOpen && !isGlobalBrowser && editTab === "logs" && logView === "console" && !!selectedId;
    useEffect(() => {
-      let interval: any;
-      if (isEditModalOpen && editTab === "logs" && selectedId && logKeepUpdating) {
-         interval = setInterval(() => {
-            if (!isLogsLoading) {
-               fetchLogs(selectedId);
-            }
-         }, 3000);
-      }
-      return () => interval && clearInterval(interval);
-   }, [isEditModalOpen, editTab, selectedId, isLogsLoading, fetchLogs, logKeepUpdating]);
+      if (!consoleVisible || !selectedId) return;
+      const id = selectedId;
+      setIsLogsLoading(true);
+      const source = new EventSource(`/api/instances/${encodeURIComponent(id)}/console/stream`);
+      source.addEventListener("reset", (e) => {
+         const run = (e as MessageEvent).data as string;
+         const sameRun = consoleRunRef.current[id] === run;
+         consoleRunRef.current[id] = run;
+         setServerLogs(prev => ({ ...prev, [id]: "" }));
+         setClearedLogsOffset(prev => ({ ...prev, [id]: 0 }));
+         // A reconnect to the same run keeps what commands printed; a new run starts clean
+         if (!sameRun) setManualLogs(prev => ({ ...prev, [id]: [] }));
+         setCommandsReady(prev => ({ ...prev, [id]: false }));
+         setIsLogsLoading(false);
+      });
+      source.addEventListener("status", (e) => {
+         if ((e as MessageEvent).data === "stopped") setCommandsReady(prev => ({ ...prev, [id]: false }));
+         setIsLogsLoading(false);
+      });
+      source.onmessage = (e) => {
+         const chunk = e.data as string;
+         let dropped = 0;
+         setServerLogs(prev => {
+            const next = appendConsole(prev[id] || "", chunk);
+            dropped = next.dropped;
+            return { ...prev, [id]: next.text };
+         });
+         if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (prev[id] || 0) - dropped) }));
+         if (commandsReadyIn(chunk)) setCommandsReady(prev => ({ ...prev, [id]: true }));
+      };
+      source.onerror = () => setIsLogsLoading(false);
+      return () => source.close();
+   }, [consoleVisible, selectedId, consoleStreamKey]);
 
    // Sync mod search filters and instance mods when config is loaded or tab changed
    useEffect(() => {
-      if (isEditModalOpen && config.environment) {
+      if (editorOpen && config.environment) {
          const v = config.environment["VERSION"] || "";
          const l = getInstanceModLoader(config.environment);
          setModSearchVersion(v);
@@ -2905,13 +2930,13 @@ export default function App() {
          handleModSearch("", modSearchProvider, v, l);
          handleResourcePackSearch("", resourcePackProvider);
       }
-   }, [isEditModalOpen, config.environment]);
+   }, [editorOpen, config.environment]);
 
    useEffect(() => {
-      if (isEditModalOpen && selectedId && editTab === "mods" && !editingBedrock) {
+      if (editorOpen && selectedId && editTab === "mods" && !editingBedrock) {
          fetchInstanceMods(selectedId);
       }
-   }, [isEditModalOpen, selectedId, editTab, editingBedrock]);
+   }, [editorOpen, selectedId, editTab, editingBedrock]);
 
    // A Bedrock server hides the Java-only tabs; don't leave one open from another instance
    useEffect(() => {
@@ -2920,14 +2945,14 @@ export default function App() {
 
    // The Server Settings tab shows what server.properties has for settings the server doesn't set (#89)
    useEffect(() => {
-      if (!isEditModalOpen || editTab !== "properties" || !selectedId) return;
+      if (!editorOpen || editTab !== "properties" || !selectedId) return;
       let cancelled = false;
       fetch(`/api/instances/${selectedId}/server-properties`)
          .then(res => (res.ok ? res.json() : null))
          .then(data => { if (!cancelled && data) setInstanceProperties({ id: selectedId, fields: data.fields || [], current: data.current || {} }); })
          .catch(() => {});
       return () => { cancelled = true; };
-   }, [isEditModalOpen, editTab, selectedId]);
+   }, [editorOpen, editTab, selectedId]);
 
    // Debounced Resource Pack search
    useEffect(() => {
@@ -2985,6 +3010,9 @@ export default function App() {
 
    const selectedInstance = instances.find(i => i.id === selectedId);
    const selectedStatus = selectedId ? statuses[selectedId] : null;
+   // Commands go over RCON, so they work from the moment it's up; the status poll is the fallback
+   const commandsAccepted = !!selectedStatus?.is_running && (!!selectedStatus?.is_ready || !!(selectedId && commandsReady[selectedId]));
+   const serverStarting = !!selectedStatus?.is_running && selectedStatus?.startup_status !== "Stopping...";
    const bedrockAddress = selectedStatus?.bedrock_address ?? selectedStatus?.public_ip;
    const serverAddress = isBedrockType(selectedStatus?.type) ? bedrockAddress : selectedStatus?.public_ip;
    // Read when User Management opens; drives the Banned Players list and each row's Ban/Unban button
@@ -3071,7 +3099,39 @@ export default function App() {
       }
    };
 
-   const handleScrollToBottom = () => {
+   useEffect(() => {
+      if (!embeddedEditor || !selectedId) return;
+      setLogView("console");
+      setFollowLatest(true);
+      fetchConfig(selectedId);
+      fetchInstanceMods(selectedId, true);
+   }, [embeddedEditor, selectedId]);
+   useEffect(() => {
+      if (embeddedEditor && !EMBEDDED_TABS.includes(editTab)) setEditTab("logs");
+   }, [embeddedEditor, editTab]);
+
+   // Leaving a server in Console view drops unsaved Server Settings, so ask first
+   const confirmLeaveEmbedded = async () => {
+      if (!embeddedEditor) return true;
+      const unsaved = countUnsavedChanges();
+      if (unsaved === 0) return true;
+      return showConfirm(
+         `Discard ${unsaved} unsaved change${unsaved === 1 ? "" : "s"}?`,
+         "Unsaved Changes",
+         { confirmLabel: "Discard", cancelLabel: "Keep editing" },
+      );
+   };
+   const selectServer = async (id: string | null) => {
+      if (id === selectedId) return;
+      if (!(await confirmLeaveEmbedded())) return;
+      setSelectedId(id);
+   };
+
+   // In Console view the editor renders into the main page instead of a window
+   const placeEditor = (node: React.ReactNode) => (embeddedEditor && editorSlot ? createPortal(node, editorSlot) : node);
+
+   const handleJumpToLatest = () => {
+      setFollowLatest(true);
       if (scrollRef.current) {
          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       }
@@ -3102,7 +3162,7 @@ export default function App() {
          // Only fetch if we have an actual version ID or 'latest'
          const versionToFetch = selectedAddVersion === "latest" ? "" : selectedAddVersion;
          fetchLoaderVersions(selectedAddLoader, versionToFetch);
-      } else if (isEditModalOpen && editTab === "loader" && config.environment) {
+      } else if (editorOpen && editTab === "loader" && config.environment) {
          const loader = config.environment["TYPE"];
          const mcVersion = config.environment["VERSION"] || "";
          if (loader && loader !== "VANILLA") {
@@ -3113,7 +3173,7 @@ export default function App() {
       } else {
          setLoaderVersions([]);
       }
-   }, [selectedAddLoader, selectedAddVersion, isAddModalOpen, isEditModalOpen, editTab, config.environment?.TYPE, config.environment?.VERSION]);
+   }, [selectedAddLoader, selectedAddVersion, isAddModalOpen, editorOpen, editTab, config.environment?.TYPE, config.environment?.VERSION]);
 
 
    const copyToClipboard = (text: string, id?: string) => {
@@ -3249,6 +3309,36 @@ export default function App() {
                </div>
             </header>
 
+            {consoleLayout && selectedInstance ? (
+            /* Console view (#210): the selected server's console and tabs, with a server list to switch */
+            <main className={`flex-1 min-h-0 flex gap-3 p-3 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
+               <nav aria-label="Servers" className="w-48 shrink-0 flex flex-col gap-1 overflow-y-auto">
+                  <button
+                     onClick={() => selectServer(null)}
+                     className="flex items-center gap-2 px-2 py-1.5 mb-1 rounded text-xs font-medium text-neutral-400 hover:text-white hover:bg-[#3A3A3A] transition-colors"
+                  >
+                     <ArrowLeft className="w-3.5 h-3.5" /> All servers
+                  </button>
+                  {instances.map(inst => {
+                     const st = statuses[inst.id];
+                     return (
+                        <button
+                           key={inst.id}
+                           onClick={() => selectServer(inst.id)}
+                           onContextMenu={(e) => handleContextMenu(e, inst.id)}
+                           aria-current={inst.id === selectedId ? "true" : undefined}
+                           title={inst.name}
+                           className={`flex items-center gap-2 px-2 py-1.5 rounded text-left text-sm transition-colors ${inst.id === selectedId ? 'bg-[#3E8ED0]/20 text-white outline outline-1 outline-[#3E8ED0]' : 'text-neutral-300 hover:bg-[#3A3A3A]'}`}
+                        >
+                           <span className={`shrink-0 w-2 h-2 rounded-full ${st?.is_running ? (st.is_paused ? 'bg-sky-500' : st.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped') : 'bg-neutral-500'}`} />
+                           <span className="truncate min-w-0">{inst.name}</span>
+                        </button>
+                     );
+                  })}
+               </nav>
+               <div ref={setEditorSlot} className="flex-1 min-w-0 min-h-0" />
+            </main>
+            ) : (
             <main className={`flex-1 overflow-auto p-6 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
                {resourceUsage?.memory_check?.overcommitted && (
                   <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200">{resourceUsage.memory_check.message}</div>
@@ -3426,6 +3516,7 @@ export default function App() {
                   </div>
                )}
             </main>
+            )}
          </div>
 
          <aside className={`w-[280px] min-w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-[#242424]"} border-l border-[#1E1E1E] flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
@@ -3433,7 +3524,8 @@ export default function App() {
                <>
                   <div className="p-6 flex flex-col items-center border-b border-[#323232] relative group">
                      <button
-                        onClick={() => setSelectedId(null)}
+                        onClick={() => selectServer(null)}
+                        title="Close"
                         className="absolute top-4 right-4 p-1 rounded-full bg-[#1E1E1E] border border-[#333] text-neutral-500 hover:text-white hover:bg-[#333] transition opacity-0 group-hover:opacity-100 shadow-lg"
                      >
                         <X className="w-3.5 h-3.5" />
@@ -4581,10 +4673,60 @@ export default function App() {
             </div>
          )}
 
-         {isEditModalOpen && (selectedInstance || isGlobalBrowser) && (
-            <div onMouseDown={onBackdrop(closeEditModal)} className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-6">
-               <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
-                  {/* Header */}
+         {((isEditModalOpen && (selectedInstance || isGlobalBrowser)) || (embeddedEditor && editorSlot && selectedInstance)) && placeEditor(
+            <div
+               onMouseDown={embeddedEditor ? undefined : onBackdrop(closeEditModal)}
+               className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-6"}
+               data-testid={embeddedEditor ? "console-view" : undefined}
+            >
+               <div className={embeddedEditor
+                  ? "bg-[#242424] border border-[#3A3A3A] rounded-lg w-full h-full flex flex-col overflow-hidden"
+                  : "bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
+                  {embeddedEditor ? (
+                     /* Console view: the tabs that live on the main page */
+                     <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-[#3A3A3A] bg-[#2B2B2B] overflow-x-auto">
+                        {[
+                           { tab: "logs", label: "Console", Icon: Terminal },
+                           { tab: "mods", label: editingBedrock ? "Add-ons" : "Mods", Icon: Box },
+                           { tab: "files", label: "Files", Icon: Folder },
+                           { tab: "properties", label: "Server Settings", Icon: Settings },
+                           { tab: "backups", label: "Backups", Icon: Archive },
+                        ].map(({ tab, label, Icon }) => (
+                           <button
+                              key={tab}
+                              role="tab"
+                              aria-selected={editTab === tab}
+                              onClick={() => {
+                                 setEditTab(tab);
+                                 if (tab === "files") fetchFileList(selectedInstance?.id || null);
+                                 if (tab === "logs") setLogView("console");
+                              }}
+                              className={`flex items-center gap-2 px-3 py-2 rounded-t text-sm font-medium border-b-2 -mb-px transition-colors ${editTab === tab ? 'border-[#3E8ED0] text-white bg-[#242424]' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`}
+                           >
+                              <Icon className="w-4 h-4" />
+                              {label}
+                           </button>
+                        ))}
+                        <div className="ml-auto pb-1 flex items-center gap-2 shrink-0">
+                           {JSON.stringify(config) !== originalConfig && (
+                              <>
+                                 <ServerPropertyErrorSummary errors={editPropertyErrors} />
+                                 <span className="text-[11px] text-amber-500 font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Unsaved Changes</span>
+                                 <button
+                                    onClick={handleSaveConfig}
+                                    disabled={isSaving || editPropertiesInvalid}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#3E8ED0] hover:bg-[#2B6A9E] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold"
+                                 >
+                                    {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                                    Save Changes
+                                 </button>
+                              </>
+                           )}
+                           <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-4 h-4" />
+                        </div>
+                     </div>
+                  ) : (
+                  /* Header */
                   <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center gap-4 bg-[#2B2B2B]">
                      <div className="flex items-center gap-3 min-w-0">
                         <div className="p-1.5 bg-[#3E8ED0]/10 rounded border border-[#3E8ED0]/30 shrink-0">
@@ -4627,9 +4769,11 @@ export default function App() {
                         </button>
                      </div>
                   </div>
+                  )}
 
                   <div className="flex flex-1 overflow-hidden">
                      {/* Left Sidebar Tabs */}
+                     {!embeddedEditor && (
                      <div className="w-56 bg-[#1E1E1E] border-r border-[#3A3A3A] p-4 flex flex-col justify-between min-h-0">
                         {/* Tabs scroll on short windows so Save Changes below always stays visible */}
                         <div className="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
@@ -4638,7 +4782,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
                            >
                               <Terminal className="w-4 h-4" />
-                              Minecraft Log
+                              Console
                            </button>
                            <button
                               onClick={() => setEditTab("version")}
@@ -4752,6 +4896,7 @@ export default function App() {
                            )}
                         </div>
                      </div>
+                     )}
 
                      {/* Main Area */}
                      <div className="flex-1 bg-[#1A1A1A] flex flex-col min-w-0 overflow-hidden">
@@ -4766,7 +4911,7 @@ export default function App() {
                                  <div className="flex flex-wrap items-center gap-5">
                                     <div className="flex items-center gap-2">
                                        <Terminal className="w-5 h-5 text-[#3E8ED0]" />
-                                       <span className="text-base font-bold text-white">Minecraft Log</span>
+                                       <span className="text-base font-bold text-white">Console</span>
                                        <button
                                           type="button"
                                           onClick={() => setLogView("crash")}
@@ -4776,15 +4921,6 @@ export default function App() {
                                        </button>
                                     </div>
                                     <div className="flex items-center gap-4 text-xs select-none">
-                                       <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white transition-colors">
-                                          <input
-                                             type="checkbox"
-                                             checked={logKeepUpdating}
-                                             onChange={(e) => setLogKeepUpdating(e.target.checked)}
-                                             className="w-4 h-4 rounded border-[#404040] bg-[#1A1A1A] text-[#3E8ED0] accent-[#3E8ED0] cursor-pointer"
-                                          />
-                                          <span>Keep updating</span>
-                                       </label>
                                        <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white transition-colors">
                                           <input
                                              type="checkbox"
@@ -4839,13 +4975,12 @@ export default function App() {
                                     </button>
                                     <button
                                        onClick={() => {
-                                          if (selectedInstance) {
-                                             setClearedLogsOffset(prev => ({ ...prev, [selectedInstance.id]: 0 }));
-                                             fetchLogs(selectedInstance.id);
-                                          }
+                                          // Reconnects to the live output, which resends everything since the server started
+                                          setFollowLatest(true);
+                                          setConsoleStreamKey(k => k + 1);
                                        }}
                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2D2D2D] hover:bg-[#3D3D3D] text-neutral-200 hover:text-white border border-[#404040] rounded text-xs font-medium transition-colors cursor-pointer"
-                                       title="Refresh logs from server"
+                                       title="Reconnect to the server's live output"
                                     >
                                        <RefreshCw className={`w-3.5 h-3.5 ${isLogsLoading ? 'animate-spin text-[#3E8ED0]' : ''}`} />
                                        <span>Refresh</span>
@@ -4856,15 +4991,19 @@ export default function App() {
                               <ConsoleLogo />
 
                               {/* Console Log Pre View */}
+                              <div className="relative flex-1 min-h-0 flex flex-col">
                               <pre
                                  ref={scrollRef}
-                                 className={`flex-1 bg-[#0D0D0D] p-4 overflow-auto text-xs font-mono selection:bg-[#3E8ED0]/40 shadow-inner scrollbar-custom ${
+                                 data-testid="console-output"
+                                 // Scrolling up stops following new output; back at the bottom, it follows again
+                                 onScroll={(e) => setFollowLatest(isScrolledToBottom(e.currentTarget))}
+                                 className={`flex-1 min-h-0 bg-[#0D0D0D] p-4 overflow-auto text-xs font-mono selection:bg-[#3E8ED0]/40 shadow-inner scrollbar-custom ${
                                     logWrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre overflow-x-auto'
                                  }`}
                               >
                                  {displayLogLines.length === 0 ? (
                                     <span className="text-neutral-500 italic">
-                                       {logs ? "No logs match current filter." : "Waiting for output..."}
+                                       {logs ? "No logs match current filter." : (isLogsLoading ? "Connecting..." : "Waiting for output...")}
                                     </span>
                                  ) : (
                                     displayLogLines.map((line, idx) => {
@@ -4942,8 +5081,17 @@ export default function App() {
                                     })
                                  )}
                               </pre>
+                              {!followLatest && (
+                                 <button
+                                    onClick={handleJumpToLatest}
+                                    className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white text-xs font-bold shadow-lg"
+                                 >
+                                    <ArrowDown className="w-3.5 h-3.5" /> Jump to latest
+                                 </button>
+                              )}
+                              </div>
 
-                              {/* Search, Find, and Bottom Navigation Row */}
+                              {/* Search and Find Row */}
                               <div className="flex items-center gap-2 bg-[#202020] border-t border-[#2C2C2C] px-4 py-2.5">
                                  <div className="relative flex-1">
                                     <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
@@ -4978,19 +5126,19 @@ export default function App() {
                                  >
                                     Find
                                  </button>
-                                 <button
-                                    onClick={handleScrollToBottom}
-                                    className="px-4 py-1.5 bg-[#2D2D2D] hover:bg-[#3D3D3D] text-neutral-200 hover:text-white border border-[#404040] rounded text-xs font-medium transition-colors select-none cursor-pointer"
-                                 >
-                                    Bottom
-                                 </button>
                               </div>
 
-                              {/* Command Input Row */}
-                              <div className="flex bg-[#1A1A1A] p-3 gap-3 border-t border-[#2C2C2C]">
+                              {/* Command Input Row: off until the server takes commands (RCON up) */}
+                              <div className="flex items-center bg-[#1A1A1A] p-3 gap-3 border-t border-[#2C2C2C]">
+                                 {!commandsAccepted && (
+                                    <span className="text-xs font-medium text-amber-500 whitespace-nowrap" role="note" data-testid="command-unavailable">
+                                       {serverStarting ? "Server starting" : "Server offline"}
+                                    </span>
+                                 )}
                                  <input
                                     type="text"
-                                    placeholder="Type a command (whitelist, op, kick...)"
+                                    aria-label="Console command"
+                                    placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : (serverStarting ? "Commands open once the server is up" : "Start the server to send commands")}
                                     className="flex-1 bg-[#121212] border border-[#333] px-3 py-2 rounded text-emerald-400 font-mono text-sm focus:outline-none focus:border-[#3E8ED0]"
                                     value={consoleCommand}
                                     onChange={(e) => setConsoleCommand(e.target.value)}
@@ -5024,12 +5172,12 @@ export default function App() {
                                           }
                                        }
                                     }}
-                                    disabled={isExecuting}
+                                    disabled={isExecuting || !commandsAccepted}
                                  />
                                  <button
                                     onClick={() => handleSendCommand(selectedInstance?.id || "", consoleCommand)}
-                                    disabled={isExecuting}
-                                    className="px-4 py-2 bg-[#2D2D2D] hover:bg-[#3D3D3D] rounded text-xs font-bold text-neutral-300 hover:text-white transition-colors flex items-center gap-2 border border-[#404040] cursor-pointer"
+                                    disabled={isExecuting || !commandsAccepted}
+                                    className="px-4 py-2 bg-[#2D2D2D] hover:bg-[#3D3D3D] disabled:opacity-50 disabled:cursor-not-allowed rounded text-xs font-bold text-neutral-300 hover:text-white transition-colors flex items-center gap-2 border border-[#404040] cursor-pointer"
                                  >
                                     {isExecuting ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3E8ED0]" /> : <Terminal className="w-3.5 h-3.5" />}
                                     Send
@@ -7772,6 +7920,32 @@ export default function App() {
                                  <p className="text-sm text-neutral-500">Configure basic application behavior.</p>
                               </div>
                               <div className="space-y-4">
+                                 <fieldset className="flex flex-col gap-3 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                    <legend className="sr-only">Layout</legend>
+                                    <div className="flex items-center gap-2">
+                                       <span className="font-bold text-sm" aria-hidden="true">Layout</span>
+                                       <HelpButton topic="layout" className="p-1 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-3.5 h-3.5" />
+                                    </div>
+                                    {([
+                                       { value: "instance", label: "Instance view", help: "Works like Prism Launcher: open a server's console and settings from Edit." },
+                                       { value: "console", label: "Console view", help: "Works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with Mods, Files, Server Settings and Backups as tabs." },
+                                    ] as const).map(option => (
+                                       <label key={option.value} className="flex items-start gap-3 cursor-pointer">
+                                          <input
+                                             type="radio"
+                                             name="layout"
+                                             value={option.value}
+                                             checked={(globalSettings.layout || "instance") === option.value}
+                                             onChange={() => setGlobalSettings({ ...globalSettings, layout: option.value })}
+                                             className="mt-0.5 accent-[#3E8ED0]"
+                                          />
+                                          <span className="flex flex-col">
+                                             <span className="text-sm font-medium">{option.label}</span>
+                                             <span className="text-xs text-neutral-500">{option.help}</span>
+                                          </span>
+                                       </label>
+                                    ))}
+                                 </fieldset>
                                  <div className="flex items-center justify-between p-4 bg-[#242424] rounded-lg border border-[#333]">
                                     <div className="flex flex-col">
                                        <span className="font-bold text-sm">Automatic Refresh</span>
@@ -8084,8 +8258,11 @@ export default function App() {
                                      onClick={handleExportSystemLogs}
                                      className="w-full py-3 bg-[#333] hover:bg-[#3E8ED0]/20 text-[#3E8ED0] hover:text-white font-bold rounded-lg border border-[#444] hover:border-[#3E8ED0]/50 transition-all text-xs flex items-center justify-center gap-2">
                                     <FileText className="w-4 h-4" />
-                                     EXPORT APPLICATION LOGS
+                                     EXPORT ISOPOD'S APPLICATION LOG
                                  </button>
+                                 <p className="text-xs text-neutral-500">
+                                    Isopod's own log, for bug reports. It doesn't include your Minecraft servers' output; that's in each server's Console.
+                                 </p>
                               </div>
                            </div>
                         )}
@@ -8226,7 +8403,7 @@ export default function App() {
                </div>
             </div>
          )}
-         {modContextMenu && isEditModalOpen && editTab === "mods" && (
+         {modContextMenu && editorOpen && editTab === "mods" && (
             <div
                role="menu"
                className="fixed z-[1000] w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 text-xs text-neutral-200 animate-in fade-in zoom-in duration-150"
