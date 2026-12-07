@@ -3060,6 +3060,8 @@ export default function App() {
          /joined the game/, /left the game/,
          /\[Server thread\/INFO\]: </,
          /Starting minecraft server version/,
+         // Boot progress, so Simplified isn't blank while a server starts (#210)
+         /^\[init\]/, /RCON running on/, /Server started\./,
          /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/
       ];
       return logLines
@@ -4685,7 +4687,7 @@ export default function App() {
                   : "bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
                   {embeddedEditor ? (
                      /* Console view: the tabs that live on the main page */
-                     <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-[#3A3A3A] bg-[#2B2B2B] overflow-x-auto">
+                     <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-[#3A3A3A] bg-[#2B2B2B] overflow-x-auto overflow-y-hidden">
                         {[
                            { tab: "logs", label: "Console", Icon: Terminal },
                            { tab: "mods", label: editingBedrock ? "Add-ons" : "Mods", Icon: Box },
