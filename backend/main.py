@@ -40,6 +40,7 @@ from . import bedrock_addons
 from . import security
 from . import autopause
 from . import auth
+from . import tours
 from . import banner
 from . import self_update
 from . import server_properties
@@ -133,12 +134,14 @@ SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 # Middleware added last runs first: security headers, CORS, then the cross-origin guard, then the login check.
 # Every /api route needs a session from the dashboard login (backend/auth.py).
 auth_store = auth.AuthStore(os.path.join(SERVERS_DIR, ".isopod_auth.json"))
+tour_store = tours.TourStore(os.path.join(SERVERS_DIR, tours.TOURS_FILE))
 # CF_API_KEY too: it's what older setups set, and what the key store itself exports
 cf_key_store = curseforge_key.KeyStore(
     os.path.join(SERVERS_DIR, ".isopod_curseforge_key.json"),
     os.getenv("CURSEFORGE_API_KEY") or os.getenv("CF_API_KEY") or "")
 cf_key_store.apply()
 app.include_router(auth.create_router(auth_store))
+app.include_router(tours.create_router(tour_store, lambda: ISOPOD_VERSION))
 app.add_middleware(auth.AuthMiddleware, store=auth_store)
 
 # The frontend is served from this same origin, so cross-origin access is off unless
@@ -5644,6 +5647,10 @@ async def startup_event():
     banner.print_banner(ISOPOD_VERSION)
     # Until the admin exists, put the one-time setup code in the container log (#228)
     auth_store.announce_setup_code()
+    try:
+        tour_store.mark_existing_install(os.path.exists(auth_store.path))
+    except Exception as exc:
+        print(f"Warning: could not initialize dashboard tour state: {exc}")
     self_update.mark_started(SERVERS_DIR, ISOPOD_VERSION)
     # Start the periodic update check in the background
     asyncio.create_task(update_check_loop())

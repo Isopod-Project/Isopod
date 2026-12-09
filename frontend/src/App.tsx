@@ -1,9 +1,12 @@
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
+import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
+import { useTours } from "./components/useTours";
+import { WELCOME_TOUR, type TourActions } from "./lib/tours";
 import { AccountSettings } from "./components/AuthGate";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
 import { isCurseForgeKeyError } from "./lib/curseforge";
@@ -399,6 +402,8 @@ export default function App() {
 
    // Global App Settings
    const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+   // First-time walkthrough and "What's New" tours (#302), offered once instances have loaded
+   const tours = useTours(!loading);
    const [settingsTab, setSettingsTab] = useState("general");
    const [globalSettings, setGlobalSettings] = useState({
       language: 'English',
@@ -2635,6 +2640,7 @@ export default function App() {
    useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
          if (e.key !== 'Escape') return;
+         if (tours.active) return; // The tour closes itself and leaves what's under it open
          if (dialog) { dialog.onResult(null); return; }
          if (fileConflictModal || updateProgressState) return;
          if (contextMenu) { setContextMenu(null); return; }
@@ -3153,6 +3159,29 @@ export default function App() {
    };
 
 
+   // Spotlight tours (#302). Steps call these through a ref so they always get the current state.
+   const tourActions = useRef<TourActions>({ closeOverlays: () => {}, selectFirstServer: () => {}, openSettings: () => {} });
+   useLayoutEffect(() => {
+      tourActions.current = {
+         closeOverlays: () => {
+            setContextMenu(null);
+            setModContextMenu(null);
+            if (isSettingsModalOpen) closeSettings();
+            if (isAddModalOpen) setIsAddModalOpen(false);
+            if (isExportModalOpen) setIsExportModalOpen(false);
+            if (isVersionModalOpen) setIsVersionModalOpen(false);
+            if (isEditModalOpen) closeEditModal();
+         },
+         selectFirstServer: () => {
+            if (!selectedId && instances.length > 0) setSelectedId(instances[0].id);
+         },
+         openSettings: (tab) => {
+            if (isSettingsModalOpen) setSettingsTab(tab);
+            else openSettings(tab);
+         },
+      };
+   });
+
    return (
       <div
          className="flex h-screen bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden"
@@ -3189,6 +3218,7 @@ export default function App() {
                      setImportFile(null);
                      setEulaAccepted(false);
                   }}
+                  data-tour="add-instance"
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
                   <Plus className="w-4 h-4 text-emerald-400" />
@@ -3208,6 +3238,7 @@ export default function App() {
                </button>
                <button
                   onClick={() => openSettings()}
+                  data-tour="settings-button"
                   className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium relative"
                >
                   <Settings className="w-4 h-4 text-neutral-300" />
@@ -3222,6 +3253,7 @@ export default function App() {
                <HelpButton
                   topic="dashboard"
                   label="Help"
+                  dataTour="help-button"
                   className="text-white hover:bg-[#4A4A4A] px-3 py-1.5 rounded text-sm font-medium"
                   iconClassName="text-neutral-300"
                />
@@ -3272,12 +3304,12 @@ export default function App() {
                      <button onClick={() => reconnectRef.current()} className="px-4 py-1.5 rounded bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-sm">Retry</button>
                   </div>
                ) : instances.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center h-full text-neutral-500">
+                  <div data-tour="server-list" className="flex flex-col items-center justify-center h-full text-neutral-500">
                      <div className="mb-4"><IsopodLogo /></div>
                      <p>No instances found. Create folders in your servers directory.</p>
                   </div>
                ) : (
-                  <div className="space-y-8">
+                  <div data-tour="server-list" className="space-y-8">
                      {/* 1. Render Ungrouped servers directly (no folder container) */}
                      {(() => {
                         const ungroupedInstances = instances.filter(inst => !inst.group || inst.group === "No group");
@@ -3611,7 +3643,7 @@ export default function App() {
 
                   <div className="p-4 flex flex-col gap-1.5 flex-1 overflow-auto">
                      {selectedStatus?.is_running ? (
-                        <div className="flex flex-col gap-1.5">
+                        <div data-tour="server-power" className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">
                               <button
                                  onClick={() => handleRestart(selectedInstance.id)}
@@ -3642,6 +3674,7 @@ export default function App() {
                      ) : (
                         <button
                            onClick={(e: React.MouseEvent) => handleStart(selectedInstance.id, e)}
+                           data-tour="server-power"
                            className="flex items-center gap-3 px-3 py-2.5 rounded bg-[#1A3A22] hover:bg-[#204A2A] border border-[#2A5030] text-emerald-400 transition-colors"
                         >
                            <Play className="w-4 h-4 fill-current" />
@@ -3653,6 +3686,7 @@ export default function App() {
 
                      <button
                         onClick={openEditModal}
+                        data-tour="server-edit"
                         className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-[#323232] text-neutral-300 transition-colors"
                      >
                         <Edit className="w-4 h-4" /> Edit
@@ -7825,6 +7859,23 @@ export default function App() {
                                        className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-xs font-mono text-neutral-300"
                                     />
                                  </div>
+                                 <div className="flex items-center justify-between gap-4 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                    <div className="flex flex-col">
+                                       <span className="font-bold text-sm">Dashboard Walkthrough</span>
+                                       <span className="text-xs text-neutral-500">A short guided tour that points out where everything is on the dashboard.</span>
+                                    </div>
+                                    <button
+                                       type="button"
+                                       data-tour="replay-walkthrough"
+                                       onClick={() => {
+                                          closeSettings();
+                                          tours.start(WELCOME_TOUR);
+                                       }}
+                                       className="flex-shrink-0 px-4 py-2 rounded-lg bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-xs transition"
+                                    >
+                                       Replay Walkthrough
+                                    </button>
+                                 </div>
                               </div>
                            </div>
                         )}
@@ -8725,6 +8776,19 @@ export default function App() {
                   <X className="w-4 h-4" />
                </button>
             </div>
+         )}
+
+         {tours.offer && !tours.active && (
+            <TourOfferCard offer={tours.offer} onStart={tours.acceptOffer} onDismiss={tours.dismissOffer} />
+         )}
+         {tours.active && (
+            <SpotlightTour
+               key={tours.active.id}
+               tour={tours.active}
+               context={{ serverCount: instances.length }}
+               actions={tourActions}
+               onFinish={tours.finish}
+            />
          )}
       </div>
 

@@ -391,3 +391,20 @@ html[data-theme="light"] .bg-black\/75 {
     display: none;
   }
 }
+
+/* ==========================================================================
+   Spotlight tours (#302)
+   ========================================================================== */
+/* The ring's huge shadow dims everything outside the highlighted element */
+.tour-spotlight {
+    box-shadow: 0 0 0 3px #3E8ED0, 0 0 0 9999px rgba(0, 0, 0, 0.6);
+}
+html[data-theme="light"] .tour-spotlight {
+    box-shadow: 0 0 0 3px #3E8ED0, 0 0 0 9999px rgba(15, 23, 42, 0.45);
+}
+html[data-theme="light"] .tour-card {
+    background-color: #ffffff !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    .tour-spotlight { transition: none; }
+}
