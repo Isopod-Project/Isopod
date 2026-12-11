@@ -1,5 +1,5 @@
-fastapi==0.165.0
-uvicorn==0.55.0
+fastapi==0.165.2
+uvicorn==0.56.0
 docker==7.2.0
 pyyaml==6.0.4
 python-dotenv==1.2.4
@@ -9,4 +9,4 @@ python-multipart==0.0.34
 Pillow==13.0.0
 argon2-cffi==25.1.0
 # fastapi needs it; 1.46.0 broke fastapi 0.162.4 telemetry (get_logger signature)
-opentelemetry-api==1.45.3
+opentelemetry-api==1.46.1
