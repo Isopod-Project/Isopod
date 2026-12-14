@@ -3218,7 +3218,7 @@ export default function App() {
 
    return (
       <div
-         className="flex h-screen bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden"
+         className={`flex h-screen bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden${catMode ? " cat-mode" : ""}`}
          style={catMode ? { backgroundImage: MEOW_BACKGROUND } : undefined}
       >
          <div className="flex-1 flex flex-col">
