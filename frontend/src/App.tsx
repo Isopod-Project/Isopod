@@ -433,6 +433,8 @@ export default function App() {
    const [isSavingGlobal, setIsSavingGlobal] = useState(false);
    const [seenPlayers, setSeenPlayers] = useState<{ name: string, uuid: string }[]>([]);
    const [newWhitelistUser, setNewWhitelistUser] = useState("");
+   const hasPendingWhitelistUser = Boolean(newWhitelistUser.trim() && !globalSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim()));
+   const globalSettingsDirty = JSON.stringify(globalSettings) !== originalGlobalSettings || hasPendingWhitelistUser;
    const [whitelistPreview, setWhitelistPreview] = useState<{ name: string, uuid: string } | null>(null);
    const [isVerifyingUser, setIsVerifyingUser] = useState(false);
 
@@ -1382,6 +1384,7 @@ export default function App() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(updatedConfig)
          });
+         setIsSaving(false);
          if (!res.ok) throw await responseError(res, "Failed to save config");
          const saved = await res.json().catch(() => ({}));
          setOriginalConfig(JSON.stringify(updatedConfig));
@@ -1405,8 +1408,7 @@ export default function App() {
       } catch (e: any) {
          await showAlert("Save Error: " + e.message, "Save Failed");
       } finally {
-         setIsSaving(true); // Small delay to prevent double save
-         setTimeout(() => setIsSaving(false), 500);
+         setIsSaving(false);
       }
    };
 
@@ -2746,6 +2748,7 @@ export default function App() {
       if (JSON.stringify(globalSettings) !== originalGlobalSettings) {
          setGlobalSettings(JSON.parse(originalGlobalSettings));
       }
+      setNewWhitelistUser("");
       setIsSettingsModalOpen(false);
    };
 
@@ -2768,14 +2771,14 @@ export default function App() {
             const data = await res.json().catch(() => ({}));
             throw new Error(data.detail || "Failed to save global settings");
          }
-         setOriginalGlobalSettings(JSON.stringify(globalSettings));
-         if (globalSettings.showSnapshots !== undefined) {
-            setVersionFilters(prev => ({ ...prev, Snapshots: !!globalSettings.showSnapshots }));
+         setOriginalGlobalSettings(JSON.stringify(updatedSettings));
+         if (updatedSettings.showSnapshots !== undefined) {
+            setVersionFilters(prev => ({ ...prev, Snapshots: !!updatedSettings.showSnapshots }));
          }
-         if (globalSettings.defaultMemory) setNewMemory(globalSettings.defaultMemory);
-         if (globalSettings.defaultLoader) setSelectedAddLoader(globalSettings.defaultLoader.toUpperCase());
-         if (globalSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled);
-         if (globalSettings.defaultWhitelistUsers) setModalWhitelistUsers(globalSettings.defaultWhitelistUsers);
+         if (updatedSettings.defaultMemory) setNewMemory(updatedSettings.defaultMemory);
+         if (updatedSettings.defaultLoader) setSelectedAddLoader(updatedSettings.defaultLoader.toUpperCase());
+         if (updatedSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(updatedSettings.defaultWhitelistEnabled);
+         if (updatedSettings.defaultWhitelistUsers) setModalWhitelistUsers(updatedSettings.defaultWhitelistUsers);
       } catch (e) {
          console.error(e);
          await showAlert((e as Error).message, "Error");
@@ -8376,7 +8379,7 @@ export default function App() {
                   {/* Footer */}
                   <div className="p-6 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-8 shadow-inner">
                      <div className="flex items-center gap-3">
-                        {JSON.stringify(globalSettings) !== originalGlobalSettings && (
+                        {globalSettingsDirty && (
                            <div className="flex items-center gap-2 text-amber-500 text-xs font-bold">
                               <AlertCircle className="w-4 h-4" />
                               UNSAVED CHANGES
@@ -8388,12 +8391,12 @@ export default function App() {
                            onClick={closeSettings}
                            className="px-6 py-2.5 rounded-lg text-neutral-400 hover:bg-[#3A3A3A] hover:text-white font-bold transition-all text-sm"
                         >
-                           {JSON.stringify(globalSettings) !== originalGlobalSettings ? "Discard Changes" : "Close"}
+                           {globalSettingsDirty ? "Discard Changes" : "Close"}
                         </button>
                         <button
                            onClick={handleSaveGlobalSettings}
-                           disabled={isSavingGlobal || JSON.stringify(globalSettings) === originalGlobalSettings}
-                           className={`px-8 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-all shadow-xl text-sm ${JSON.stringify(globalSettings) === originalGlobalSettings
+                           disabled={isSavingGlobal || !globalSettingsDirty}
+                           className={`px-8 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-all shadow-xl text-sm ${!globalSettingsDirty
                                  ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed opacity-50 border border-neutral-700'
                                  : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/15'
                               }`}
