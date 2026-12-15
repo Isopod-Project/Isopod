@@ -1405,8 +1405,7 @@ export default function App() {
       } catch (e: any) {
          await showAlert("Save Error: " + e.message, "Save Failed");
       } finally {
-         setIsSaving(true); // Small delay to prevent double save
-         setTimeout(() => setIsSaving(false), 500);
+         setIsSaving(false);
       }
    };
 
@@ -2768,14 +2767,15 @@ export default function App() {
             const data = await res.json().catch(() => ({}));
             throw new Error(data.detail || "Failed to save global settings");
          }
-         setOriginalGlobalSettings(JSON.stringify(globalSettings));
-         if (globalSettings.showSnapshots !== undefined) {
-            setVersionFilters(prev => ({ ...prev, Snapshots: !!globalSettings.showSnapshots }));
+         setGlobalSettings(updatedSettings);
+         setOriginalGlobalSettings(JSON.stringify(updatedSettings));
+         if (updatedSettings.showSnapshots !== undefined) {
+            setVersionFilters(prev => ({ ...prev, Snapshots: !!updatedSettings.showSnapshots }));
          }
-         if (globalSettings.defaultMemory) setNewMemory(globalSettings.defaultMemory);
-         if (globalSettings.defaultLoader) setSelectedAddLoader(globalSettings.defaultLoader.toUpperCase());
-         if (globalSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled);
-         if (globalSettings.defaultWhitelistUsers) setModalWhitelistUsers(globalSettings.defaultWhitelistUsers);
+         if (updatedSettings.defaultMemory) setNewMemory(updatedSettings.defaultMemory);
+         if (updatedSettings.defaultLoader) setSelectedAddLoader(updatedSettings.defaultLoader.toUpperCase());
+         if (updatedSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(updatedSettings.defaultWhitelistEnabled);
+         if (updatedSettings.defaultWhitelistUsers) setModalWhitelistUsers(updatedSettings.defaultWhitelistUsers);
       } catch (e) {
          console.error(e);
          await showAlert((e as Error).message, "Error");
