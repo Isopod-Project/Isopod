@@ -101,6 +101,15 @@ test("server defaults are saved, and new instances start from them", async ({ pa
   })
 })
 
+test("a pending whitelist name saved with the form leaves the form clean", async ({ page }) => {
+  await tab(page, "Server Defaults").click()
+  await switchFor(page, "Default Whitelist").click()
+  await page.getByPlaceholder("Add username...").fill("Sam")
+  expect(await save(page)).toMatchObject({ defaultWhitelistUsers: ["Sam"] })
+  await expect(page.getByText("Default Whitelisted Players (1)")).toBeVisible()
+  await expect(saveButton(page)).toBeDisabled()
+})
+
 test("Updates shows the commands when Isopod can't update itself", async ({ page }) => {
   await page.route("**/api/system/check-updates*", (route) =>
     route.fulfill({ json: { current_version: "0.3.0", latest_version: "0.4.0", has_update: true, release_notes: "Faster", can_self_update: false } }),
