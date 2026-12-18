@@ -11,7 +11,7 @@ RUN npm run build
 # klauspost/compress v1.20.0 (CVE-2026-116591). Build that release with the
 # fixed modules until upstream ships them. Pin the source commit so the
 # dependency patches are the only change from v5.8.0.
-FROM golang:1.27.4 AS compose-builder
+FROM golang:1.27.5 AS compose-builder
 WORKDIR /src
 RUN git init && \
     git remote add origin https://github.com/docker/compose.git && \
