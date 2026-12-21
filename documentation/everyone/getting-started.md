@@ -99,7 +99,7 @@ Server folders and worlds are stored in `data/servers` inside your clone. Docker
 ## 🔐 Logging In
 The first time you open the dashboard, Isopod asks for a one-time setup code and then for the admin account. Isopod prints the code when it starts and saves it in a file named `.isopod_setup_code` in your servers folder (`/DATA/AppData/isopod/servers` on CasaOS and Linux, `data/servers` on macOS). To see it, run `docker logs isopod 2>&1 | grep "setup code"` on the machine running Isopod, or open that file. Only someone who can read the code on that machine can create the account, and the code stops working once the account exists. After that, every visit and every API call needs a login. Sessions last 30 days.
 
-To change the password or log out, open **Settings → Account**. Changing the password logs out every other browser.
+To change the password or log out, open **Settings → Account**. Passwords must be 8 to 1,024 characters. Changing the password logs out every other browser. Repeated failed logins or bursts of simultaneous login attempts are temporarily rate-limited with a retry message while existing sessions stay active.
 
 **Forgot the password?** Delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected.
 
