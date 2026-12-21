@@ -101,6 +101,8 @@ The first time you open the dashboard, Isopod asks for a one-time setup code and
 
 To change the password or log out, open **Settings → Account**. Changing the password logs out every other browser.
 
+After you first log in, a card in the bottom-left corner offers a short walkthrough of the dashboard. It highlights the main controls one at a time. Click **Skip** if you don't want it; you can run it any time from **Settings → General → Replay Walkthrough**. After an update that adds new dashboard controls, the same card offers a short **What's new** tour of them.
+
 **Forgot the password?** Delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected.
 
 ## 🔄 Updating Isopod

@@ -73,11 +73,13 @@ interface HelpButtonProps {
    // Unknown topics (e.g. a newly added tab) fall back to the wiki home
    topic: HelpTopic | (string & {});
    label?: string;
+   /** Anchor for spotlight tours (#302) */
+   dataTour?: string;
    className?: string;
    iconClassName?: string;
 }
 
-export function HelpButton({ topic, label, className, iconClassName }: HelpButtonProps) {
+export function HelpButton({ topic, label, dataTour, className, iconClassName }: HelpButtonProps) {
    const openHelp = (e: React.MouseEvent) => {
       // Help buttons sit inside clickable rows (e.g. the copy-address row)
       e.stopPropagation();
@@ -88,6 +90,7 @@ export function HelpButton({ topic, label, className, iconClassName }: HelpButto
       <button
          type="button"
          onClick={openHelp}
+         data-tour={dataTour}
          title="Open help for this section in the Isopod wiki"
          className={cn("flex items-center gap-2 text-neutral-500 hover:text-white transition-colors", className)}
       >

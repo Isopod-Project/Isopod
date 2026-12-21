@@ -24,6 +24,8 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/game-ports")
     return query.get("bedrock_server") === "true" ? { port: 19132, min: 1, max: 65535 } : { port: 25565, min: 1, max: 65535 }
   if (path === "/api/auth/status") return { setup_required: false, authenticated: true, username: "admin" }
+  // Every tour already seen, so the walkthrough offer (#302) stays out of other tests' way
+  if (path === "/api/tours") return { seen: ["welcome"], last_version: "v0.6.0", current_version: "v0.6.0" }
   if (path === "/api/instances") return MOCK_INSTANCES
   if (path === "/api/settings") return MOCK_SETTINGS
   if (path === "/api/groups") return ["No group"]
