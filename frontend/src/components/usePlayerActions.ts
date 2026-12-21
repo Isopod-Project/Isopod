@@ -38,7 +38,14 @@ export function usePlayerActions(instanceId: string, dialogs: PlayerDialogs, onD
             body: JSON.stringify({ action, ...extra }),
          });
          if (!res.ok) throw new Error(await errorDetail(res, "Command failed"));
+         const body = await res.json().catch(() => null);
          onDone(action);
+         if (body?.live_sync && (body.live_sync.status === "pending_retry" || body.live_sync.status === "restart_required")) {
+            await showAlert(
+               body.live_sync.summary || body.message || "Permissions were saved, but live sync is still pending.",
+               body.live_sync.status === "pending_retry" ? "Saved — Live Sync Failed" : "Saved — Restart Required",
+            );
+         }
       } catch (e) {
          await showAlert(e instanceof Error ? e.message : String(e), `Couldn't run ${action.replace("_", " ")} on ${name}`);
       } finally {
