@@ -37,6 +37,7 @@ from . import rollback
 from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
+from . import user_sync
 from . import console_stream
 from . import security
 from . import autopause
@@ -898,36 +899,9 @@ async def start_instance(instance_id: str):
             except Exception as e:
                 print(f"Bundling failed during start: {e}")
 
-    # Sync whitelist and ops files from User Management schema before starting (Bedrock keeps its own allowlist.json)
-    if not bedrock.is_bedrock(env.get("TYPE")):
-        try:
-            users, _ = get_instance_users_internal(instance_id)
-            data_dir = os.path.join(path, "data")
-            os.makedirs(data_dir, exist_ok=True)
-            wl_path = os.path.join(data_dir, "whitelist.json")
-            if not os.path.exists(wl_path) or os.path.getsize(wl_path) == 0:
-                wl_entries = [{"uuid": u["uuid"] or "", "name": u["name"]} for u in users if u.get("whitelisted") and u.get("active")]
-                with open(wl_path, "w") as f:
-                    json.dump(wl_entries, f, indent=2)
-            # Repair entries saved with undashed UUIDs, which Minecraft ignores
-            for access_file in ("whitelist.json", "ops.json"):
-                access_path = os.path.join(data_dir, access_file)
-                if not os.path.exists(access_path):
-                    continue
-                with open(access_path, "r") as f:
-                    entries = json.load(f)
-                if not isinstance(entries, list):
-                    continue
-                changed = False
-                for entry in entries:
-                    if isinstance(entry, dict) and isinstance(entry.get("uuid"), str) and entry["uuid"] != format_uuid(entry["uuid"]):
-                        entry["uuid"] = format_uuid(entry["uuid"])
-                        changed = True
-                if changed:
-                    with open(access_path, "w") as f:
-                        json.dump(entries, f, indent=2)
-        except Exception as e:
-            print(f"Error syncing user management on start: {e}")
+    # Sync whitelist/allowlist and operator files from users.json before starting so removed
+    # operators stay removed even if a running server failed live deop and rewrote disk files on stop (#224).
+    reconcile_user_files_for_start(instance_id, path, env)
 
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
@@ -945,6 +919,8 @@ async def start_instance(instance_id: str):
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
         clean_err = "\n".join(err_lines).strip() or "\n".join(raw_lines[-5:]).strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
+    # The fresh container boots from the reconciled files and environment, clearing pending live sync.
+    save_instance_meta(path, {user_sync.META_KEY: None})
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
@@ -1431,9 +1407,90 @@ def get_minecraft_uuid(username: str) -> str:
     return f"{hex_str[:8]}-{hex_str[8:12]}-{hex_str[12:16]}-{hex_str[16:20]}-{hex_str[20:]}"
 
 
+def _write_java_access_files(data_dir: str, users: List[dict]) -> None:
+    """Write whitelist.json and ops.json from normalized Java users.json entries."""
+    whitelist_data = []
+    ops_data = []
+    for u in users:
+        name = u.get("name")
+        if not name or u.get("active", True) is False:
+            continue
+        raw_uuid = u.get("uuid") or ""
+        uuid = format_uuid(raw_uuid) if raw_uuid else ""
+        if u.get("whitelisted"):
+            whitelist_data.append({"uuid": uuid, "name": name})
+        level = u.get("level") or 0
+        if u.get("is_op") or level > 0:
+            ops_data.append({
+                "uuid": uuid,
+                "name": name,
+                "level": level if level > 0 else 4,
+                "bypassesPlayerLimit": False,
+            })
+    with open(os.path.join(data_dir, "whitelist.json"), "w") as f:
+        json.dump(whitelist_data, f, indent=2)
+    with open(os.path.join(data_dir, "ops.json"), "w") as f:
+        json.dump(ops_data, f, indent=2)
+
+
+def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> None:
+    """Reconcile on-disk access files from users.json before a server starts (#224).
+
+    When a live deop/allowlist command failed on a running server, the server can rewrite
+    ops.json or permissions.json with stale in-memory operators on shutdown. Rebuilding
+    access files from users.json (plus any pending removed Bedrock operator XUIDs) ensures
+    saved removals remain removed after restart.
+    """
+    data_dir = os.path.join(path, "data")
+    users_file = os.path.join(data_dir, "users.json")
+    pending = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+        if bedrock.is_bedrock(env.get("TYPE")):
+            if os.path.exists(users_file):
+                users, _ = get_bedrock_users(path, env)
+                removed_xuids = pending.get("removed_op_xuids") or []
+                bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
+            return
+
+        if os.path.exists(users_file):
+            users, _ = get_instance_users_internal(instance_id)
+            _write_java_access_files(data_dir, users)
+            return
+
+        users, _ = get_instance_users_internal(instance_id)
+        wl_path = os.path.join(data_dir, "whitelist.json")
+        if not os.path.exists(wl_path) or os.path.getsize(wl_path) == 0:
+            wl_entries = [
+                {"uuid": format_uuid(u["uuid"]) if u.get("uuid") else "", "name": u["name"]}
+                for u in users if u.get("whitelisted") and u.get("active")
+            ]
+            with open(wl_path, "w") as f:
+                json.dump(wl_entries, f, indent=2)
+        # Repair entries saved with undashed UUIDs, which Minecraft ignores
+        for access_file in ("whitelist.json", "ops.json"):
+            access_path = os.path.join(data_dir, access_file)
+            if not os.path.exists(access_path):
+                continue
+            with open(access_path, "r") as f:
+                entries = json.load(f)
+            if not isinstance(entries, list):
+                continue
+            changed = False
+            for entry in entries:
+                if isinstance(entry, dict) and isinstance(entry.get("uuid"), str) and entry["uuid"] != format_uuid(entry["uuid"]):
+                    entry["uuid"] = format_uuid(entry["uuid"])
+                    changed = True
+            if changed:
+                with open(access_path, "w") as f:
+                    json.dump(entries, f, indent=2)
+    except Exception as e:
+        print(f"Error syncing user management on start: {e}")
+
+
 @app.put("/api/instances/{instance_id}/users")
 def update_instance_users(
-    instance_id: str, 
+    instance_id: str,
     payload: Union[UpdateUsersPayload, List[WhitelistUser]] = Body(...),
     whitelist_enabled: Optional[bool] = None,
     response: Response = None
@@ -1453,41 +1510,53 @@ def update_instance_users(
     users_file = os.path.join(data_dir, "users.json")
     whitelist_path = os.path.join(data_dir, "whitelist.json")
     ops_path = os.path.join(data_dir, "ops.json")
-    
-    # Read existing ops to know who was previously opped
-    old_ops = set()
+
+    # Collect previously opped players from both ops.json and users.json so deops aren't missed
+    old_ops: Dict[str, str] = {}
     if os.path.exists(ops_path):
         try:
             with open(ops_path, "r") as f:
                 ops_data_old = json.load(f)
                 if isinstance(ops_data_old, list):
                     for entry in ops_data_old:
-                        if isinstance(entry, dict) and "name" in entry:
-                            old_ops.add(entry["name"].lower())
+                        if isinstance(entry, dict) and entry.get("name"):
+                            old_ops[entry["name"].lower()] = entry["name"]
         except Exception as e:
             print(f"Error reading existing ops.json: {e}")
-            
+    if os.path.exists(users_file):
+        try:
+            with open(users_file, "r") as f:
+                saved_old = json.load(f)
+                if isinstance(saved_old, list):
+                    for entry in saved_old:
+                        if isinstance(entry, dict) and entry.get("name") and entry.get("active", True) and (entry.get("is_op") or (entry.get("level") or 0) > 0):
+                            old_ops.setdefault(entry["name"].lower(), entry["name"])
+        except Exception as e:
+            print(f"Error reading existing users.json: {e}")
+
     whitelist_data = []
     ops_data = []
     full_users_data = []
-    
+
     whitelist_names = []
     ops_names = []
-    
+
     for u in users:
-        name = u.name
+        name = (u.name or "").strip()
         uuid = u.uuid
         level = u.level
         is_op = u.is_op
         whitelisted = u.whitelisted
         active = u.active
-        
+
         if not name:
             continue
-            
+        if not players.is_valid_name(name):
+            raise HTTPException(status_code=400, detail=f'"{name}" isn\'t a valid Minecraft username.')
+
         # Minecraft silently drops whitelist/ops entries whose UUID lacks dashes
         uuid = format_uuid(uuid) if uuid else get_minecraft_uuid(name)
-            
+
         full_users_data.append({
             "name": name,
             "uuid": uuid,
@@ -1496,7 +1565,7 @@ def update_instance_users(
             "whitelisted": whitelisted,
             "active": active
         })
-            
+
         # Only active users are written to access files
         if active and whitelisted:
             whitelist_data.append({
@@ -1504,7 +1573,7 @@ def update_instance_users(
                 "name": name
             })
             whitelist_names.append(name)
-            
+
         if active and (is_op or level > 0):
             ops_data.append({
                 "uuid": uuid or "",
@@ -1513,13 +1582,13 @@ def update_instance_users(
                 "bypassesPlayerLimit": False
             })
             ops_names.append(name)
-            
+
     # Write users.json (Single source of truth)
     try:
         with open(users_file, "w") as f:
             json.dump(full_users_data, f, indent=2)
     except Exception as e:
-        print(f"Error writing users.json: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to write users.json: {str(e)}")
 
     # Write whitelist.json
     try:
@@ -1527,14 +1596,14 @@ def update_instance_users(
             json.dump(whitelist_data, f, indent=2)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write whitelist.json: {str(e)}")
-        
+
     # Write ops.json
     try:
         with open(ops_path, "w") as f:
             json.dump(ops_data, f, indent=2)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write ops.json: {str(e)}")
-        
+
     # Also update environment in docker-compose.yml to keep it in sync
     compose_path = os.path.join(path, "docker-compose.yml")
     if os.path.exists(compose_path):
@@ -1546,14 +1615,14 @@ def update_instance_users(
                 first_service_name = list(services.keys())[0]
                 service = services[first_service_name]
                 env = service.get("environment", {})
-                
+
                 # The server image turns the whitelist on whenever WHITELIST is non-empty, even
                 # with ENABLE_WHITELIST=false, so leave it empty while the whitelist is off.
                 # whitelist.json and users.json still hold the names.
                 wl_str = "" if wl_enabled is False else ",".join(whitelist_names)
                 ops_str = ",".join(ops_names)
                 wl_val = "true" if wl_enabled else "false"
-                
+
                 if isinstance(env, list):
                     new_env = []
                     found_wl = False
@@ -1584,61 +1653,36 @@ def update_instance_users(
                     if wl_enabled is not None:
                         env["ENABLE_WHITELIST"] = wl_val
                     service["environment"] = env
-                    
+
             instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error syncing environment variables to docker-compose.yml: {e}")
-            
-    # If container is running, execute commands to sync whitelist and ops
-    is_running = False
-    client = get_docker_client()
-    if client:
-        try:
-            c_name = f"isopod_{instance_id}"
-            c = client.containers.get(c_name)
-            is_running = c.status == "running"
-        except: pass
-        
-    if is_running:
-        # Toggle whitelist mode in live server if changed
-        if wl_enabled is not None:
-            cmd_toggle = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"whitelist {'on' if wl_enabled else 'off'}")
-            try:
-                subprocess.run(cmd_toggle, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON whitelist toggle failed: {e}")
-                
-        # 1. Reload Whitelist. Skipped while the whitelist is off: with enforce-whitelist set,
-        # vanilla's reload kicks everyone missing from whitelist.json even when it isn't in use.
-        if wl_enabled is not False:
-            cmd_wl = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", "whitelist reload")
-            try:
-                subprocess.run(cmd_wl, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON whitelist reload failed: {e}")
-            
-        # 2. Deop players who are no longer ops
-        new_ops_lower = {n.lower() for n in ops_names}
-        for name in old_ops:
-            if name not in new_ops_lower:
-                cmd_deop = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"deop {name}")
-                try:
-                    subprocess.run(cmd_deop, cwd=path, capture_output=True, text=True, timeout=5)
-                except Exception as e:
-                    print(f"RCON deop failed for {name}: {e}")
-                    
-        # 3. Op players who are now ops
-        for name in ops_names:
-            cmd_op = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"op {name}")
-            try:
-                subprocess.run(cmd_op, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON op failed for {name}: {e}")
-            
+
+    # Check live RCON results on a running server and record actionable pending state on failure (#224)
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    running = is_instance_running(path)
+    failures: List[dict] = []
+    if running:
+        commands = user_sync.java_commands_for_save(
+            old_ops.values(),
+            ops_names,
+            wl_enabled,
+            prior_pending=prior_sync.get("pending_commands"),
+        )
+        failures = user_sync.run_java_commands(path, commands)
+
+    sync_state = user_sync.build_sync_state(running=running, failures=failures)
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+
     if response and wl_enabled is not None:
         response.headers["X-Whitelist-Enabled"] = "true" if wl_enabled else "false"
 
-    return {"message": "Users updated successfully", "whitelist_enabled": wl_enabled}
+    return {
+        "message": sync_state["summary"],
+        "whitelist_enabled": wl_enabled,
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
 
 
 def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Optional[bool], response: Optional[Response]):
@@ -1652,10 +1696,17 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    new_op_xuids = {u["xuid"] for u in bedrock_users.operators(new_users) if u.get("xuid")}
+    removed_xuids = sorted(
+        (set(prior_sync.get("removed_op_xuids") or []) | set(bedrock_users.removed_operator_xuids(old_users, new_users)))
+        - new_op_xuids
+    )
+
     try:
         with open(os.path.join(data_dir, "users.json"), "w") as f:
             json.dump(new_users, f, indent=2)
-        bedrock_users.write_access_files(data_dir, new_users, old_users)
+        bedrock_users.write_access_files(data_dir, new_users, old_users, removed_xuids=removed_xuids)
     except OSError as e:
         print(f"Error writing Bedrock access files: {e}")
         raise HTTPException(status_code=500, detail="Couldn't save the allowlist files.")
@@ -1664,17 +1715,108 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     set_compose_env(path, env_updates)
 
     # Players who aren't online can't be opped live; OPS applies to them on the next start
-    commands = bedrock_users.live_commands(old_users, old_enabled, new_users, enabled)
+    commands = user_sync.bedrock_commands_with_pending(
+        bedrock_users.live_commands(old_users, old_enabled, new_users, enabled),
+        new_users,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
     running = is_instance_running(path)
+    failures: List[dict] = []
     if commands and running:
-        for command in commands:
-            ok, output = bedrock.send_command(path, command)
-            if not ok:
-                print(f"Bedrock command '{command}' failed: {output}")
+        failures = user_sync.run_bedrock_commands(path, commands)
+
+    allowlist_toggle_pending = running and (enabled != old_enabled)
+    sync_state = user_sync.build_sync_state(
+        running=running,
+        failures=failures,
+        restart_only=allowlist_toggle_pending,
+        is_bedrock=True,
+        removed_op_xuids=removed_xuids if (failures or allowlist_toggle_pending) else [],
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
 
     if response:
         response.headers["X-Whitelist-Enabled"] = "true" if enabled else "false"
-    return {"message": "Users updated successfully", "whitelist_enabled": enabled, "environment": env_updates, "restart_required": running and enabled != old_enabled}
+    return {
+        "message": sync_state["summary"],
+        "whitelist_enabled": enabled,
+        "environment": env_updates,
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
+
+
+@app.get("/api/instances/{instance_id}/users/sync")
+def get_instance_users_sync(instance_id: str):
+    """Report whether saved player permissions are synced live or still pending retry/restart (#224)."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    is_br = bedrock.is_bedrock(env.get("TYPE"))
+    running = is_instance_running(path)
+    pending = get_instance_meta(path).get(user_sync.META_KEY)
+    if not running:
+        return user_sync.build_sync_state(running=False, failures=[], is_bedrock=is_br)
+    if isinstance(pending, dict) and pending.get("status") in (user_sync.STATUS_PENDING_RETRY, user_sync.STATUS_RESTART_REQUIRED):
+        return pending
+    return user_sync.build_sync_state(running=True, failures=[], is_bedrock=is_br)
+
+
+@app.post("/api/instances/{instance_id}/users/sync")
+def reconcile_instance_users_sync(instance_id: str):
+    """Safely retry live permission synchronization and reconcile access files from users.json (#224)."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    is_br = bedrock.is_bedrock(env.get("TYPE"))
+    data_dir = os.path.join(path, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    removed_xuids = prior_sync.get("removed_op_xuids") or []
+    running = is_instance_running(path)
+
+    if is_br:
+        users, enabled = get_bedrock_users(path, env)
+        bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
+        if not running:
+            sync_state = user_sync.build_sync_state(running=False, failures=[], is_bedrock=True)
+            save_instance_meta(path, {user_sync.META_KEY: None})
+            return {"message": sync_state["summary"], "restart_required": False, "live_sync": sync_state}
+        commands = user_sync.bedrock_commands_for_reconcile(users, prior_pending=prior_sync.get("pending_commands"))
+        failures = user_sync.run_bedrock_commands(path, commands) if commands else []
+        restart_only = bool(prior_sync.get("restart_only"))
+        sync_state = user_sync.build_sync_state(
+            running=True,
+            failures=failures,
+            restart_only=restart_only,
+            is_bedrock=True,
+            removed_op_xuids=removed_xuids if (failures or restart_only) else [],
+        )
+        save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+        return {
+            "message": sync_state["summary"],
+            "restart_required": sync_state["restart_required"],
+            "live_sync": sync_state,
+        }
+
+    users, wl_enabled = get_instance_users_internal(instance_id)
+    _write_java_access_files(data_dir, users)
+    if not running:
+        sync_state = user_sync.build_sync_state(running=False, failures=[])
+        save_instance_meta(path, {user_sync.META_KEY: None})
+        return {"message": sync_state["summary"], "restart_required": False, "live_sync": sync_state}
+
+    commands = user_sync.java_commands_for_reconcile(
+        users,
+        wl_enabled,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    failures = user_sync.run_java_commands(path, commands) if commands else []
+    sync_state = user_sync.build_sync_state(running=True, failures=failures)
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+    return {
+        "message": sync_state["summary"],
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
 
 
 # ==========================================
@@ -3369,8 +3511,16 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
             user["whitelisted"] = req.action == "whitelist_add"
         # Pass the whitelist setting through: with it unset, the WHITELIST env var written here
         # makes the server image turn whitelist enforcement on at the next restart.
-        update_instance_users(instance_id, [WhitelistUser(**u) for u in users], whitelist_enabled=wl_enabled)
-        return {"message": f"{name}: {req.action.replace('_', ' ')} saved"}
+        result = update_instance_users(instance_id, [WhitelistUser(**u) for u in users], whitelist_enabled=wl_enabled)
+        live_sync = result.get("live_sync") or {}
+        action_label = req.action.replace("_", " ")
+        if live_sync.get("status") == user_sync.STATUS_APPLIED:
+            msg = f"{name}: {action_label} saved and applied live"
+        elif live_sync.get("status") == user_sync.STATUS_SAVED_STOPPED:
+            msg = f"{name}: {action_label} saved (will apply when the server starts)"
+        else:
+            msg = live_sync.get("summary") or f"{name}: {action_label} saved, but live sync is pending"
+        return {"message": msg, "live_sync": live_sync}
 
     if not is_instance_running(path):
         if req.action != "pardon":

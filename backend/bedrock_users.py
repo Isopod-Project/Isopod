@@ -180,6 +180,12 @@ def _managed_xuids(*user_lists: List[dict]) -> Set[str]:
     return {u["xuid"] for users in user_lists for u in users if u.get("xuid")}
 
 
+def removed_operator_xuids(old_users: List[dict], new_users: List[dict]) -> List[str]:
+    """XUIDs of managed players who were operators before this save and are no longer operators."""
+    new_op_xuids = {u["xuid"] for u in operators(new_users) if u.get("xuid")}
+    return sorted({u["xuid"] for u in operators(old_users) if u.get("xuid") and u["xuid"] not in new_op_xuids})
+
+
 def access_env(users: List[dict], enabled: bool, old_env: dict, old_users: List[dict]) -> dict:
     """ALLOW_LIST, ALLOW_LIST_USERS and OPS for docker-compose.yml.
 
@@ -196,10 +202,17 @@ def access_env(users: List[dict], enabled: bool, old_env: dict, old_users: List[
     }
 
 
-def write_access_files(data_dir: str, users: List[dict], old_users: List[dict]) -> None:
+def write_access_files(
+    data_dir: str,
+    users: List[dict],
+    old_users: List[dict],
+    removed_xuids: Iterable[str] = (),
+) -> None:
     """Write allowlist.json and permissions.json to match users.
 
     permissions.json entries for XUIDs that belong to no managed player are kept.
+    removed_xuids ensures previously managed operators removed while live sync was
+    pending are also stripped from permissions.json on retry or restart.
     """
     allowlist = []
     for u in allowed(users):
@@ -208,7 +221,7 @@ def write_access_files(data_dir: str, users: List[dict], old_users: List[dict]) 
             entry["xuid"] = u["xuid"]
         allowlist.append(entry)
 
-    managed = _managed_xuids(users, old_users)
+    managed = _managed_xuids(users, old_users) | {str(x) for x in removed_xuids if is_xuid(str(x))}
     permissions = [e for e in read_permissions(data_dir) if str(e["xuid"]) not in managed]
     permissions += [{"permission": "operator", "xuid": u["xuid"]} for u in operators(users) if u.get("xuid")]
 

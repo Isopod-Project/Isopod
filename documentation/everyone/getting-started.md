@@ -236,7 +236,7 @@ Host Docker can publish any free port for Bedrock. With Docker-in-Docker, keep B
 
 ## 💾 Saving in the Edit Window
 - **Mods tab** (**Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
-- **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them.
+- **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them. While a server is running, Isopod reports whether permission changes were applied live or only saved to disk. If live synchronization fails or times out (for example, while RCON or the Bedrock console is busy), your saved configuration is preserved and User Management shows a warning with **Retry Live Sync**; restarting the server also reconciles on-disk operator and whitelist/allowlist files from your saved list so removed operators stay removed.
 - **Everything else** (version, loader, configuration) waits for **Save Changes**. The sidebar shows **Unsaved Changes** while something is waiting.
 - Closing the Edit window with anything unsaved asks **Discard N unsaved changes?** Choose **Keep editing** to go back and save.
 

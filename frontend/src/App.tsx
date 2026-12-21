@@ -451,9 +451,25 @@ export default function App() {
       // Bedrock only: the Xbox user ID operators are stored by
       xuid?: string | null;
    }
+   interface UserSyncFailure {
+      command: string;
+      error: string;
+   }
+   interface UserPermissionSync {
+      status: "applied" | "saved_stopped" | "restart_required" | "pending_retry";
+      saved: boolean;
+      applied_live: boolean;
+      retry_recommended: boolean;
+      restart_required: boolean;
+      summary: string;
+      failed_commands?: UserSyncFailure[];
+      pending_commands?: string[];
+   }
    const [instanceUsers, setInstanceUsers] = useState<InstanceUser[]>([]);
    const [isUsersLoading, setIsUsersLoading] = useState(false);
    const [isUsersSaving, setIsUsersSaving] = useState(false);
+   const [isUsersSyncRetrying, setIsUsersSyncRetrying] = useState(false);
+   const [userPermissionSync, setUserPermissionSync] = useState<UserPermissionSync | null>(null);
    const [userSearchText, setUserSearchText] = useState("");
    const [userSearchPreview, setUserSearchPreview] = useState<{ name: string, uuid: string } | null>(null);
    const [isUserSearchVerifying, setIsUserSearchVerifying] = useState(false);
@@ -1153,7 +1169,10 @@ export default function App() {
    const fetchInstanceUsers = async (id: string) => {
       setIsUsersLoading(true);
       try {
-         const res = await fetch(`/api/instances/${id}/users`);
+         const [res, syncRes] = await Promise.all([
+            fetch(`/api/instances/${id}/users`),
+            fetch(`/api/instances/${id}/users/sync`).catch(() => null),
+         ]);
          if (res.ok) {
             const data = await res.json();
             const usersList: InstanceUser[] = Array.isArray(data) ? data : (data.users || []);
@@ -1176,11 +1195,25 @@ export default function App() {
                applySavedEnv(env => isBedrockType(env.TYPE) ? env : { ...env, ENABLE_WHITELIST: whitelistOn ? "true" : "false" });
             }
          }
+         if (syncRes && syncRes.ok) {
+            const syncData = await syncRes.json().catch(() => null);
+            setUserPermissionSync(syncData);
+         } else {
+            setUserPermissionSync(null);
+         }
       } catch (e) {
          console.error("Failed to fetch instance users", e);
       } finally {
          setIsUsersLoading(false);
       }
+   };
+
+   const permissionSyncAlertTitle = (sync: UserPermissionSync | null | undefined) => {
+      if (!sync) return "Saved";
+      if (sync.status === "pending_retry") return "Saved — Live Sync Failed";
+      if (sync.status === "restart_required") return "Saved — Restart Required";
+      if (sync.status === "applied") return "Saved and Applied Live";
+      return "Saved";
    };
 
    const saveInstanceUsers = async (id: string) => {
@@ -1200,7 +1233,12 @@ export default function App() {
             setSavedUsers({ users: instanceUsers, whitelistOn: isWlOn });
             // Bedrock saves return the ALLOW_LIST, ALLOW_LIST_USERS and OPS they wrote
             applySavedEnv(env => data.environment ? { ...env, ...data.environment } : { ...env, ENABLE_WHITELIST: isWlOn ? "true" : "false" });
-            await showAlert(isBedrockType(config.environment?.["TYPE"]) ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.") : "User management and whitelist saved successfully.", "Success");
+            const sync: UserPermissionSync | null = data.live_sync || null;
+            setUserPermissionSync(sync);
+            const message = sync?.summary || data.message || (isBedrockType(config.environment?.["TYPE"])
+               ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.")
+               : "User management and whitelist saved successfully.");
+            await showAlert(message, permissionSyncAlertTitle(sync));
          } else {
             const data = await res.json().catch(() => null);
             throw new Error(data?.detail || "Failed to save user configuration");
@@ -1209,6 +1247,25 @@ export default function App() {
          await showAlert("Error saving users: " + e.message, "Save Failed");
       } finally {
          setIsUsersSaving(false);
+      }
+   };
+
+   const retryInstanceUserSync = async (id: string) => {
+      if (!id) return;
+      setIsUsersSyncRetrying(true);
+      try {
+         const res = await fetch(`/api/instances/${id}/users/sync`, { method: "POST" });
+         const data = await res.json().catch(() => ({}));
+         if (!res.ok) {
+            throw new Error(data?.detail || "Failed to retry live permission sync");
+         }
+         const sync: UserPermissionSync | null = data.live_sync || null;
+         setUserPermissionSync(sync);
+         await showAlert(sync?.summary || data.message || "Permission sync updated.", permissionSyncAlertTitle(sync));
+      } catch (e: any) {
+         await showAlert("Error retrying live permission sync: " + e.message, "Sync Retry Failed");
+      } finally {
+         setIsUsersSyncRetrying(false);
       }
    };
 
@@ -5234,6 +5291,52 @@ export default function App() {
                                        </span>
                                     </div>
                                  </div>
+
+                                 {/* Live Permission Synchronization Status Banner (#224) */}
+                                 {userPermissionSync && (userPermissionSync.status === "pending_retry" || userPermissionSync.status === "restart_required") && (
+                                    <div
+                                       role="alert"
+                                       className={`flex flex-col gap-2.5 p-4 rounded-xl border text-xs ${
+                                          userPermissionSync.status === "pending_retry"
+                                             ? "bg-red-500/10 border-red-500/40 text-red-200"
+                                             : "bg-amber-500/10 border-amber-500/40 text-amber-200"
+                                       }`}
+                                    >
+                                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                          <div className="flex items-start gap-2.5">
+                                             <AlertTriangle className={`w-4 h-4 shrink-0 mt-0.5 ${userPermissionSync.status === "pending_retry" ? "text-red-400" : "text-amber-400"}`} />
+                                             <div className="space-y-1">
+                                                <div className="font-bold">
+                                                   {userPermissionSync.status === "pending_retry"
+                                                      ? "Saved to disk — live permission sync failed"
+                                                      : "Saved to disk — restart required"}
+                                                </div>
+                                                <p className="text-neutral-300">{userPermissionSync.summary}</p>
+                                             </div>
+                                          </div>
+                                          {userPermissionSync.retry_recommended && selectedInstance && (
+                                             <button
+                                                type="button"
+                                                disabled={isUsersSyncRetrying}
+                                                onClick={() => retryInstanceUserSync(selectedInstance.id)}
+                                                className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/50 text-red-100 font-bold text-xs transition-all disabled:opacity-50"
+                                             >
+                                                <RefreshCw className={`w-3.5 h-3.5 ${isUsersSyncRetrying ? "animate-spin" : ""}`} />
+                                                Retry Live Sync
+                                             </button>
+                                          )}
+                                       </div>
+                                       {userPermissionSync.failed_commands && userPermissionSync.failed_commands.length > 0 && (
+                                          <ul className="pl-6 space-y-1 text-[11px] font-mono text-red-200/90 list-disc">
+                                             {userPermissionSync.failed_commands.map((f, i) => (
+                                                <li key={`${f.command}-${i}`}>
+                                                   <span>{f.command}</span>: <span className="font-sans text-neutral-300">{f.error}</span>
+                                                </li>
+                                             ))}
+                                          </ul>
+                                       )}
+                                    </div>
+                                 )}
 
                                  {/* State Notification Banner */}
                                  {usersWhitelistOn ? (
