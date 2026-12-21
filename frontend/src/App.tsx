@@ -25,6 +25,7 @@ import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { formatBytes, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
+import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
 
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
@@ -2265,9 +2266,7 @@ export default function App() {
    const selectedMod = selectedMods.length === 1 ? selectedMods[0] : null;
    const selectedEnabledMods = selectedMods.filter(m => m.enabled);
    const selectedDisabledMods = selectedMods.filter(m => !m.enabled);
-   const selectedModHomepage = selectedMod
-      ? selectedMod.url || (selectedMod.id ? `https://modrinth.com/mod/${selectedMod.id}` : null)
-      : null;
+   const selectedModHomepage = resolveModHomepageUrl(selectedMod);
 
    const clearModSelection = () => {
       setSelectedModKeys([]);
@@ -6329,9 +6328,8 @@ export default function App() {
 
                                           <button
                                              disabled={!selectedModHomepage}
-                                             onClick={() => {
-                                                if (selectedModHomepage) window.open(selectedModHomepage, '_blank');
-                                             }}
+                                             onClick={() => openModHomepage(selectedModHomepage)}
+                                             title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedModHomepage
                                                    ? 'bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838]'
                                                    : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
@@ -8607,9 +8605,10 @@ export default function App() {
                <button
                   disabled={!selectedModHomepage}
                   onClick={() => {
-                     if (selectedModHomepage) window.open(selectedModHomepage, "_blank");
+                     openModHomepage(selectedModHomepage);
                      setModContextMenu(null);
                   }}
+                  title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedModHomepage
                      ? 'hover:bg-[#3E8ED0] hover:text-white'
                      : 'text-neutral-600 cursor-not-allowed'}`}
