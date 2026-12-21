@@ -1882,60 +1882,106 @@ def delete_legacy_whitelist_user(instance_id: str, user_name: str, response: Res
 def check_access_endpoint(instance_id: str, username: str):
     return check_instance_user_access(instance_id, username)
 
+MAX_ICON_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MiB
+MAX_ICON_DIMENSION = 4096
+MAX_ICON_PIXELS = 4096 * 4096
+ALLOWED_ICON_FORMATS = {"PNG", "JPEG", "WEBP", "GIF", "BMP", "ICO"}
+
+
+def canonicalize_icon_png(raw_bytes: bytes) -> bytes:
+    """Validate and decode an uploaded image into a canonical 64x64 RGBA PNG (#223).
+
+    Raises HTTPException(400/413) on empty, oversized, unsupported, malformed, or
+    decompression-bomb inputs so callers never overwrite existing icons with raw bytes.
+    """
+    from PIL import Image, UnidentifiedImageError
+    import io
+
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Icon file is empty.")
+    if len(raw_bytes) > MAX_ICON_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Icon file is too large (maximum 5 MB).")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            fmt = (img.format or "").upper()
+            if fmt not in ALLOWED_ICON_FORMATS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unsupported icon format. Upload a PNG, JPEG, WebP, GIF, BMP, or ICO image.",
+                )
+            width, height = img.size
+            if width <= 0 or height <= 0 or width > MAX_ICON_DIMENSION or height > MAX_ICON_DIMENSION or width * height > MAX_ICON_PIXELS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Icon image dimensions exceed the maximum allowed ({MAX_ICON_DIMENSION}x{MAX_ICON_DIMENSION}).",
+                )
+            # Decode full image payload now to reject truncated/corrupt files before replacing icons
+            img.load()
+            rgba = img.convert("RGBA")
+            resized = rgba.resize((64, 64), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            resized.save(out, format="PNG")
+            return out.getvalue()
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError, SyntaxError) as e:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid image file. Upload a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.",
+        ) from e
+
+
+def write_instance_icons(path: str, png_bytes: bytes) -> None:
+    """Write validated canonical PNG bytes to both icon.png and data/server-icon.png."""
+    icon_path = os.path.join(path, "icon.png")
+    data_dir = os.path.join(path, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    mc_icon_path = os.path.join(data_dir, "server-icon.png")
+
+    # Reject symlinks up front so neither icon is half-replaced (#221, #223)
+    if os.path.islink(icon_path) or os.path.islink(mc_icon_path):
+        raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+
+    with open_for_write(icon_path) as out:
+        out.write(png_bytes)
+    with open_for_write(mc_icon_path) as out:
+        out.write(png_bytes)
+
+
 @app.post("/api/instances/{instance_id}/icon")
 async def upload_icon(instance_id: str, file: UploadFile = File(...)):
-    """Upload an icon for the instance. Saves for Isopod UI and server-icon.png for Minecraft."""
+    """Upload an icon for the instance. Validates and canonicalizes to 64x64 PNG before replacing."""
     path = get_instance_path(instance_id)
-    
-    try:
-        from PIL import Image
-        import io
-        
-        # Read the file content
-        content = await file.read()
-        
-        # Open the image and resize to 64x64 PNG
-        img = Image.open(io.BytesIO(content))
-        img = img.convert("RGBA")
-        img = img.resize((64, 64), Image.Resampling.LANCZOS)
-        
-        # Save as icon.png in root (for Isopod)
-        icon_path = os.path.join(path, "icon.png")
-        with open_for_write(icon_path) as out:
-            img.save(out, "PNG")
-        
-        # Save as server-icon.png in data/ (for Minecraft)
-        data_dir = os.path.join(path, "data")
-        os.makedirs(data_dir, exist_ok=True)
-        # The server can write to data/, so don't follow a link it left at this name (#221)
-        mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        with open_for_write(mc_icon_path) as out:
-            img.save(out, "PNG")
-            
-    except Exception as e:
-        print(f"Error processing uploaded icon: {e}")
-        # Fallback to copy file without resizing if PIL fails
-        file.file.seek(0)
-        icon_path = os.path.join(path, "icon.png")
-        with open_for_write(icon_path) as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        
-        data_dir = os.path.join(path, "data")
-        os.makedirs(data_dir, exist_ok=True)
-        file.file.seek(0)
-        mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        with open_for_write(mc_icon_path) as buffer:
-            shutil.copyfileobj(file.file, buffer)
-                
+
+    # Read in bounded chunks so oversized uploads fail before buffering unbounded memory
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_ICON_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Icon file is too large (maximum 5 MB).")
+        chunks.append(chunk)
+
+    canonical_png = canonicalize_icon_png(b"".join(chunks))
+    write_instance_icons(path, canonical_png)
+
     return {"message": "Icon updated", "icon_url": f"/api/instances/{instance_id}/icon"}
 
 @app.get("/api/instances/{instance_id}/icon")
 def get_icon(instance_id: str):
-    """Get the instance icon."""
+    """Get the instance icon as canonical image/png with nosniff."""
     path = get_instance_path(instance_id)
     icon_path = os.path.join(path, "icon.png")
-    if os.path.exists(icon_path):
-        return FileResponse(icon_path)
+    if os.path.exists(icon_path) and not os.path.islink(icon_path):
+        return FileResponse(
+            icon_path,
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
     raise HTTPException(status_code=404, detail="Icon not found")
 
 DEFAULT_SETTINGS = {
@@ -2899,33 +2945,19 @@ async def _create_instance(req):
     icon_url = req.icon_url or ""
     if ICON_URL_RE.fullmatch(icon_url):
         try:
-            from PIL import Image
-            import io
             print(f"DEBUG: Attempting to download icon from {icon_url}")
             # Use headers to avoid being blocked by CDNs
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
             res = httpx.get(icon_url, headers=headers, timeout=15.0, follow_redirects=False)
             if res.status_code == 200:
                 print(f"DEBUG: Got response: {len(res.content)} bytes, Content-Type: {res.headers.get('Content-Type')}")
-                img = Image.open(io.BytesIO(res.content))
-                img = img.convert("RGBA")
-                img = img.resize((64, 64), Image.Resampling.LANCZOS)
-                icon_save_path = os.path.join(path, "icon.png")
-                img.save(icon_save_path, "PNG")
-                print(f"DEBUG: Saved icon to {icon_save_path}")
-                
-                # Save to data/server-icon.png for Minecraft
-                data_dir = os.path.join(path, "data")
-                os.makedirs(data_dir, exist_ok=True)
-                mc_icon_path = os.path.join(data_dir, "server-icon.png")
-                img.save(mc_icon_path, "PNG")
-                print(f"DEBUG: Saved server icon to {mc_icon_path}")
+                canonical_png = canonicalize_icon_png(res.content)
+                write_instance_icons(path, canonical_png)
+                print(f"DEBUG: Saved canonical icons for {slug}")
             else:
                 print(f"DEBUG: Icon download failed with status {res.status_code}")
         except Exception as e:
             print(f"DEBUG: Failed to set instance icon: {e}")
-            import traceback
-            traceback.print_exc()
         
     return {"id": slug, "message": "Instance created"}
 
