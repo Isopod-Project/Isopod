@@ -39,7 +39,7 @@ The runtime explicitly upgrades `zlib1g` from Debian security repositories; inst
 other packages does not upgrade libraries already supplied by the Python base image.
 
 Compose v5.8.0 still vendors vulnerable `golang.org/x/net` v0.60.0. The Dockerfile
-builds its pinned release commit with v0.62.0 (and the required `x/crypto` and `x/text`
+builds its pinned release commit with v0.64.0 (and the required `x/crypto` and `x/text`
 updates) in a separate Go stage. Only the static CLI is copied into the runtime.
 The plugin reports `v5.8.0-isopod.1` to distinguish this build from upstream.
 Remove this build override once an upstream Compose release includes the fix,
