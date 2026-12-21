@@ -126,6 +126,26 @@ test.describe("Spotlight tours (#302)", () => {
     expect(puts).toEqual([])
   })
 
+  test("walking through in Console view highlights the server navigation list", async ({ page }) => {
+    await page.route("**/api/settings", (route) => route.fulfill({ json: { theme: "Dark", layout: "console", defaultWhitelistUsers: [] } }))
+    await startWelcome(page)
+    await button(card(page), "Next").click()
+    await expect(card(page).getByRole("heading", { name: "Your servers", exact: true })).toBeVisible()
+    await button(card(page), "Next").click()
+    await expect(card(page).getByRole("heading", { name: "Start and stop", exact: true })).toBeVisible()
+    const serversNav = page.getByRole("navigation", { name: "Servers" })
+    await expect(serversNav).toBeVisible()
+    await button(card(page), "Back").click()
+    await expect(card(page).getByRole("heading", { name: "Your servers", exact: true })).toBeVisible()
+    await expectHighlighted(page, serversNav)
+    await button(card(page), "Next").click()
+    for (const title of welcomeSteps.slice(2)) {
+      await expect(card(page).getByRole("heading", { name: title, exact: true })).toBeVisible()
+      await button(card(page), title === welcomeSteps[welcomeSteps.length - 1] ? "Done" : "Next").click()
+    }
+    await expect(tour(page)).toHaveCount(0)
+  })
+
   test("accepting the upgrade tour highlights Settings and then Replay Walkthrough", async ({ page }) => {
     const puts = await mockTours(page, "v0.5.0")
     await page.goto("/")

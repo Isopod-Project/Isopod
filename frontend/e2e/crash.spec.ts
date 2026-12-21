@@ -57,7 +57,7 @@ test.describe("Crash detection", () => {
     await expect(page.getByLabel("Crash report text")).toContainText("Exception in server tick loop")
     await expect(page.getByText("Encountered an unexpected exception")).toBeVisible()
 
-    await page.getByRole("button", { name: "Console" }).click()
+    await page.getByRole("button", { name: "Console", exact: true }).filter({ has: page.locator("svg.lucide-arrow-left") }).click()
     await expect(page.getByRole("button", { name: "Crash Report", exact: true })).toBeVisible()
   })
 

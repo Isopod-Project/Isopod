@@ -408,3 +408,16 @@ html[data-theme="light"] .tour-card {
 @media (prefers-reduced-motion: reduce) {
     .tour-spotlight { transition: none; }
 }
+
+/* Cat mode (issue #134): in Light Mode, let the transparent cat-mode
+   backgrounds win over the solid light-theme overrides above, and use a
+   dark, low-opacity MEOW pattern so it is visible on white. */
+html[data-theme="light"] .cat-mode,
+html[data-theme="light"] .cat-mode header,
+html[data-theme="light"] .cat-mode main,
+html[data-theme="light"] .cat-mode aside {
+    background-color: transparent !important;
+}
+html[data-theme="light"] .cat-mode {
+    background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(15,23,42,0.08)' transform='rotate(-20 130 65)'>MEOW</text></svg>") !important;
+}

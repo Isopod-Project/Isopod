@@ -68,8 +68,7 @@ test.describe("Instance actions report failures", () => {
       await page.route("**/api/instances/alpha/command", (route) =>
         route.fulfill({ json: { output: "Failed to connect to RCON", success: false } }),
       )
-      await page.getByRole("button", { name: "Minecraft Log" }).click()
-      const input = page.getByPlaceholder("Type a command (whitelist, op, kick...)")
+      const input = page.getByRole("textbox", { name: "Console command" })
       await input.fill("say hello")
       await input.press("Enter")
       await expect(page.getByText("[Isopod] Command failed.")).toBeVisible()
@@ -80,8 +79,7 @@ test.describe("Instance actions report failures", () => {
       await page.route("**/api/instances/alpha/command", (route) =>
         route.fulfill({ json: { output: "There are 0 of a max of 20 players online", success: true } }),
       )
-      await page.getByRole("button", { name: "Minecraft Log" }).click()
-      const input = page.getByPlaceholder("Type a command (whitelist, op, kick...)")
+      const input = page.getByRole("textbox", { name: "Console command" })
       await input.fill("list")
       await input.press("Enter")
       await expect(page.getByText("There are 0 of a max of 20 players online")).toBeVisible()

@@ -41,7 +41,8 @@ test.describe("Application Settings dismissal", () => {
 
   for (const [how, close] of [
     ["Escape", (page: Page) => page.keyboard.press("Escape")],
-    ["the close button", (page: Page) => page.getByTitle("Close", { exact: true }).click()],
+    ["the close button", (page: Page) => settingsHeading(page)
+      .locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByTitle("Close", { exact: true }).click()],
     ["a backdrop click", clickBackdrop],
   ] as const) {
     test(`closing with ${how} puts back an unsaved theme`, async ({ page }) => {

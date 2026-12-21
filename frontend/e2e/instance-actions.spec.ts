@@ -42,10 +42,10 @@ test.describe("Sidebar actions on a stopped server", () => {
     await page.getByRole("button", { name: "OK" }).click()
   })
 
-  test("Edit opens the Edit window on the Minecraft Log tab", async ({ page }) => {
+  test("Edit opens the Edit window on the Console tab", async ({ page }) => {
     await sidebar(page).getByRole("button", { name: "Edit" }).click()
     await expect(page.getByRole("heading", { name: "Editing: Alpha Server" })).toBeVisible()
-    await expect(page.getByPlaceholder("Type a command (whitelist, op, kick...)")).toBeVisible()
+    await expect(page.getByRole("textbox", { name: "Console command" })).toBeVisible()
   })
 
   test("Folder opens the Edit window on the Files tab", async ({ page }) => {

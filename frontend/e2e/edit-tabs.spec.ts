@@ -1,4 +1,4 @@
-import { test, expect, MOCK_INSTANCES, routeServerProperties } from "./fixtures"
+import { test, expect, MOCK_INSTANCES, routeServerProperties, consoleStream } from "./fixtures"
 import type { Page } from "@playwright/test"
 
 const LOGS = [
@@ -45,11 +45,11 @@ async function saveAndConfirm(page: Page) {
 }
 
 const selectWith = (page: Page, value: string) => page.locator("select").filter({ has: page.locator(`option[value="${value}"]`) })
-const logBox = (page: Page) => page.locator("pre").first()
+const logBox = (page: Page) => page.getByTestId("console-output")
 
-test.describe("Minecraft Log tab", () => {
+test.describe("Console tab", () => {
   test.beforeEach(async ({ page }) => {
-    await page.route("**/api/instances/alpha/logs", (route) => route.fulfill({ json: { logs: LOGS } }))
+    await page.route("**/api/instances/alpha/console/stream", (route) => route.fulfill(consoleStream("run1", "running", LOGS)))
     await openEdit(page)
   })
 
@@ -79,23 +79,23 @@ test.describe("Minecraft Log tab", () => {
     await expect(logBox(page)).not.toHaveClass(/whitespace-pre-wrap/)
   })
 
-  test("Keep updating and Color lines can be turned off", async ({ page }) => {
-    await page.getByLabel("Keep updating").uncheck()
-    await expect(page.getByLabel("Keep updating")).not.toBeChecked()
+  test("Color lines can be turned off", async ({ page }) => {
     await page.getByLabel("Color lines").uncheck()
     await expect(page.getByLabel("Color lines")).not.toBeChecked()
   })
 
   test("Clear empties the view, and Refresh fetches the log again", async ({ page }) => {
     let fetches = 0
-    await page.route("**/api/instances/alpha/logs", (route) => {
+    await page.route("**/api/instances/alpha/console/stream", (route) => {
       fetches++
-      return route.fulfill({ json: { logs: LOGS } })
+      return route.fulfill(consoleStream("run1", "running", LOGS))
     })
+    await expect(logBox(page)).toContainText("Alex joined the game")
     await page.getByTitle("Clear console view").click()
     await expect(logBox(page)).not.toContainText("Alex joined the game")
-    await page.getByTitle("Refresh logs from server").click()
+    await page.getByTitle("Reconnect to the server's live output").click()
     await expect.poll(() => fetches).toBeGreaterThan(0)
+    await expect(logBox(page)).toContainText("Alex joined the game")
   })
 
   test("Search counts matches and Find steps through them", async ({ page }) => {
@@ -115,14 +115,9 @@ test.describe("Minecraft Log tab", () => {
     await expect(page.getByText("No match")).toBeVisible()
     await expect(find).toBeDisabled()
   })
-
-  test("Bottom scrolls to the end of the log", async ({ page, errors }) => {
-    await page.getByRole("button", { name: "Bottom", exact: true }).click()
-    expect(errors.problems).toEqual([])
-  })
 })
 
-test.describe("Minecraft Log console", () => {
+test.describe("Console commands", () => {
   let commands: string[]
 
   test.beforeEach(async ({ page }) => {
@@ -140,7 +135,7 @@ test.describe("Minecraft Log console", () => {
     await openEdit(page)
   })
 
-  const input = (page: Page) => page.getByPlaceholder("Type a command (whitelist, op, kick...)")
+  const input = (page: Page) => page.getByRole("textbox", { name: "Console command" })
 
   test("Enter and Send both run the command", async ({ page }) => {
     await input(page).fill("list")
@@ -197,8 +192,8 @@ test.describe("Edit footer on a stopped server", () => {
     })
     await openEdit(page)
     await page.getByRole("button", { name: "World", exact: true }).click()
-    await page.getByRole("button", { name: "Console" }).click()
-    await expect(page.getByPlaceholder("Type a command (whitelist, op, kick...)")).toBeVisible()
+    await page.getByRole("region", { name: "Server controls" }).getByRole("button", { name: "Console" }).click()
+    await expect(page.getByRole("textbox", { name: "Console command" })).toBeVisible()
     await page.getByRole("region", { name: "Server controls" }).getByRole("button", { name: "Start", exact: true }).click()
     await expect.poll(() => started).toBe(true)
   })

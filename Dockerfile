@@ -7,9 +7,10 @@ COPY frontend/ ./
 COPY assets/ ../assets/
 RUN npm run build
 
-# Compose v5.8.0 still embeds x/net v0.60.0 (CVE-2026-78661).
-# Build that release with the fixed module until upstream ships it. Pin the
-# source commit so the dependency patch is the only change from v5.8.0.
+# Compose v5.8.0 still embeds x/net v0.60.0 (CVE-2026-78661) and
+# klauspost/compress v1.20.0 (CVE-2026-116591). Build that release with the
+# fixed modules until upstream ships them. Pin the source commit so the
+# dependency patches are the only change from v5.8.0.
 FROM golang:1.27.4 AS compose-builder
 WORKDIR /src
 RUN git init && \
@@ -17,6 +18,7 @@ RUN git init && \
     git fetch --depth=1 origin aee88dcde588d9dc7d8d2902f97b6b5502fdb771 && \
     git checkout --detach FETCH_HEAD && \
     go get golang.org/x/net@v0.62.0 && \
+    go get github.com/klauspost/compress@v1.20.2 && \
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/docker/compose/v5/internal.Version=v5.8.0-isopod.1" -o /docker-compose ./cmd
 
 # Runtime: Serve via Python FastAPI

@@ -19,6 +19,15 @@ test.beforeEach(async ({ page }) => {
 const tab = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).first()
 const saveButton = (page: Page) => page.getByRole("button", { name: "Save Settings" })
 
+test("saving a pending whitelist username leaves settings clean", async ({ page }) => {
+  await tab(page, "Server Defaults").click()
+  await page.getByPlaceholder("Add username...").fill("Alex")
+  await expect(saveButton(page)).toBeEnabled()
+  expect(await save(page)).toMatchObject({ defaultWhitelistUsers: ["Alex"] })
+  await expect(saveButton(page)).toBeDisabled()
+  await expect(page.getByText("UNSAVED CHANGES")).toBeHidden()
+})
+
 // The switch on a settings row, found by the row's title
 const switchFor = (page: Page, title: string) =>
   page.getByText(title, { exact: true }).locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button")
@@ -132,6 +141,6 @@ test("Advanced downloads the application logs", async ({ page }) => {
   )
   await tab(page, "Advanced").click()
   const download = page.waitForEvent("download")
-  await page.getByRole("button", { name: /Export.*Logs/i }).click()
+  await page.getByRole("button", { name: "EXPORT ISOPOD'S APPLICATION LOG" }).click()
   expect((await download).url()).toContain("/api/system/logs/export")
 })

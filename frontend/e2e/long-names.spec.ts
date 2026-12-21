@@ -37,7 +37,7 @@ for (const width of [1440, 900]) {
       await expect(heading).toBeVisible()
       await expect(heading).toHaveAttribute("title", `Editing: ${LONG}`)
       const header = heading.locator("xpath=ancestor::div[contains(@class,'justify-between')][1]")
-      const close = page.getByTitle("Close", { exact: true })
+      const close = header.getByTitle("Close", { exact: true })
       await expect(close).toBeInViewport()
       await staysInside(heading, header)
       await staysInside(close, header)
