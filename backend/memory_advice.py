@@ -13,10 +13,13 @@ import asyncio
 import io
 import json
 import math
+import time
 import zipfile
 from typing import Optional, Tuple
 
 import httpx
+
+from . import content_limits
 
 GIB = 1024 ** 3
 MIB = 1024 ** 2
@@ -32,7 +35,9 @@ HOST_RESERVE_GB = 2
 MIN_GB = 1
 
 # Without range requests the whole archive is downloaded; past this it isn't worth it.
-MAX_ARCHIVE_BYTES = 256 * MIB
+MAX_ARCHIVE_BYTES = content_limits.MAX_MRPACK_BYTES
+MAX_RANGE_READ_BYTES = content_limits.MODPACK_MAX_METADATA_BYTES
+MAX_RANGE_REQUESTS = 64
 
 # (source, version id) -> (mod count, recommended MB or None)
 _pack_cache = {}
@@ -79,8 +84,19 @@ def _zip(data):
 
 def mrpack_counts(data) -> Tuple[int, Optional[int]]:
     """Server-side mods in a Modrinth .mrpack. Modrinth packs don't state a recommended RAM."""
+    budget = content_limits.ArchiveBudget(
+        max_members=content_limits.MODPACK_MAX_MEMBERS,
+        max_member_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label="Modpack archive",
+    )
     with _zip(data) as z:
-        index = json.loads(z.read("modrinth.index.json").decode("utf-8"))
+        for info in z.infolist():
+            budget.count_member(info, check_declared_size=False)
+        index_info = z.getinfo("modrinth.index.json")
+        raw = content_limits.read_zip_member(z, index_info, budget, max_bytes=content_limits.MODPACK_MAX_METADATA_BYTES)
+        index = json.loads(raw.decode("utf-8"))
     count = 0
     for entry in index.get("files") or []:
         path = str(entry.get("path") or "")
@@ -92,11 +108,23 @@ def mrpack_counts(data) -> Tuple[int, Optional[int]]:
 
 def cf_manifest_counts(data) -> Tuple[int, Optional[int]]:
     """Mods in a CurseForge modpack zip, and its recommendedRam in MB when it has one."""
+    budget = content_limits.ArchiveBudget(
+        max_members=content_limits.MODPACK_MAX_MEMBERS,
+        max_member_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label="CurseForge modpack",
+    )
     with _zip(data) as z:
-        manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+        infos = z.infolist()
+        for info in infos:
+            budget.count_member(info, check_declared_size=False)
+        manifest_info = z.getinfo("manifest.json")
+        raw = content_limits.read_zip_member(z, manifest_info, budget, max_bytes=content_limits.MODPACK_MAX_METADATA_BYTES)
+        manifest = json.loads(raw.decode("utf-8"))
         overrides = str(manifest.get("overrides") or "overrides").strip("/")
-        bundled = sum(1 for n in z.namelist()
-                      if n.startswith(f"{overrides}/mods/") and n.lower().endswith(".jar"))
+        bundled = sum(1 for info in infos
+                      if info.filename.startswith(f"{overrides}/mods/") and info.filename.lower().endswith(".jar"))
     files = manifest.get("files") or []
     recommended = (manifest.get("minecraft") or {}).get("recommendedRam")
     try:
@@ -107,12 +135,26 @@ def cf_manifest_counts(data) -> Tuple[int, Optional[int]]:
 
 
 class RangeFile(io.RawIOBase):
-    """A remote file read with HTTP range requests, so zipfile can pull one entry out of a
-    large archive. CurseForge packs can be hundreds of MB of bundled files; the manifest is a
-    few KB near the end."""
+    """A remote file read with bounded HTTP range requests, so zipfile can pull one entry out of a
+    large archive without buffering an unbounded response or making unbounded requests (#222)."""
 
-    def __init__(self, client: httpx.Client, url: str, size: int):
+    def __init__(
+        self,
+        client: httpx.Client,
+        url: str,
+        size: int,
+        *,
+        max_total_bytes: Optional[int] = None,
+        max_requests: int = MAX_RANGE_REQUESTS,
+        deadline_seconds: Optional[float] = None,
+    ):
         self.client, self.url, self.size, self.pos = client, url, size, 0
+        self.max_total_bytes = MAX_RANGE_READ_BYTES if max_total_bytes is None else max_total_bytes
+        self.max_requests = max_requests
+        self.total_read = 0
+        self.requests = 0
+        effective_deadline = content_limits.DEFAULT_DOWNLOAD_DEADLINE if deadline_seconds is None else deadline_seconds
+        self._deadline = time.monotonic() + effective_deadline
 
     def readable(self):
         return True
@@ -131,18 +173,66 @@ class RangeFile(io.RawIOBase):
     def readinto(self, buffer):
         if self.pos >= self.size or not len(buffer):
             return 0
-        end = min(self.pos + len(buffer), self.size) - 1
-        res = self.client.get(self.url, headers={"Range": f"bytes={self.pos}-{end}"}, timeout=30.0)
-        if res.status_code != 206:
-            raise ValueError(f"range request returned {res.status_code}")
-        data = res.content[: len(buffer)]
-        buffer[: len(data)] = data
-        self.pos += len(data)
-        return len(data)
+        if time.monotonic() > self._deadline:
+            raise content_limits.ContentLimitError("Modpack inspection timed out.", status_code=504)
+        self.requests += 1
+        if self.requests > self.max_requests:
+            raise content_limits.ContentLimitError("Modpack archive required too many range requests.", status_code=413)
+        requested = min(len(buffer), self.size - self.pos)
+        end = self.pos + requested - 1
+        remaining_budget = self.max_total_bytes - self.total_read
+        if remaining_budget <= 0:
+            raise content_limits.ContentLimitError("Modpack inspection exceeded the metadata read budget.", status_code=413)
+        read_cap = min(requested, remaining_budget)
+        out = bytearray()
+        with self.client.stream("GET", self.url, headers={"Range": f"bytes={self.pos}-{end}"}, timeout=30.0) as res:
+            if res.status_code != 206:
+                raise ValueError(f"range request returned {res.status_code}")
+            cl = res.headers.get("content-length")
+            if cl and cl.isdigit() and int(cl) > requested:
+                raise content_limits.ContentLimitError("Range response exceeded requested byte range.", status_code=413)
+            for chunk in res.iter_bytes(content_limits.CHUNK_SIZE):
+                if time.monotonic() > self._deadline:
+                    raise content_limits.ContentLimitError("Modpack inspection timed out.", status_code=504)
+                if len(out) + len(chunk) > read_cap:
+                    raise content_limits.ContentLimitError("Modpack inspection exceeded the metadata read budget.", status_code=413)
+                out.extend(chunk)
+        n = len(out)
+        buffer[:n] = out
+        self.pos += n
+        self.total_read += n
+        return n
+
+
+def _stream_download_sync(
+    client: httpx.Client,
+    url: str,
+    *,
+    max_bytes: int,
+    deadline_seconds: float,
+) -> bytes:
+    """Stream an HTTP response synchronously with strict Content-Length, byte, and deadline caps."""
+    deadline = time.monotonic() + deadline_seconds
+    buf = io.BytesIO()
+    total = 0
+    with client.stream("GET", url, timeout=min(60.0, deadline_seconds)) as res:
+        if res.status_code != 200:
+            raise ValueError(f"download returned {res.status_code}")
+        cl = res.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > max_bytes:
+            raise content_limits.ContentLimitError("Modpack archive is too large to inspect.", status_code=413)
+        for chunk in res.iter_bytes(content_limits.CHUNK_SIZE):
+            if time.monotonic() > deadline:
+                raise content_limits.ContentLimitError("Modpack download timed out.", status_code=504)
+            total += len(chunk)
+            if total > max_bytes:
+                raise content_limits.ContentLimitError("Modpack archive is too large to inspect.", status_code=413)
+            buf.write(chunk)
+    return buf.getvalue()
 
 
 def _read_archive(url: str, reader) -> Tuple[int, Optional[int]]:
-    """reader(zip bytes or file) for the archive at url, fetching only what it needs."""
+    """reader(zip bytes or file) for the archive at url, fetching only what it needs under hard bounds."""
     with httpx.Client(headers={"User-Agent": "Isopod-Project/Isopod"}, follow_redirects=True) as client:
         # Some CDNs refuse ranges on the address they redirect from, so ask where it lands first
         head = client.head(url, timeout=20.0)
@@ -153,13 +243,14 @@ def _read_archive(url: str, reader) -> Tuple[int, Optional[int]]:
         if size and "bytes" in head.headers.get("accept-ranges", "").lower():
             return reader(io.BufferedReader(RangeFile(client, final_url, size), buffer_size=256 * 1024))
         if size > MAX_ARCHIVE_BYTES:
-            raise ValueError("modpack archive is too large to inspect")
-        res = client.get(final_url, timeout=60.0)
-        if res.status_code != 200:
-            raise ValueError(f"download returned {res.status_code}")
-        if len(res.content) > MAX_ARCHIVE_BYTES:
-            raise ValueError("modpack archive is too large to inspect")
-        return reader(io.BytesIO(res.content))
+            raise content_limits.ContentLimitError("Modpack archive is too large to inspect.", status_code=413)
+        raw = _stream_download_sync(
+            client,
+            final_url,
+            max_bytes=MAX_ARCHIVE_BYTES,
+            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+        )
+        return reader(io.BytesIO(raw))
 
 
 async def modrinth_pack(client: httpx.AsyncClient, version_id: str) -> Tuple[int, Optional[int]]:
@@ -172,7 +263,12 @@ async def modrinth_pack(client: httpx.AsyncClient, version_id: str) -> Tuple[int
         url = next((f.get("url") for f in files if str(f.get("filename", "")).lower().endswith(".mrpack")), None)
         if not url:
             raise ValueError("this version has no .mrpack file")
-        _pack_cache[key] = await asyncio.to_thread(_read_archive, url, mrpack_counts)
+        _pack_cache[key] = await content_limits.run_bounded(
+            _read_archive,
+            url,
+            mrpack_counts,
+            timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+        )
     return _pack_cache[key]
 
 
@@ -187,5 +283,10 @@ async def curseforge_pack(client: httpx.AsyncClient, api_base: str, headers: dic
         url = res.json().get("data")
         if not url:
             raise ValueError("CurseForge gave no download link for this file")
-        _pack_cache[key] = await asyncio.to_thread(_read_archive, url, cf_manifest_counts)
+        _pack_cache[key] = await content_limits.run_bounded(
+            _read_archive,
+            url,
+            cf_manifest_counts,
+            timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+        )
     return _pack_cache[key]

@@ -6,6 +6,7 @@ import re
 import zipfile
 import tempfile
 import asyncio
+import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -16,7 +17,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -37,6 +38,8 @@ from . import rollback
 from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
+from . import user_sync
+from . import content_limits
 from . import console_stream
 from . import security
 from . import autopause
@@ -876,18 +879,30 @@ async def start_instance(instance_id: str):
             m_ids = [i.strip() for i in m_ids_str.split(",") if URL_SEGMENT_RE.fullmatch(i.strip())]
             
             try:
-                async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE, follow_redirects=True) as client:
                     downloaded_zips = []
                     for mid in m_ids:
                         url = await rp.get_latest_version_url(client, "modrinth", mid, mc_version)
                         if url:
                             z_path = os.path.join(cache_dir, f"{mid}.zip")
-                            if await rp.download_file(client, url, z_path):
+                            if await rp.download_file(client, url, z_path, raise_on_limit=True):
                                 downloaded_zips.append(z_path)
 
                     if downloaded_zips:
                         bundle_path = os.path.join(cache_dir, f"bundle_{cache_key}.zip")
-                        rp.merge_resource_packs(downloaded_zips, bundle_path)
+                        rp_budget = content_limits.ArchiveBudget(
+                            max_members=content_limits.RESOURCE_PACK_MAX_MEMBERS,
+                            max_member_bytes=content_limits.RESOURCE_PACK_MAX_MEMBER_BYTES,
+                            max_total_bytes=content_limits.RESOURCE_PACK_MAX_EXPANDED_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                            label="Resource pack bundle",
+                        )
+                        await content_limits.run_bounded(
+                            lambda: rp.merge_resource_packs(downloaded_zips, bundle_path, budget=rp_budget),
+                            timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                            budget=rp_budget,
+                            pool="extract",
+                        )
                         public_url, sha1 = await rp.upload_to_mcpacks(bundle_path)
                         if public_url and sha1:
                             env["RESOURCE_PACK"] = public_url
@@ -898,39 +913,14 @@ async def start_instance(instance_id: str):
                             instance_compose.write_yaml(compose_path, config)
                             # Update cache key
                             with open(hash_file, "w") as f: f.write(pack_list_key)
+            except content_limits.ContentLimitError as e:
+                raise HTTPException(status_code=e.status_code, detail=f"Resource pack bundling failed: {e}")
             except Exception as e:
                 print(f"Bundling failed during start: {e}")
 
-    # Sync whitelist and ops files from User Management schema before starting (Bedrock keeps its own allowlist.json)
-    if not bedrock.is_bedrock(env.get("TYPE")):
-        try:
-            users, _ = get_instance_users_internal(instance_id)
-            data_dir = os.path.join(path, "data")
-            os.makedirs(data_dir, exist_ok=True)
-            wl_path = os.path.join(data_dir, "whitelist.json")
-            if not os.path.exists(wl_path) or os.path.getsize(wl_path) == 0:
-                wl_entries = [{"uuid": u["uuid"] or "", "name": u["name"]} for u in users if u.get("whitelisted") and u.get("active")]
-                with open(wl_path, "w") as f:
-                    json.dump(wl_entries, f, indent=2)
-            # Repair entries saved with undashed UUIDs, which Minecraft ignores
-            for access_file in ("whitelist.json", "ops.json"):
-                access_path = os.path.join(data_dir, access_file)
-                if not os.path.exists(access_path):
-                    continue
-                with open(access_path, "r") as f:
-                    entries = json.load(f)
-                if not isinstance(entries, list):
-                    continue
-                changed = False
-                for entry in entries:
-                    if isinstance(entry, dict) and isinstance(entry.get("uuid"), str) and entry["uuid"] != format_uuid(entry["uuid"]):
-                        entry["uuid"] = format_uuid(entry["uuid"])
-                        changed = True
-                if changed:
-                    with open(access_path, "w") as f:
-                        json.dump(entries, f, indent=2)
-        except Exception as e:
-            print(f"Error syncing user management on start: {e}")
+    # Sync whitelist/allowlist and operator files from users.json before starting so removed
+    # operators stay removed even if a running server failed live deop and rewrote disk files on stop (#224).
+    reconcile_user_files_for_start(instance_id, path, env)
 
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
@@ -948,6 +938,8 @@ async def start_instance(instance_id: str):
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
         clean_err = "\n".join(err_lines).strip() or "\n".join(raw_lines[-5:]).strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
+    # The fresh container boots from the reconciled files and environment, clearing pending live sync.
+    save_instance_meta(path, {user_sync.META_KEY: None})
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
@@ -1176,8 +1168,35 @@ def get_bedrock_users(path: str, env: dict) -> Tuple[List[dict], bool]:
     data_dir = os.path.join(path, "data")
     os.makedirs(data_dir, exist_ok=True)
     users_file = os.path.join(data_dir, "users.json")
-    users, changed = bedrock_users.load_users(bedrock_users.read_json_list(users_file), data_dir, env)
-    if users and (changed or not os.path.exists(users_file)):
+    pending = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    ignore_allowlist = list(pending.get("removed_allowlist_names") or [])
+    for cmd in pending.get("pending_commands") or ():
+        verb, target = user_sync._bedrock_cmd_target(cmd)
+        if verb == "allowlist remove" and target:
+            ignore_allowlist.append(target)
+
+    saved: List[dict] = []
+    users_file_present = False
+    if os.path.exists(users_file):
+        try:
+            with open(users_file, "r") as f:
+                raw = json.load(f)
+            if isinstance(raw, list):
+                saved = raw
+                users_file_present = True
+        except (OSError, ValueError):
+            saved = []
+
+    if users_file_present and not saved and not bedrock_users.split_env_list(env.get("ALLOW_LIST_USERS")) and not bedrock_users.split_env_list(env.get("OPS")):
+        return [], bedrock_users.allow_list_enabled(env)
+
+    users, changed = bedrock_users.load_users(
+        saved,
+        data_dir,
+        env,
+        ignore_allowlist_names=ignore_allowlist,
+    )
+    if users and (changed or not users_file_present):
         try:
             with open(users_file, "w") as f:
                 json.dump(users, f, indent=2)
@@ -1226,13 +1245,15 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
             print(f"Error reading docker-compose.yml for user config: {e}")
             
     users = {}
+    users_file_present = False
     
-    # 1. Primary source of truth: users.json
+    # 1. Primary source of truth: users.json (remains authoritative even when empty)
     if os.path.exists(users_file):
         try:
             with open(users_file, "r") as f:
                 saved_users = json.load(f)
                 if isinstance(saved_users, list):
+                    users_file_present = True
                     for u in saved_users:
                         if isinstance(u, dict) and "name" in u:
                             users[u["name"].lower()] = {
@@ -1246,8 +1267,8 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
         except Exception as e:
             print(f"Error reading users.json: {e}")
             
-    # 2. Secondary source: construct from ops.json & whitelist.json if users.json absent
-    if not users:
+    # 2. Secondary source: construct from ops.json & whitelist.json only if users.json is absent
+    if not users_file_present:
         if os.path.exists(ops_path):
             try:
                 with open(ops_path, "r") as f:
@@ -1293,42 +1314,44 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
                 print(f"Error reading whitelist.json: {e}")
                 
     # 3. Data Migration / Backward Compatibility:
-    # If legacy WHITELIST environment variables exist in docker-compose.yml, migrate them into users schema
+    # If users.json does not exist yet and legacy WHITELIST/OPS env vars exist in docker-compose.yml,
+    # migrate them into the users schema. Never override an authoritative users.json (including empty []).
     migrated_any = False
-    for name in legacy_whitelist_names:
-        key = name.lower()
-        if key not in users:
-            users[key] = {
-                "name": name,
-                "uuid": None,
-                "level": 0,
-                "is_op": False,
-                "whitelisted": True,
-                "active": True
-            }
-            migrated_any = True
-        else:
-            if not users[key]["whitelisted"]:
-                users[key]["whitelisted"] = True
+    if not users_file_present:
+        for name in legacy_whitelist_names:
+            key = name.lower()
+            if key not in users:
+                users[key] = {
+                    "name": name,
+                    "uuid": None,
+                    "level": 0,
+                    "is_op": False,
+                    "whitelisted": True,
+                    "active": True
+                }
                 migrated_any = True
+            else:
+                if not users[key]["whitelisted"]:
+                    users[key]["whitelisted"] = True
+                    migrated_any = True
 
-    for name in legacy_op_names:
-        key = name.lower()
-        if key not in users:
-            users[key] = {
-                "name": name,
-                "uuid": None,
-                "level": 4,
-                "is_op": True,
-                "whitelisted": False,
-                "active": True
-            }
-            migrated_any = True
+        for name in legacy_op_names:
+            key = name.lower()
+            if key not in users:
+                users[key] = {
+                    "name": name,
+                    "uuid": None,
+                    "level": 4,
+                    "is_op": True,
+                    "whitelisted": False,
+                    "active": True
+                }
+                migrated_any = True
 
     user_list = list(users.values())
     
     # Persist migrated schema so future requests and active user access are guaranteed
-    if (not os.path.exists(users_file) or migrated_any) and user_list:
+    if (not users_file_present or migrated_any) and user_list:
         try:
             with open(users_file, "w") as f:
                 json.dump(user_list, f, indent=2)
@@ -1434,9 +1457,164 @@ def get_minecraft_uuid(username: str) -> str:
     return f"{hex_str[:8]}-{hex_str[8:12]}-{hex_str[12:16]}-{hex_str[16:20]}-{hex_str[20:]}"
 
 
+def _read_json_list_file(path: str) -> List[dict]:
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _reconcile_java_access_files(
+    data_dir: str,
+    users: List[dict],
+    removed_op_names: Iterable[str] = (),
+    removed_whitelist_names: Iterable[str] = (),
+) -> None:
+    """Reconcile whitelist.json and ops.json from users.json while preserving unmanaged in-game additions.
+
+    Any player currently managed in users.json is written according to users.json.
+    Any player explicitly tracked in removed_op_names / removed_whitelist_names is stripped
+    even if they were deleted from users.json and the server rewrote stale files on shutdown.
+    Unmanaged entries (e.g. players opped or whitelisted in-game) are preserved with dashed UUIDs.
+    """
+    managed_names = {str(u.get("name") or "").lower() for u in users if u.get("name")}
+    removed_ops = {str(n).lower() for n in removed_op_names if n}
+    removed_wl = {str(n).lower() for n in removed_whitelist_names if n}
+
+    whitelist_data: List[dict] = []
+    seen_wl = set()
+    for entry in _read_json_list_file(os.path.join(data_dir, "whitelist.json")):
+        name = str(entry.get("name") or "").strip()
+        key = name.lower()
+        if not name or key in managed_names or key in removed_wl or key in seen_wl:
+            continue
+        raw_uuid = entry.get("uuid") or ""
+        whitelist_data.append({
+            "uuid": format_uuid(raw_uuid) if isinstance(raw_uuid, str) and raw_uuid else "",
+            "name": name,
+        })
+        seen_wl.add(key)
+
+    ops_data: List[dict] = []
+    seen_ops = set()
+    for entry in _read_json_list_file(os.path.join(data_dir, "ops.json")):
+        name = str(entry.get("name") or "").strip()
+        key = name.lower()
+        if not name or key in managed_names or key in removed_ops or key in seen_ops:
+            continue
+        raw_uuid = entry.get("uuid") or ""
+        level = entry.get("level")
+        ops_data.append({
+            "uuid": format_uuid(raw_uuid) if isinstance(raw_uuid, str) and raw_uuid else "",
+            "name": name,
+            "level": level if isinstance(level, int) and level > 0 else 4,
+            "bypassesPlayerLimit": bool(entry.get("bypassesPlayerLimit", False)),
+        })
+        seen_ops.add(key)
+
+    for u in users:
+        name = u.get("name")
+        if not name or u.get("active", True) is False:
+            continue
+        key = name.lower()
+        raw_uuid = u.get("uuid") or ""
+        uuid = format_uuid(raw_uuid) if raw_uuid else ""
+        if u.get("whitelisted") and key not in seen_wl:
+            whitelist_data.append({"uuid": uuid, "name": name})
+            seen_wl.add(key)
+        level = u.get("level") or 0
+        if (u.get("is_op") or level > 0) and key not in seen_ops:
+            ops_data.append({
+                "uuid": uuid,
+                "name": name,
+                "level": level if level > 0 else 4,
+                "bypassesPlayerLimit": False,
+            })
+            seen_ops.add(key)
+
+    with open(os.path.join(data_dir, "whitelist.json"), "w") as f:
+        json.dump(whitelist_data, f, indent=2)
+    with open(os.path.join(data_dir, "ops.json"), "w") as f:
+        json.dump(ops_data, f, indent=2)
+
+
+def _pending_java_removed_ops(pending: dict) -> List[str]:
+    names = list(pending.get("removed_op_names") or [])
+    for cmd in pending.get("pending_commands") or ():
+        if isinstance(cmd, str) and cmd.startswith("deop "):
+            target = cmd[5:].strip()
+            if target:
+                names.append(target)
+    return names
+
+
+def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> None:
+    """Reconcile on-disk access files from users.json before a server starts (#224).
+
+    When a live deop/allowlist command failed on a running server, the server can rewrite
+    ops.json or permissions.json with stale in-memory operators on shutdown. Reconciling
+    from users.json plus explicit pending removals ensures saved removals stay removed
+    after restart while preserving unmanaged in-game additions.
+    """
+    data_dir = os.path.join(path, "data")
+    users_file = os.path.join(data_dir, "users.json")
+    pending = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+        if bedrock.is_bedrock(env.get("TYPE")):
+            if os.path.exists(users_file):
+                users, _ = get_bedrock_users(path, env)
+                removed_xuids = pending.get("removed_op_xuids") or []
+                bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
+            return
+
+        if os.path.exists(users_file):
+            users, _ = get_instance_users_internal(instance_id)
+            _reconcile_java_access_files(
+                data_dir,
+                users,
+                removed_op_names=_pending_java_removed_ops(pending),
+                removed_whitelist_names=pending.get("removed_whitelist_names") or (),
+            )
+            return
+
+        users, _ = get_instance_users_internal(instance_id)
+        wl_path = os.path.join(data_dir, "whitelist.json")
+        if not os.path.exists(wl_path) or os.path.getsize(wl_path) == 0:
+            wl_entries = [
+                {"uuid": format_uuid(u["uuid"]) if u.get("uuid") else "", "name": u["name"]}
+                for u in users if u.get("whitelisted") and u.get("active")
+            ]
+            with open(wl_path, "w") as f:
+                json.dump(wl_entries, f, indent=2)
+        # Repair entries saved with undashed UUIDs, which Minecraft ignores
+        for access_file in ("whitelist.json", "ops.json"):
+            access_path = os.path.join(data_dir, access_file)
+            if not os.path.exists(access_path):
+                continue
+            with open(access_path, "r") as f:
+                entries = json.load(f)
+            if not isinstance(entries, list):
+                continue
+            changed = False
+            for entry in entries:
+                if isinstance(entry, dict) and isinstance(entry.get("uuid"), str) and entry["uuid"] != format_uuid(entry["uuid"]):
+                    entry["uuid"] = format_uuid(entry["uuid"])
+                    changed = True
+            if changed:
+                with open(access_path, "w") as f:
+                    json.dump(entries, f, indent=2)
+    except Exception as e:
+        print(f"Error syncing user management on start: {e}")
+
+
 @app.put("/api/instances/{instance_id}/users")
 def update_instance_users(
-    instance_id: str, 
+    instance_id: str,
     payload: Union[UpdateUsersPayload, List[WhitelistUser]] = Body(...),
     whitelist_enabled: Optional[bool] = None,
     response: Response = None
@@ -1456,41 +1634,67 @@ def update_instance_users(
     users_file = os.path.join(data_dir, "users.json")
     whitelist_path = os.path.join(data_dir, "whitelist.json")
     ops_path = os.path.join(data_dir, "ops.json")
-    
-    # Read existing ops to know who was previously opped
-    old_ops = set()
+
+    # Collect previously opped and whitelisted players so removals are tracked explicitly
+    old_ops: Dict[str, str] = {}
+    old_whitelisted: Dict[str, str] = {}
     if os.path.exists(ops_path):
         try:
             with open(ops_path, "r") as f:
                 ops_data_old = json.load(f)
                 if isinstance(ops_data_old, list):
                     for entry in ops_data_old:
-                        if isinstance(entry, dict) and "name" in entry:
-                            old_ops.add(entry["name"].lower())
+                        if isinstance(entry, dict) and entry.get("name"):
+                            old_ops[entry["name"].lower()] = entry["name"]
         except Exception as e:
             print(f"Error reading existing ops.json: {e}")
-            
+    if os.path.exists(whitelist_path):
+        try:
+            with open(whitelist_path, "r") as f:
+                wl_data_old = json.load(f)
+                if isinstance(wl_data_old, list):
+                    for entry in wl_data_old:
+                        if isinstance(entry, dict) and entry.get("name"):
+                            old_whitelisted[entry["name"].lower()] = entry["name"]
+        except Exception as e:
+            print(f"Error reading existing whitelist.json: {e}")
+    if os.path.exists(users_file):
+        try:
+            with open(users_file, "r") as f:
+                saved_old = json.load(f)
+                if isinstance(saved_old, list):
+                    for entry in saved_old:
+                        if isinstance(entry, dict) and entry.get("name") and entry.get("active", True):
+                            if entry.get("is_op") or (entry.get("level") or 0) > 0:
+                                old_ops.setdefault(entry["name"].lower(), entry["name"])
+                            if entry.get("whitelisted"):
+                                old_whitelisted.setdefault(entry["name"].lower(), entry["name"])
+        except Exception as e:
+            print(f"Error reading existing users.json: {e}")
+
     whitelist_data = []
     ops_data = []
     full_users_data = []
-    
+
     whitelist_names = []
     ops_names = []
-    
+
     for u in users:
-        name = u.name
+        name = (u.name or "").strip()
         uuid = u.uuid
         level = u.level
         is_op = u.is_op
         whitelisted = u.whitelisted
         active = u.active
-        
+
         if not name:
             continue
-            
+        if not players.is_valid_name(name):
+            raise HTTPException(status_code=400, detail=f'"{name}" isn\'t a valid Minecraft username.')
+
         # Minecraft silently drops whitelist/ops entries whose UUID lacks dashes
         uuid = format_uuid(uuid) if uuid else get_minecraft_uuid(name)
-            
+
         full_users_data.append({
             "name": name,
             "uuid": uuid,
@@ -1499,7 +1703,7 @@ def update_instance_users(
             "whitelisted": whitelisted,
             "active": active
         })
-            
+
         # Only active users are written to access files
         if active and whitelisted:
             whitelist_data.append({
@@ -1507,7 +1711,7 @@ def update_instance_users(
                 "name": name
             })
             whitelist_names.append(name)
-            
+
         if active and (is_op or level > 0):
             ops_data.append({
                 "uuid": uuid or "",
@@ -1516,13 +1720,13 @@ def update_instance_users(
                 "bypassesPlayerLimit": False
             })
             ops_names.append(name)
-            
+
     # Write users.json (Single source of truth)
     try:
         with open(users_file, "w") as f:
             json.dump(full_users_data, f, indent=2)
     except Exception as e:
-        print(f"Error writing users.json: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to write users.json: {str(e)}")
 
     # Write whitelist.json
     try:
@@ -1530,14 +1734,14 @@ def update_instance_users(
             json.dump(whitelist_data, f, indent=2)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write whitelist.json: {str(e)}")
-        
+
     # Write ops.json
     try:
         with open(ops_path, "w") as f:
             json.dump(ops_data, f, indent=2)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write ops.json: {str(e)}")
-        
+
     # Also update environment in docker-compose.yml to keep it in sync
     compose_path = os.path.join(path, "docker-compose.yml")
     if os.path.exists(compose_path):
@@ -1549,14 +1753,14 @@ def update_instance_users(
                 first_service_name = list(services.keys())[0]
                 service = services[first_service_name]
                 env = service.get("environment", {})
-                
+
                 # The server image turns the whitelist on whenever WHITELIST is non-empty, even
                 # with ENABLE_WHITELIST=false, so leave it empty while the whitelist is off.
                 # whitelist.json and users.json still hold the names.
                 wl_str = "" if wl_enabled is False else ",".join(whitelist_names)
                 ops_str = ",".join(ops_names)
                 wl_val = "true" if wl_enabled else "false"
-                
+
                 if isinstance(env, list):
                     new_env = []
                     found_wl = False
@@ -1587,61 +1791,59 @@ def update_instance_users(
                     if wl_enabled is not None:
                         env["ENABLE_WHITELIST"] = wl_val
                     service["environment"] = env
-                    
+
             instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error syncing environment variables to docker-compose.yml: {e}")
-            
-    # If container is running, execute commands to sync whitelist and ops
-    is_running = False
-    client = get_docker_client()
-    if client:
-        try:
-            c_name = f"isopod_{instance_id}"
-            c = client.containers.get(c_name)
-            is_running = c.status == "running"
-        except: pass
-        
-    if is_running:
-        # Toggle whitelist mode in live server if changed
-        if wl_enabled is not None:
-            cmd_toggle = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"whitelist {'on' if wl_enabled else 'off'}")
-            try:
-                subprocess.run(cmd_toggle, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON whitelist toggle failed: {e}")
-                
-        # 1. Reload Whitelist. Skipped while the whitelist is off: with enforce-whitelist set,
-        # vanilla's reload kicks everyone missing from whitelist.json even when it isn't in use.
-        if wl_enabled is not False:
-            cmd_wl = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", "whitelist reload")
-            try:
-                subprocess.run(cmd_wl, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON whitelist reload failed: {e}")
-            
-        # 2. Deop players who are no longer ops
-        new_ops_lower = {n.lower() for n in ops_names}
-        for name in old_ops:
-            if name not in new_ops_lower:
-                cmd_deop = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"deop {name}")
-                try:
-                    subprocess.run(cmd_deop, cwd=path, capture_output=True, text=True, timeout=5)
-                except Exception as e:
-                    print(f"RCON deop failed for {name}: {e}")
-                    
-        # 3. Op players who are now ops
-        for name in ops_names:
-            cmd_op = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"op {name}")
-            try:
-                subprocess.run(cmd_op, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON op failed for {name}: {e}")
-            
+
+    # Check live RCON results on a running server and record actionable pending state on failure (#224)
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    new_ops_lower = {n.lower() for n in ops_names}
+    new_wl_lower = {n.lower() for n in whitelist_names}
+    removed_op_names = [
+        name for name in list(old_ops.values()) + _pending_java_removed_ops(prior_sync)
+        if name and name.lower() not in new_ops_lower
+    ]
+    removed_whitelist_names = [
+        name for name in list(old_whitelisted.values()) + list(prior_sync.get("removed_whitelist_names") or [])
+        if name and name.lower() not in new_wl_lower
+    ]
+
+    commands = user_sync.java_commands_for_save(
+        old_ops.values(),
+        ops_names,
+        wl_enabled,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    running, status_error = probe_instance_running(path)
+    failures: List[dict] = []
+    if running is True:
+        failures = user_sync.run_java_commands(path, commands)
+
+    prior_restart_only = bool(prior_sync.get("restart_only"))
+    prior_restart_reason = prior_sync.get("restart_reason")
+    keep_removals = running is None or bool(failures) or (running is True and prior_restart_only)
+    sync_state = user_sync.build_sync_state(
+        running=running,
+        failures=failures,
+        restart_only=prior_restart_only if running is not False else False,
+        restart_reason=prior_restart_reason if prior_restart_only else None,
+        removed_op_names=removed_op_names if keep_removals else [],
+        removed_whitelist_names=removed_whitelist_names if keep_removals else [],
+        pending_commands=commands if running is None else [],
+        status_error=status_error,
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+
     if response and wl_enabled is not None:
         response.headers["X-Whitelist-Enabled"] = "true" if wl_enabled else "false"
 
-    return {"message": "Users updated successfully", "whitelist_enabled": wl_enabled}
+    return {
+        "message": sync_state["summary"],
+        "whitelist_enabled": wl_enabled,
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
 
 
 def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Optional[bool], response: Optional[Response]):
@@ -1655,10 +1857,22 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    new_op_xuids = {u["xuid"] for u in bedrock_users.operators(new_users) if u.get("xuid")}
+    removed_xuids = sorted(
+        (set(prior_sync.get("removed_op_xuids") or []) | set(bedrock_users.removed_operator_xuids(old_users, new_users)))
+        - new_op_xuids
+    )
+    new_allowed_lower = {u["name"].lower() for u in bedrock_users.allowed(new_users)}
+    removed_allowlist_names = [
+        name for name in [u["name"] for u in bedrock_users.allowed(old_users)] + list(prior_sync.get("removed_allowlist_names") or [])
+        if name and name.lower() not in new_allowed_lower
+    ]
+
     try:
         with open(os.path.join(data_dir, "users.json"), "w") as f:
             json.dump(new_users, f, indent=2)
-        bedrock_users.write_access_files(data_dir, new_users, old_users)
+        bedrock_users.write_access_files(data_dir, new_users, old_users, removed_xuids=removed_xuids)
     except OSError as e:
         print(f"Error writing Bedrock access files: {e}")
         raise HTTPException(status_code=500, detail="Couldn't save the allowlist files.")
@@ -1667,17 +1881,188 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     set_compose_env(path, env_updates)
 
     # Players who aren't online can't be opped live; OPS applies to them on the next start
-    commands = bedrock_users.live_commands(old_users, old_enabled, new_users, enabled)
-    running = is_instance_running(path)
-    if commands and running:
-        for command in commands:
-            ok, output = bedrock.send_command(path, command)
-            if not ok:
-                print(f"Bedrock command '{command}' failed: {output}")
+    commands = user_sync.bedrock_commands_with_pending(
+        bedrock_users.live_commands(old_users, old_enabled, new_users, enabled),
+        new_users,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    running, status_error = probe_instance_running(path)
+    failures: List[dict] = []
+    restart_cmds: List[dict] = []
+    if commands and running is True:
+        failures, restart_cmds = user_sync.run_bedrock_commands(path, commands)
+
+    allowlist_toggled = enabled != old_enabled
+    prior_restart_only = bool(prior_sync.get("restart_only"))
+    restart_only = bool(running is not False and (prior_restart_only or allowlist_toggled or bool(restart_cmds)))
+    restart_reason = user_sync.merge_restart_reasons(
+        prior_sync.get("restart_reason") if prior_restart_only else None,
+        "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." if allowlist_toggled else None,
+        "Offline Bedrock operator changes require a server restart to apply." if restart_cmds else None,
+    )
+    keep_removals = running is None or bool(failures) or restart_only
+    sync_state = user_sync.build_sync_state(
+        running=running,
+        failures=failures,
+        restart_only=restart_only,
+        restart_reason=restart_reason,
+        is_bedrock=True,
+        removed_op_xuids=removed_xuids if keep_removals else [],
+        removed_allowlist_names=removed_allowlist_names if keep_removals else [],
+        pending_commands=commands if running is None else [],
+        status_error=status_error,
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
 
     if response:
         response.headers["X-Whitelist-Enabled"] = "true" if enabled else "false"
-    return {"message": "Users updated successfully", "whitelist_enabled": enabled, "environment": env_updates, "restart_required": running and enabled != old_enabled}
+    return {
+        "message": sync_state["summary"],
+        "whitelist_enabled": enabled,
+        "environment": env_updates,
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
+
+
+@app.get("/api/instances/{instance_id}/users/sync")
+def get_instance_users_sync(instance_id: str):
+    """Report whether saved player permissions are synced live or still pending retry/restart (#224)."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    is_br = bedrock.is_bedrock(env.get("TYPE"))
+    running, status_error = probe_instance_running(path)
+    pending = get_instance_meta(path).get(user_sync.META_KEY)
+    prior = pending if isinstance(pending, dict) else {}
+    if running is None:
+        return user_sync.build_sync_state(
+            running=None,
+            failures=[],
+            restart_only=bool(prior.get("restart_only")),
+            restart_reason=prior.get("restart_reason"),
+            is_bedrock=is_br,
+            removed_op_xuids=prior.get("removed_op_xuids") or [],
+            removed_op_names=prior.get("removed_op_names") or [],
+            removed_whitelist_names=prior.get("removed_whitelist_names") or [],
+            removed_allowlist_names=prior.get("removed_allowlist_names") or [],
+            pending_commands=prior.get("pending_commands") or [],
+            status_error=status_error,
+        )
+    if running is False:
+        return user_sync.build_sync_state(running=False, failures=[], is_bedrock=is_br)
+    if prior.get("status") in (user_sync.STATUS_PENDING_RETRY, user_sync.STATUS_RESTART_REQUIRED):
+        return prior
+    return user_sync.build_sync_state(running=True, failures=[], is_bedrock=is_br)
+
+
+@app.post("/api/instances/{instance_id}/users/sync")
+def reconcile_instance_users_sync(instance_id: str):
+    """Safely retry live permission synchronization and reconcile access files from users.json (#224)."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    is_br = bedrock.is_bedrock(env.get("TYPE"))
+    data_dir = os.path.join(path, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    removed_xuids = prior_sync.get("removed_op_xuids") or []
+    removed_op_names = _pending_java_removed_ops(prior_sync)
+    removed_wl_names = prior_sync.get("removed_whitelist_names") or []
+    removed_al_names = prior_sync.get("removed_allowlist_names") or []
+    running, status_error = probe_instance_running(path)
+
+    if is_br:
+        users, enabled = get_bedrock_users(path, env)
+        bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
+        if running is None:
+            sync_state = user_sync.build_sync_state(
+                running=None,
+                failures=[],
+                restart_only=bool(prior_sync.get("restart_only")),
+                restart_reason=prior_sync.get("restart_reason"),
+                is_bedrock=True,
+                removed_op_xuids=removed_xuids,
+                removed_allowlist_names=removed_al_names,
+                pending_commands=prior_sync.get("pending_commands") or [],
+                status_error=status_error,
+            )
+            save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+            return {"message": sync_state["summary"], "restart_required": sync_state["restart_required"], "live_sync": sync_state}
+        if running is False:
+            sync_state = user_sync.build_sync_state(running=False, failures=[], is_bedrock=True)
+            save_instance_meta(path, {user_sync.META_KEY: None})
+            return {"message": sync_state["summary"], "restart_required": False, "live_sync": sync_state}
+        commands = user_sync.bedrock_commands_for_reconcile(users, prior_pending=prior_sync.get("pending_commands"))
+        failures, restart_cmds = user_sync.run_bedrock_commands(path, commands) if commands else ([], [])
+        prior_restart_only = bool(prior_sync.get("restart_only"))
+        restart_only = prior_restart_only or bool(restart_cmds)
+        restart_reason = user_sync.merge_restart_reasons(
+            prior_sync.get("restart_reason") if prior_restart_only else None,
+            "Offline Bedrock operator changes require a server restart to apply." if restart_cmds else None,
+        )
+        keep_removals = bool(failures) or restart_only
+        sync_state = user_sync.build_sync_state(
+            running=True,
+            failures=failures,
+            restart_only=restart_only,
+            restart_reason=restart_reason,
+            is_bedrock=True,
+            removed_op_xuids=removed_xuids if keep_removals else [],
+            removed_allowlist_names=removed_al_names if keep_removals else [],
+        )
+        save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+        return {
+            "message": sync_state["summary"],
+            "restart_required": sync_state["restart_required"],
+            "live_sync": sync_state,
+        }
+
+    users, wl_enabled = get_instance_users_internal(instance_id)
+    _reconcile_java_access_files(
+        data_dir,
+        users,
+        removed_op_names=removed_op_names,
+        removed_whitelist_names=removed_wl_names,
+    )
+    if running is None:
+        sync_state = user_sync.build_sync_state(
+            running=None,
+            failures=[],
+            restart_only=bool(prior_sync.get("restart_only")),
+            restart_reason=prior_sync.get("restart_reason"),
+            removed_op_names=removed_op_names,
+            removed_whitelist_names=removed_wl_names,
+            pending_commands=prior_sync.get("pending_commands") or [],
+            status_error=status_error,
+        )
+        save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+        return {"message": sync_state["summary"], "restart_required": sync_state["restart_required"], "live_sync": sync_state}
+    if running is False:
+        sync_state = user_sync.build_sync_state(running=False, failures=[])
+        save_instance_meta(path, {user_sync.META_KEY: None})
+        return {"message": sync_state["summary"], "restart_required": False, "live_sync": sync_state}
+
+    commands = user_sync.java_commands_for_reconcile(
+        users,
+        wl_enabled,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    failures = user_sync.run_java_commands(path, commands) if commands else []
+    prior_restart_only = bool(prior_sync.get("restart_only"))
+    keep_removals = bool(failures) or prior_restart_only
+    sync_state = user_sync.build_sync_state(
+        running=True,
+        failures=failures,
+        restart_only=prior_restart_only,
+        restart_reason=prior_sync.get("restart_reason") if prior_restart_only else None,
+        removed_op_names=removed_op_names if keep_removals else [],
+        removed_whitelist_names=removed_wl_names if keep_removals else [],
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+    return {
+        "message": sync_state["summary"],
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
 
 
 # ==========================================
@@ -1697,7 +2082,7 @@ def get_legacy_whitelist(instance_id: str, response: Response):
 def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict]], response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
-    current_users, _ = get_instance_users_internal(instance_id)
+    current_users, wl_enabled = get_instance_users_internal(instance_id)
     current_map = {u["name"].lower(): u for u in current_users}
     for item in legacy_users:
         name = item if isinstance(item, str) else item.get("name")
@@ -1717,82 +2102,167 @@ def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict
                 "active": True
             }
     user_models = [WhitelistUser(**u) for u in current_map.values()]
-    update_instance_users(instance_id, user_models)
-    return {"message": "Legacy whitelist migrated and updated in User Management", "users": list(current_map.values())}
+    result = update_instance_users(instance_id, user_models, whitelist_enabled=wl_enabled)
+    live_sync = result.get("live_sync") or {}
+    return {
+        "message": live_sync.get("summary") or result.get("message") or "Legacy whitelist migrated and updated in User Management",
+        "users": list(current_map.values()),
+        "restart_required": bool(result.get("restart_required")),
+        "live_sync": live_sync,
+    }
 
 
 @app.delete("/api/instances/{instance_id}/whitelist/{user_name}")
 def delete_legacy_whitelist_user(instance_id: str, user_name: str, response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
-    current_users, _ = get_instance_users_internal(instance_id)
+    current_users, wl_enabled = get_instance_users_internal(instance_id)
     updated = []
     for u in current_users:
         if u["name"].lower() == user_name.lower():
             u["whitelisted"] = False
         updated.append(WhitelistUser(**u))
-    update_instance_users(instance_id, updated)
-    return {"message": f"User {user_name} unwhitelisted in User Management"}
+    result = update_instance_users(instance_id, updated, whitelist_enabled=wl_enabled)
+    live_sync = result.get("live_sync") or {}
+    return {
+        "message": live_sync.get("summary") or result.get("message") or f"User {user_name} unwhitelisted in User Management",
+        "restart_required": bool(result.get("restart_required")),
+        "live_sync": live_sync,
+    }
 
 
 @app.get("/api/instances/{instance_id}/access/check")
 def check_access_endpoint(instance_id: str, username: str):
     return check_instance_user_access(instance_id, username)
 
+ALLOWED_ICON_FORMATS = {"PNG", "JPEG", "WEBP", "GIF", "BMP", "ICO"}
+
+
+def canonicalize_icon_png(raw_bytes: bytes) -> bytes:
+    """Validate and decode an uploaded image into a canonical 64x64 RGBA PNG (#223).
+
+    Delegates to content_limits.decode_icon_png so allowed image decoders, pre-ICO
+    header/dimension checks, pixel limits, and full decode validation apply uniformly.
+    Raises HTTPException(400/413) on empty, oversized, unsupported, malformed, or
+    decompression-bomb inputs so callers never overwrite existing icons with raw bytes.
+    """
+    try:
+        return content_limits.decode_icon_png(raw_bytes, size=(64, 64), label="Icon")
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+
+
+def _atomic_write_icon_file(target_path: str, payload: bytes) -> None:
+    tmp_path = content_limits._part_path(target_path)
+    try:
+        with open_for_write(tmp_path) as out:
+            out.write(payload)
+        if os.path.islink(target_path):
+            raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        content_limits._cleanup_quietly(tmp_path)
+
+
+def write_instance_icons(path: str, png_bytes: bytes) -> None:
+    """Atomically write validated canonical PNG bytes to icon.png and data/server-icon.png (#223).
+
+    Stages both temp files before replacing either target, rejects symlinks, and restores
+    the previous icon.png if replacing data/server-icon.png fails so prior files stay intact.
+    """
+    icon_path = os.path.join(path, "icon.png")
+    data_dir = os.path.join(path, "data")
+    if os.path.islink(data_dir):
+        raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+    os.makedirs(data_dir, exist_ok=True)
+    mc_icon_path = os.path.join(data_dir, "server-icon.png")
+
+    # Reject symlinks up front so neither icon is half-replaced (#221, #223)
+    if os.path.islink(icon_path) or os.path.islink(mc_icon_path):
+        raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+
+    prior_ui: Optional[bytes] = None
+    if os.path.isfile(icon_path) and not os.path.islink(icon_path):
+        try:
+            with open(icon_path, "rb") as f:
+                prior_ui = f.read()
+        except OSError:
+            prior_ui = None
+
+    tmp_ui = content_limits._part_path(icon_path)
+    tmp_mc = content_limits._part_path(mc_icon_path)
+    ui_replaced = False
+    try:
+        with open_for_write(tmp_ui) as out:
+            out.write(png_bytes)
+        with open_for_write(tmp_mc) as out:
+            out.write(png_bytes)
+
+        if os.path.islink(icon_path) or os.path.islink(mc_icon_path):
+            raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+
+        os.replace(tmp_ui, icon_path)
+        tmp_ui = None
+        ui_replaced = True
+
+        if os.path.islink(mc_icon_path):
+            raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+        os.replace(tmp_mc, mc_icon_path)
+        tmp_mc = None
+    except BaseException:
+        if ui_replaced:
+            try:
+                if prior_ui is not None:
+                    _atomic_write_icon_file(icon_path, prior_ui)
+                elif os.path.lexists(icon_path) and not os.path.islink(icon_path):
+                    os.remove(icon_path)
+            except Exception as rollback_err:
+                print(f"Warning: couldn't roll back icon.png after write failure: {rollback_err}")
+        raise
+    finally:
+        content_limits._cleanup_quietly(tmp_ui)
+        content_limits._cleanup_quietly(tmp_mc)
+
+
 @app.post("/api/instances/{instance_id}/icon")
 async def upload_icon(instance_id: str, file: UploadFile = File(...)):
-    """Upload an icon for the instance. Saves for Isopod UI and server-icon.png for Minecraft."""
+    """Upload an icon for the instance. Validates and canonicalizes to 64x64 PNG before replacing."""
     path = get_instance_path(instance_id)
-    
+
+    # Read in bounded chunks so oversized uploads fail before buffering unbounded memory
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > content_limits.MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Icon file is too large (maximum 5 MB).")
+        chunks.append(chunk)
+
     try:
-        from PIL import Image
-        import io
-        
-        # Read the file content
-        content = await file.read()
-        
-        # Open the image and resize to 64x64 PNG
-        img = Image.open(io.BytesIO(content))
-        img = img.convert("RGBA")
-        img = img.resize((64, 64), Image.Resampling.LANCZOS)
-        
-        # Save as icon.png in root (for Isopod)
-        icon_path = os.path.join(path, "icon.png")
-        with open_for_write(icon_path) as out:
-            img.save(out, "PNG")
-        
-        # Save as server-icon.png in data/ (for Minecraft)
-        data_dir = os.path.join(path, "data")
-        os.makedirs(data_dir, exist_ok=True)
-        # The server can write to data/, so don't follow a link it left at this name (#221)
-        mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        with open_for_write(mc_icon_path) as out:
-            img.save(out, "PNG")
-            
-    except Exception as e:
-        print(f"Error processing uploaded icon: {e}")
-        # Fallback to copy file without resizing if PIL fails
-        file.file.seek(0)
-        icon_path = os.path.join(path, "icon.png")
-        with open_for_write(icon_path) as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        
-        data_dir = os.path.join(path, "data")
-        os.makedirs(data_dir, exist_ok=True)
-        file.file.seek(0)
-        mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        with open_for_write(mc_icon_path) as buffer:
-            shutil.copyfileobj(file.file, buffer)
-                
+        canonical_png = await content_limits.run_bounded(
+            canonicalize_icon_png, b"".join(chunks), timeout=content_limits.DEFAULT_IMAGE_DEADLINE
+        )
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    write_instance_icons(path, canonical_png)
+
     return {"message": "Icon updated", "icon_url": f"/api/instances/{instance_id}/icon"}
 
 @app.get("/api/instances/{instance_id}/icon")
 def get_icon(instance_id: str):
-    """Get the instance icon."""
+    """Get the instance icon as canonical image/png with nosniff."""
     path = get_instance_path(instance_id)
     icon_path = os.path.join(path, "icon.png")
-    if os.path.exists(icon_path):
-        return FileResponse(icon_path)
+    if os.path.exists(icon_path) and not os.path.islink(icon_path):
+        return FileResponse(
+            icon_path,
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
     raise HTTPException(status_code=404, detail="Icon not found")
 
 DEFAULT_SETTINGS = {
@@ -2627,30 +3097,50 @@ async def _create_instance(req):
                             break
                     
                     if mrpack_url:
-                        mrpack_res = await client.get(mrpack_url, follow_redirects=True)
-                        if mrpack_res.status_code == 200:
-                            import zipfile
-                            import io
-                            with zipfile.ZipFile(io.BytesIO(mrpack_res.content)) as z:
-                                if "modrinth.index.json" in z.namelist():
-                                    index_data = json.loads(z.read("modrinth.index.json").decode("utf-8"))
-                                    # Record the pack's underlying mod loader so mod searches can filter by it
-                                    pack_deps = index_data.get("dependencies", {})
-                                    for dep_key, loader_type in MRPACK_LOADER_DEPENDENCIES.items():
-                                        if dep_key in pack_deps:
-                                            env.append(f"ISOPOD_MODPACK_LOADER={loader_type}")
-                                            break
-                                    excludes = modpacks.client_excludes(index_data)
-                                    if excludes:
-                                        exclude_str = ",".join(excludes)
-                                        env.append(f"MODRINTH_EXCLUDE_FILES={exclude_str}")
-                                        env.append("MODRINTH_FORCE_SYNCHRONIZE=true")
+                        mrpack_bytes = await content_limits.stream_download_bytes(
+                            client,
+                            mrpack_url,
+                            max_bytes=content_limits.MAX_MRPACK_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                            follow_redirects=True,
+                            label="Modpack archive",
+                        )
+                        mrpack_budget = content_limits.ArchiveBudget(
+                            max_members=content_limits.MODPACK_MAX_MEMBERS,
+                            max_member_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+                            max_total_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+                            label="Modpack archive",
+                        )
+                        index_data = await content_limits.run_bounded(
+                            lambda: modpacks.parse_mrpack_index(mrpack_bytes, budget=mrpack_budget),
+                            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                            budget=mrpack_budget,
+                        )
+                        if index_data:
+                            # Record the pack's underlying mod loader so mod searches can filter by it
+                            pack_deps = index_data.get("dependencies", {})
+                            for dep_key, loader_type in MRPACK_LOADER_DEPENDENCIES.items():
+                                if dep_key in pack_deps:
+                                    env.append(f"ISOPOD_MODPACK_LOADER={loader_type}")
+                                    break
+                            excludes = modpacks.client_excludes(index_data)
+                            if excludes:
+                                exclude_str = ",".join(excludes)
+                                env.append(f"MODRINTH_EXCLUDE_FILES={exclude_str}")
+                                env.append("MODRINTH_FORCE_SYNCHRONIZE=true")
 
-                                    # Save the pack's mod list now so the Mods tab can show it before first start
-                                    try:
-                                        await modpacks.save_from_index(client, path, req.modrinth_id, vdata["id"], index_data)
-                                    except Exception as e:
-                                        print(f"Error saving modpack mod list: {e}")
+                            # Save the pack's mod list now so the Mods tab can show it before first start
+                            try:
+                                await modpacks.save_from_index(client, path, req.modrinth_id, vdata["id"], index_data)
+                            except Exception as e:
+                                print(f"Error saving modpack mod list: {e}")
+        except content_limits.ContentLimitError as e:
+            shutil.rmtree(path, ignore_errors=True)
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        except (zipfile.BadZipFile, json.JSONDecodeError) as e:
+            shutil.rmtree(path, ignore_errors=True)
+            raise HTTPException(status_code=400, detail=f"Invalid .mrpack modpack archive: {e}")
         except Exception as e:
             print(f"Error fetching Modrinth version details: {e}")
 
@@ -2756,33 +3246,26 @@ async def _create_instance(req):
     icon_url = req.icon_url or ""
     if ICON_URL_RE.fullmatch(icon_url):
         try:
-            from PIL import Image
-            import io
             print(f"DEBUG: Attempting to download icon from {icon_url}")
-            # Use headers to avoid being blocked by CDNs
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
-            res = httpx.get(icon_url, headers=headers, timeout=15.0, follow_redirects=False)
-            if res.status_code == 200:
-                print(f"DEBUG: Got response: {len(res.content)} bytes, Content-Type: {res.headers.get('Content-Type')}")
-                img = Image.open(io.BytesIO(res.content))
-                img = img.convert("RGBA")
-                img = img.resize((64, 64), Image.Resampling.LANCZOS)
-                icon_save_path = os.path.join(path, "icon.png")
-                img.save(icon_save_path, "PNG")
-                print(f"DEBUG: Saved icon to {icon_save_path}")
-                
-                # Save to data/server-icon.png for Minecraft
-                data_dir = os.path.join(path, "data")
-                os.makedirs(data_dir, exist_ok=True)
-                mc_icon_path = os.path.join(data_dir, "server-icon.png")
-                img.save(mc_icon_path, "PNG")
-                print(f"DEBUG: Saved server icon to {mc_icon_path}")
-            else:
-                print(f"DEBUG: Icon download failed with status {res.status_code}")
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as icon_client:
+                raw_icon = await content_limits.stream_download_bytes(
+                    icon_client,
+                    icon_url,
+                    max_bytes=content_limits.MAX_IMAGE_BYTES,
+                    deadline_seconds=content_limits.DEFAULT_IMAGE_DEADLINE,
+                    follow_redirects=False,
+                    headers=headers,
+                    label="Instance icon",
+                )
+            png_bytes = await content_limits.run_bounded(
+                canonicalize_icon_png,
+                raw_icon,
+                timeout=content_limits.DEFAULT_IMAGE_DEADLINE,
+            )
+            write_instance_icons(path, png_bytes)
         except Exception as e:
             print(f"DEBUG: Failed to set instance icon: {e}")
-            import traceback
-            traceback.print_exc()
         
     return {"id": slug, "message": "Instance created"}
 
@@ -3101,45 +3584,61 @@ async def import_instance(
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
-    # Generate a unique slug for the new instance
-    base_name = name if name else file.filename.rsplit('.', 1)[0]
-    new_slug, target_path = new_instance_dir(base_name)
-    os.makedirs(target_path, exist_ok=True)
-    
-    # Save the file temporarily
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        tmp_path = tmp.name
-        
+    # Stream uploaded zip with a hard size budget before creating the instance folder (#222)
+    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+    os.close(tmp_fd)
+    target_path = None
     try:
+        try:
+            await content_limits.save_upload_bounded(
+                file,
+                tmp_path,
+                max_bytes=content_limits.MAX_IMPORT_ARCHIVE_BYTES,
+                label="Import archive",
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+
+        # Generate a unique slug for the new instance
+        base_name = name if name else file.filename.rsplit('.', 1)[0]
+        new_slug, target_path = new_instance_dir(base_name)
+        os.makedirs(target_path, exist_ok=True)
+
         port_val = None
-        if port:
+        if isinstance(port, str) and port:
             try:
                 port_val = int(port)
             except ValueError:
                 pass
                 
         gen_struct_bool = True
-        if generate_structures is not None:
+        if isinstance(generate_structures, str):
             gen_struct_bool = generate_structures.lower() == 'true'
 
         temp_extract_dir = os.path.join(target_path, "temp_extract")
         os.makedirs(temp_extract_dir, exist_ok=True)
-        extract_root = os.path.realpath(temp_extract_dir)
-        
-        with zipfile.ZipFile(tmp_path, 'r') as zipf:
-            for member in zipf.infolist():
-                filename_normalized = member.filename.replace('\\', '/').lstrip('/')
-                target_file = os.path.realpath(os.path.join(extract_root, filename_normalized))
-                # Skip entries that would land outside the extract folder (zip slip)
-                if not target_file.startswith(extract_root + os.sep):
-                    continue
-                if member.is_dir():
-                    os.makedirs(target_file, exist_ok=True)
-                else:
-                    os.makedirs(os.path.dirname(target_file), exist_ok=True)
-                    with zipf.open(member) as source, open(target_file, "wb") as target:
-                        shutil.copyfileobj(source, target)
+        import_budget = content_limits.ArchiveBudget(
+            max_members=content_limits.IMPORT_MAX_MEMBERS,
+            max_member_bytes=content_limits.IMPORT_MAX_MEMBER_BYTES,
+            max_total_bytes=content_limits.IMPORT_MAX_EXPANDED_BYTES,
+            deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+            label="Import archive",
+        )
+        try:
+            await content_limits.run_bounded(
+                content_limits.extract_zip_archive,
+                tmp_path,
+                temp_extract_dir,
+                import_budget,
+                timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                budget=import_budget,
+                pool="extract",
+                on_late_cleanup=lambda p=target_path: shutil.rmtree(p, ignore_errors=True),
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        except zipfile.BadZipFile:
+            raise HTTPException(status_code=400, detail="Invalid or corrupted .zip archive.")
                         
         compose_file_found = None
         level_dat_found = None
@@ -3271,10 +3770,13 @@ async def import_instance(
             result["warning"] = warning
             result["dropped"] = dropped
         return result
-    except Exception as e:
-        shutil.rmtree(target_path, ignore_errors=True)
+    except BaseException as e:
+        if target_path:
+            shutil.rmtree(target_path, ignore_errors=True)
         if isinstance(e, HTTPException):
             raise e
+        if isinstance(e, asyncio.CancelledError):
+            raise
         raise HTTPException(status_code=500, detail=f"Extraction failed: {str(e)}")
     finally:
         if os.path.exists(tmp_path):
@@ -3372,10 +3874,21 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
             user["whitelisted"] = req.action == "whitelist_add"
         # Pass the whitelist setting through: with it unset, the WHITELIST env var written here
         # makes the server image turn whitelist enforcement on at the next restart.
-        update_instance_users(instance_id, [WhitelistUser(**u) for u in users], whitelist_enabled=wl_enabled)
-        return {"message": f"{name}: {req.action.replace('_', ' ')} saved"}
+        result = update_instance_users(instance_id, [WhitelistUser(**u) for u in users], whitelist_enabled=wl_enabled)
+        live_sync = result.get("live_sync") or {}
+        action_label = req.action.replace("_", " ")
+        if live_sync.get("status") == user_sync.STATUS_APPLIED:
+            msg = f"{name}: {action_label} saved and applied live"
+        elif live_sync.get("status") == user_sync.STATUS_SAVED_STOPPED:
+            msg = f"{name}: {action_label} saved (will apply when the server starts)"
+        else:
+            msg = live_sync.get("summary") or f"{name}: {action_label} saved, but live sync is pending"
+        return {"message": msg, "live_sync": live_sync}
 
-    if not is_instance_running(path):
+    running, status_error = probe_instance_running(path)
+    if running is None:
+        raise HTTPException(status_code=503, detail=status_error or "Couldn't check whether the server is running.")
+    if not running:
         if req.action != "pardon":
             raise HTTPException(status_code=409, detail="Start the server first; this action runs on the live server.")
         # Stopped: edit the ban list directly so a player can be unbanned without a restart
@@ -3393,12 +3906,39 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
         raise HTTPException(status_code=400, detail=output or "RCON command failed")
     return {"message": output or "Done", "command": command}
 
+
+class DockerStatusError(RuntimeError):
+    """Raised when Docker cannot determine whether an instance container is running."""
+
+
+class DockerStatusTimeout(DockerStatusError):
+    """The Docker status probe exceeded its deadline."""
+
+
 def is_instance_running(path: str) -> bool:
-    result = subprocess.run(
-        instance_compose.command(path, "ps", "--status", "running", "-q"),
-        cwd=path, capture_output=True, text=True, timeout=10
-    )
+    try:
+        result = subprocess.run(
+            instance_compose.command(path, "ps", "--status", "running", "-q"),
+            cwd=path, capture_output=True, text=True, timeout=10,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise DockerStatusTimeout("Docker didn't answer in time while checking server status.") from e
+    except OSError as e:
+        raise DockerStatusError("Couldn't check server status via Docker.") from e
+    if result.returncode != 0:
+        raise DockerStatusError("Couldn't check server status via Docker.")
     return bool(result.stdout.strip())
+
+
+def probe_instance_running(path: str) -> Tuple[Optional[bool], Optional[str]]:
+    """Return (True/False, None) when Docker answers, or (None, error) when status is unknown."""
+    try:
+        return bool(is_instance_running(path)), None
+    except (subprocess.TimeoutExpired, DockerStatusTimeout):
+        return None, "Docker didn't answer in time while checking server status."
+    except Exception:
+        return None, "Couldn't check server status via Docker. Check that Docker is running and retry."
+
 
 @app.get("/api/instances/{instance_id}/backups")
 def get_backups(instance_id: str):
@@ -4189,67 +4729,159 @@ def get_instance_mods_dir(instance_id: str, create: bool = True) -> str:
     return data_mods
 
 
-def parse_mod_jar_metadata(jar_path: str) -> dict:
+def safe_http_url(value: Any) -> Optional[str]:
+    """Return a validated HTTP/HTTPS URL string, or None for unsupported or malformed URLs (#220)."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return None
+    try:
+        _ = parsed.port
+    except ValueError:
+        return None
+    return raw
+
+
+_mod_jar_meta_cache: Dict[tuple, dict] = {}
+_mod_jar_meta_cache_lock = threading.Lock()
+MAX_MOD_JAR_META_CACHE = 4096
+
+
+def _mod_jar_cache_key(jar_path: str) -> Optional[tuple]:
+    try:
+        st = os.stat(jar_path)
+    except OSError:
+        return None
+    return (
+        os.path.realpath(jar_path),
+        st.st_size,
+        st.st_mtime_ns,
+        content_limits.JAR_MAX_MEMBERS,
+        content_limits.JAR_MAX_METADATA_BYTES,
+        content_limits.JAR_MAX_ICON_BYTES,
+        content_limits.MAX_IMAGE_DIMENSION,
+        content_limits.MAX_IMAGE_PIXELS,
+    )
+
+
+def _pick_jar_url(*raw_values: Any) -> Tuple[Optional[str], bool]:
+    """Return (first valid HTTP/HTTPS URL, rejected_explicit_url)."""
+    saw_explicit = False
+    for val in raw_values:
+        if isinstance(val, str) and val.strip():
+            saw_explicit = True
+            valid = safe_http_url(val)
+            if valid:
+                return valid, False
+    return None, saw_explicit
+
+
+def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.ArchiveBudget] = None) -> dict:
     import base64
+    cache_key = None if budget is not None else _mod_jar_cache_key(jar_path)
+    if cache_key is not None:
+        with _mod_jar_meta_cache_lock:
+            cached = _mod_jar_meta_cache.get(cache_key)
+            if cached is not None:
+                return dict(cached)
+
     meta = {
         "id": None,
         "name": None,
         "version": None,
         "summary": None,
         "url": None,
+        "url_rejected": False,
         "icon_url": None,
     }
     icon_file = None
+    jar_budget = budget or content_limits.ArchiveBudget(
+        max_members=content_limits.JAR_MAX_MEMBERS,
+        max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label=os.path.basename(jar_path),
+    )
     try:
         with zipfile.ZipFile(jar_path, 'r') as z:
-            names = set(z.namelist())
+            infos = z.infolist()
+            info_map = {}
+            for info in infos:
+                jar_budget.count_member(info, check_declared_size=False)
+                info_map[info.filename] = info
+            names = set(info_map.keys())
             if "fabric.mod.json" in names:
-                data = json.loads(z.read("fabric.mod.json").decode('utf-8', errors='ignore'))
+                raw = content_limits.read_zip_member(
+                    z, info_map["fabric.mod.json"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                data = json.loads(raw.decode('utf-8', errors='ignore'))
                 meta["id"] = data.get("id")
                 meta["name"] = data.get("name") or data.get("id")
                 meta["version"] = str(data.get("version", ""))
                 meta["summary"] = data.get("description")
-                contact = data.get("contact", {})
-                meta["url"] = contact.get("homepage") or contact.get("sources")
+                contact = data.get("contact") if isinstance(data.get("contact"), dict) else {}
+                meta["url"], meta["url_rejected"] = _pick_jar_url(contact.get("homepage"), contact.get("sources"))
                 icon_field = data.get("icon")
                 if isinstance(icon_field, str):
                     icon_file = icon_field
                 elif isinstance(icon_field, dict):
                     icon_file = icon_field.get("128") or icon_field.get("64") or next(iter(icon_field.values()), None)
             elif "quilt.mod.json" in names:
-                data = json.loads(z.read("quilt.mod.json").decode('utf-8', errors='ignore'))
+                raw = content_limits.read_zip_member(
+                    z, info_map["quilt.mod.json"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                data = json.loads(raw.decode('utf-8', errors='ignore'))
                 q_meta = data.get("quilt_loader", {}).get("metadata", {})
                 meta["id"] = data.get("quilt_loader", {}).get("id")
                 meta["name"] = q_meta.get("name") or meta["id"]
                 meta["version"] = str(data.get("quilt_loader", {}).get("version", ""))
                 meta["summary"] = q_meta.get("description")
+                q_contact = q_meta.get("contact") if isinstance(q_meta.get("contact"), dict) else {}
+                meta["url"], meta["url_rejected"] = _pick_jar_url(q_contact.get("homepage"), q_contact.get("sources"))
                 icon_field = q_meta.get("icon")
                 if isinstance(icon_field, str):
                     icon_file = icon_field
                 elif isinstance(icon_field, dict):
                     icon_file = icon_field.get("128") or icon_field.get("64") or next(iter(icon_field.values()), None)
-            elif "META-INF/mods.toml" in names:
-                content = z.read("META-INF/mods.toml").decode('utf-8', errors='ignore')
+            elif "META-INF/mods.toml" in names or "META-INF/neoforge.mods.toml" in names:
+                toml_name = "META-INF/neoforge.mods.toml" if "META-INF/neoforge.mods.toml" in names else "META-INF/mods.toml"
+                raw = content_limits.read_zip_member(
+                    z, info_map[toml_name], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                content = raw.decode('utf-8', errors='ignore')
                 import re
                 m_id = re.search(r'modId\s*=\s*["\']([^"\']+)["\']', content)
                 m_name = re.search(r'displayName\s*=\s*["\']([^"\']+)["\']', content)
                 m_ver = re.search(r'version\s*=\s*["\']([^"\']+)["\']', content)
                 m_desc = re.search(r'description\s*=\s*["\']([^"\']+)["\']', content)
+                m_url = re.search(r'displayURL\s*=\s*["\']([^"\']+)["\']', content)
                 m_logo = re.search(r'logoFile\s*=\s*["\']([^"\']+)["\']', content)
                 if m_id: meta["id"] = m_id.group(1)
                 if m_name: meta["name"] = m_name.group(1)
                 if m_ver: meta["version"] = m_ver.group(1)
                 if m_desc: meta["summary"] = m_desc.group(1)
+                if m_url:
+                    meta["url"], meta["url_rejected"] = _pick_jar_url(m_url.group(1))
                 if m_logo: icon_file = m_logo.group(1)
             elif "mcmod.info" in names:
-                data = json.loads(z.read("mcmod.info").decode('utf-8', errors='ignore'))
+                raw = content_limits.read_zip_member(
+                    z, info_map["mcmod.info"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                data = json.loads(raw.decode('utf-8', errors='ignore'))
                 if isinstance(data, list) and data:
                     item = data[0]
                     meta["id"] = item.get("modid")
                     meta["name"] = item.get("name") or item.get("modid")
                     meta["version"] = str(item.get("version", ""))
                     meta["summary"] = item.get("description")
-                    meta["url"] = item.get("url")
+                    meta["url"], meta["url_rejected"] = _pick_jar_url(item.get("url"))
                     if item.get("logoFile"):
                         icon_file = item.get("logoFile")
 
@@ -4264,17 +4896,23 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
                             icon_file = n
                             break
 
-            if icon_file and icon_file in names:
+            if icon_file and icon_file in info_map:
                 try:
-                    img_bytes = z.read(icon_file)
-                    ext = "png"
-                    if icon_file.lower().endswith(".jpg") or icon_file.lower().endswith(".jpeg"):
-                        ext = "jpeg"
-                    elif icon_file.lower().endswith(".webp"):
-                        ext = "webp"
+                    img_bytes = content_limits.read_zip_member(
+                        z, info_map[icon_file], jar_budget, max_bytes=content_limits.JAR_MAX_ICON_BYTES
+                    )
+                    fmt, _ = content_limits.validate_image_bytes(
+                        img_bytes,
+                        max_bytes=content_limits.JAR_MAX_ICON_BYTES,
+                        label="Mod icon",
+                    )
+                    ext = "jpeg" if fmt == "JPEG" else ("webp" if fmt == "WEBP" else "png")
                     meta["icon_url"] = f"data:image/{ext};base64,{base64.b64encode(img_bytes).decode('ascii')}"
                 except Exception:
                     pass
+    except content_limits.ContentLimitError:
+        if budget is not None:
+            raise
     except Exception:
         pass
 
@@ -4306,6 +4944,12 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
     if not meta["id"]:
         meta["id"] = clean_name.lower().replace(" ", "-")
 
+    if cache_key is not None:
+        with _mod_jar_meta_cache_lock:
+            if len(_mod_jar_meta_cache) >= MAX_MOD_JAR_META_CACHE:
+                _mod_jar_meta_cache.clear()
+            _mod_jar_meta_cache[cache_key] = dict(meta)
+
     return meta
 
 
@@ -4333,89 +4977,154 @@ def cf_mod_url(pid: str, rec: Optional[dict]) -> Optional[str]:
     slug = (rec or {}).get("slug")
     return f"https://www.curseforge.com/minecraft/mc-mods/{slug}" if slug else None
 
-@app.get("/api/instances/{instance_id}/mods")
-async def list_instance_mods(instance_id: str):
-    """List all mods installed in an instance with enable/disable state and file metadata."""
+def _match_reliable_modrinth_slug(
+    fname: str,
+    mod_id: str,
+    modrinth_env_ids: List[str],
+    pack_modrinth_by_file: Dict[str, str],
+) -> Optional[str]:
+    """Identify a reliable Modrinth project slug/id for an on-disk jar when cache is empty (#220)."""
+    base_fname = fname[:-len(".disabled")] if fname.lower().endswith(".disabled") else fname
+    from_pack = pack_modrinth_by_file.get(base_fname.lower())
+    if from_pack:
+        return from_pack
+
+    clean_stem = base_fname[:-4].lower() if base_fname.lower().endswith(".jar") else base_fname.lower()
+    mod_id_lower = (mod_id or "").lower()
+    mod_id_norm = mod_id_lower.replace("-", "").replace("_", "")
+    for mid in modrinth_env_ids:
+        entry_lower = mid.lower()
+        entry_norm = entry_lower.replace("-", "").replace("_", "")
+        if (
+            mod_id_lower == entry_lower
+            or (mod_id_norm and mod_id_norm == entry_norm)
+            or clean_stem == entry_lower
+            or clean_stem.startswith(f"{entry_lower}-")
+            or clean_stem.startswith(f"{entry_lower}_")
+        ):
+            return mid
+    return None
+
+
+def _scan_mod_files_on_disk(
+    mods_dir: str,
+    cf_records: Dict[str, dict],
+    budget: content_limits.ArchiveBudget,
+    modrinth_env_ids: Optional[List[str]] = None,
+    pack_modrinth_by_file: Optional[Dict[str, str]] = None,
+):
+    """Scan mod JAR files and parse bounded metadata inside a worker thread (#222)."""
     from datetime import datetime
     mods = []
     seen_ids = set()
-    mods_dir = get_instance_mods_dir(instance_id, create=False)
-    cf_records = cf_installed_files(get_instance_path(instance_id))
+    env_modrinth = list(modrinth_env_ids or ())
+    pack_modrinth = dict(pack_modrinth_by_file or {})
+    if not os.path.exists(mods_dir):
+        return mods, seen_ids
 
-    # 1. Physical mod files on disk
-    if os.path.exists(mods_dir):
-        for entry in os.scandir(mods_dir):
-            if not entry.is_file():
-                continue
-            fname = entry.name
+    for entry in os.scandir(mods_dir):
+        budget.check_deadline()
+        if not entry.is_file():
+            continue
+        fname = entry.name
+        is_enabled = False
+        if fname.lower().endswith(".jar"):
+            is_enabled = True
+        elif fname.lower().endswith(".jar.disabled"):
             is_enabled = False
-            if fname.lower().endswith(".jar"):
-                is_enabled = True
-            elif fname.lower().endswith(".jar.disabled"):
-                is_enabled = False
-            else:
-                continue
+        else:
+            continue
 
-            try:
-                st = entry.stat()
-                mtime_str = datetime.fromtimestamp(st.st_mtime).strftime("%m/%d/%y %H:%M")
-                jar_meta = parse_mod_jar_metadata(entry.path)
+        try:
+            st = entry.stat()
+            mtime_str = datetime.fromtimestamp(st.st_mtime).strftime("%m/%d/%y %H:%M")
+            jar_meta = parse_mod_jar_metadata(entry.path)
 
-                mod_id = jar_meta["id"] or fname
-                # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
-                cf_pid = cf_project_for_file(fname, jar_meta["id"], cf_records)
-                if cf_pid:
-                    mod_id = cf_pid
-                seen_ids.add(mod_id.lower())
-                seen_ids.add(fname.lower())
+            mod_id = jar_meta["id"] or fname
+            # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
+            cf_pid = cf_project_for_file(fname, jar_meta["id"], cf_records)
+            if cf_pid:
+                mod_id = cf_pid
+            seen_ids.add(mod_id.lower())
+            seen_ids.add(fname.lower())
 
-                clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
-                cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
-                icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
-                url = jar_meta.get("url") or (cached.get("url") if cached else None)
-                summary = jar_meta.get("summary") or (cached.get("summary") if cached else None)
+            clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
+            cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
+            modrinth_slug = None if cf_pid else _match_reliable_modrinth_slug(fname, mod_id, env_modrinth, pack_modrinth)
+            if modrinth_slug:
+                seen_ids.add(modrinth_slug.lower())
 
-                import re
-                mod_display_name = (cached.get("name") if cached else None) or jar_meta["name"] or fname
-                mod_display_name = re.sub(r'[-_vV]?\d+(\.\d+)+.*$', '', mod_display_name).strip()
-                mod_display_name = re.sub(r'[-_]\d+.*$', '', mod_display_name).strip()
-                if not mod_display_name:
-                    mod_display_name = jar_meta["name"] or fname
+            icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
+            url_rejected = bool(jar_meta.get("url_rejected"))
+            url = safe_http_url(jar_meta.get("url"))
+            if not url and not url_rejected:
+                url = safe_http_url(cached.get("url") if cached else None)
+            if not url and not url_rejected and cf_pid:
+                url = safe_http_url(cf_mod_url(cf_pid, cf_records[cf_pid]))
+            if not url and not url_rejected and modrinth_slug:
+                url = safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(modrinth_slug, safe='')}")
+            summary = jar_meta.get("summary") or (cached.get("summary") if cached else None)
 
-                version_str = jar_meta.get("version")
-                if not version_str or version_str == "-":
-                    vm = re.search(r'[-_vV](\d+(\.\d+).*)$', clean_stem)
-                    if vm:
-                        version_str = vm.group(1)
-                    elif cached and cached.get("latest_version"):
-                        version_str = cached.get("latest_version")
-                    else:
-                        version_str = "-"
+            import re
+            mod_display_name = (cached.get("name") if cached else None) or jar_meta["name"] or fname
+            mod_display_name = re.sub(r'[-_vV]?\d+(\.\d+)+.*$', '', mod_display_name).strip()
+            mod_display_name = re.sub(r'[-_]\d+.*$', '', mod_display_name).strip()
+            if not mod_display_name:
+                mod_display_name = jar_meta["name"] or fname
 
-                mods.append({
-                    "filename": fname,
-                    "id": mod_id,
-                    "name": mod_display_name,
-                    "version": version_str,
-                    "enabled": is_enabled,
-                    "size": st.st_size,
-                    "modified": st.st_mtime,
-                    "modified_str": mtime_str,
-                    "icon_url": icon_url,
-                    "summary": summary,
-                    "url": url or (cf_mod_url(cf_pid, cf_records[cf_pid]) if cf_pid else None),
-                    "provider": "curseforge" if cf_pid else (cached.get("provider", "local") if cached else "local"),
-                    "source": "file"
-                })
-            except Exception as e:
-                print(f"Error reading mod file {fname}: {e}")
+            version_str = jar_meta.get("version")
+            if not version_str or version_str == "-":
+                vm = re.search(r'[-_vV](\d+(\.\d+).*)$', clean_stem)
+                if vm:
+                    version_str = vm.group(1)
+                elif cached and cached.get("latest_version"):
+                    version_str = cached.get("latest_version")
+                else:
+                    version_str = "-"
 
-    # 2. Correlate with docker-compose.yml environment mods (Modrinth)
-    try:
-        base_path = get_instance_path(instance_id)
-        compose_path = os.path.join(base_path, "docker-compose.yml")
-        env_dict = {}
-        if os.path.exists(compose_path):
+            provider = (
+                "curseforge"
+                if cf_pid
+                else ("modrinth" if modrinth_slug else (cached.get("provider", "local") if cached else "local"))
+            )
+            mod_record = {
+                "filename": fname,
+                "id": mod_id,
+                "name": mod_display_name,
+                "version": version_str,
+                "enabled": is_enabled,
+                "size": st.st_size,
+                "modified": st.st_mtime,
+                "modified_str": mtime_str,
+                "icon_url": icon_url,
+                "summary": summary,
+                "url": safe_http_url(url),
+                "provider": provider,
+                "source": "file",
+            }
+            if url_rejected:
+                mod_record["url_rejected"] = True
+            mods.append(mod_record)
+        except content_limits.ContentLimitError:
+            raise
+        except Exception as e:
+            print(f"Error reading mod file {fname}: {e}")
+    return mods, seen_ids
+
+
+@app.get("/api/instances/{instance_id}/mods")
+async def list_instance_mods(instance_id: str):
+    """List all mods installed in an instance with enable/disable state and file metadata."""
+    base_path = get_instance_path(instance_id)
+    mods_dir = get_instance_mods_dir(instance_id, create=False)
+    cf_records = cf_installed_files(base_path)
+
+    # Read compose env & saved modpack index first so on-disk Modrinth jars keep reliable
+    # provider info and safe Modrinth fallback links even when mod_metadata_cache is empty (#220).
+    env_dict: Dict[str, str] = {}
+    compose_path = os.path.join(base_path, "docker-compose.yml")
+    if os.path.exists(compose_path):
+        try:
             with open(compose_path, 'r') as f:
                 cdata = instance_compose.read_yaml(f) or {}
             env = cdata.get("services", {}).get("mc", {}).get("environment", {})
@@ -4426,11 +5135,45 @@ async def list_instance_mods(instance_id: str):
                         env_dict[k] = v
             elif isinstance(env, dict):
                 env_dict = env
+        except Exception as e:
+            print(f"Error reading compose env for mods: {e}")
 
+    m_enabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
+    m_disabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
+    saved_pack = modpacks.load_saved(base_path, None) or {}
+    pack_modrinth_by_file: Dict[str, str] = {}
+    for pm in saved_pack.get("mods") or []:
+        if isinstance(pm, dict) and pm.get("filename") and pm.get("project_id"):
+            slug_or_id = pm.get("slug") or pm.get("project_id")
+            if slug_or_id:
+                pack_modrinth_by_file[str(pm["filename"]).lower()] = str(slug_or_id)
+
+    # 1. Physical mod files on disk (offloaded to bounded worker pool with deadline, #222)
+    scan_budget = content_limits.ArchiveBudget(
+        max_members=content_limits.JAR_MAX_MEMBERS,
+        max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label="Mod list scan",
+    )
+    try:
+        mods, seen_ids = await content_limits.run_bounded(
+            _scan_mod_files_on_disk,
+            mods_dir,
+            cf_records,
+            scan_budget,
+            m_enabled + m_disabled,
+            pack_modrinth_by_file,
+            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+            budget=scan_budget,
+        )
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+    # 2. Correlate with docker-compose.yml environment mods (Modrinth)
+    try:
+        if env_dict:
             # Modrinth projects
-            # Entries pinned by a crash rollback read "slug:versionId"; the mod goes by its slug
-            m_enabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
-            m_disabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
             for mid in m_enabled + m_disabled:
                 if mid.lower() not in seen_ids:
                     seen_ids.add(mid.lower())
@@ -4438,7 +5181,7 @@ async def list_instance_mods(instance_id: str):
                     name = cached.get("name", mid) if cached else mid
                     version = cached.get("latest_version", "-") if cached else "-"
                     icon_url = cached.get("icon_url") if cached else None
-                    url = cached.get("url", f"https://modrinth.com/mod/{mid}") if cached else f"https://modrinth.com/mod/{mid}"
+                    url = safe_http_url(cached.get("url") if cached else None) or safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mid, safe='')}")
                     summary = cached.get("summary") if cached else None
                     is_en = mid in m_enabled
                     mods.append({
@@ -4478,7 +5221,7 @@ async def list_instance_mods(instance_id: str):
                     "modified_str": "Configured",
                     "icon_url": cached.get("icon_url"),
                     "summary": cached.get("summary"),
-                    "url": cf_mod_url(cid, rec),
+                    "url": safe_http_url(cf_mod_url(cid, rec)),
                     "provider": "curseforge",
                     "source": "env"
                 })
@@ -4514,7 +5257,7 @@ async def list_instance_mods(instance_id: str):
                     "modified_str": "Installs on start",
                     "icon_url": pm.get("icon_url"),
                     "summary": pm.get("summary"),
-                    "url": f"https://modrinth.com/mod/{mod_id}" if pm.get("project_id") else None,
+                    "url": safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mod_id, safe='')}") if pm.get("project_id") else None,
                     "provider": "modrinth" if pm.get("project_id") else "local",
                     "source": "modpack"
                 })
@@ -4790,10 +5533,37 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Invalid file name")
     await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), "Before changing mods")
 
-    with open_for_write(dest_path) as f:
-        shutil.copyfileobj(file.file, f)
+    # Stream into a bounded temp file first so oversized or failed uploads never leave partial jars (#222)
+    tmp_path = content_limits._part_path(dest_path)
+    try:
+        try:
+            await content_limits.save_upload_bounded(
+                file,
+                tmp_path,
+                max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                label="Mod file",
+            )
+            jar_budget = content_limits.ArchiveBudget(
+                max_members=content_limits.JAR_MAX_MEMBERS,
+                max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+                max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+                deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+                label=filename,
+            )
+            meta = await content_limits.run_bounded(
+                lambda: parse_mod_jar_metadata(tmp_path, budget=jar_budget),
+                timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                budget=jar_budget,
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        if os.path.islink(dest_path):
+            raise HTTPException(status_code=400, detail="Invalid file name")
+        os.replace(tmp_path, dest_path)
+        tmp_path = None
+    finally:
+        content_limits._cleanup_quietly(tmp_path)
 
-    meta = parse_mod_jar_metadata(dest_path)
     return {
         "message": f"Mod {filename} uploaded successfully",
         "filename": filename,
@@ -4822,7 +5592,7 @@ def list_bedrock_addons(instance_id: str):
 
 
 @app.post("/api/instances/{instance_id}/addons/upload")
-def upload_bedrock_addon(instance_id: str, file: UploadFile = File(...), type: Optional[str] = Form(None)):
+async def upload_bedrock_addon(instance_id: str, file: UploadFile = File(...), type: Optional[str] = Form(None)):
     """Install a .mcpack or .mcaddon and turn its packs on for the world.
 
     type="resource" is the Resource Packs tab: only a .mcpack holding resource packs is installed.
@@ -4835,15 +5605,38 @@ def upload_bedrock_addon(instance_id: str, file: UploadFile = File(...), type: O
     if not filename.lower().endswith(extensions):
         detail = "Only .mcpack files can be installed as resource packs." if type == "resource" else "Only .mcpack and .mcaddon files can be installed."
         raise HTTPException(status_code=400, detail=detail)
-    take_pre_update_snapshot(path, "Before changing add-ons")
-    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-        shutil.copyfileobj(file.file, tmp)
+    await asyncio.to_thread(take_pre_update_snapshot, path, "Before changing add-ons")
+    tmp_fd, tmp_name = tempfile.mkstemp(suffix=".zip")
+    os.close(tmp_fd)
     try:
-        installed = bedrock_addons.install_addon(data_dir, tmp.name, filename, env, kind=type)
-    except bedrock_addons.AddonError as e:
-        raise HTTPException(status_code=400, detail=f"{filename} wasn't installed. {e}")
+        try:
+            await content_limits.save_upload_bounded(
+                file,
+                tmp_name,
+                max_bytes=content_limits.MAX_ADDON_UPLOAD_BYTES,
+                label=filename,
+            )
+            addon_budget = content_limits.ArchiveBudget(
+                max_members=bedrock_addons.MAX_ENTRIES,
+                max_member_bytes=bedrock_addons.MAX_MEMBER_BYTES,
+                max_total_bytes=bedrock_addons.MAX_UNPACKED_BYTES,
+                deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                label=filename,
+            )
+            installed = await content_limits.run_bounded(
+                lambda: bedrock_addons.install_addon(
+                    data_dir, tmp_name, filename, env, kind=type, shared_budget=addon_budget
+                ),
+                timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                budget=addon_budget,
+                pool="extract",
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=f"{filename} wasn't installed. {e}")
+        except bedrock_addons.AddonError as e:
+            raise HTTPException(status_code=400, detail=f"{filename} wasn't installed. {e}")
     finally:
-        os.remove(tmp.name)
+        content_limits._cleanup_quietly(tmp_name)
     return {"message": f"Installed {filename}", "installed": installed}
 
 
@@ -4918,20 +5711,27 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     else:
         mod_loaders = [raw_loader] if raw_loader != "vanilla" else []
 
-    # Collect existing mod files and parsed stems on disk
-    existing_stems = set()
-    existing_ids = set()
-    if os.path.exists(mods_dir):
-        for entry in os.scandir(mods_dir):
-            if entry.is_file() and (entry.name.lower().endswith(".jar") or entry.name.lower().endswith(".jar.disabled")):
-                stem = entry.name.lower().replace(".disabled", "").replace(".jar", "")
-                existing_stems.add(stem)
-                try:
-                    meta = parse_mod_jar_metadata(entry.path)
-                    if meta.get("id"):
-                        existing_ids.add(meta["id"].lower())
-                except:
-                    pass
+    # Collect existing mod files and parsed stems on disk (in bounded worker pool, #222)
+    def _collect_existing_mods():
+        stems = set()
+        ids = set()
+        if os.path.exists(mods_dir):
+            for entry in os.scandir(mods_dir):
+                if entry.is_file() and (entry.name.lower().endswith(".jar") or entry.name.lower().endswith(".jar.disabled")):
+                    stem = entry.name.lower().replace(".disabled", "").replace(".jar", "")
+                    stems.add(stem)
+                    try:
+                        meta = parse_mod_jar_metadata(entry.path)
+                        if meta.get("id"):
+                            ids.add(meta["id"].lower())
+                    except Exception:
+                        pass
+        return stems, ids
+
+    existing_stems, existing_ids = await content_limits.run_bounded(
+        _collect_existing_mods,
+        timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+    )
 
     def is_mod_on_disk(mid: str) -> bool:
         clean = mid.lower().strip()
@@ -4999,16 +5799,23 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         if not dest_path or os.path.isdir(dest_path):
                             failed.append(mid)
                             continue
-                        async with client.stream("GET", primary["url"]) as dl_res:
-                            if dl_res.status_code == 200:
-                                with open_for_write(dest_path) as f_out:
-                                    async for chunk in dl_res.aiter_bytes():
-                                        f_out.write(chunk)
-                                existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
-                                existing_ids.add(mid.lower())
-                                downloaded.append(mid)
-                                print(f"Synced Modrinth mod {mid} -> {target_fname} ({os.path.getsize(dest_path)} bytes)")
-                                continue
+                        try:
+                            size = await content_limits.stream_download_to_file(
+                                client,
+                                primary["url"],
+                                dest_path,
+                                max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                                deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                                follow_redirects=True,
+                                label=f"Modrinth mod {mid}",
+                            )
+                            existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
+                            existing_ids.add(mid.lower())
+                            downloaded.append(mid)
+                            print(f"Synced Modrinth mod {mid} -> {target_fname} ({size} bytes)")
+                            continue
+                        except content_limits.ContentLimitError as e:
+                            print(f"Modrinth mod {mid} rejected: {e}")
                 failed.append(mid)
             except Exception as e:
                 failed.append(mid)
@@ -5050,21 +5857,27 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                 if not file or not file.get("downloadUrl") or not dest_path or os.path.isdir(dest_path):
                     failed.append(label)
                     continue
-                async with client.stream("GET", file["downloadUrl"]) as dl_res:
-                    if dl_res.status_code != 200:
-                        failed.append(label)
-                        continue
-                    with open_for_write(dest_path) as f_out:
-                        async for chunk in dl_res.aiter_bytes():
-                            f_out.write(chunk)
-                jar_id = parse_mod_jar_metadata(dest_path).get("id")
+                size = await content_limits.stream_download_to_file(
+                    client,
+                    file["downloadUrl"],
+                    dest_path,
+                    max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                    deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                    follow_redirects=True,
+                    label=f"CurseForge mod {cid}",
+                )
+                jar_id = (await content_limits.run_bounded(
+                    parse_mod_jar_metadata,
+                    dest_path,
+                    timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                )).get("id")
                 cf_records[cid] = {"slug": project["slug"], "name": project["name"], "file": file["fileName"], "mod_id": jar_id}
                 save_instance_meta(path, {"curseforge_files": cf_records})
                 existing_stems.add(file["fileName"].lower().replace(".jar", ""))
                 if jar_id:
                     existing_ids.add(jar_id.lower())
                 downloaded.append(label)
-                print(f"Synced CurseForge mod {cid} -> {file['fileName']} ({os.path.getsize(dest_path)} bytes)")
+                print(f"Synced CurseForge mod {cid} -> {file['fileName']} ({size} bytes)")
             except Exception as e:
                 failed.append(label)
                 print(f"Error syncing CurseForge mod {cid}: {e}")

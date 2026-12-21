@@ -190,10 +190,22 @@ class EndpointTests(unittest.TestCase):
             json.dump([bedrock_users.new_user("Blocky Builder")], f)
         self.sent = []
         self.running = True
+        def fake_bedrock_run(p, c):
+            self.sent.append(c)
+            if c.startswith("allowlist add "):
+                return True, "Player added to allowlist"
+            if c.startswith("allowlist remove "):
+                return True, "Player removed from allowlist"
+            if c.startswith("op "):
+                return True, f"Opped: {c[3:].strip().strip(chr(34))}"
+            if c.startswith("deop "):
+                return True, f"De-opped: {c[5:].strip().strip(chr(34))}"
+            return True, "Done"
+
         patches = [
             mock.patch.object(main, "get_instance_path", return_value=self.path),
             mock.patch.object(main, "is_instance_running", side_effect=lambda p: self.running),
-            mock.patch.object(main.bedrock, "send_command", side_effect=lambda p, c: (self.sent.append(c), (True, ""))[1]),
+            mock.patch.object(main.bedrock, "run_command", side_effect=fake_bedrock_run),
             mock.patch.object(main.bedrock_users, "lookup_xuid", return_value=None),
         ]
         for p in patches:
@@ -247,8 +259,10 @@ class EndpointTests(unittest.TestCase):
         self.assertTrue(result["restart_required"])
         self.assertEqual(self.env()["ALLOW_LIST"], "false")
         self.assertEqual(self.sent, [])
+        # Repeated saves while still running must preserve restart_required until restart
         result = self.save([{"name": "Blocky Builder"}], enabled=False)
-        self.assertFalse(result["restart_required"])
+        self.assertTrue(result["restart_required"])
+        self.assertEqual(result["live_sync"]["status"], "restart_required")
 
     def test_stopped_server_gets_no_commands(self):
         self.running = False

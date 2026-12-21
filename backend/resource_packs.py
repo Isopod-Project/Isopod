@@ -8,6 +8,8 @@ import tempfile
 import asyncio
 from typing import List, Dict, Optional
 
+from . import content_limits
+
 # Constants
 MCPACKS_API_URL = "https://mcpacks.dev/api/v1/packs"
 
@@ -65,95 +67,150 @@ async def get_latest_version_url(client: httpx.AsyncClient, provider: str, pack_
     return None
 
 
-async def download_file(client: httpx.AsyncClient, url: str, dest_path: str):
-    """Download a file to a specific path."""
+async def download_file(
+    client: httpx.AsyncClient,
+    url: str,
+    dest_path: str,
+    *,
+    max_bytes: Optional[int] = None,
+    deadline_seconds: Optional[float] = None,
+    raise_on_limit: bool = False,
+):
+    """Download a resource pack file with a transfer budget and cleanup on failure (#222)."""
     print(f"  Downloading {url}...")
-    async with client.stream("GET", url, follow_redirects=True) as response:
-        if response.status_code == 200:
-            with open(dest_path, "wb") as f:
-                async for chunk in response.aiter_bytes():
-                    f.write(chunk)
-            size = os.path.getsize(dest_path)
-            print(f"    -> Saved ({size} bytes)")
-            return True
-    print(f"    -> FAILED (status {response.status_code})")
-    return False
+    effective_max = content_limits.MAX_RESOURCE_PACK_DOWNLOAD_BYTES if max_bytes is None else max_bytes
+    effective_deadline = content_limits.DEFAULT_DOWNLOAD_DEADLINE if deadline_seconds is None else deadline_seconds
+    try:
+        size = await content_limits.stream_download_to_file(
+            client,
+            url,
+            dest_path,
+            max_bytes=effective_max,
+            deadline_seconds=effective_deadline,
+            follow_redirects=True,
+            label="Resource pack download",
+        )
+        print(f"    -> Saved ({size} bytes)")
+        return True
+    except content_limits.ContentLimitError as e:
+        print(f"    -> FAILED ({e})")
+        if raise_on_limit:
+            raise
+        return False
 
 
 def _inside(root: str, rel_path: str) -> Optional[str]:
     """root/rel_path, or None when the path would land outside root (zip slip)."""
-    base = os.path.realpath(root)
-    target = os.path.realpath(os.path.join(base, rel_path.replace("\\", "/").lstrip("/")))
-    return target if target.startswith(base + os.sep) else None
+    return content_limits.safe_extract_target(root, rel_path)
 
 
-def merge_resource_packs(zip_paths, output_path):
-    """Merge multiple resource pack ZIPs into a single bundle."""
+def merge_resource_packs(
+    zip_paths,
+    output_path,
+    *,
+    budget: Optional[content_limits.ArchiveBudget] = None,
+):
+    """Merge multiple resource pack ZIPs into a single bundle under one shared aggregate budget (#222)."""
     print(f"  Merging {len(zip_paths)} packs...")
-    with tempfile.TemporaryDirectory() as temp_dir:
-        # Process from BACK to FRONT (lowest priority first, so high priority overwrites)
-        for path in reversed(zip_paths):
-            if not os.path.exists(path):
-                continue
-            try:
+    shared_budget = budget or content_limits.ArchiveBudget(
+        max_members=content_limits.RESOURCE_PACK_MAX_MEMBERS,
+        max_member_bytes=content_limits.RESOURCE_PACK_MAX_MEMBER_BYTES,
+        max_total_bytes=content_limits.RESOURCE_PACK_MAX_EXPANDED_BYTES,
+        deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+        label="Resource pack bundle",
+    )
+    tmp_output = content_limits._part_path(output_path)
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            # Process from BACK to FRONT (lowest priority first, so high priority overwrites)
+            for path in reversed(zip_paths):
+                shared_budget.check_deadline()
+                if not os.path.exists(path):
+                    continue
                 base_name = os.path.basename(path)
-                with zipfile.ZipFile(path, 'r') as zip_ref:
-                    # Detect nested folder structure (common in some downloads)
-                    names = zip_ref.namelist()
-                    assets_root = ""
-                    for name in names:
-                        if "assets/" in name and not name.startswith("assets/"):
-                            assets_root = name.split("assets/")[0]
-                            break
+                try:
+                    with zipfile.ZipFile(path, 'r') as zip_ref:
+                        infos = zip_ref.infolist()
+                        for info in infos:
+                            shared_budget.count_member(info)
+                            if content_limits.is_zip_symlink(info):
+                                raise content_limits.ContentLimitError(
+                                    f"Resource pack '{base_name}' contains a symbolic link ({info.filename}).",
+                                    status_code=400,
+                                )
 
-                    if assets_root:
-                        print(f"    -> Unpacking nested '{assets_root}' from {base_name}")
-                        for member in zip_ref.infolist():
-                            if member.filename.startswith(assets_root):
-                                rel_path = member.filename[len(assets_root):]
-                                if not rel_path: continue
-                                target = _inside(temp_dir, rel_path)
+                        # Detect nested folder structure (common in some downloads)
+                        assets_root = ""
+                        for info in infos:
+                            name = info.filename
+                            if "assets/" in name and not name.startswith("assets/"):
+                                assets_root = name.split("assets/")[0]
+                                break
+
+                        if assets_root:
+                            print(f"    -> Unpacking nested '{assets_root}' from {base_name}")
+                            for member in infos:
+                                if member.filename.startswith(assets_root):
+                                    rel_path = member.filename[len(assets_root):]
+                                    if not rel_path:
+                                        continue
+                                    target = _inside(temp_dir, rel_path)
+                                    if target is None:
+                                        print(f"    -> Skipping unsafe path {member.filename!r} in {base_name}")
+                                        continue
+                                    if member.is_dir():
+                                        os.makedirs(target, exist_ok=True)
+                                    else:
+                                        content_limits.extract_zip_member(zip_ref, member, target, shared_budget)
+                                elif any(member.filename.endswith(x) for x in ["pack.mcmeta", "pack.png"]):
+                                    target = _inside(temp_dir, os.path.basename(member.filename))
+                                    if target is not None and not member.is_dir():
+                                        content_limits.extract_zip_member(zip_ref, member, target, shared_budget)
+                        else:
+                            print(f"    -> Unpacking root assets from {base_name}")
+                            for member in infos:
+                                target = _inside(temp_dir, member.filename)
                                 if target is None:
                                     print(f"    -> Skipping unsafe path {member.filename!r} in {base_name}")
                                     continue
                                 if member.is_dir():
                                     os.makedirs(target, exist_ok=True)
                                 else:
-                                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                                    with open(target, 'wb') as f:
-                                        f.write(zip_ref.read(member))
-                            elif any(member.filename.endswith(x) for x in ["pack.mcmeta", "pack.png"]):
-                                target = os.path.join(temp_dir, os.path.basename(member.filename))
-                                with open(target, 'wb') as f:
-                                    f.write(zip_ref.read(member))
-                    else:
-                        print(f"    -> Unpacking root assets from {base_name}")
-                        zip_ref.extractall(temp_dir)
+                                    content_limits.extract_zip_member(zip_ref, member, target, shared_budget)
+                except content_limits.ContentLimitError:
+                    raise
+                except Exception as e:
+                    print(f"    -> Error unpacking {path}: {e}")
 
-            except Exception as e:
-                print(f"    -> Error unpacking {path}: {e}")
+            # Ensure a basic pack.mcmeta exists
+            mcmeta_path = os.path.join(temp_dir, "pack.mcmeta")
+            if not os.path.exists(mcmeta_path):
+                with open(mcmeta_path, "w") as f:
+                    json.dump({
+                        "pack": {
+                            "pack_format": 34,
+                            "description": "Isopod Combined Resource Pack"
+                        }
+                    }, f)
 
-        # Ensure a basic pack.mcmeta exists
-        mcmeta_path = os.path.join(temp_dir, "pack.mcmeta")
-        if not os.path.exists(mcmeta_path):
-            with open(mcmeta_path, "w") as f:
-                json.dump({
-                    "pack": {
-                        "pack_format": 34,
-                        "description": "Isopod Combined Resource Pack"
-                    }
-                }, f)
+            # Zip it back up into a temp file before replacing output_path atomically
+            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+            with zipfile.ZipFile(tmp_output, 'w', zipfile.ZIP_DEFLATED) as zip_out:
+                for root, dirs, files in os.walk(temp_dir):
+                    for file in files:
+                        shared_budget.check_deadline()
+                        full_path = os.path.join(root, file)
+                        rel_path = os.path.relpath(full_path, temp_dir)
+                        zip_out.write(full_path, rel_path)
 
-        # Zip it back up
-        with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED) as zip_out:
-            for root, dirs, files in os.walk(temp_dir):
-                for file in files:
-                    full_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(full_path, temp_dir)
-                    zip_out.write(full_path, rel_path)
-
-        size = os.path.getsize(output_path)
-        print(f"  Bundle created: {output_path} ({size} bytes)")
+            shared_budget.begin_commit()
+            os.replace(tmp_output, output_path)
+            tmp_output = None
+            shared_budget.mark_committed()
+            size = os.path.getsize(output_path)
+            print(f"  Bundle created: {output_path} ({size} bytes)")
+    finally:
+        content_limits._cleanup_quietly(tmp_output)
 
 
 async def upload_to_mcpacks(zip_path: str):

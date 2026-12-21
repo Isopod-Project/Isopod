@@ -138,11 +138,42 @@ test.describe("Bedrock User Management", () => {
     await page.route("**/api/instances/alpha/config", (route) =>
       route.fulfill({ json: { image: "itzg/minecraft-bedrock-server", environment: { TYPE: "BEDROCK", ALLOW_LIST: "true", ALLOW_LIST_USERS: "Blocky Builder" } } }),
     )
+    await page.route("**/api/instances/alpha/users/sync", (route) =>
+      route.fulfill({
+        json: {
+          status: "applied",
+          saved: true,
+          applied_live: true,
+          retry_recommended: false,
+          restart_required: false,
+          restart_only: false,
+          summary: "Permissions saved and applied to the running server.",
+          failed_commands: [],
+          pending_commands: [],
+        },
+      }),
+    )
     await page.route("**/api/instances/alpha/users", (route) => {
       if (route.request().method() === "PUT") {
         saves.push(route.request().postDataJSON())
         return route.fulfill({
-          json: { message: "Users updated successfully", whitelist_enabled: true, environment: { ALLOW_LIST: "true", ALLOW_LIST_USERS: "Blocky Builder,Steve Two", OPS: "Steve Two" } },
+          json: {
+            message: "Permissions saved and applied to the running server.",
+            whitelist_enabled: true,
+            restart_required: false,
+            environment: { ALLOW_LIST: "true", ALLOW_LIST_USERS: "Blocky Builder,Steve Two", OPS: "Steve Two" },
+            live_sync: {
+              status: "applied",
+              saved: true,
+              applied_live: true,
+              retry_recommended: false,
+              restart_required: false,
+              restart_only: false,
+              summary: "Permissions saved and applied to the running server.",
+              failed_commands: [],
+              pending_commands: [],
+            },
+          },
         })
       }
       return route.fulfill({
@@ -175,7 +206,8 @@ test.describe("Bedrock User Management", () => {
     await page.getByRole("button", { name: "Add Player" }).click()
     await page.getByLabel("Permission for Steve Two").selectOption("4")
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Allowlist and operators saved.")).toBeVisible()
+    await expect(page.getByText("Saved and Applied Live")).toBeVisible()
+    await expect(page.getByText("Permissions saved and applied to the running server.")).toBeVisible()
 
     expect(saves).toHaveLength(1)
     expect(saves[0].whitelist_enabled).toBe(true)
@@ -188,12 +220,32 @@ test.describe("Bedrock User Management", () => {
   })
 
   test("reports that toggling the allowlist requires a restart", async ({ page }) => {
+    const summary = "Allowlist and operators saved. Restart the server to apply the allowlist on/off change."
     await page.route("**/api/instances/alpha/users", (route) =>
-      route.fulfill({ json: { whitelist_enabled: false, restart_required: true, environment: { ALLOW_LIST: "false", ALLOW_LIST_USERS: "", OPS: "" } } }),
+      route.fulfill({
+        json: {
+          message: summary,
+          whitelist_enabled: false,
+          restart_required: true,
+          environment: { ALLOW_LIST: "false", ALLOW_LIST_USERS: "", OPS: "" },
+          live_sync: {
+            status: "restart_required",
+            saved: true,
+            applied_live: false,
+            retry_recommended: false,
+            restart_required: true,
+            restart_only: true,
+            summary,
+            failed_commands: [],
+            pending_commands: [],
+          },
+        },
+      }),
     )
     await page.getByRole("button", { name: "Toggle Allowlist" }).click()
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Allowlist and operators saved. Restart the server to apply the allowlist on/off change.")).toBeVisible()
+    await expect(page.getByText("Saved — Restart Required")).toBeVisible()
+    await expect(page.getByRole("alert").getByText(summary)).toBeVisible()
   })
 
   test("shows the server's error when a gamertag is rejected", async ({ page, errors }) => {

@@ -216,3 +216,30 @@ test.describe("Add Instance server settings", () => {
     await expect.poll(() => created.map((c) => c.properties)).toEqual([{ VIEW_DISTANCE: "12" }])
   })
 })
+
+test.describe("Add Instance icon rejection (#223)", () => {
+  test("surfaces backend icon rejection after creating a custom instance", async ({ page, errors }) => {
+    errors.expect(/400/)
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() !== "POST") return route.fallback()
+      return route.fulfill({ json: { id: "new-server", name: "New Server" } })
+    })
+    await page.route("**/api/instances/new-server/icon", (route) =>
+      route.fulfill({ status: 400, json: { detail: "Invalid icon data." } }),
+    )
+    await page.goto("/")
+    await expect(page.getByText("Alpha Server").first()).toBeVisible()
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.getByPlaceholder("e.g. My Modded World").fill("New Server")
+    await page.locator('input[type="file"][accept*="image/x-icon"]').last().setInputFiles({
+      name: "evil.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from("<svg/>"),
+    })
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect(page.getByText("Icon Upload Failed")).toBeVisible()
+    await expect(page.getByText(/custom icon was rejected: Invalid icon data\./)).toBeVisible()
+  })
+})
