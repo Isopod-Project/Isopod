@@ -445,10 +445,41 @@ test.describe("User Management tab", () => {
 
   test.beforeEach(async ({ page }) => {
     saves = []
+    await page.route("**/api/instances/alpha/users/sync", (route) =>
+      route.fulfill({
+        json: {
+          status: "applied",
+          saved: true,
+          applied_live: true,
+          retry_recommended: false,
+          restart_required: false,
+          restart_only: false,
+          summary: "Permissions saved and applied to the running server.",
+          failed_commands: [],
+          pending_commands: [],
+        },
+      }),
+    )
     await page.route("**/api/instances/alpha/users", (route) => {
       if (route.request().method() === "PUT") {
         saves.push(route.request().postDataJSON())
-        return route.fulfill({ json: { message: "ok" } })
+        return route.fulfill({
+          json: {
+            message: "Permissions saved and applied to the running server.",
+            restart_required: false,
+            live_sync: {
+              status: "applied",
+              saved: true,
+              applied_live: true,
+              retry_recommended: false,
+              restart_required: false,
+              restart_only: false,
+              summary: "Permissions saved and applied to the running server.",
+              failed_commands: [],
+              pending_commands: [],
+            },
+          },
+        })
       }
       return route.fulfill({
         headers: { "X-Whitelist-Enabled": "true" },
@@ -467,7 +498,8 @@ test.describe("User Management tab", () => {
 
   async function save(page: Page) {
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("User management and whitelist saved successfully.")).toBeVisible()
+    await expect(page.getByText("Saved and Applied Live")).toBeVisible()
+    await expect(page.getByText("Permissions saved and applied to the running server.")).toBeVisible()
     await page.getByRole("button", { name: "OK" }).click()
     return saves[0]
   }

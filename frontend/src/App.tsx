@@ -25,6 +25,7 @@ import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { formatBytes, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
+import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
 
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
@@ -456,9 +457,25 @@ export default function App() {
       // Bedrock only: the Xbox user ID operators are stored by
       xuid?: string | null;
    }
+   interface UserSyncFailure {
+      command: string;
+      error: string;
+   }
+   interface UserPermissionSync {
+      status: "applied" | "saved_stopped" | "restart_required" | "pending_retry";
+      saved: boolean;
+      applied_live: boolean;
+      retry_recommended: boolean;
+      restart_required: boolean;
+      summary: string;
+      failed_commands?: UserSyncFailure[];
+      pending_commands?: string[];
+   }
    const [instanceUsers, setInstanceUsers] = useState<InstanceUser[]>([]);
    const [isUsersLoading, setIsUsersLoading] = useState(false);
    const [isUsersSaving, setIsUsersSaving] = useState(false);
+   const [isUsersSyncRetrying, setIsUsersSyncRetrying] = useState(false);
+   const [userPermissionSync, setUserPermissionSync] = useState<UserPermissionSync | null>(null);
    const [userSearchText, setUserSearchText] = useState("");
    const [userSearchPreview, setUserSearchPreview] = useState<{ name: string, uuid: string } | null>(null);
    const [isUserSearchVerifying, setIsUserSearchVerifying] = useState(false);
@@ -895,18 +912,24 @@ export default function App() {
             });
 
             const data = await promise;
-            if (data?.id) await uploadNewInstanceIcon(data.id);
+            const iconError = data?.id ? await uploadNewInstanceIcon(data.id) : null;
             await fetchInstances();
             if (data?.id) setSelectedId(data.id);
             setIsAddModalOpen(false);
             setImportFile(null);
+            setNewIconFile(null);
             setNewName("");
             setImportProgress(null);
             setImportStatus("");
-            await showAlert(
-               data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
-               data?.warning ? "Imported with changes" : "Success",
-            );
+            if (iconError) {
+               const baseMsg = data?.warning ? `Instance imported. ${data.warning}` : "Instance imported.";
+               await showAlert(`${baseMsg} However, the custom icon was rejected: ${iconError}`, "Icon Upload Failed");
+            } else {
+               await showAlert(
+                  data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
+                  data?.warning ? "Imported with changes" : "Success",
+               );
+            }
             setIsCreating(false);
             return;
          }
@@ -942,13 +965,14 @@ export default function App() {
          });
          if (!res.ok) throw await responseError(res, "Failed to create instance");
          const data = await res.json();
-         await uploadNewInstanceIcon(data.id);
+         const iconError = await uploadNewInstanceIcon(data.id);
 
          setInstances((prev: Instance[]) => [...prev, data]);
          setIsAddModalOpen(false);
 
          // Reset states
          setNewName("");
+         setNewIconFile(null);
          setSelectedModpack(null);
          setModpackVersions([]);
          setSelectedModpackVersion("");
@@ -971,6 +995,9 @@ export default function App() {
          // Await the refresh before selecting so its first-instance fallback doesn't override the new selection
          await fetchInstances();
          setSelectedId(data.id);
+         if (iconError) {
+            await showAlert(`Instance created, but its custom icon was rejected: ${iconError}`, "Icon Upload Failed");
+         }
       } catch (e) {
          console.error(e);
          await showCurseForgeError(`Failed to create instance: ${errorMessage(e)}`, "Creation Failed");
@@ -1039,7 +1066,8 @@ export default function App() {
             setIconCacheBuster(Date.now());
             await fetchInstances();
          } else {
-            await showAlert("Failed to upload icon. Ensure it is a valid image.", "Upload Error");
+            const data = await res.json().catch(() => null);
+            await showAlert(data?.detail || "Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.", "Upload Error");
          }
       } catch (err) {
          console.error(err);
@@ -1049,15 +1077,21 @@ export default function App() {
       e.target.value = "";
    };
 
-   const uploadNewInstanceIcon = async (instanceId: string) => {
-      if (!newIconFile) return;
+   const uploadNewInstanceIcon = async (instanceId: string): Promise<string | null> => {
+      if (!newIconFile) return null;
       const formData = new FormData();
       formData.append("file", newIconFile);
       try {
          const res = await fetch(`/api/instances/${instanceId}/icon`, { method: "POST", body: formData });
-         if (res.ok) setIconCacheBuster(Date.now());
+         if (res.ok) {
+            setIconCacheBuster(Date.now());
+            return null;
+         }
+         const data = await res.json().catch(() => null);
+         return data?.detail || "Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.";
       } catch (err) {
          console.error("Failed to upload instance icon", err);
+         return "Error uploading icon to server.";
       }
    };
 
@@ -1158,7 +1192,10 @@ export default function App() {
    const fetchInstanceUsers = async (id: string) => {
       setIsUsersLoading(true);
       try {
-         const res = await fetch(`/api/instances/${id}/users`);
+         const [res, syncRes] = await Promise.all([
+            fetch(`/api/instances/${id}/users`),
+            fetch(`/api/instances/${id}/users/sync`).catch(() => null),
+         ]);
          if (res.ok) {
             const data = await res.json();
             const usersList: InstanceUser[] = Array.isArray(data) ? data : (data.users || []);
@@ -1181,11 +1218,25 @@ export default function App() {
                applySavedEnv(env => isBedrockType(env.TYPE) ? env : { ...env, ENABLE_WHITELIST: whitelistOn ? "true" : "false" });
             }
          }
+         if (syncRes && syncRes.ok) {
+            const syncData = await syncRes.json().catch(() => null);
+            setUserPermissionSync(syncData);
+         } else {
+            setUserPermissionSync(null);
+         }
       } catch (e) {
          console.error("Failed to fetch instance users", e);
       } finally {
          setIsUsersLoading(false);
       }
+   };
+
+   const permissionSyncAlertTitle = (sync: UserPermissionSync | null | undefined) => {
+      if (!sync) return "Saved";
+      if (sync.status === "pending_retry") return "Saved — Live Sync Failed";
+      if (sync.status === "restart_required") return "Saved — Restart Required";
+      if (sync.status === "applied") return "Saved and Applied Live";
+      return "Saved";
    };
 
    const saveInstanceUsers = async (id: string) => {
@@ -1205,7 +1256,12 @@ export default function App() {
             setSavedUsers({ users: instanceUsers, whitelistOn: isWlOn });
             // Bedrock saves return the ALLOW_LIST, ALLOW_LIST_USERS and OPS they wrote
             applySavedEnv(env => data.environment ? { ...env, ...data.environment } : { ...env, ENABLE_WHITELIST: isWlOn ? "true" : "false" });
-            await showAlert(isBedrockType(config.environment?.["TYPE"]) ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.") : "User management and whitelist saved successfully.", "Success");
+            const sync: UserPermissionSync | null = data.live_sync || null;
+            setUserPermissionSync(sync);
+            const message = sync?.summary || data.message || (isBedrockType(config.environment?.["TYPE"])
+               ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.")
+               : "User management and whitelist saved successfully.");
+            await showAlert(message, permissionSyncAlertTitle(sync));
          } else {
             const data = await res.json().catch(() => null);
             throw new Error(data?.detail || "Failed to save user configuration");
@@ -1214,6 +1270,25 @@ export default function App() {
          await showAlert("Error saving users: " + e.message, "Save Failed");
       } finally {
          setIsUsersSaving(false);
+      }
+   };
+
+   const retryInstanceUserSync = async (id: string) => {
+      if (!id) return;
+      setIsUsersSyncRetrying(true);
+      try {
+         const res = await fetch(`/api/instances/${id}/users/sync`, { method: "POST" });
+         const data = await res.json().catch(() => ({}));
+         if (!res.ok) {
+            throw new Error(data?.detail || "Failed to retry live permission sync");
+         }
+         const sync: UserPermissionSync | null = data.live_sync || null;
+         setUserPermissionSync(sync);
+         await showAlert(sync?.summary || data.message || "Permission sync updated.", permissionSyncAlertTitle(sync));
+      } catch (e: any) {
+         await showAlert("Error retrying live permission sync: " + e.message, "Sync Retry Failed");
+      } finally {
+         setIsUsersSyncRetrying(false);
       }
    };
 
@@ -2208,9 +2283,7 @@ export default function App() {
    const selectedMod = selectedMods.length === 1 ? selectedMods[0] : null;
    const selectedEnabledMods = selectedMods.filter(m => m.enabled);
    const selectedDisabledMods = selectedMods.filter(m => !m.enabled);
-   const selectedModHomepage = selectedMod
-      ? selectedMod.url || (selectedMod.id ? `https://modrinth.com/mod/${selectedMod.id}` : null)
-      : null;
+   const selectedModHomepage = resolveModHomepageUrl(selectedMod);
 
    const clearModSelection = () => {
       setSelectedModKeys([]);
@@ -5269,6 +5342,52 @@ export default function App() {
                                     </div>
                                  </div>
 
+                                 {/* Live Permission Synchronization Status Banner (#224) */}
+                                 {userPermissionSync && (userPermissionSync.status === "pending_retry" || userPermissionSync.status === "restart_required") && (
+                                    <div
+                                       role="alert"
+                                       className={`flex flex-col gap-2.5 p-4 rounded-xl border text-xs ${
+                                          userPermissionSync.status === "pending_retry"
+                                             ? "bg-red-500/10 border-red-500/40 text-red-200"
+                                             : "bg-amber-500/10 border-amber-500/40 text-amber-200"
+                                       }`}
+                                    >
+                                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                          <div className="flex items-start gap-2.5">
+                                             <AlertTriangle className={`w-4 h-4 shrink-0 mt-0.5 ${userPermissionSync.status === "pending_retry" ? "text-red-400" : "text-amber-400"}`} />
+                                             <div className="space-y-1">
+                                                <div className="font-bold">
+                                                   {userPermissionSync.status === "pending_retry"
+                                                      ? "Saved to disk — live permission sync failed"
+                                                      : "Saved to disk — restart required"}
+                                                </div>
+                                                <p className="text-neutral-300">{userPermissionSync.summary}</p>
+                                             </div>
+                                          </div>
+                                          {userPermissionSync.retry_recommended && selectedInstance && (
+                                             <button
+                                                type="button"
+                                                disabled={isUsersSyncRetrying}
+                                                onClick={() => retryInstanceUserSync(selectedInstance.id)}
+                                                className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/50 text-red-100 font-bold text-xs transition-all disabled:opacity-50"
+                                             >
+                                                <RefreshCw className={`w-3.5 h-3.5 ${isUsersSyncRetrying ? "animate-spin" : ""}`} />
+                                                Retry Live Sync
+                                             </button>
+                                          )}
+                                       </div>
+                                       {userPermissionSync.failed_commands && userPermissionSync.failed_commands.length > 0 && (
+                                          <ul className="pl-6 space-y-1 text-[11px] font-mono text-red-200/90 list-disc">
+                                             {userPermissionSync.failed_commands.map((f, i) => (
+                                                <li key={`${f.command}-${i}`}>
+                                                   <span>{f.command}</span>: <span className="font-sans text-neutral-300">{f.error}</span>
+                                                </li>
+                                             ))}
+                                          </ul>
+                                       )}
+                                    </div>
+                                 )}
+
                                  {/* State Notification Banner */}
                                  {usersWhitelistOn ? (
                                     <div className="flex items-center gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-300">
@@ -6226,9 +6345,8 @@ export default function App() {
 
                                           <button
                                              disabled={!selectedModHomepage}
-                                             onClick={() => {
-                                                if (selectedModHomepage) window.open(selectedModHomepage, '_blank');
-                                             }}
+                                             onClick={() => openModHomepage(selectedModHomepage)}
+                                             title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedModHomepage
                                                    ? 'bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838]'
                                                    : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
@@ -8504,9 +8622,10 @@ export default function App() {
                <button
                   disabled={!selectedModHomepage}
                   onClick={() => {
-                     if (selectedModHomepage) window.open(selectedModHomepage, "_blank");
+                     openModHomepage(selectedModHomepage);
                      setModContextMenu(null);
                   }}
+                  title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedModHomepage
                      ? 'hover:bg-[#3E8ED0] hover:text-white'
                      : 'text-neutral-600 cursor-not-allowed'}`}
@@ -8830,14 +8949,14 @@ export default function App() {
             type="file"
             ref={iconInputRef}
             className="hidden"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon"
             onChange={handleIconUpload}
          />
          <input
             type="file"
             ref={newIconInputRef}
             className="hidden"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon"
             onChange={(e) => {
                if (e.target.files?.[0]) setNewIconFile(e.target.files[0]);
                e.target.value = "";

@@ -19,6 +19,8 @@ import uuid as uuidlib
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
+from . import content_limits
+
 ADDON_EXTENSIONS = (".mcpack", ".mcaddon")
 # The Resource Packs tab takes single packs only; a .mcaddon belongs in the Add-ons tab
 RESOURCE_PACK_EXTENSIONS = (".mcpack",)
@@ -36,9 +38,11 @@ NOT_ADDON_MODULES = {"skin_pack": "a skin pack", "world_template": "a world temp
 DEFAULT_LEVEL_NAME = "Bedrock level"
 
 # Limits on what an upload may unpack to, so a zip bomb can't fill the disk
-MAX_ENTRIES = 20000
-MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
-MAX_NESTED_BYTES = 256 * 1024 * 1024
+MAX_ENTRIES = content_limits._env_int("ISOPOD_ADDON_MAX_ENTRIES", 50_000)
+MAX_UNPACKED_BYTES = content_limits._env_int("ISOPOD_ADDON_MAX_UNPACKED_BYTES", 2 * 1024 * 1024 * 1024)
+MAX_NESTED_BYTES = content_limits._env_int("ISOPOD_ADDON_MAX_NESTED_BYTES", 512 * 1024 * 1024)
+MAX_MEMBER_BYTES = content_limits._env_int("ISOPOD_ADDON_MAX_MEMBER_BYTES", 512 * 1024 * 1024)
+MAX_MANIFEST_BYTES = content_limits._env_int("ISOPOD_ADDON_MAX_MANIFEST_BYTES", 4 * 1024 * 1024)
 
 # Packs BDS ships in behavior_packs/ and resource_packs/. They're hidden unless a world turns one on.
 BUILTIN_PACK_RE = re.compile(r"^(vanilla|chemistry|experimental|editor|server_)", re.IGNORECASE)
@@ -208,19 +212,54 @@ def _is_symlink(info: zipfile.ZipInfo) -> bool:
 
 
 class _Budget:
-    """Counts entries and bytes across an upload and its nested archives."""
+    """Counts entries and both declared and actual expanded bytes across an upload and its nested archives."""
 
-    def __init__(self):
+    def __init__(self, shared: Optional[content_limits.ArchiveBudget] = None):
         self.entries = 0
         self.bytes = 0
+        self.actual_bytes = 0
+        self._shared = shared
+
+    def check_deadline(self) -> None:
+        if self._shared is not None:
+            self._shared.check_deadline()
 
     def add(self, info: zipfile.ZipInfo) -> None:
+        self.check_deadline()
         self.entries += 1
         self.bytes += info.file_size
         if self.entries > MAX_ENTRIES:
             raise AddonError(f"It has more than {MAX_ENTRIES} files, so it wasn't installed.")
+        if info.file_size > MAX_MEMBER_BYTES:
+            raise AddonError(f"{info.filename} is too large to unpack.")
         if self.bytes > MAX_UNPACKED_BYTES:
             raise AddonError(f"It unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MB, so it wasn't installed.")
+
+    def consume_actual(self, chunk_len: int, member_so_far: int, filename: str, member_limit: Optional[int] = None) -> None:
+        self.check_deadline()
+        limit = MAX_MEMBER_BYTES if member_limit is None else min(MAX_MEMBER_BYTES, member_limit)
+        if member_so_far > limit:
+            raise AddonError(f"{filename} is too large to unpack.")
+        self.actual_bytes += chunk_len
+        if self.actual_bytes > MAX_UNPACKED_BYTES:
+            raise AddonError(f"It unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MB, so it wasn't installed.")
+
+
+def _read_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, budget: _Budget, max_bytes: Optional[int] = None) -> bytes:
+    limit = MAX_MEMBER_BYTES if max_bytes is None else min(MAX_MEMBER_BYTES, max_bytes)
+    if info.file_size > limit:
+        raise AddonError(f"{info.filename} is too large to unpack.")
+    buf = io.BytesIO()
+    member_bytes = 0
+    with zf.open(info, "r") as src:
+        while True:
+            chunk = src.read(content_limits.CHUNK_SIZE)
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            budget.consume_actual(len(chunk), member_bytes, info.filename, member_limit=limit)
+            buf.write(chunk)
+    return buf.getvalue()
 
 
 def _open_zip(source, label: str) -> zipfile.ZipFile:
@@ -269,26 +308,40 @@ def _collect_packs(zf: zipfile.ZipFile, budget: _Budget, nested: bool) -> List[T
                 continue
             if info.file_size > MAX_NESTED_BYTES:
                 raise AddonError(f"{path} is too large to unpack.")
-            inner = _open_zip(io.BytesIO(zf.read(info)), path)
+            nested_bytes = _read_bounded(zf, info, budget, max_bytes=MAX_NESTED_BYTES)
+            inner = _open_zip(io.BytesIO(nested_bytes), path)
             packs.extend(_collect_packs(inner, budget, nested=True))
     return packs
 
 
-def _extract(zf: zipfile.ZipFile, files: List[Tuple[zipfile.ZipInfo, str]], dest: str) -> None:
+def _extract(zf: zipfile.ZipFile, files: List[Tuple[zipfile.ZipInfo, str]], dest: str, budget: _Budget) -> None:
     for info, rel in files:
         target = os.path.join(dest, *rel.split("/"))
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        member_bytes = 0
         with zf.open(info) as src, open(target, "wb") as out:
-            shutil.copyfileobj(src, out)
+            while True:
+                chunk = src.read(content_limits.CHUNK_SIZE)
+                if not chunk:
+                    break
+                member_bytes += len(chunk)
+                budget.consume_actual(len(chunk), member_bytes, info.filename)
+                out.write(chunk)
 
 
-def unpack_addon(archive_path: str, work_dir: str, label: str = "The file") -> List[dict]:
+def unpack_addon(
+    archive_path: str,
+    work_dir: str,
+    label: str = "The file",
+    *,
+    shared_budget: Optional[content_limits.ArchiveBudget] = None,
+) -> List[dict]:
     """Unpack every pack in an .mcpack or .mcaddon into work_dir and read its manifest.
 
     Returns one dict per pack: the parsed manifest plus "path", the unpacked folder.
     Raises AddonError, before installing anything, if the archive or any pack in it is bad.
     """
-    budget = _Budget()
+    budget = _Budget(shared=shared_budget)
     with _open_zip(archive_path, label) as zf:
         packs = _collect_packs(zf, budget, nested=False)
         if not packs:
@@ -298,12 +351,12 @@ def unpack_addon(archive_path: str, work_dir: str, label: str = "The file") -> L
             manifest_member = next(info for info, rel in files if rel.lower() == "manifest.json")
             fallback = root.rsplit("/", 1)[-1] if root else os.path.splitext(os.path.basename(label))[0]
             try:
-                manifest = parse_manifest(pack_zip.read(manifest_member))
+                manifest = parse_manifest(_read_bounded(pack_zip, manifest_member, budget, max_bytes=MAX_MANIFEST_BYTES))
             except AddonError as e:
                 where = f"The pack in {root}/" if root else "The pack"
                 raise AddonError(f"{where} can't be installed. {e}")
             dest = os.path.join(work_dir, str(i))
-            _extract(pack_zip, files, dest)
+            _extract(pack_zip, files, dest, budget)
             resolve_names(manifest, dest, fallback)
             manifest["path"] = dest
             result.append(manifest)
@@ -432,8 +485,15 @@ def _folder_name(name: str, pack_id: str) -> str:
     return f"{slug}_{pack_id[:8]}"
 
 
-def install_addon(data_dir: str, archive_path: str, filename: str, env: Optional[dict] = None,
-                  kind: Optional[str] = None) -> List[dict]:
+def install_addon(
+    data_dir: str,
+    archive_path: str,
+    filename: str,
+    env: Optional[dict] = None,
+    kind: Optional[str] = None,
+    *,
+    shared_budget: Optional[content_limits.ArchiveBudget] = None,
+) -> List[dict]:
     """Install every pack in an uploaded .mcpack or .mcaddon and turn it on for the world.
 
     With kind="resource" (the Resource Packs tab), only a .mcpack of resource packs is accepted.
@@ -454,9 +514,12 @@ def install_addon(data_dir: str, archive_path: str, filename: str, env: Optional
     existing = _scan_packs(data_dir)
     installed = []
     with tempfile.TemporaryDirectory(dir=data_dir if os.path.isdir(data_dir) else None) as work:
-        packs = unpack_addon(archive_path, work, filename)
+        packs = unpack_addon(archive_path, work, filename, shared_budget=shared_budget)
         if kind and any(pack["kind"] != kind for pack in packs):
             raise AddonError("It's a behavior pack, not a resource pack. Install it from the Add-ons tab.")
+        # Atomically gate commit against cancellation/timeout before touching installed packs or world JSON (#222)
+        if shared_budget is not None:
+            shared_budget.begin_commit()
         for pack in packs:
             base = os.path.join(data_dir, PACK_DIRS[pack["kind"]][0])
             os.makedirs(base, exist_ok=True)
@@ -476,6 +539,8 @@ def install_addon(data_dir: str, archive_path: str, filename: str, env: Optional
                 "folder": os.path.basename(dest),
                 "beta_apis": pack["beta_apis"],
             })
+        if shared_budget is not None:
+            shared_budget.mark_committed()
     return installed
 
 

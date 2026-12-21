@@ -17,7 +17,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from . import instance_compose
+from . import content_limits, instance_compose
 
 # Dependencies on the game or the loader itself, not on another mod.
 PLATFORM_IDS = {
@@ -63,15 +63,27 @@ def _fabric_depends(depends) -> List[str]:
     return []
 
 
-def _manifest_version(names: set, z: zipfile.ZipFile) -> str:
-    if "META-INF/MANIFEST.MF" not in names:
+def _manifest_version(
+    info_map: Dict[str, zipfile.ZipInfo],
+    z: zipfile.ZipFile,
+    budget: content_limits.ArchiveBudget,
+) -> str:
+    if "META-INF/MANIFEST.MF" not in info_map:
         return ""
-    text = z.read("META-INF/MANIFEST.MF").decode("utf-8", errors="ignore")
+    raw = content_limits.read_zip_member(
+        z, info_map["META-INF/MANIFEST.MF"], budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+    )
+    text = raw.decode("utf-8", errors="ignore")
     match = re.search(r"^Implementation-Version:\s*(\S+)", text, re.MULTILINE)
     return match.group(1) if match else ""
 
 
-def _forge_info(text: str, names: set, z: zipfile.ZipFile) -> dict:
+def _forge_info(
+    text: str,
+    info_map: Dict[str, zipfile.ZipInfo],
+    z: zipfile.ZipFile,
+    budget: content_limits.ArchiveBudget,
+) -> dict:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
@@ -81,7 +93,7 @@ def _forge_info(text: str, names: set, z: zipfile.ZipFile) -> dict:
     mod_id = first.get("modId") or (re.search(r'modId\s*=\s*["\']([^"\']+)', text) or [None, None])[1]
     version = str(first.get("version") or "")
     if not version or version.startswith("${"):
-        version = _manifest_version(names, z)
+        version = _manifest_version(info_map, z, budget)
     depends = []
     for dep_list in (data.get("dependencies") or {}).values():
         for dep in dep_list if isinstance(dep_list, list) else []:
@@ -97,40 +109,76 @@ def _forge_info(text: str, names: set, z: zipfile.ZipFile) -> dict:
     }
 
 
-def read_jar(data: bytes, filename: str, _depth: int = 0) -> dict:
-    """The mod ID, name, version, required mod dependencies, and IDs a jar provides (itself and bundled libraries)."""
+def read_jar(
+    data: bytes,
+    filename: str,
+    _depth: int = 0,
+    _budget: Optional[content_limits.ArchiveBudget] = None,
+) -> dict:
+    """The mod ID, name, version, required mod dependencies, and IDs a jar provides (itself and bundled libraries).
+
+    Enforces shared ArchiveBudget limits across outer metadata and nested META-INF/jars reads (#222).
+    """
     info = {"id": None, "name": None, "version": "", "depends": [], "provides": []}
-    nested: List[str] = []
+    budget = _budget or content_limits.ArchiveBudget(
+        max_members=content_limits.JAR_MAX_MEMBERS,
+        max_member_bytes=content_limits.ROLLBACK_NESTED_JAR_MAX_BYTES,
+        max_total_bytes=content_limits.ROLLBACK_MAX_TOTAL_READ_BYTES,
+        max_depth=1,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label=filename,
+    )
     try:
+        budget.enter_nested(_depth)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            names = set(z.namelist())
-            if "fabric.mod.json" in names:
-                meta = json.loads(z.read("fabric.mod.json").decode("utf-8", errors="ignore"), strict=False)
+            info_map: Dict[str, zipfile.ZipInfo] = {}
+            for member_info in z.infolist():
+                budget.count_member(member_info, check_declared_size=False)
+                info_map[member_info.filename] = member_info
+            names = set(info_map)
+            meta_limit = content_limits.JAR_MAX_METADATA_BYTES
+            if "fabric.mod.json" in info_map:
+                raw = content_limits.read_zip_member(z, info_map["fabric.mod.json"], budget, max_bytes=meta_limit)
+                meta = json.loads(raw.decode("utf-8", errors="ignore"), strict=False)
                 info.update(id=meta.get("id"), name=meta.get("name"), version=str(meta.get("version") or ""),
                             depends=_fabric_depends(meta.get("depends")), provides=list(meta.get("provides") or []))
-            elif "quilt.mod.json" in names:
-                loader = json.loads(z.read("quilt.mod.json").decode("utf-8", errors="ignore"), strict=False).get("quilt_loader") or {}
+            elif "quilt.mod.json" in info_map:
+                raw = content_limits.read_zip_member(z, info_map["quilt.mod.json"], budget, max_bytes=meta_limit)
+                loader = json.loads(raw.decode("utf-8", errors="ignore"), strict=False).get("quilt_loader") or {}
                 provides = [p if isinstance(p, str) else (p or {}).get("id", "") for p in loader.get("provides") or []]
                 info.update(id=loader.get("id"), name=(loader.get("metadata") or {}).get("name"),
                             version=str(loader.get("version") or ""), depends=_fabric_depends(loader.get("depends")),
                             provides=provides)
-            elif "META-INF/neoforge.mods.toml" in names or "META-INF/mods.toml" in names:
-                toml_name = "META-INF/neoforge.mods.toml" if "META-INF/neoforge.mods.toml" in names else "META-INF/mods.toml"
-                info.update(_forge_info(z.read(toml_name).decode("utf-8", errors="ignore"), names, z))
-            elif "plugin.yml" in names or "paper-plugin.yml" in names:
-                meta = yaml.safe_load(z.read("paper-plugin.yml" if "paper-plugin.yml" in names else "plugin.yml")) or {}
+            elif "META-INF/neoforge.mods.toml" in info_map or "META-INF/mods.toml" in info_map:
+                toml_name = "META-INF/neoforge.mods.toml" if "META-INF/neoforge.mods.toml" in info_map else "META-INF/mods.toml"
+                raw = content_limits.read_zip_member(z, info_map[toml_name], budget, max_bytes=meta_limit)
+                info.update(_forge_info(raw.decode("utf-8", errors="ignore"), info_map, z, budget))
+            elif "plugin.yml" in info_map or "paper-plugin.yml" in info_map:
+                yml_name = "paper-plugin.yml" if "paper-plugin.yml" in info_map else "plugin.yml"
+                raw = content_limits.read_zip_member(z, info_map[yml_name], budget, max_bytes=meta_limit)
+                meta = yaml.safe_load(raw) or {}
                 info.update(id=meta.get("name"), name=meta.get("name"), version=str(meta.get("version") or ""),
                             depends=list(meta.get("depend") or []))
-            elif "mcmod.info" in names:
-                meta = json.loads(z.read("mcmod.info").decode("utf-8", errors="ignore"), strict=False)
+            elif "mcmod.info" in info_map:
+                raw = content_limits.read_zip_member(z, info_map["mcmod.info"], budget, max_bytes=meta_limit)
+                meta = json.loads(raw.decode("utf-8", errors="ignore"), strict=False)
                 item = meta[0] if isinstance(meta, list) and meta else {}
                 info.update(id=item.get("modid"), name=item.get("name"), version=str(item.get("version") or ""))
             if _depth == 0:
-                nested = [n for n in names if n.startswith(NESTED_JAR_DIRS) and n.endswith(".jar")]
-                for n in nested:
-                    inner = read_jar(z.read(n), os.path.basename(n), _depth + 1)
-                    info["provides"] = list(info["provides"]) + [inner["id"]] + list(inner["provides"])
-    except (zipfile.BadZipFile, ValueError, KeyError, yaml.YAMLError, OSError):
+                nested = [n for n in sorted(names) if n.startswith(NESTED_JAR_DIRS) and n.endswith(".jar")]
+                for n in nested[:content_limits.ROLLBACK_MAX_NESTED_JARS]:
+                    try:
+                        nested_bytes = content_limits.read_zip_member(
+                            z,
+                            info_map[n],
+                            budget,
+                            max_bytes=content_limits.ROLLBACK_NESTED_JAR_MAX_BYTES,
+                        )
+                        inner = read_jar(nested_bytes, os.path.basename(n), _depth + 1, _budget=budget)
+                        info["provides"] = list(info["provides"]) + [inner["id"]] + list(inner["provides"])
+                    except content_limits.ContentLimitError:
+                        break
+    except (zipfile.BadZipFile, ValueError, KeyError, yaml.YAMLError, OSError, content_limits.ContentLimitError):
         pass
     file_id, file_version = _id_from_filename(filename)
     info["id"] = str(info["id"] or file_id).lower()

@@ -18,6 +18,8 @@ from typing import Dict, List, Optional
 
 import httpx
 
+from . import content_limits
+
 MODRINTH_API = "https://api.modrinth.com/v2"
 
 # Saved in the instance root, keyed by modpack version so a version change refetches it.
@@ -231,19 +233,56 @@ async def save_from_index(client: httpx.AsyncClient, instance_path: str, modpack
     save(instance_path, modpack, version_id, await build_mod_list(client, index_data))
 
 
+def parse_mrpack_index(raw_bytes: bytes, *, budget: Optional[content_limits.ArchiveBudget] = None) -> Optional[dict]:
+    """Parse modrinth.index.json from bounded .mrpack bytes under explicit archive/metadata budgets (#222)."""
+    shared = budget or content_limits.ArchiveBudget(
+        max_members=content_limits.MODPACK_MAX_MEMBERS,
+        max_member_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label="Modpack archive",
+    )
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+        infos = z.infolist()
+        target = None
+        for info in infos:
+            shared.count_member(info, check_declared_size=False)
+            if info.filename == "modrinth.index.json":
+                target = info
+        if target is None:
+            return None
+        raw_index = content_limits.read_zip_member(
+            z, target, shared, max_bytes=content_limits.MODPACK_MAX_METADATA_BYTES
+        )
+        return json.loads(raw_index.decode("utf-8"))
+
+
 async def _download_index(client: httpx.AsyncClient, version: dict) -> Optional[dict]:
     """The modrinth.index.json inside a version's .mrpack, or None if it can't be read."""
     mrpack_url = next((f.get("url") for f in version.get("files", [])
                        if f.get("filename", "").lower().endswith(".mrpack")), None)
     if not mrpack_url:
         return None
-    res = await client.get(mrpack_url, follow_redirects=True)
-    if res.status_code != 200:
-        return None
-    with zipfile.ZipFile(io.BytesIO(res.content)) as z:
-        if "modrinth.index.json" not in z.namelist():
-            return None
-        return json.loads(z.read("modrinth.index.json").decode("utf-8"))
+    raw = await content_limits.stream_download_bytes(
+        client,
+        mrpack_url,
+        max_bytes=content_limits.MAX_MRPACK_BYTES,
+        deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+        follow_redirects=True,
+        label="Modpack archive",
+    )
+    budget = content_limits.ArchiveBudget(
+        max_members=content_limits.MODPACK_MAX_MEMBERS,
+        max_member_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label="Modpack archive",
+    )
+    return await content_limits.run_bounded(
+        lambda: parse_mrpack_index(raw, budget=budget),
+        timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+        budget=budget,
+    )
 
 
 async def get_mods(instance_path: str, modpack: str, version_id: Optional[str]) -> List[dict]:
@@ -377,11 +416,13 @@ async def load_target(modpack: str, version_id: str) -> dict:
         raise ModpackError("That version isn't part of this modpack.", 404)
     name = version.get("version_number")
     try:
-        async with httpx.AsyncClient(timeout=120, headers=HEADERS) as client:
+        async with httpx.AsyncClient(timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE, headers=HEADERS) as client:
             index_data = await _download_index(client, version)
             if not index_data:
                 raise ModpackError(f"Couldn't read the modpack file for {name}.")
             mods = await build_mod_list(client, index_data)
+    except content_limits.ContentLimitError as e:
+        raise ModpackError(str(e), e.status_code)
     except (httpx.HTTPError, ValueError, zipfile.BadZipFile) as e:
         raise ModpackError(f"Couldn't download {name} from Modrinth: {e}")
     game_versions = version.get("game_versions") or []

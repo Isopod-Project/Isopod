@@ -258,8 +258,13 @@ class ModFilenameTests(FilePathTestCase):
 class IconTests(FilePathTestCase):
     def test_icon_does_not_write_through_a_planted_link(self):
         os.symlink(os.path.join(self.outside, "victim.png"), os.path.join(self.inst, "data", "server-icon.png"))
-        with self.assertRaises(OSError):
-            asyncio.run(main.upload_icon("inst", upload("icon.png", b"not an image")))
+        from PIL import Image
+        icon = io.BytesIO()
+        Image.new("RGB", (1, 1)).save(icon, "PNG")
+        with self.assertRaises(main.HTTPException) as rejected:
+            asyncio.run(main.upload_icon("inst", upload("icon.png", icon.getvalue())))
+        self.assertEqual(rejected.exception.status_code, 400)
+        self.assertIn('symlink', rejected.exception.detail)
         self.assertFalse(os.path.exists(os.path.join(self.outside, "victim.png")))
 
 
