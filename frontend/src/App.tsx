@@ -1034,7 +1034,8 @@ export default function App() {
             setIconCacheBuster(Date.now());
             await fetchInstances();
          } else {
-            await showAlert("Failed to upload icon. Ensure it is a valid image.", "Upload Error");
+            const data = await res.json().catch(() => null);
+            await showAlert(data?.detail || "Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.", "Upload Error");
          }
       } catch (err) {
          console.error(err);
@@ -8779,14 +8780,14 @@ export default function App() {
             type="file"
             ref={iconInputRef}
             className="hidden"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon"
             onChange={handleIconUpload}
          />
          <input
             type="file"
             ref={newIconInputRef}
             className="hidden"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon"
             onChange={(e) => {
                if (e.target.files?.[0]) setNewIconFile(e.target.files[0]);
                e.target.value = "";
