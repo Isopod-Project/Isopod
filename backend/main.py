@@ -6,6 +6,7 @@ import re
 import zipfile
 import tempfile
 import asyncio
+import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -4186,6 +4187,26 @@ def get_instance_mods_dir(instance_id: str, create: bool = True) -> str:
     return data_mods
 
 
+def safe_http_url(value: Any) -> Optional[str]:
+    """Return a validated HTTP/HTTPS URL string, or None for unsupported or malformed URLs (#220)."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return None
+    try:
+        _ = parsed.port
+    except ValueError:
+        return None
+    return raw
+
+
 def parse_mod_jar_metadata(jar_path: str) -> dict:
     import base64
     meta = {
@@ -4206,8 +4227,8 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
                 meta["name"] = data.get("name") or data.get("id")
                 meta["version"] = str(data.get("version", ""))
                 meta["summary"] = data.get("description")
-                contact = data.get("contact", {})
-                meta["url"] = contact.get("homepage") or contact.get("sources")
+                contact = data.get("contact") if isinstance(data.get("contact"), dict) else {}
+                meta["url"] = safe_http_url(contact.get("homepage")) or safe_http_url(contact.get("sources"))
                 icon_field = data.get("icon")
                 if isinstance(icon_field, str):
                     icon_file = icon_field
@@ -4220,23 +4241,28 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
                 meta["name"] = q_meta.get("name") or meta["id"]
                 meta["version"] = str(data.get("quilt_loader", {}).get("version", ""))
                 meta["summary"] = q_meta.get("description")
+                q_contact = q_meta.get("contact") if isinstance(q_meta.get("contact"), dict) else {}
+                meta["url"] = safe_http_url(q_contact.get("homepage")) or safe_http_url(q_contact.get("sources"))
                 icon_field = q_meta.get("icon")
                 if isinstance(icon_field, str):
                     icon_file = icon_field
                 elif isinstance(icon_field, dict):
                     icon_file = icon_field.get("128") or icon_field.get("64") or next(iter(icon_field.values()), None)
-            elif "META-INF/mods.toml" in names:
-                content = z.read("META-INF/mods.toml").decode('utf-8', errors='ignore')
+            elif "META-INF/mods.toml" in names or "META-INF/neoforge.mods.toml" in names:
+                toml_name = "META-INF/neoforge.mods.toml" if "META-INF/neoforge.mods.toml" in names else "META-INF/mods.toml"
+                content = z.read(toml_name).decode('utf-8', errors='ignore')
                 import re
                 m_id = re.search(r'modId\s*=\s*["\']([^"\']+)["\']', content)
                 m_name = re.search(r'displayName\s*=\s*["\']([^"\']+)["\']', content)
                 m_ver = re.search(r'version\s*=\s*["\']([^"\']+)["\']', content)
                 m_desc = re.search(r'description\s*=\s*["\']([^"\']+)["\']', content)
+                m_url = re.search(r'displayURL\s*=\s*["\']([^"\']+)["\']', content)
                 m_logo = re.search(r'logoFile\s*=\s*["\']([^"\']+)["\']', content)
                 if m_id: meta["id"] = m_id.group(1)
                 if m_name: meta["name"] = m_name.group(1)
                 if m_ver: meta["version"] = m_ver.group(1)
                 if m_desc: meta["summary"] = m_desc.group(1)
+                if m_url: meta["url"] = safe_http_url(m_url.group(1))
                 if m_logo: icon_file = m_logo.group(1)
             elif "mcmod.info" in names:
                 data = json.loads(z.read("mcmod.info").decode('utf-8', errors='ignore'))
@@ -4246,7 +4272,7 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
                     meta["name"] = item.get("name") or item.get("modid")
                     meta["version"] = str(item.get("version", ""))
                     meta["summary"] = item.get("description")
-                    meta["url"] = item.get("url")
+                    meta["url"] = safe_http_url(item.get("url"))
                     if item.get("logoFile"):
                         icon_file = item.get("logoFile")
 
@@ -4369,7 +4395,7 @@ async def list_instance_mods(instance_id: str):
                 clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
                 cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
                 icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
-                url = jar_meta.get("url") or (cached.get("url") if cached else None)
+                url = safe_http_url(jar_meta.get("url")) or safe_http_url(cached.get("url") if cached else None)
                 summary = jar_meta.get("summary") or (cached.get("summary") if cached else None)
 
                 import re
@@ -4400,7 +4426,7 @@ async def list_instance_mods(instance_id: str):
                     "modified_str": mtime_str,
                     "icon_url": icon_url,
                     "summary": summary,
-                    "url": url or (cf_mod_url(cf_pid, cf_records[cf_pid]) if cf_pid else None),
+                    "url": safe_http_url(url or (cf_mod_url(cf_pid, cf_records[cf_pid]) if cf_pid else None)),
                     "provider": "curseforge" if cf_pid else (cached.get("provider", "local") if cached else "local"),
                     "source": "file"
                 })
@@ -4435,7 +4461,7 @@ async def list_instance_mods(instance_id: str):
                     name = cached.get("name", mid) if cached else mid
                     version = cached.get("latest_version", "-") if cached else "-"
                     icon_url = cached.get("icon_url") if cached else None
-                    url = cached.get("url", f"https://modrinth.com/mod/{mid}") if cached else f"https://modrinth.com/mod/{mid}"
+                    url = safe_http_url(cached.get("url") if cached else None) or safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mid, safe='')}")
                     summary = cached.get("summary") if cached else None
                     is_en = mid in m_enabled
                     mods.append({
@@ -4475,7 +4501,7 @@ async def list_instance_mods(instance_id: str):
                     "modified_str": "Configured",
                     "icon_url": cached.get("icon_url"),
                     "summary": cached.get("summary"),
-                    "url": cf_mod_url(cid, rec),
+                    "url": safe_http_url(cf_mod_url(cid, rec)),
                     "provider": "curseforge",
                     "source": "env"
                 })
