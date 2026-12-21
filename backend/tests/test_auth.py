@@ -345,5 +345,418 @@ class SetupCodeTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))
 
 
+class _HasherProxy:
+    def __init__(self, real, *, verify=None, hash_fn=None):
+        self._real = real
+        self._verify = verify
+        self._hash = hash_fn
+
+    def verify(self, stored_hash, password):
+        if self._verify is not None:
+            return self._verify(stored_hash, password)
+        return self._real.verify(stored_hash, password)
+
+    def hash(self, password):
+        if self._hash is not None:
+            return self._hash(password)
+        return self._real.hash(password)
+
+    def check_needs_rehash(self, stored_hash):
+        return self._real.check_needs_rehash(stored_hash)
+
+
+class AuthHardeningTests(unittest.TestCase):
+    """Bounded login work, lock-free verification and bounded failure tracking (#227)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, ".isopod_auth.json")
+        self.store = auth.AuthStore(
+            self.path,
+            max_concurrent_verifications=2,
+            max_failed_clients=4,
+        )
+        self.client = TestClient(make_app(self.store))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def setup_admin(self):
+        code = self.store.setup_code()
+        res = self.client.post("/api/auth/setup", json={**ADMIN, "setup_code": code})
+        self.assertEqual(res.status_code, 200)
+        return res
+
+    def test_overlong_credentials_rejected_before_password_verification(self):
+        self.setup_admin()
+        too_long_user = "a" * (auth.MAX_USERNAME_LENGTH + 1)
+        too_long_pw = "p" * (auth.MAX_PASSWORD_LENGTH + 1)
+
+        def fail_verify(*_args):
+            raise AssertionError("verify must not run")
+
+        def fail_hash(*_args):
+            raise AssertionError("hash must not run")
+
+        proxy = _HasherProxy(auth._hasher, verify=fail_verify, hash_fn=fail_hash)
+        with mock.patch.object(auth, "_hasher", proxy):
+            fresh = TestClient(make_app(self.store))
+            res = fresh.post("/api/auth/login", json={"username": too_long_user, "password": "validpassword"})
+            self.assertEqual(res.status_code, 400)
+            self.assertEqual(res.json()["detail"], auth.CREDENTIALS_TOO_LONG)
+
+            res = fresh.post("/api/auth/login", json={"username": "admin", "password": too_long_pw})
+            self.assertEqual(res.status_code, 400)
+            self.assertEqual(res.json()["detail"], auth.CREDENTIALS_TOO_LONG)
+
+            res = self.client.post("/api/auth/password", json={"current_password": too_long_pw, "new_password": "new password 123"})
+            self.assertEqual(res.status_code, 400)
+
+            res = self.client.post("/api/auth/password", json={"current_password": ADMIN["password"], "new_password": too_long_pw})
+            self.assertEqual(res.status_code, 400)
+
+        # Overlong session cookie fails closed without error
+        self.assertIsNone(self.store.username_for("x" * (auth.MAX_TOKEN_LENGTH + 1)))
+
+    def test_overlong_setup_inputs_rejected_before_hashing(self):
+        code = self.store.setup_code()
+
+        def fail_hash(*_args):
+            raise AssertionError("hash must not run")
+
+        proxy = _HasherProxy(auth._hasher, hash_fn=fail_hash)
+        with mock.patch.object(auth, "_hasher", proxy):
+            res = self.client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "p" * (auth.MAX_PASSWORD_LENGTH + 1), "setup_code": code},
+            )
+            self.assertEqual(res.status_code, 400)
+            res = self.client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "valid password", "setup_code": "A" * (auth.MAX_SETUP_CODE_LENGTH + 1)},
+            )
+            self.assertEqual(res.status_code, 403)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_session_checks_stay_responsive_during_slow_password_verification(self):
+        self.setup_admin()
+        session_token = self.client.cookies.get(auth.SESSION_COOKIE)
+        entered = threading.Event()
+        release = threading.Event()
+        real_hasher = auth._hasher
+
+        def slow_verify(stored_hash, password):
+            entered.set()
+            release.wait(timeout=5)
+            return real_hasher.verify(stored_hash, password)
+
+        login_result = []
+
+        def do_login():
+            try:
+                login_result.append(self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.1"))
+            except Exception as e:
+                login_result.append(e)
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=slow_verify)):
+            t = threading.Thread(target=do_login)
+            t.start()
+            self.assertTrue(entered.wait(timeout=2), "login never entered verify")
+            # Session validation and authenticated HTTP calls must not block on the in-flight login
+            self.assertEqual(self.store.username_for(session_token), "admin")
+            self.assertEqual(self.client.get("/api/instances").status_code, 200)
+            release.set()
+            t.join(timeout=5)
+
+        self.assertEqual(len(login_result), 1)
+        self.assertIsInstance(login_result[0], tuple)
+
+    def test_login_admission_bounds_concurrent_anonymous_verifications(self):
+        self.setup_admin()
+        known_device = self.client.cookies.get(auth.DEVICE_COOKIE)
+        entered_count = 0
+        entered_lock = threading.Lock()
+        all_slots_busy = threading.Event()
+        release = threading.Event()
+        real_hasher = auth._hasher
+
+        def blocking_verify(stored_hash, password):
+            nonlocal entered_count
+            if password == "slow-anon":
+                with entered_lock:
+                    entered_count += 1
+                    if entered_count == 2:
+                        all_slots_busy.set()
+                release.wait(timeout=5)
+            return real_hasher.verify(stored_hash, password)
+
+        outcomes = []
+
+        def anon_attempt(ip):
+            try:
+                self.store.login("admin", "slow-anon", ip)
+            except auth.HTTPException as e:
+                outcomes.append(e.status_code)
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=blocking_verify)):
+            threads = [threading.Thread(target=anon_attempt, args=(f"10.0.0.{i}",)) for i in range(2)]
+            for t in threads:
+                t.start()
+            self.assertTrue(all_slots_busy.wait(timeout=2))
+
+            # Third concurrent anonymous attempt is shed immediately before verification
+            with self.assertRaises(auth.HTTPException) as ctx:
+                self.store.login("admin", "another-anon", "10.0.0.99")
+            self.assertEqual(ctx.exception.status_code, 429)
+            self.assertEqual(ctx.exception.detail, auth.LOGIN_BUSY)
+            self.assertEqual(ctx.exception.headers["Retry-After"], "1")
+
+            # Known browser is not starved by anonymous verification slots
+            token, _ = self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.50", device=known_device)
+            self.assertEqual(self.store.username_for(token), "admin")
+
+            release.set()
+            for t in threads:
+                t.join(timeout=5)
+
+        self.assertEqual(outcomes, [401, 401])
+        # Slots are returned cleanly after blocked verifications finish
+        token2, _ = self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.99")
+        self.assertEqual(self.store.username_for(token2), "admin")
+
+    def test_in_flight_attempts_count_toward_per_client_rate_limit(self):
+        self.setup_admin()
+        for _ in range(auth.MAX_FAILED_LOGINS - 1):
+            with self.assertRaises(auth.HTTPException) as ctx:
+                self.store.login("admin", "wrong-pass", "10.0.0.7")
+            self.assertEqual(ctx.exception.status_code, 401)
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_hasher = auth._hasher
+
+        def slow_verify(stored_hash, password):
+            entered.set()
+            release.wait(timeout=5)
+            return real_hasher.verify(stored_hash, password)
+
+        first_status = []
+
+        def first():
+            try:
+                self.store.login("admin", "wrong-pass", "10.0.0.7")
+            except auth.HTTPException as e:
+                first_status.append(e.status_code)
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=slow_verify)):
+            t = threading.Thread(target=first)
+            t.start()
+            self.assertTrue(entered.wait(timeout=2))
+            # While the 10th attempt is in flight, an 11th concurrent attempt is rejected immediately
+            with self.assertRaises(auth.HTTPException) as ctx:
+                self.store.login("admin", ADMIN["password"], "10.0.0.7")
+            self.assertEqual(ctx.exception.status_code, 429)
+            release.set()
+            t.join(timeout=5)
+
+        self.assertEqual(first_status, [401])
+
+    def test_concurrent_password_change_prevents_in_flight_login_minting_session(self):
+        self.setup_admin()
+        admin_token = self.client.cookies.get(auth.SESSION_COOKIE)
+        login_entered = threading.Event()
+        login_release = threading.Event()
+        real_hasher = auth._hasher
+
+        def paused_verify(stored_hash, password):
+            if password == ADMIN["password"] and not login_entered.is_set():
+                login_entered.set()
+                login_release.wait(timeout=5)
+            return real_hasher.verify(stored_hash, password)
+
+        login_outcome = []
+
+        def in_flight_login():
+            try:
+                login_outcome.append(self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.2"))
+            except auth.HTTPException as e:
+                login_outcome.append(e.status_code)
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=paused_verify)):
+            t = threading.Thread(target=in_flight_login)
+            t.start()
+            self.assertTrue(login_entered.wait(timeout=2))
+
+            # Password changes while the login is verifying the old password outside the lock
+            new_token, _ = self.store.change_password(admin_token, ADMIN["password"], "new secret password")
+            self.assertEqual(self.store.username_for(new_token), "admin")
+            self.assertIsNone(self.store.username_for(admin_token))
+
+            login_release.set()
+            t.join(timeout=5)
+
+        self.assertEqual(login_outcome, [401])
+        with open(self.path, encoding="utf-8") as f:
+            stored = json.load(f)
+        # Only the new session from change_password exists
+        self.assertEqual(list(stored["sessions"].keys()), [auth._token_hash(new_token)])
+
+    def test_logout_during_password_change_prevents_overwrite(self):
+        self.setup_admin()
+        admin_token = self.client.cookies.get(auth.SESSION_COOKIE)
+        entered = threading.Event()
+        release = threading.Event()
+        real_hasher = auth._hasher
+
+        def paused_verify(stored_hash, password):
+            entered.set()
+            release.wait(timeout=5)
+            return real_hasher.verify(stored_hash, password)
+
+        outcome = []
+
+        def do_change():
+            try:
+                outcome.append(self.store.change_password(admin_token, ADMIN["password"], "new secret password"))
+            except auth.HTTPException as e:
+                outcome.append(e.status_code)
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=paused_verify)):
+            t = threading.Thread(target=do_change)
+            t.start()
+            self.assertTrue(entered.wait(timeout=2))
+            self.store.logout(admin_token)
+            release.set()
+            t.join(timeout=5)
+
+        self.assertEqual(outcome, [401])
+        # Old password still works; new password was never committed
+        token, _ = self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.3")
+        self.assertEqual(self.store.username_for(token), "admin")
+
+    def test_concurrent_password_changes_allow_only_one_winner(self):
+        self.setup_admin()
+        t1, _ = self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.10")
+        t2, _ = self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.11")
+        barrier = threading.Barrier(2)
+        real_hasher = auth._hasher
+
+        def synced_verify(stored_hash, password):
+            res = real_hasher.verify(stored_hash, password)
+            barrier.wait(timeout=5)
+            return res
+
+        results = []
+        results_lock = threading.Lock()
+
+        def worker(tok, new_pw):
+            try:
+                new_tok, _ = self.store.change_password(tok, ADMIN["password"], new_pw)
+                with results_lock:
+                    results.append((200, new_pw, new_tok))
+            except auth.HTTPException as e:
+                with results_lock:
+                    results.append((e.status_code, new_pw, None))
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=synced_verify)):
+            th1 = threading.Thread(target=worker, args=(t1, "password-one-123"))
+            th2 = threading.Thread(target=worker, args=(t2, "password-two-456"))
+            th1.start()
+            th2.start()
+            th1.join(timeout=5)
+            th2.join(timeout=5)
+
+        statuses = sorted(r[0] for r in results)
+        self.assertEqual(statuses, [200, 401])
+        winner = [r for r in results if r[0] == 200][0]
+        loser = [r for r in results if r[0] == 401][0]
+        self.assertEqual(self.store.username_for(winner[2]), "admin")
+        self.assertIsNone(self.store.username_for(t1))
+        self.assertIsNone(self.store.username_for(t2))
+        tok, _ = self.store.login(ADMIN["username"], winner[1], "10.0.0.12")
+        self.assertEqual(self.store.username_for(tok), "admin")
+        with self.assertRaises(auth.HTTPException) as ctx:
+            self.store.login(ADMIN["username"], loser[1], "10.0.0.13")
+        self.assertEqual(ctx.exception.status_code, 401)
+
+    def test_failed_login_state_prunes_expired_and_bounds_aggregate_clients(self):
+        self.setup_admin()
+        known_device = self.client.cookies.get(auth.DEVICE_COOKIE)
+        base_time = 10_000.0
+
+        with mock.patch("backend.auth.time.time", return_value=base_time):
+            # Lock out client-0
+            for _ in range(auth.MAX_FAILED_LOGINS):
+                with self.assertRaises(auth.HTTPException) as ctx:
+                    self.store.login("admin", "wrong", "192.0.2.0")
+                self.assertEqual(ctx.exception.status_code, 401)
+
+            # Spray failures from many distinct anonymous addresses well beyond max_failed_clients=4
+            overflow_429s = 0
+            for i in range(1, 25):
+                try:
+                    self.store.login("admin", "wrong", f"192.0.2.{i}")
+                except auth.HTTPException as e:
+                    self.assertIn(e.status_code, (401, 429))
+                    if e.status_code == 429:
+                        overflow_429s += 1
+                self.assertLessEqual(len(self.store._failed), 4)
+                self.assertLessEqual(len(self.store._overflow_failed), auth.MAX_FAILED_LOGINS)
+
+            self.assertGreater(overflow_429s, 0)
+
+            # client-0's lockout was NOT evicted by the flood from other addresses
+            with self.assertRaises(auth.HTTPException) as ctx:
+                self.store.login(ADMIN["username"], ADMIN["password"], "192.0.2.0")
+            self.assertEqual(ctx.exception.status_code, 429)
+
+            # Known browser still logs in cleanly despite full failure table & locked overflow bucket
+            token, _ = self.store.login(ADMIN["username"], ADMIN["password"], "192.0.2.250", device=known_device)
+            self.assertEqual(self.store.username_for(token), "admin")
+
+            # Known browser failures keep per-device tracking without exceeding max_failed_clients
+            with self.assertRaises(auth.HTTPException) as ctx:
+                self.store.login("admin", "wrong", "192.0.2.250", device=known_device)
+            self.assertEqual(ctx.exception.status_code, 401)
+            self.assertLessEqual(len(self.store._failed), 4)
+
+        # Once the failure window expires, expired entries and overflow state are pruned
+        with mock.patch("backend.auth.time.time", return_value=base_time + auth.FAILED_LOGIN_WINDOW + 1):
+            token, _ = self.store.login(ADMIN["username"], ADMIN["password"], "192.0.2.0")
+            self.assertEqual(self.store.username_for(token), "admin")
+            self.assertEqual(self.store._failed, {})
+            self.assertEqual(self.store._overflow_failed, [])
+
+    def test_recovery_deletion_during_in_flight_login_does_not_recreate_auth_file(self):
+        self.setup_admin()
+        entered = threading.Event()
+        release = threading.Event()
+        real_hasher = auth._hasher
+
+        def paused_verify(stored_hash, password):
+            entered.set()
+            release.wait(timeout=5)
+            return real_hasher.verify(stored_hash, password)
+
+        outcome = []
+
+        def do_login():
+            try:
+                outcome.append(self.store.login(ADMIN["username"], ADMIN["password"], "10.0.0.4"))
+            except auth.HTTPException as e:
+                outcome.append(e.status_code)
+
+        with mock.patch.object(auth, "_hasher", _HasherProxy(real_hasher, verify=paused_verify)):
+            t = threading.Thread(target=do_login)
+            t.start()
+            self.assertTrue(entered.wait(timeout=2))
+            os.remove(self.path)
+            release.set()
+            t.join(timeout=5)
+
+        self.assertEqual(outcome, [409])
+        self.assertFalse(os.path.exists(self.path))
+
+
 if __name__ == "__main__":
     unittest.main()
