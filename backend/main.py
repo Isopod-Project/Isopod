@@ -3446,31 +3446,26 @@ def remove_stopped_containers(path: str) -> None:
     `docker compose down` isn't used: it also removes the containers of someone else's project
     with the same name.
     """
-    instance_id = os.path.basename(path)
-
-    def is_ours(container) -> bool:
-        return (container.labels.get("com.docker.compose.project.working_dir") == path
-                or container.name == f"isopod_{instance_id}")
-
-    containers = instance_containers(instance_id, every_project=True)
+    containers = instance_containers(os.path.basename(path), every_project=True)
     # "restarting" is a crash loop between two attempts
     if any(c.status in ("running", "restarting", "paused") for c in containers):
         raise HTTPException(status_code=409, detail="Stop the server before renaming it.")
+    ours = [c for c in containers if c.labels.get("com.docker.compose.project.working_dir") == path]
     try:
-        for container in filter(is_ours, containers):
+        for container in ours:
             # Without force, Docker refuses if it has started again since
             with contextlib.suppress(docker.errors.NotFound):
                 container.remove()
     except (docker.errors.DockerException, OSError) as e:
         print(f"Couldn't remove the old container of {path}: {e}")
         raise HTTPException(status_code=503, detail="Couldn't remove the server's old container, so it wasn't renamed. Try again.") from e
-    if not all(map(is_ours, containers)):
+    if len(ours) != len(containers):
         return
-    # An unused network does no harm if it stays
-    with contextlib.suppress(docker.errors.DockerException, OSError):
-        for project in instance_compose.project_names(instance_id):
-            for network in get_docker_client().networks.list(filters={"label": f"com.docker.compose.project={project}"}):
-                network.remove()
+    # Only the networks Compose made for these containers. An unused one does no harm if it stays.
+    networks = {f"{c.labels.get('com.docker.compose.project')}_default" for c in ours}
+    for name in networks & {n for c in ours for n in c.attrs.get("NetworkSettings", {}).get("Networks") or {}}:
+        with contextlib.suppress(docker.errors.DockerException, OSError):
+            get_docker_client().networks.get(name).remove()
 
 def _rename_instance(old_path: str, req: RenameInstanceRequest):
     new_slug = generate_slug(req.name)
