@@ -7,6 +7,7 @@ import zipfile
 import tempfile
 import asyncio
 import contextlib
+import functools
 import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
@@ -351,6 +352,34 @@ def save_instance_meta(instance_path: str, meta: dict, only_if: Optional[dict] =
             return None
         return meta
     return change_instance_meta(instance_path, change)
+
+def try_save_instance_meta(instance_path: str, meta: dict) -> None:
+    """For when stopping a server or recording its crash matters more than the metadata."""
+    try:
+        save_instance_meta(instance_path, meta)
+    except OSError as e:
+        print(f"Couldn't save the metadata of {os.path.basename(instance_path)}: {e}")
+
+_player_change_locks: Dict[str, threading.RLock] = {}
+_player_change_locks_guard = threading.Lock()
+# Longer than a change that has to wait for a few console commands to time out
+PLAYER_CHANGE_WAIT = 60
+
+def one_player_change_at_a_time(handler):
+    """Saving players reads the pending live changes, runs console commands and saves what is still
+    pending. Two of those at once on one server could lose a change, so the second waits (#320)."""
+    @functools.wraps(handler)
+    def wrapper(instance_id: str, *args, **kwargs):
+        path = get_instance_path(instance_id)
+        with _player_change_locks_guard:
+            lock = _player_change_locks.setdefault(path, threading.RLock())
+        if not lock.acquire(timeout=PLAYER_CHANGE_WAIT):
+            raise HTTPException(status_code=409, detail="Another player change on this server is still being applied. Try again in a moment.")
+        try:
+            return handler(instance_id, *args, **kwargs)
+        finally:
+            lock.release()
+    return wrapper
 
 @app.get("/api/instances", response_model=List[Instance])
 def list_instances():
@@ -1072,7 +1101,7 @@ def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
     with server_operations.operation(path, "kill", interrupts=("start", "stop")) as operation:
         # A killed container exits non-zero; this keeps it from showing as crashed
-        save_instance_meta(path, {"manual_stop_at": time.time()})
+        try_save_instance_meta(path, {"manual_stop_at": time.time()})
         repair_compose_service(path)
         result = server_operations.run(instance_compose.command(path, "kill"), cwd=path, op=operation,
                                        timeout=server_operations.KILL_TIMEOUT, doing="killing the server")
@@ -1725,6 +1754,7 @@ def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> No
 
 
 @app.put("/api/instances/{instance_id}/users")
+@one_player_change_at_a_time
 def update_instance_users(
     instance_id: str,
     payload: Union[UpdateUsersPayload, List[WhitelistUser]] = Body(...),
@@ -2064,6 +2094,7 @@ def get_instance_users_sync(instance_id: str):
 
 
 @app.post("/api/instances/{instance_id}/users/sync")
+@one_player_change_at_a_time
 def reconcile_instance_users_sync(instance_id: str):
     """Safely retry live permission synchronization and reconcile access files from users.json (#224)."""
     path = get_instance_path(instance_id)
@@ -2187,6 +2218,7 @@ def get_legacy_whitelist(instance_id: str, response: Response):
 
 @app.put("/api/instances/{instance_id}/whitelist")
 @app.post("/api/instances/{instance_id}/whitelist")
+@one_player_change_at_a_time
 def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict]], response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
@@ -2221,6 +2253,7 @@ def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict
 
 
 @app.delete("/api/instances/{instance_id}/whitelist/{user_name}")
+@one_player_change_at_a_time
 def delete_legacy_whitelist_user(instance_id: str, user_name: str, response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
@@ -3631,8 +3664,8 @@ def export_instance(
                         # Stored backups would bloat the export; they stay with the original instance.
                         include = False
                     elif len(parts) == 1:
-                        # Root files like docker-compose.yml, icon.png, metadata.json
-                        if configs:
+                        # Root files like docker-compose.yml, icon.png, isopod-meta.json
+                        if configs and not state_files.is_leftover(file):
                             include = True
                     elif parts[0] == "data":
                         if len(parts) == 2:
@@ -3992,6 +4025,7 @@ def get_banned_players(instance_id: str):
     return players.read_bans(os.path.join(get_instance_path(instance_id), "data"))
 
 @app.post("/api/instances/{instance_id}/players/{name}/action")
+@one_player_change_at_a_time
 def player_action(instance_id: str, name: str, req: PlayerActionRequest):
     """Kick, ban, unban, op/deop, whitelist, message or teleport one player.
 
@@ -4231,10 +4265,14 @@ def take_pre_update_snapshot(path: str, reason: str, fresh: bool = False, reques
     }})
     return snapshot
 
+def discard_pending_snapshot(path: str, pending: dict) -> None:
+    """Stop offering this snapshot, unless a newer change has been recorded since it was read."""
+    save_instance_meta(path, {"pending_snapshot": None}, only_if={"pending_snapshot": pending})
+
 def clear_pending_snapshot(path: str, name: Optional[str] = None) -> None:
     pending = get_instance_meta(path).get("pending_snapshot")
     if pending and (name is None or pending.get("name") == name):
-        save_instance_meta(path, {"pending_snapshot": None})
+        discard_pending_snapshot(path, pending)
 
 def _container_started_at(container) -> float:
     return _docker_time((container.attrs.get("State") or {}).get("StartedAt"))
@@ -4247,10 +4285,10 @@ def current_pending_snapshot(path: str, containers, is_ready: bool) -> Optional[
     try:
         backups.backup_file_path(path, pending.get("name", ""))
     except (ValueError, FileNotFoundError):
-        clear_pending_snapshot(path)
+        discard_pending_snapshot(path, pending)
         return None
     if is_ready and any(_container_started_at(c) > pending.get("changed", 0) for c in containers):
-        clear_pending_snapshot(path)
+        discard_pending_snapshot(path, pending)
         return None
     return pending
 
@@ -4476,7 +4514,7 @@ def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
         with server_operations.operation(path, "stop") as operation:
             if server_operations.ended_since(path, crashed_at):
                 return
-            save_instance_meta(path, meta)
+            try_save_instance_meta(path, meta)
             result = server_operations.run(instance_compose.command(path, "stop"), cwd=path, op=operation,
                                            timeout=120, doing="stopping the server")
     except HTTPException as e:
@@ -4493,7 +4531,7 @@ def _container_log_tail(container_id: str) -> str:
 
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
-    save_meta=save_instance_meta,
+    save_meta=try_save_instance_meta,
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
     container_log=_container_log_tail,

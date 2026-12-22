@@ -62,6 +62,11 @@ def read(path: str) -> Optional[dict]:
         return None
 
 
+def is_leftover(name: str) -> bool:
+    """Whether a file is a damaged copy, or the temporary file of a save that was cut off."""
+    return ".damaged-" in name or (name.startswith(".") and name.endswith(".tmp"))
+
+
 def _keep_damaged(path: str, problem: Exception) -> None:
     base = f"{path}.damaged-{time.strftime('%Y%m%d-%H%M%S')}"
     kept, n = base, 1

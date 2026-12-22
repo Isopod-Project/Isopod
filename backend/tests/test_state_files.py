@@ -149,15 +149,17 @@ class InterruptedSaveTests(StateFileCase):
     @unittest.skipUnless(os.name == "posix", "needs SIGKILL")
     def test_killing_isopod_mid_save(self):
         main.save_instance_meta(self.server, {"backups": BACKUPS})
-        code = ("import sys\nfrom backend import state_files\nprint('go', flush=True)\n"
-                "n = 0\nwhile True:\n    n += 1\n"
-                "    state_files.update(sys.argv[1], lambda m: {**m, 'n': n, 'pad': 'x' * 200_000})\n")
+        code = ("import sys\nfrom backend import state_files\nn = 0\n"
+                "while True:\n    n += 1\n"
+                "    state_files.update(sys.argv[1], lambda m: {**m, 'n': n, 'pad': 'x' * 200_000})\n"
+                "    n == 1 and print('go', flush=True)\n")
         for _ in range(5):
             process = subprocess.Popen([sys.executable, "-c", code, self.meta_path], stdout=subprocess.PIPE)
-            process.stdout.readline()
+            self.assertEqual(process.stdout.readline(), b"go\n")
             threading.Event().wait(0.1)
             process.send_signal(signal.SIGKILL)
             process.communicate()
+            self.assertEqual(process.returncode, -signal.SIGKILL)
             self.assertEqual(json.loads(self.text(self.meta_path))["backups"], BACKUPS)
 
 
@@ -199,6 +201,71 @@ class ConcurrentSaveTests(StateFileCase):
         result = self.change_during(lambda: main.delete_group("Friends"), {"group": "Work"})
         self.assertEqual(result["count"], 0)
         self.assertEqual(main.get_instance_meta(self.server)["group"], "Work")
+
+    def test_a_newer_snapshot_offer_is_not_cleared(self):
+        older, newer = {"name": "a.zip", "changed": 1}, {"name": "a.zip", "changed": 2}
+        main.save_instance_meta(self.server, {"pending_snapshot": older})
+        # The snapshot file is gone, so the older offer is dropped
+        self.assertIsNone(self.change_during(
+            lambda: main.current_pending_snapshot(self.server, [], False), {"pending_snapshot": newer}))
+        self.assertEqual(main.get_instance_meta(self.server)["pending_snapshot"], newer)
+        self.change_during(lambda: main.clear_pending_snapshot(self.server, "a.zip"), {"pending_snapshot": older})
+        self.assertEqual(main.get_instance_meta(self.server)["pending_snapshot"], older)
+        main.clear_pending_snapshot(self.server, "a.zip")
+        self.assertIsNone(main.get_instance_meta(self.server)["pending_snapshot"])
+
+    def test_a_retry_does_not_erase_a_removal_that_failed_meanwhile(self):
+        os.makedirs(os.path.join(self.server, "data"))
+        with open(os.path.join(self.server, "docker-compose.yml"), "w") as f:
+            f.write("services: {mc: {image: itzg/minecraft-server, environment: {TYPE: PAPER}}}\n")
+        alex = main.WhitelistUser(name="Alex", uuid="00000000-0000-0000-0000-000000000001", level=4, is_op=True)
+        retrying, removed = threading.Event(), threading.Event()
+
+        def rcon(path, command):
+            if threading.current_thread().name == "retry":
+                retrying.set()
+                removed.wait(0.5)
+                return True, "Opped Alex"
+            if command.startswith("deop"):
+                return False, "timed out"
+            return True, "ok"
+
+        with mock.patch.object(main, "probe_instance_running", return_value=(True, None)), \
+                mock.patch.object(main.players, "rcon", side_effect=rcon):
+            main.update_instance_users("one", [alex], whitelist_enabled=False)
+            retry = threading.Thread(target=main.reconcile_instance_users_sync, args=("one",), name="retry")
+            retry.start()
+            self.assertTrue(retrying.wait(5))
+            main.update_instance_users("one", [], whitelist_enabled=False)
+            removed.set()
+            retry.join(10)
+        pending = main.get_instance_meta(self.server)[main.user_sync.META_KEY]
+        self.assertEqual(pending["removed_op_names"], ["Alex"])
+
+
+class StopWithUnsavableMetadataTests(StateFileCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(main, "save_instance_meta", side_effect=PermissionError("no")))
+        self.enterContext(mock.patch.object(main, "repair_compose_service"))
+        self.run_command = self.enterContext(mock.patch.object(
+            main.server_operations, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")))
+
+    def test_force_kill(self):
+        self.assertEqual(main.kill_instance("one"), {"message": "Killed"})
+        self.assertIn("kill", self.run_command.call_args.args[0])
+
+    def test_crash_loop(self):
+        main._halt_crash_loop(self.server, main.time.time(), {"crash_loop_halted": {}})
+        self.assertIn("stop", self.run_command.call_args.args[0])
+
+
+class ExportTests(unittest.TestCase):
+    def test_leftovers(self):
+        for name in ("isopod-meta.json.damaged-20261222-101500", ".isopod-meta.json.ab12.tmp"):
+            self.assertTrue(state_files.is_leftover(name))
+        for name in ("isopod-meta.json", "docker-compose.yml", "icon.png", ".env"):
+            self.assertFalse(state_files.is_leftover(name))
 
 
 if __name__ == "__main__":
