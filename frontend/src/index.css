@@ -166,6 +166,14 @@ html[data-theme="light"] [class*="text-neutral-700"] {
     color: #64748b !important;
 }
 
+/* Messages that have to be readable on white too */
+html[data-theme="light"] .message-error {
+    color: #dc2626;
+}
+html[data-theme="light"] .message-ok {
+    color: #15803d;
+}
+
 /* Table headers & rows in Light Mode */
 html[data-theme="light"] thead tr,
 html[data-theme="light"] th {

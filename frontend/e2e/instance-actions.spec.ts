@@ -77,12 +77,12 @@ test.describe("Sidebar actions on a stopped server", () => {
       return route.fulfill({ json: {} })
     })
     await sidebar(page).getByRole("button", { name: "Delete" }).click()
-    await expect(page.getByText("permanently delete this instance")).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Delete Alpha Server?" })).toBeVisible()
     await page.getByRole("button", { name: "Cancel" }).click()
     expect(deletes).toBe(0)
 
     await sidebar(page).getByRole("button", { name: "Delete" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
     await expect.poll(() => deletes).toBe(1)
     await expect(page.getByText("Select an instance to view actions and details.")).toBeVisible()
   })
@@ -364,7 +364,7 @@ test.describe("Instance context menu", () => {
 
   test("Delete asks before deleting", async ({ page }) => {
     await menu(page).getByRole("button", { name: "Delete" }).click()
-    await expect(page.getByText("permanently delete this instance")).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Delete Alpha Server?" })).toBeVisible()
   })
 })
 

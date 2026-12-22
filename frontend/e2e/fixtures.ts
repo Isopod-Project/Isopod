@@ -28,6 +28,7 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/tours") return { seen: ["welcome"], last_version: "v0.6.0", current_version: "v0.6.0" }
   if (path === "/api/instances") return MOCK_INSTANCES
   if (path === "/api/settings") return MOCK_SETTINGS
+  if (path === "/api/trash") return { days: 7, servers: [] }
   if (path === "/api/groups") return ["No group"]
   if (path === "/api/files") return { path: ".", items: [] }
   if (path === "/api/meta/versions")
@@ -42,6 +43,8 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path.endsWith("/status")) return { instance_id: "alpha", is_running: false, is_ready: false, containers: [] }
   if (path.endsWith("/players")) return { available: false, online: 0, max: 0, players: [] }
   if (path.endsWith("/users")) return { whitelist: [], ops: [], banned: [] }
+  if (path === "/api/instances/alpha/backups")
+    return { backups: [], snapshots: [], worlds: [], settings: {}, deleted_with_server: { backups: 0, snapshots: 0 } }
   if (path.endsWith("/mods")) return []
   if (path.endsWith("/config")) return {}
   return []

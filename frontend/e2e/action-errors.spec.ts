@@ -17,7 +17,7 @@ test.describe("Instance actions report failures", () => {
     await page.goto("/")
     await page.getByRole("main").getByText("Alpha Server").click()
     await page.getByRole("button", { name: "Delete", exact: true }).first().click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
     await expect(page.getByText("The instance was not deleted: Files are in use")).toBeVisible()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByRole("main").getByText("Alpha Server")).toBeVisible()
