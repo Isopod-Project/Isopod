@@ -3,19 +3,22 @@
 Backups are zip files of an instance's world folders (any folder under data/ that
 contains a level.dat, or data/worlds/ on Bedrock), stored in <instance>/backups/, or in <root>/<instance id>/ when a
 backup folder is set in the global settings. Per-instance schedule settings live in
-isopod-meta.json under the "backups" key.
+isopod-meta.json under the "backups" key, and how the last scheduled backup went under
+"backup_status".
 
 Snapshots are taken automatically before mod, loader, and version changes. They live
 next to backups but also hold the mods/config/plugins folders and the server config, so
 restoring one rolls the whole instance back. Their members are stored relative to the
 instance folder, and an isopod-snapshot.json manifest records why each was taken.
 """
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from datetime import datetime
@@ -27,6 +30,9 @@ from . import bedrock
 from . import safe_files
 
 BACKUPS_DIR_NAME = "backups"
+STATUS_KEY = "backup_status"
+# session.lock is held open by the running server and isn't needed to restore.
+SKIPPED_FILES = ("session.lock",)
 ARCHIVE_NAME_RE = re.compile(r"^(backup|snapshot)-\d{8}-\d{6}(-\d+)?\.zip$")
 
 SNAPSHOT_MANIFEST = "isopod-snapshot.json"
@@ -140,13 +146,36 @@ def list_snapshots(instance_path: str) -> List[dict]:
     return items
 
 
-def _rcon(instance_path: str, command: str) -> bool:
+_archive_locks: Dict[str, threading.RLock] = {}
+_archive_locks_guard = threading.Lock()
+
+
+def archive_lock(instance_path: str) -> threading.RLock:
+    """Held while an instance's worlds are archived or restored. Two archives at once would turn
+    each other's saving pause off, and a restore would swap the world out from under one."""
+    # The schedule and the API can name the same folder differently
+    key = os.path.normcase(os.path.realpath(instance_path))
+    with _archive_locks_guard:
+        return _archive_locks.setdefault(key, threading.RLock())
+
+
+def _with_archive_lock(work):
+    """Take the lock before looking at the worlds, so what's found is what gets archived or replaced."""
+    @functools.wraps(work)
+    def wrapper(instance_path: str, *args, **kwargs):
+        with archive_lock(instance_path):
+            return work(instance_path, *args, **kwargs)
+    return wrapper
+
+
+def _rcon(instance_path: str, command: str, expect: str = "") -> bool:
+    """Whether the server took the command, and answered with `expect` if given."""
     try:
         result = subprocess.run(
             instance_compose.command(instance_path, "exec", "-T", "mc", "rcon-cli", command),
             cwd=instance_path, capture_output=True, text=True, timeout=30,
         )
-        return result.returncode == 0
+        return result.returncode == 0 and expect in result.stdout
     except Exception:
         return False
 
@@ -164,20 +193,26 @@ def _new_archive_path(instance_path: str, kind: str) -> str:
 
 
 def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: str) -> None:
-    # session.lock is held open by the running server and isn't needed to restore.
-    safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=("session.lock",))
+    safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES)
 
 
-def _write_archive(instance_path: str, zip_path: str, fill: Callable[[zipfile.ZipFile], None]) -> dict:
-    """Write an archive via fill(). If the server is running, flush and pause saving while copying."""
+@_with_archive_lock
+def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFile], None],
+                   unneeded: Optional[Callable[[], bool]] = None) -> Optional[dict]:
+    """Write an archive via fill(). If the server is running, flush and pause saving while copying.
+
+    `unneeded` is asked once a running server confirms it has saved everything. If it says so,
+    nothing is written and the result is None."""
+    zip_path = _new_archive_path(instance_path, kind)
     tmp_path = zip_path + ".partial"
     # Fails harmlessly when the server is stopped; then files are already consistent on disk.
     saving_paused = _rcon(instance_path, "save-off")
-    if saving_paused:
-        _rcon(instance_path, "save-all flush")
+    flushed = saving_paused and _rcon(instance_path, "save-all flush", expect="Saved the game")
     # Bedrock servers have no RCON; they pause saving through the console instead.
     bedrock_held = not saving_paused and bedrock.hold_saving(instance_path)
     try:
+        if unneeded and (flushed or bedrock_held and bedrock.saving_finished(instance_path)) and unneeded():
+            return None
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             fill(zipf)
         os.replace(tmp_path, zip_path)
@@ -193,20 +228,48 @@ def _write_archive(instance_path: str, zip_path: str, fill: Callable[[zipfile.Zi
     return {"name": os.path.basename(zip_path), "size": stat.st_size, "created": stat.st_mtime}
 
 
-def create_backup(instance_path: str) -> dict:
-    """Zip all world folders."""
+class NoWorldError(ValueError):
+    pass
+
+
+def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str]) -> bool:
+    try:
+        newest = list_backups(instance_path)[0]["name"]
+        with zipfile.ZipFile(os.path.join(backups_dir(instance_path), newest)) as zipf:
+            return safe_files.trees_match_zip(
+                zipf, data_dir, [os.path.join(data_dir, w) for w in worlds], data_dir, skip=SKIPPED_FILES)
+    except Exception:
+        # No backup yet, or something can't be read. Making a backup will say what's wrong.
+        return False
+
+
+@_with_archive_lock
+def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle: bool = False) -> Optional[dict]:
+    """Zip all world folders.
+
+    With skip_unchanged, returns None instead if the newest backup already holds the same files.
+    server_idle says the server is stopped or asleep, so its files are complete as they are and
+    there's no need to wake it for that check."""
     worlds = find_world_dirs(instance_path)
     if not worlds:
-        raise ValueError("No world folders found to back up.")
+        raise NoWorldError("No world folders found to back up.")
     data_dir = os.path.join(instance_path, "data")
+
+    def unchanged() -> bool:
+        return _matches_newest_backup(instance_path, data_dir, worlds)
+
+    if skip_unchanged and server_idle and unchanged():
+        return None
 
     def fill(zipf: zipfile.ZipFile) -> None:
         for world in worlds:
             _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir)
 
-    return _write_archive(instance_path, _new_archive_path(instance_path, "backup"), fill)
+    return _write_archive(instance_path, "backup", fill,
+                          unneeded=unchanged if skip_unchanged else None)
 
 
+@_with_archive_lock
 def create_snapshot(instance_path: str, reason: str) -> dict:
     """Zip the worlds, mods/config/plugins folders, and server config, so the instance can be rolled back."""
     data_dir = os.path.join(instance_path, "data")
@@ -230,7 +293,7 @@ def create_snapshot(instance_path: str, reason: str) -> dict:
             safe_files.zip_file(zipf, root, os.path.join(instance_path, file), file)
         zipf.writestr(SNAPSHOT_MANIFEST, json.dumps(manifest, indent=2))
 
-    snapshot = _write_archive(instance_path, _new_archive_path(instance_path, "snapshot"), fill)
+    snapshot = _write_archive(instance_path, "snapshot", fill)
     snapshot["reason"] = reason
     return snapshot
 
@@ -319,6 +382,7 @@ def _staged_restore(zipf: zipfile.ZipFile, members: List[str], base: str, replac
     shutil.rmtree(aside, ignore_errors=True)
 
 
+@_with_archive_lock
 def restore_snapshot(instance_path: str, name: str) -> List[str]:
     """Put the worlds, mod folders, and server config back as they were. Caller must ensure the server is stopped."""
     zip_path = backup_file_path(instance_path, name)
@@ -341,6 +405,7 @@ def restore_snapshot(instance_path: str, name: str) -> List[str]:
     return list(manifest.get("worlds", [])) + list(manifest.get("data_dirs", [])) + list(manifest.get("files", []))
 
 
+@_with_archive_lock
 def restore_backup(instance_path: str, name: str) -> List[str]:
     """Replace the world folders contained in the backup. Caller must ensure the server is stopped."""
     if name.startswith("snapshot-"):
@@ -359,25 +424,91 @@ def restore_backup(instance_path: str, name: str) -> List[str]:
 _last_attempt: Dict[str, float] = {}
 
 
-def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict]) -> None:
-    """Back up every instance whose schedule is enabled and whose newest backup is older than its interval."""
+def last_scheduled(meta: dict) -> Optional[dict]:
+    """How the last scheduled backup went: its time and a result, which is "created", "unchanged",
+    "failed" (with an error) or "no_world" (the server hasn't made one yet)."""
+    status = meta.get(STATUS_KEY)
+    return status if isinstance(status, dict) else None
+
+
+def current_failure(meta: dict) -> Optional[dict]:
+    """The failed scheduled backup to warn about, or None. A later backup that works settles it."""
+    status = last_scheduled(meta)
+    if not status or status.get("result") != "failed" or status.get("settled") or not get_settings(meta)["enabled"]:
+        return None
+    return {"time": status.get("time"), "error": status.get("error")}
+
+
+def settle_failure(meta: dict) -> Optional[dict]:
+    """The metadata change for a manual backup that worked, or None if there's no failure to settle."""
+    status = last_scheduled(meta)
+    if not status or status.get("result") != "failed" or status.get("settled"):
+        return None
+    return {STATUS_KEY: {**status, "settled": True}}
+
+
+def _error_text(error: Exception) -> str:
+    if isinstance(error, OSError) and error.strerror:
+        return f"{error.strerror}: {error.filename}" if error.filename else error.strerror
+    return str(error) or type(error).__name__
+
+
+def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], is_idle: Callable[[str], bool]) -> None:
+    """Caller holds the instance's archive lock."""
+    settings = get_settings(meta)
+    if not settings["enabled"]:
+        return
+    name = os.path.basename(path)
+    now = time.time()
+    previous = last_scheduled(meta) or {}
+    interval = settings["interval_hours"] * 3600
+    # An unchanged world leaves no newer backup to go by, so its check counts, also after a restart
+    checked = previous.get("time", 0) if previous.get("result") == "unchanged" else 0
+    if now - max(_last_attempt.get(path, 0), checked) < interval:
+        return
+    status = {"time": now, "result": "created"}
+    try:
+        existing = list_backups(path)
+        if existing and now - existing[0]["created"] < interval:
+            return
+        if not existing and not find_world_dirs(path):
+            # Not a failure, and the first backup shouldn't have to wait another interval
+            if previous.get("result") != "no_world":
+                save_meta(path, {STATUS_KEY: {"time": now, "result": "no_world"}})
+            return
+        _last_attempt[path] = now
+        backup = create_backup(path, skip_unchanged=True, server_idle=is_idle(path))
+        if backup:
+            print(f"Scheduled backup created for {name}: {backup['name']}")
+            prune_backups(path, settings["keep"])
+        else:
+            status["result"] = "unchanged"
+    except Exception as e:
+        _last_attempt[path] = now
+        print(f"Scheduled backup failed for {name}: {e}")
+        status = {"time": now, "result": "failed", "error": _error_text(e)}
+    save_meta(path, {STATUS_KEY: status})
+
+
+def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta: Callable[[str, dict], None],
+                    is_idle: Callable[[str], bool], is_busy: Callable[[str], bool]) -> None:
+    """Back up every instance whose schedule is enabled and whose newest backup is older than its interval,
+    unless its world is the same as in that backup.
+
+    `is_idle` tells whether a server is certainly stopped or asleep. One that `is_busy`, for example
+    starting or being restored, or that is being archived already, gets its turn in a later run."""
     if not os.path.isdir(servers_dir):
         return
-    now = time.time()
     for entry in os.scandir(servers_dir):
         if not entry.is_dir() or not os.path.exists(os.path.join(entry.path, "docker-compose.yml")):
             continue
-        settings = get_settings(get_meta(entry.path))
-        if not settings["enabled"]:
+        lock = archive_lock(entry.path)
+        if not lock.acquire(blocking=False):
             continue
-        existing = list_backups(entry.path)
-        last = max(existing[0]["created"] if existing else 0, _last_attempt.get(entry.path, 0))
-        if now - last < settings["interval_hours"] * 3600:
-            continue
-        _last_attempt[entry.path] = now
         try:
-            backup = create_backup(entry.path)
-            print(f"Scheduled backup created for {entry.name}: {backup['name']}")
-            prune_backups(entry.path, settings["keep"])
+            if not is_busy(entry.path):
+                _run_if_due(entry.path, get_meta(entry.path), save_meta, is_idle)
         except Exception as e:
-            print(f"Scheduled backup failed for {entry.name}: {e}")
+            print(f"Couldn't check the backup schedule of {entry.name}: {e}")
+        finally:
+            lock.release()

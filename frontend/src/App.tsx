@@ -11,7 +11,7 @@ import { WELCOME_TOUR, type TourActions } from "./lib/tours";
 import { AccountSettings } from "./components/AuthGate";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
 import { isCurseForgeKeyError } from "./lib/curseforge";
-import { BackupsPanel } from "./components/BackupsPanel";
+import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
@@ -61,6 +61,8 @@ interface InstanceStatus {
    // Snapshot taken before the last update, offered for rollback until the server starts fine
    pending_snapshot?: PendingSnapshot | null;
    crash?: CrashInfo | null;
+   // Set while the last scheduled backup failed and none has worked since
+   backup_failure?: BackupFailure | null;
    // A newer version of the Modrinth modpack this server runs
    modpack_update?: ModpackUpdate | null;
 }
@@ -3545,6 +3547,7 @@ export default function App() {
                                           )}
                                           {isRunning && <PlayerCount list={playerLists[inst.id]} />}
                                           {!connectionLost && <CrashBadge crash={statuses[inst.id]?.crash} />}
+                                          {!connectionLost && <BackupFailedBadge failure={statuses[inst.id]?.backup_failure} />}
                                           {!connectionLost && <ModpackUpdateBadge update={statuses[inst.id]?.modpack_update} />}
                                        </div>
                                     );
@@ -3630,6 +3633,7 @@ export default function App() {
                                           )}
                                           {isRunning && <PlayerCount list={playerLists[inst.id]} />}
                                           {!connectionLost && <CrashBadge crash={statuses[inst.id]?.crash} />}
+                                          {!connectionLost && <BackupFailedBadge failure={statuses[inst.id]?.backup_failure} />}
                                           {!connectionLost && <ModpackUpdateBadge update={statuses[inst.id]?.modpack_update} />}
                                        </div>
                                     );
@@ -5999,7 +6003,15 @@ export default function App() {
                         )}
 
                         {editTab === "backups" && selectedId && (
-                           <BackupsPanel instanceId={selectedId} showAlert={showAlert} showConfirm={showConfirm} />
+                           <BackupsPanel
+                              key={selectedId}
+                              instanceId={selectedId}
+                              isRunning={!!selectedStatus?.is_running}
+                              failure={selectedStatus?.backup_failure}
+                              onBackedUp={() => fetchStatus(selectedId)}
+                              showAlert={showAlert}
+                              showConfirm={showConfirm}
+                           />
                         )}
 
                         {editTab === "modpack" && selectedId && (

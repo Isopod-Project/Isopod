@@ -734,10 +734,12 @@ def read_instance_status(instance_id: str) -> dict:
 
     pending_snapshot = None
     crash = None
+    backup_failure = None
     try:
         instance_path = get_instance_path(instance_id)
         pending_snapshot = current_pending_snapshot(instance_path, containers, is_ready)
         crash = current_crash_state(instance_path, containers, is_running)
+        backup_failure = backups.current_failure(get_instance_meta(instance_path))
     except HTTPException:
         pass
     if crash and crash["state"] == "crashed":
@@ -770,6 +772,8 @@ def read_instance_status(instance_id: str) -> dict:
         "is_paused": is_paused,
         "pending_snapshot": pending_snapshot,
         "crash": crash,
+        # The last scheduled backup's time and error if it failed; drives the Backup Failed badge
+        "backup_failure": backup_failure,
         "version": version,
         "type": server_type,
         "port": port,
@@ -3608,6 +3612,10 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
             instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error updating compose after duplication: {e}")
+
+    # Backups stay with the original, and so does how they went
+    if backups.last_scheduled(get_instance_meta(new_path)):
+        try_save_instance_meta(new_path, {backups.STATUS_KEY: None})
             
     return {"id": new_slug, "message": "Instance duplicated"}
 
@@ -4122,6 +4130,7 @@ def get_backups(instance_id: str):
     path = get_instance_path(instance_id)
     return {
         "settings": backups.get_settings(get_instance_meta(path)),
+        "last_scheduled": backups.last_scheduled(get_instance_meta(path)),
         "backups": backups.list_backups(path),
         "snapshots": backups.list_snapshots(path),
         "pending_snapshot": get_instance_meta(path).get("pending_snapshot"),
@@ -4149,6 +4158,8 @@ async def create_backup(instance_id: str):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await asyncio.to_thread(backups.prune_backups, path, backups.get_settings(get_instance_meta(path))["keep"])
+    with contextlib.suppress(OSError):
+        change_instance_meta(path, backups.settle_failure)
     return backup
 
 @app.get("/api/instances/{instance_id}/backups/{name}")
@@ -4537,11 +4548,23 @@ crash_watchdog = crashes.CrashWatchdog(
     container_log=_container_log_tail,
 )
 
+def is_instance_idle(path: str) -> bool:
+    """Whether Docker says the server is stopped, or paused by auto-pause, which saves the world first."""
+    try:
+        up = [c for c in instance_containers(os.path.basename(path), every_project=True)
+              if c.status not in ("created", "exited", "dead")]
+    except HTTPException:
+        return False
+    started = [autopause.parse_started_at((c.attrs.get("State") or {}).get("StartedAt")) for c in up]
+    return all(c.status == "running" and autopause.is_sleeping(path, at) for c, at in zip(up, started))
+
 async def backup_schedule_loop():
     """Background task that runs due scheduled backups once a minute."""
     while True:
         try:
-            await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta)
+            await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta,
+                                    try_save_instance_meta, is_instance_idle,
+                                    lambda path: server_operations.current(path) is not None)
         except Exception as e:
             print(f"Backup scheduler error: {e}")
         await asyncio.sleep(60)
