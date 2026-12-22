@@ -151,9 +151,9 @@ class InterruptedSaveTests(StateFileCase):
         mode = lambda: os.stat(self.meta_path).st_mode & 0o777
         main.save_instance_meta(self.server, {"a": 1})
         self.assertEqual(mode(), 0o600)
-        os.chmod(self.meta_path, 0o640)
+        os.chmod(self.meta_path, 0o400)
         main.save_instance_meta(self.server, {"a": 2})
-        self.assertEqual(mode(), 0o640)
+        self.assertEqual(mode(), 0o400)
 
     @unittest.skipUnless(os.name == "posix", "needs SIGKILL")
     def test_killing_isopod_mid_save(self):
