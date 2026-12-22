@@ -1984,6 +1984,7 @@ export default function App() {
       for (let i = 0; i < files.length; i++) {
          formData.append("files", files[i]);
       }
+      const listBefore = latestFileListRef.current;
       try {
          setIsFilesLoading(true);
          const res = await fetch(`${base}/upload`, {
@@ -1998,7 +1999,8 @@ export default function App() {
       } catch (err: any) {
          await showAlert(err.message, "Upload Error");
       } finally {
-         setIsFilesLoading(false);
+         // A list asked for since then is still loading, or has already said it's done
+         if (latestFileListRef.current === listBefore) setIsFilesLoading(false);
       }
    };
 

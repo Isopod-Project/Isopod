@@ -2991,12 +2991,14 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
             res = await client.get(url, params=params, timeout=20.0)
         if res.status_code != 200:
             raise HTTPException(status_code=502, detail=f"Modrinth answered with an error ({res.status_code}).")
-        data = res.json()
-    except (httpx.HTTPError, ValueError) as e:
-        raise HTTPException(status_code=502, detail="Couldn't reach Modrinth.") from e
+        hits = res.json()["hits"]
+        if not isinstance(hits, list):
+            raise ValueError
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        raise HTTPException(status_code=502, detail="Modrinth didn't answer, or its answer couldn't be read.") from e
 
     results = []
-    for item in data.get("hits", []):
+    for item in hits:
         meta_dict = {
             "id": item["slug"], # Using slug as ID for itzg/minecraft-server
             "name": item["title"],
@@ -3081,7 +3083,10 @@ async def cf_newest_file(client: httpx.AsyncClient, project_id: str, mc_version:
         res = await client.get(f"{CF_API_BASE}/mods/{project_id}/files", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
             raise cf_status_error(res.status_code, f" for project {project_id}")
-        files = [f for f in res.json().get("data") or [] if not f.get("isServerPack") and not cf_file_is_client_only(f)]
+        listed = res.json().get("data")
+        if not isinstance(listed, list):
+            raise HTTPException(status_code=502, detail=f"CurseForge sent an unreadable answer for project {project_id}")
+        files = [f for f in listed if not f.get("isServerPack") and not cf_file_is_client_only(f)]
         if files:
             # ISO 8601 timestamps sort as strings
             return max(files, key=lambda f: f.get("fileDate") or "")
@@ -5050,7 +5055,8 @@ async def check_mod_compatibility(req: Dict[str, Any]):
                 if res.status_code == 404:
                     result = "incompatible"
                 elif res.status_code == 200:
-                    result = "compatible" if res.json() else "incompatible"
+                    versions = res.json()
+                    result = "unchecked" if not isinstance(versions, list) else "compatible" if versions else "incompatible"
                 else:
                     result = "unchecked"
             except Exception:

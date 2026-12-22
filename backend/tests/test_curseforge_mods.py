@@ -89,8 +89,9 @@ class CompatibilityTest(unittest.TestCase):
             "sodium": (200, [{"id": "v"}]), "oldmod": (200, []), "gone": (404, {}),
             "limited": (429, {}), "down": (503, {}), "offline": httpx.ConnectError("no network"),
             "1": (200, {"data": [{"id": 1}]}), "2": (200, {"data": []}), "3": (403, {}), "4": httpx.ReadTimeout("slow"),
+            "odd": (200, {}), "null": (200, None), "5": (200, {}), "6": (200, None),
         }), {"compatible": ["sodium", "1"], "incompatible": ["oldmod", "gone", "2"],
-             "unchecked": ["limited", "down", "offline", "3", "4"]})
+             "unchecked": ["limited", "down", "offline", "odd", "null", "3", "4", "5", "6"]})
 
 
 class ModrinthSearchTest(unittest.TestCase):
@@ -103,7 +104,8 @@ class ModrinthSearchTest(unittest.TestCase):
         def offline(request):
             raise httpx.ConnectError("no network")
         for handler in (lambda r: httpx.Response(429, json={"error": "ratelimit"}), lambda r: httpx.Response(503, json={}),
-                        lambda r: httpx.Response(200, text="<html>"), offline):
+                        lambda r: httpx.Response(200, text="<html>"), offline,
+                        lambda r: httpx.Response(200, json={"error": "unavailable"}), lambda r: httpx.Response(200, json=None)):
             with self.assertRaises(main.HTTPException) as failed:
                 self.search(handler)
             self.assertEqual(failed.exception.status_code, 502)

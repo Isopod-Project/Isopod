@@ -92,6 +92,33 @@ test.describe("Files tab", () => {
     await expect(row(page, "server.properties")).toBeVisible()
   })
 
+  test("an upload that ends while another server's files load doesn't show the old ones", async ({ page }) => {
+    let finishUpload = () => {}
+    let finishList = () => {}
+    await page.route("**/api/instances/alpha/files/upload", async (route) => {
+      await new Promise<void>((done) => { finishUpload = done })
+      await route.fulfill({ json: { ok: true } })
+    })
+    await page.route("**/api/instances/beta/files?**", async (route) => {
+      await new Promise<void>((done) => { finishList = done })
+      await route.fulfill({ json: { path: ".", items: [file("beta.txt")] } })
+    })
+    const uploaded = page.waitForResponse("**/api/instances/alpha/files/upload")
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "big.txt", mimeType: "text/plain", buffer: Buffer.from("x") })
+    await page.keyboard.press("Escape")
+    await page.getByRole("main").getByText("Beta Server").click()
+    const asked = page.waitForRequest("**/api/instances/beta/files?**")
+    await page.locator("aside").getByRole("button", { name: "Folder" }).click()
+    await asked
+    finishUpload()
+    await uploaded
+    await page.waitForTimeout(300)
+    await expect(page.getByText("Scanning directory...")).toBeVisible()
+    await expect(row(page, "server.properties")).toHaveCount(0)
+    finishList()
+    await expect(row(page, "beta.txt")).toBeVisible()
+  })
+
   test("double-clicking a text file shows its content, and the viewer closes", async ({ page }) => {
     await row(page, "server.properties").dblclick()
     await expect(page.getByText("motd=Hello from the test")).toBeVisible()
