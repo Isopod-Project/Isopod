@@ -48,6 +48,18 @@ test.describe("User Management autocomplete", () => {
     await expect(page.getByText("Couldn't check this name")).toHaveCount(0)
   })
 
+  test("Add Player adds the typed name, not the player found before", async ({ page }) => {
+    await page.route("https://playerdb.co/**/Alice", (route) =>
+      route.fulfill({ json: { success: true, code: "player.found", data: { player: { username: "Alice", id: "1" } } } }))
+    const name = page.getByPlaceholder("Minecraft Gamertag...")
+    await name.fill("Alice")
+    await expect(page.getByText("FOUND", { exact: true })).toBeVisible()
+    await name.fill("Bobby")
+    await name.press("Enter")
+    await expect(page.getByText("Bobby", { exact: true })).toBeVisible()
+    await expect(page.getByText("Alice", { exact: true })).toHaveCount(0)
+  })
+
   test("a fresh install suggests no unknown players", async ({ page }) => {
     for (const name of ["Dream", "Grian", "Technoblade"]) {
       await page.getByPlaceholder("Minecraft Gamertag...").fill(name)

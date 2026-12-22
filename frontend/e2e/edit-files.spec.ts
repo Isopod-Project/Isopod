@@ -72,6 +72,26 @@ test.describe("Files tab", () => {
     await expect(alert).toHaveCount(0)
   })
 
+  test("an upload that ends after another folder was opened doesn't go back", async ({ page }) => {
+    let finish = () => {}
+    const waiting = new Promise<void>((done) => { finish = done })
+    await page.route("**/api/instances/alpha/files/upload", async (route) => {
+      await waiting
+      await route.fulfill({ json: { ok: true } })
+    })
+    await row(page, "world").dblclick()
+    await expect(row(page, "level.dat")).toBeVisible()
+    const uploaded = page.waitForResponse("**/api/instances/alpha/files/upload")
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "big.txt", mimeType: "text/plain", buffer: Buffer.from("x") })
+    await page.getByText("root", { exact: true }).click()
+    await expect(row(page, "server.properties")).toBeVisible()
+    const refreshed = page.waitForRequest("**/api/instances/alpha/files?path=*")
+    finish()
+    await uploaded
+    expect((await refreshed).url()).toMatch(/path=\.$/)
+    await expect(row(page, "server.properties")).toBeVisible()
+  })
+
   test("double-clicking a text file shows its content, and the viewer closes", async ({ page }) => {
     await row(page, "server.properties").dblclick()
     await expect(page.getByText("motd=Hello from the test")).toBeVisible()

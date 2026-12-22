@@ -2986,10 +2986,15 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
         "limit": 120
     }
     
-    async with httpx.AsyncClient() as client:
-        res = await client.get(url, params=params)
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(url, params=params, timeout=20.0)
+        if res.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"Modrinth answered with an error ({res.status_code}).")
         data = res.json()
-        
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(status_code=502, detail="Couldn't reach Modrinth.") from e
+
     results = []
     for item in data.get("hits", []):
         meta_dict = {

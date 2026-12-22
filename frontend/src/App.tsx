@@ -126,6 +126,7 @@ interface PendingSnapshot {
 
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
+const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
 const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
 const NEW_GROUP_OPTION = "+ New Group...";
 
@@ -418,6 +419,7 @@ export default function App() {
    const [fileList, setFileList] = useState<any[]>([]);
    const [filesError, setFilesError] = useState("");
    const latestFileListRef = useRef(0);
+   const openFolderRef = useRef<{ id: string | null; path: string } | null>(null);
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
    const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean, notice: string } | null>(null);
@@ -1396,6 +1398,8 @@ export default function App() {
    useEffect(() => {
       let current = true;
       setUserSearchProblem("");
+      // Add Player adds the player in the preview, so it mustn't outlive its name
+      setUserSearchPreview(prev => isNamed(prev, userSearchText) ? prev : null);
       const timer = setTimeout(async () => {
          let found: Player | null = null;
          let problem: LookupProblem = "";
@@ -1569,7 +1573,7 @@ export default function App() {
          setOriginalConfig(JSON.stringify(updatedConfig));
          setConfig(updatedConfig); // Also update live state
          await fetchInstanceMods(selectedId, true);
-         if (selectedId) fetchFileList(selectedId, "data/mods");
+         void refreshFiles();
 
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
@@ -1662,6 +1666,7 @@ export default function App() {
 
    const fetchFileList = async (id: string | null, path: string = ".") => {
       const request = ++latestFileListRef.current;
+      openFolderRef.current = { id, path };
       setIsFilesLoading(true);
       setFilesError("");
       try {
@@ -1755,12 +1760,16 @@ export default function App() {
       newEnv["VERSION"] = pendingVersion;
 
       if (updateMods && !compatibilityError) {
-         // Only mods known not to work are left out
-         const keptIds = (provider: ModProvider) => [...compatibility.compatible, ...compatibility.unchecked]
-            .filter((m: any) => m.provider === provider).map((m: any) => m.id).join(',');
+         // Only mods known not to work are left out. A pin to a version for the old Minecraft goes if there's a new one.
+         const listed = (mods: any[], provider: ModProvider, entry: string) =>
+            mods.some(m => m.provider === provider && m.id === (provider === "modrinth" ? envModId(entry) : entry));
+         const kept = (provider: ModProvider) => (newEnv[MOD_ENV_KEYS[provider].enabled] || "").split(",").map(e => e.trim())
+            .filter(entry => entry && !listed(compatibility.incompatible, provider, entry))
+            .map(entry => provider === "modrinth" && listed(compatibility.compatible, provider, entry) ? envModId(entry) : entry)
+            .join(",");
 
-         newEnv["MODRINTH_PROJECTS"] = keptIds("modrinth");
-         if (newEnv["CURSEFORGE_FILES"]) newEnv["CURSEFORGE_FILES"] = keptIds("curseforge");
+         newEnv["MODRINTH_PROJECTS"] = kept("modrinth");
+         if (newEnv["CURSEFORGE_FILES"]) newEnv["CURSEFORGE_FILES"] = kept("curseforge");
       }
 
       if (updateLoader) {
@@ -1817,8 +1826,10 @@ export default function App() {
    };
 
    const refreshFiles = async () => {
+      // This can run long after a slow upload started, when another folder or server is open
       const instanceId = isGlobalBrowser ? null : selectedId;
-      await fetchFileList(instanceId, currentFilePath);
+      const open = openFolderRef.current;
+      if (open?.id === instanceId) await fetchFileList(open.id, open.path);
    };
 
    const handleCreateFileOrFolder = async (name: string, is_dir: boolean) => {
@@ -3134,20 +3145,24 @@ export default function App() {
    // Sync mod search filters and instance mods when config is loaded or tab changed
    useEffect(() => {
       if (editorOpen && config.environment) {
-         const v = config.environment["VERSION"] || "";
-         const l = getInstanceModLoader(config.environment);
-         setModSearchVersion(v);
-         setModSearchLoader(l);
          fetchInstalledModsMeta();
          fetchInstalledResourcePacksMeta();
          if (selectedId) {
             fetchInstanceMods(selectedId);
          }
-         // Auto-browse when opening search
-         handleModSearch("", modSearchProvider, v, l);
-         handleResourcePackSearch("", resourcePackProvider);
       }
    }, [editorOpen, config.environment]);
+
+   // Search for what fits the server. Not on every change to it, or adding a result would replace the results.
+   const searchableVersion = config.environment?.["VERSION"] || "";
+   const searchableLoader = config.environment ? getInstanceModLoader(config.environment) : "";
+   useEffect(() => {
+      if (!editorOpen || !config.environment) return;
+      setModSearchVersion(searchableVersion);
+      setModSearchLoader(searchableLoader);
+      handleModSearch(modSearchQuery, modSearchProvider, searchableVersion, searchableLoader);
+      handleResourcePackSearch(resourcePackQuery, resourcePackProvider);
+   }, [editorOpen, selectedId, searchableVersion, searchableLoader]);
 
    useEffect(() => {
       if (editorOpen && selectedId && editTab === "mods" && !editingBedrock) {
@@ -3202,6 +3217,7 @@ export default function App() {
    useEffect(() => {
       let current = true;
       setWhitelistProblem("");
+      setWhitelistPreview(prev => isNamed(prev, newWhitelistUser) ? prev : null);
       const timer = setTimeout(async () => {
          let found: Player | null = null;
          let problem: LookupProblem = "";
@@ -8086,8 +8102,8 @@ export default function App() {
          )}
          {isVersionModalOpen && (
             <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-black/80 p-6">
-               <div className="bg-[#1E1E1E] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
-                  <div className="p-6 border-b border-[#3A3A3A] flex justify-between items-center bg-[#242424]">
+               <div className="bg-[#1E1E1E] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-2xl max-h-full flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+                  <div className="shrink-0 p-6 border-b border-[#3A3A3A] flex justify-between items-center bg-[#242424]">
                      <div className="flex items-center gap-3">
                         <Database className="w-6 h-6 text-[#3E8ED0]" />
                         <h3 className="text-xl font-bold text-white">Change Minecraft Version</h3>
@@ -8097,7 +8113,7 @@ export default function App() {
                      </button>
                   </div>
 
-                  <div className="p-8 space-y-8">
+                  <div className="p-8 space-y-8 overflow-y-auto min-h-0">
                      <div className="flex items-center justify-center gap-8 py-4">
                         <div className="flex flex-col items-center gap-2">
                            <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Current</span>
@@ -8200,7 +8216,7 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-6 bg-[#242424] border-t border-[#3A3A3A] flex gap-3">
+                  <div className="shrink-0 p-6 bg-[#242424] border-t border-[#3A3A3A] flex gap-3">
                      <button
                         onClick={() => setIsVersionModalOpen(false)}
                         className="flex-1 px-4 py-3 bg-[#323232] hover:bg-[#404040] text-neutral-300 font-bold rounded-lg transition-all"

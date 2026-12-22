@@ -251,7 +251,9 @@ test.describe("Versions tab", () => {
     await expect(page.getByRole("alert")).toHaveCount(0)
   })
 
-  test("mods that couldn't be checked are named and kept", async ({ page }) => {
+  test("mods that couldn't be checked are named and kept as they are", async ({ page }) => {
+    await openEdit(page, { ...ENV, MODRINTH_PROJECTS: "sodium:AAAAAAAA,oldmod,lithium:BBBBBBBB" })
+    await page.getByRole("button", { name: "Versions", exact: true }).click()
     await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ json: {
       compatible: [{ id: "sodium", provider: "modrinth" }],
       incompatible: [{ id: "oldmod", provider: "modrinth" }],
@@ -262,7 +264,18 @@ test.describe("Versions tab", () => {
     await expect(page.getByRole("alert")).toContainText("lithium")
     await page.getByRole("button", { name: "Continue anyway" }).click()
     const env = await saveAndConfirm(page)
-    expect(env.MODRINTH_PROJECTS).toBe("sodium,lithium")
+    expect(env.MODRINTH_PROJECTS).toBe("sodium,lithium:BBBBBBBB")
+  })
+
+  test("the buttons stay in view with hundreds of unchecked mods", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ json: {
+      compatible: [], incompatible: [], unchecked: Array.from({ length: 300 }, (_, i) => ({ id: `some-long-mod-${i}`, provider: "modrinth" })),
+    } }))
+    await page.getByText("1.21.1", { exact: true }).click()
+    await expect(page.getByRole("alert")).toContainText("some-long-mod-299")
+    await expect(page.getByRole("button", { name: "Continue anyway" })).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole("heading", { name: "Change Minecraft Version" })).toBeInViewport({ ratio: 1 })
   })
 
   test("Cancel leaves the version alone", async ({ page }) => {
@@ -450,10 +463,16 @@ test.describe("Configuration tab", () => {
 })
 
 test.describe("Resource Packs tab", () => {
+  let searches: (string | null)[]
   const PACK = { id: "faithful", name: "Faithful 32x", author: "Faithful", summary: "Textures", downloads: 10, provider: "modrinth" }
 
   test.beforeEach(async ({ page }) => {
-    await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [PACK] }))
+    searches = []
+    await page.route("**/api/mods/search/modrinth?**", (route) => {
+      const params = new URL(route.request().url()).searchParams
+      if (params.get("class_type") === "resourcepack") searches.push(params.get("q"))
+      return route.fulfill({ json: [PACK] })
+    })
     await page.route("**/api/mods/metadata?**", (route) => route.fulfill({ json: [] }))
     await openEdit(page)
     await page.getByRole("button", { name: "Resource Packs", exact: true }).click()
@@ -466,6 +485,9 @@ test.describe("Resource Packs tab", () => {
     await expect(page.getByText("Faithful 32x")).toBeVisible()
     await page.getByRole("button", { name: "Add", exact: true }).click()
     await expect(page.getByText("Added", { exact: true })).toBeVisible()
+    // Adding one doesn't search again for something else
+    await page.waitForTimeout(700)
+    expect(searches.at(-1)).toBe("faithful")
 
     const env = await saveAndConfirm(page)
     expect(env.RESOURCE_PACKS_MODRINTH).toBe("faithful")

@@ -93,6 +93,23 @@ class CompatibilityTest(unittest.TestCase):
              "unchecked": ["limited", "down", "offline", "3", "4"]})
 
 
+class ModrinthSearchTest(unittest.TestCase):
+    def search(self, handler):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            return run(main.search_modrinth(q="faithful", class_type="resourcepack"))
+
+    def test_a_failure_isnt_an_empty_result(self):
+        def offline(request):
+            raise httpx.ConnectError("no network")
+        for handler in (lambda r: httpx.Response(429, json={"error": "ratelimit"}), lambda r: httpx.Response(503, json={}),
+                        lambda r: httpx.Response(200, text="<html>"), offline):
+            with self.assertRaises(main.HTTPException) as failed:
+                self.search(handler)
+            self.assertEqual(failed.exception.status_code, 502)
+        self.assertEqual(self.search(lambda r: httpx.Response(200, json={"hits": []})), [])
+
+
 class ClientOnlyTest(unittest.TestCase):
     def test_file_tagged_client_without_server_is_client_only(self):
         self.assertTrue(main.cf_file_is_client_only({"gameVersions": ["Client", "Fabric", "1.21.1"]}))
