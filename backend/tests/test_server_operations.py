@@ -186,22 +186,31 @@ class StatusDuringOperationTests(ServerCase):
 
 
 class RenameTests(ServerCase):
-    def rename(self, *containers, **run):
-        self.docker.containers.list.return_value = list(containers)
-        done = SimpleNamespace(returncode=0, stdout="", stderr="", **run)
-        with mock.patch.object(server_operations, "run", return_value=done) as command:
-            result = main.rename_instance("one", main.RenameInstanceRequest(name="Two"))
-        return result, command
+    def setUp(self):
+        super().setUp()
+        self.docker.networks.list.return_value = []
 
-    def container(self, status, folder=None):
-        return mock.MagicMock(status=status, labels={"com.docker.compose.project.working_dir": folder or self.path})
+    def rename(self, *containers, slug="one"):
+        """Containers belong to their own project, or to `one` if they have none."""
+        self.docker.containers.list.side_effect = lambda all, filters: [
+            c for c in containers if filters["label"].endswith(f"={c.project}")]
+        # Compose picks containers by project name only, so it could remove someone else's
+        with mock.patch.object(server_operations, "run", side_effect=AssertionError("no Compose command")):
+            return main.rename_instance(slug, main.RenameInstanceRequest(name="Two"))
 
-    def assert_refused(self, code, *containers):
+    def container(self, status, folder=None, project="one", name="other"):
+        container = mock.MagicMock(status=status, project=project, labels={
+            "com.docker.compose.project.working_dir": folder or self.path})
+        container.name = name
+        return container
+
+    def assert_refused(self, code, *containers, slug="one"):
+        before = os.listdir(self.folder)
         with self.assertRaises(HTTPException) as caught:
-            self.rename(*containers)
+            self.rename(*containers, slug=slug)
         self.assertEqual(caught.exception.status_code, code)
-        self.assertEqual(os.listdir(self.folder), ["one"])
-        self.assertIsNone(server_operations.current(self.path))
+        self.assertEqual(os.listdir(self.folder), before)
+        self.assertIsNone(server_operations.current(os.path.join(self.folder, slug)))
         return caught.exception.detail
 
     def test_active_server_is_not_renamed(self):
@@ -212,34 +221,47 @@ class RenameTests(ServerCase):
                 self.assertEqual(self.assert_refused(409, container), "Stop the server before renaming it.")
                 container.remove.assert_not_called()
 
-    def test_stopped_server_loses_its_old_container(self):
+    def test_running_container_of_a_project_with_capitals_is_noticed(self):
+        path = self.add_server("Old")
+        with mock.patch.object(main.instance_compose, "uses_host_docker", return_value=False):
+            stopped, running = self.container("exited", path, "old"), self.container("running", path, "Old")
+            self.assert_refused(409, stopped, running, slug="Old")
+            stopped.remove.assert_not_called()
+
+    def test_stopped_server_loses_its_old_containers(self):
         for host in (True, False):
             with self.subTest(host=host), mock.patch.object(main.instance_compose, "uses_host_docker", return_value=host):
-                container, stranger = self.container("exited"), self.container("exited", "/home/user/one")
-
-                def moved():
-                    self.assertTrue(os.path.isdir(self.path), "the folder moved before the container was removed")
-                container.remove.side_effect = moved
-                result, command = self.rename(container, stranger)
-                self.assertEqual(result["id"], "two")
-                container.remove.assert_called_once()
-                stranger.remove.assert_not_called()
-                self.assertIn("down", command.call_args.args[0])
-                self.assertEqual("isopod-instance-one" in command.call_args.args[0], host)
+                project = "isopod-instance-one" if host else "one"
+                gone = self.container("exited", project=project)
+                gone.remove.side_effect = main.docker.errors.NotFound("gone")
+                # Made while the servers folder had another path
+                moved = self.container("exited", "/old/place/one", project, name="isopod_one")
+                last = self.container("created", project=project)
+                last.remove.side_effect = lambda: self.assertTrue(
+                    os.path.isdir(self.path), "the folder moved before the container was removed")
+                network = mock.MagicMock()
+                self.docker.networks.list.return_value = [network]
+                self.assertEqual(self.rename(gone, moved, last)["id"], "two")
+                for removed in (gone, moved, last, network):
+                    removed.remove.assert_called_once_with()
                 self.assertEqual(os.listdir(self.folder), ["two"])
                 os.rename(os.path.join(self.folder, "two"), self.path)
 
-    def test_server_without_a_container_needs_no_docker_command(self):
-        result, command = self.rename()
-        self.assertEqual(result["id"], "two")
-        command.assert_not_called()
+    def test_another_project_with_the_same_name_is_left_alone(self):
+        ours, stranger, network = self.container("exited"), self.container("exited", "/home/user/one"), mock.MagicMock()
+        self.docker.networks.list.return_value = [network]
+        with mock.patch.object(main.instance_compose, "uses_host_docker", return_value=False):
+            self.assertEqual(self.rename(ours, stranger)["id"], "two")
+        ours.remove.assert_called_once_with()
+        stranger.remove.assert_not_called()
+        network.remove.assert_not_called()
 
     def test_nothing_moves_when_docker_cannot_say_or_remove(self):
         container = self.container("exited")
         container.remove.side_effect = main.docker.errors.APIError("busy")
         self.assertIn("wasn't renamed", self.assert_refused(503, container))
-        self.docker.containers.list.side_effect = main.docker.errors.DockerException("no socket")
-        self.assert_refused(503)
+        with mock.patch.object(main, "instance_containers", side_effect=HTTPException(503, "Docker")):
+            self.assert_refused(503)
 
 
 class OneOperationTests(ServerCase):
