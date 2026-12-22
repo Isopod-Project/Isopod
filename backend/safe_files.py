@@ -88,6 +88,9 @@ def open_folder(root: str, path: str, create: bool = False) -> Iterator[Optional
     base = os.path.realpath(root)
     real = os.path.realpath(path)
     parts = _parts_inside(base, real)
+    if create:
+        # A server that has never started may not have its data folder yet
+        os.makedirs(base, exist_ok=True)
     if not _HAS_DIR_FD:
         if create:
             os.makedirs(real, exist_ok=True)

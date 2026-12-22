@@ -530,7 +530,7 @@ def install_addon(
     existing = _scan_packs(data_dir)
     installed = []
     # Next to the data folder: on the same disk, but out of the server's reach while unpacking
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(data_dir)) if os.path.isdir(data_dir) else None) as work:
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(data_dir))) as work:
         packs = unpack_addon(archive_path, work, filename, shared_budget=shared_budget)
         if kind and any(pack["kind"] != kind for pack in packs):
             raise AddonError("It's a behavior pack, not a resource pack. Install it from the Add-ons tab.")

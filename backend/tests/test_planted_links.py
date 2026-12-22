@@ -412,8 +412,10 @@ class WriteTests(PlantedLinksTestCase):
                 bedrock_addons.install_addon(self.data, path, "p.mcpack")
             self.assertEqual(sorted(os.listdir(self.victim)), before)
             os.remove(planted)
-        bedrock_addons.install_addon(self.data, path, "p.mcpack")
-        self.assertEqual(len(bedrock_addons.list_addons(self.data)["addons"]), 1)
+        # Also before the first start, when the server has no data folder yet
+        for data in (self.data, os.path.join(self.victim, "data")):
+            bedrock_addons.install_addon(data, path, "p.mcpack")
+            self.assertEqual([a["enabled"] for a in bedrock_addons.list_addons(data)["addons"]], [True])
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "needs root")
     def test_new_and_replaced_files_stay_owned_by_the_server(self):
