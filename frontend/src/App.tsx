@@ -6007,6 +6007,7 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
+                              failure={selectedStatus?.backup_failure}
                               onBackedUp={() => fetchStatus(selectedId)}
                               showAlert={showAlert}
                               showConfirm={showConfirm}

@@ -4563,7 +4563,8 @@ async def backup_schedule_loop():
     while True:
         try:
             await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta,
-                                    try_save_instance_meta, is_instance_idle)
+                                    try_save_instance_meta, is_instance_idle,
+                                    lambda path: server_operations.current(path) is not None)
         except Exception as e:
             print(f"Backup scheduler error: {e}")
         await asyncio.sleep(60)

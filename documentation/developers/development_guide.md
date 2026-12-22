@@ -337,7 +337,8 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 `backups.run_due_backups` runs once a minute (#321).
 
-- **Unchanged worlds** are skipped. `create_backup(skip_unchanged=True)` compares the world with the newest backup by file name, size and checksum, so a restored world counts as unchanged too. A running server first saves everything with `save-all flush`; if it can't, a backup is made anyway. A stopped or sleeping server is compared as it is, without waking it.
+- **Unchanged worlds** are skipped. `create_backup(skip_unchanged=True)` compares the world with the newest backup by file name, size and contents, so a restored world counts as unchanged too. A running server first saves everything and has to confirm it (`Saved the game`, or `Data saved` on Bedrock); if it doesn't, a backup is made anyway. A stopped or sleeping server is compared as it is, without waking it.
+- **Overlaps**: `backups.archive_lock` lets one archive or restore at a time touch a server's worlds. The schedule doesn't wait for it, or for a busy server: that server gets its turn in the next run.
 - **The result** goes in `isopod-meta.json` under `backup_status`: `time`, `result` (`created`, `unchanged`, `failed` or `no_world`) and `error`. `GET /api/instances/{id}/backups` returns it as `last_scheduled`.
 - **Failures** show as `backup_failure` in the server's status, which draws the Backup Failed badge, until a scheduled or manual backup works or the schedule is turned off.
 

@@ -2,6 +2,7 @@
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -10,7 +11,7 @@ from unittest import mock
 
 from fastapi import HTTPException
 
-from backend import backups, main, safe_files
+from backend import backups, main, safe_files, server_operations
 
 HOUR = 3600
 SETTINGS = {"enabled": True, "interval_hours": 1, "keep": 2, "snapshot_keep": 3}
@@ -25,7 +26,8 @@ class ScheduleCase(unittest.TestCase):
         # The server is stopped unless a test says otherwise
         self.rcon = self.enterContext(mock.patch.object(backups, "_rcon", return_value=False))
         self.hold = self.enterContext(mock.patch.object(backups.bedrock, "hold_saving", return_value=False))
-        self.enterContext(mock.patch.object(backups.bedrock, "resume_saving"))
+        self.resume = self.enterContext(mock.patch.object(backups.bedrock, "resume_saving"))
+        self.query = self.enterContext(mock.patch.object(backups.bedrock, "saving_finished", return_value=True))
         self.idle = True
         self.now = time.time()
         self.enterContext(mock.patch.object(backups.time, "time", lambda: self.now))
@@ -55,7 +57,8 @@ class ScheduleCase(unittest.TestCase):
         self.now += hours * HOUR
         paths = [os.path.join(self.servers, name) for name in os.listdir(self.servers)]
         before = {path: self.names(path) for path in paths}
-        backups.run_due_backups(self.servers, main.get_instance_meta, main.try_save_instance_meta, lambda _: self.idle)
+        backups.run_due_backups(self.servers, main.get_instance_meta, main.try_save_instance_meta,
+                                lambda _: self.idle, lambda path: server_operations.current(path) is not None)
         for path in paths:
             for name in set(self.names(path)) - set(before[path]):
                 os.utime(os.path.join(backups.backups_dir(path), name), (self.now, self.now))
@@ -123,7 +126,7 @@ class UnchangedWorldTests(ScheduleCase):
         self.idle = False
         self.rcon.return_value = True
         self.run_due()
-        self.rcon.side_effect = lambda path, command: command != "save-all flush" or self.change_world("unsaved") or True
+        self.rcon.side_effect = lambda path, command, expect="": command != "save-all flush" or self.change_world("unsaved") or True
         self.run_due(2)
         self.assertEqual(self.last()["result"], "created")
         self.assertEqual(self.rcon.call_args.args[1], "save-on")
@@ -134,10 +137,21 @@ class UnchangedWorldTests(ScheduleCase):
     def test_a_running_server_that_cannot_save_is_backed_up_anyway(self):
         self.idle = False
         self.run_due()
-        for rcon in (lambda *_: False, lambda _, command: command != "save-all flush"):
+        for rcon in (lambda *_, **__: False, lambda _, command, expect="": command != "save-all flush"):
             self.rcon.side_effect = rcon
             self.run_due(2)
             self.assertEqual(self.last()["result"], "created")
+
+    def test_a_bedrock_server_must_confirm_it_has_saved(self):
+        self.idle = False
+        self.hold.return_value = True
+        self.run_due()
+        self.run_due(2)
+        self.assertEqual(self.last()["result"], "unchanged")
+        self.query.return_value = False
+        self.run_due(2)
+        self.assertEqual(self.last()["result"], "created")
+        self.assertEqual(self.resume.call_count, 3)
 
     def test_a_sleeping_server_is_not_woken_for_the_check(self):
         self.run_due()
@@ -161,6 +175,18 @@ class UnchangedWorldTests(ScheduleCase):
         self.assertEqual(self.last()["result"], "created")
         self.assertEqual(len(self.names()), 2)
 
+    def test_a_backup_with_damaged_contents_is_not_trusted(self):
+        self.run_due()
+        path = os.path.join(self.server, "backups", self.names()[0])
+        with zipfile.ZipFile(path, "a") as zipf:
+            info = zipf.getinfo("world/region/r.0.0.mca")
+        with open(path, "r+b") as f:
+            f.seek(info.header_offset + 30 + len(info.filename))
+            f.write(b"\xff" * info.compress_size)
+        os.utime(path, (self.now, self.now))
+        self.run_due(2)
+        self.assertEqual(self.last()["result"], "created")
+
     @unittest.skipUnless(os.name == "posix", "needs symbolic links")
     def test_links_left_out_of_a_backup_do_not_count_as_changes(self):
         world = os.path.join(self.server, "data", "world")
@@ -169,6 +195,76 @@ class UnchangedWorldTests(ScheduleCase):
         self.run_due()
         self.run_due(2)
         self.assertEqual(self.last()["result"], "unchanged")
+
+
+class OverlapTests(ScheduleCase):
+    def in_background(self, work):
+        """Run work in a thread that has to wait, and return a function that waits for it."""
+        thread = threading.Thread(target=work)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        thread.join(0.2)
+        self.assertTrue(thread.is_alive(), "it should wait")
+        return lambda: thread.join(10)
+
+    def test_a_server_that_is_busy_gets_its_turn_later(self):
+        self.run_due()
+        self.change_world("busy")
+        with server_operations.operation(self.server, "restore"):
+            self.run_due(2)
+            self.assertEqual(len(self.names()), 1)
+        self.run_due()
+        self.assertEqual(len(self.names()), 2)
+
+    def test_the_schedule_does_not_wait_for_another_archive(self):
+        other = self.add_server("two")
+        holding, done = threading.Event(), threading.Event()
+
+        def archive():
+            with backups.archive_lock(self.server):
+                holding.set()
+                done.wait(10)
+
+        thread = threading.Thread(target=archive)
+        thread.start()
+        holding.wait(5)
+        self.run_due()
+        done.set()
+        thread.join()
+        self.assertEqual(self.names(), [])
+        self.assertEqual(len(self.names(other)), 1)
+        self.run_due()
+        self.assertEqual(len(self.names()), 1)
+
+    def test_restores_and_other_backups_wait_for_the_archive(self):
+        self.run_due()
+        name = self.names()[0]
+        self.change_world("newer")
+        with backups.archive_lock(self.server):
+            finish_restore = self.in_background(lambda: backups.restore_backup(self.server, name))
+            finish_backup = self.in_background(lambda: backups.create_backup(self.server))
+            with open(os.path.join(self.server, "data", "world", "region", "r.0.0.mca")) as f:
+                self.assertEqual(f.read(), "newer")
+        finish_restore()
+        finish_backup()
+        self.assertEqual(len(self.names()), 2)
+
+
+class SaveConfirmationTests(unittest.TestCase):
+    def test_java(self):
+        for output, saved in (("Saving the game (this may take a moment!)Saved the game\n", True), ("Unknown command", False)):
+            with mock.patch.object(backups.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=output)):
+                self.assertEqual(backups._rcon("/servers/one", "save-all flush", expect="Saved the game"), saved)
+
+    def test_bedrock_waits_until_the_data_is_saved(self):
+        replies = iter([(True, "A previous save has not been completed."), (True, "Data saved. Files are now ready to be copied.\nBedrock level/level.dat:3057")])
+        with mock.patch.object(backups.bedrock, "run_command", side_effect=lambda *_: next(replies)), \
+                mock.patch.object(backups.bedrock.time, "sleep"):
+            self.assertTrue(backups.bedrock.saving_finished("/servers/one"))
+        with mock.patch.object(backups.bedrock, "run_command", return_value=(True, "")):
+            self.assertFalse(backups.bedrock.saving_finished("/servers/one", timeout=0))
+        with mock.patch.object(backups.bedrock, "run_command", return_value=(False, "no")):
+            self.assertFalse(backups.bedrock.saving_finished("/servers/one"))
 
 
 class FailureTests(ScheduleCase):

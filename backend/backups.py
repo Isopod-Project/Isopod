@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from datetime import datetime
@@ -144,13 +145,25 @@ def list_snapshots(instance_path: str) -> List[dict]:
     return items
 
 
-def _rcon(instance_path: str, command: str) -> bool:
+_archive_locks: Dict[str, threading.RLock] = {}
+_archive_locks_guard = threading.Lock()
+
+
+def archive_lock(instance_path: str) -> threading.RLock:
+    """Held while an instance's worlds are archived or restored. Two archives at once would turn
+    each other's saving pause off, and a restore would swap the world out from under one."""
+    with _archive_locks_guard:
+        return _archive_locks.setdefault(os.path.normpath(instance_path), threading.RLock())
+
+
+def _rcon(instance_path: str, command: str, expect: str = "") -> bool:
+    """Whether the server took the command, and answered with `expect` if given."""
     try:
         result = subprocess.run(
             instance_compose.command(instance_path, "exec", "-T", "mc", "rcon-cli", command),
             cwd=instance_path, capture_output=True, text=True, timeout=30,
         )
-        return result.returncode == 0
+        return result.returncode == 0 and expect in result.stdout
     except Exception:
         return False
 
@@ -171,20 +184,26 @@ def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: st
     safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES)
 
 
-def _write_archive(instance_path: str, zip_path: str, fill: Callable[[zipfile.ZipFile], None],
+def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFile], None],
                    unneeded: Optional[Callable[[], bool]] = None) -> Optional[dict]:
     """Write an archive via fill(). If the server is running, flush and pause saving while copying.
 
-    `unneeded` is asked once a running server has saved everything. If it says so, nothing is
-    written and the result is None."""
+    `unneeded` is asked once a running server confirms it has saved everything. If it says so,
+    nothing is written and the result is None."""
+    with archive_lock(instance_path):
+        return _write_archive_locked(instance_path, _new_archive_path(instance_path, kind), fill, unneeded)
+
+
+def _write_archive_locked(instance_path: str, zip_path: str, fill: Callable[[zipfile.ZipFile], None],
+                          unneeded: Optional[Callable[[], bool]]) -> Optional[dict]:
     tmp_path = zip_path + ".partial"
     # Fails harmlessly when the server is stopped; then files are already consistent on disk.
     saving_paused = _rcon(instance_path, "save-off")
-    flushed = saving_paused and _rcon(instance_path, "save-all flush")
+    flushed = saving_paused and _rcon(instance_path, "save-all flush", expect="Saved the game")
     # Bedrock servers have no RCON; they pause saving through the console instead.
     bedrock_held = not saving_paused and bedrock.hold_saving(instance_path)
     try:
-        if unneeded and (flushed or bedrock_held) and unneeded():
+        if unneeded and (flushed or bedrock_held and bedrock.saving_finished(instance_path)) and unneeded():
             return None
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
             fill(zipf)
@@ -237,7 +256,7 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
         for world in worlds:
             _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir)
 
-    return _write_archive(instance_path, _new_archive_path(instance_path, "backup"), fill,
+    return _write_archive(instance_path, "backup", fill,
                           unneeded=unchanged if skip_unchanged else None)
 
 
@@ -264,7 +283,7 @@ def create_snapshot(instance_path: str, reason: str) -> dict:
             safe_files.zip_file(zipf, root, os.path.join(instance_path, file), file)
         zipf.writestr(SNAPSHOT_MANIFEST, json.dumps(manifest, indent=2))
 
-    snapshot = _write_archive(instance_path, _new_archive_path(instance_path, "snapshot"), fill)
+    snapshot = _write_archive(instance_path, "snapshot", fill)
     snapshot["reason"] = reason
     return snapshot
 
@@ -377,6 +396,11 @@ def restore_snapshot(instance_path: str, name: str) -> List[str]:
 
 def restore_backup(instance_path: str, name: str) -> List[str]:
     """Replace the world folders contained in the backup. Caller must ensure the server is stopped."""
+    with archive_lock(instance_path):
+        return _restore(instance_path, name)
+
+
+def _restore(instance_path: str, name: str) -> List[str]:
     if name.startswith("snapshot-"):
         return restore_snapshot(instance_path, name)
     zip_path = backup_file_path(instance_path, name)
@@ -423,6 +447,7 @@ def _error_text(error: Exception) -> str:
 
 
 def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], is_idle: Callable[[str], bool]) -> None:
+    """Caller holds the instance's archive lock."""
     settings = get_settings(meta)
     if not settings["enabled"]:
         return
@@ -459,17 +484,24 @@ def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], i
 
 
 def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta: Callable[[str, dict], None],
-                    is_idle: Callable[[str], bool]) -> None:
+                    is_idle: Callable[[str], bool], is_busy: Callable[[str], bool]) -> None:
     """Back up every instance whose schedule is enabled and whose newest backup is older than its interval,
     unless its world is the same as in that backup.
 
-    `is_idle` tells whether a server is certainly stopped or asleep."""
+    `is_idle` tells whether a server is certainly stopped or asleep. One that `is_busy`, for example
+    starting or being restored, or that is being archived already, gets its turn in a later run."""
     if not os.path.isdir(servers_dir):
         return
     for entry in os.scandir(servers_dir):
         if not entry.is_dir() or not os.path.exists(os.path.join(entry.path, "docker-compose.yml")):
             continue
+        lock = archive_lock(entry.path)
+        if not lock.acquire(blocking=False):
+            continue
         try:
-            _run_if_due(entry.path, get_meta(entry.path), save_meta, is_idle)
+            if not is_busy(entry.path):
+                _run_if_due(entry.path, get_meta(entry.path), save_meta, is_idle)
         except Exception as e:
             print(f"Couldn't check the backup schedule of {entry.name}: {e}")
+        finally:
+            lock.release()

@@ -534,5 +534,17 @@ def hold_saving(instance_path: str) -> bool:
     return ok
 
 
+def saving_finished(instance_path: str, timeout: float = 15) -> bool:
+    """Whether a server told to hold saving confirms that everything is on disk."""
+    deadline = time.monotonic() + timeout
+    while True:
+        ok, reply = run_command(instance_path, "save query")
+        if ok and "Data saved" in reply:
+            return True
+        if not ok or time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+
+
 def resume_saving(instance_path: str) -> None:
     send_command(instance_path, "save resume")

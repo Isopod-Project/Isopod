@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Download, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 
 interface BackupSettings {
@@ -33,6 +33,8 @@ const DEFAULT_SETTINGS: BackupSettings = { enabled: false, interval_hours: 24, k
 interface BackupsPanelProps {
    instanceId: string;
    isRunning: boolean;
+   // From the server's status, which is polled. The tab reloads when it changes.
+   failure?: BackupFailure | null;
    onBackedUp: () => void;
    showAlert: (message: string, title?: string) => Promise<void>;
    showConfirm: (message: string, title?: string) => Promise<boolean>;
@@ -114,7 +116,7 @@ function CountInput({ id, min, value, className, onSave }: { id: string; min: nu
    );
 }
 
-export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
+export function BackupsPanel({ instanceId, isRunning, failure, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
    const [settings, setSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [backups, setBackups] = useState<BackupItem[]>([]);
    const [snapshots, setSnapshots] = useState<BackupItem[]>([]);
@@ -127,6 +129,9 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
    // Last schedule the server accepted, restored if a save fails
    const [savedSettings, setSavedSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
+   // The newest schedule change still being saved, and the end of the queue of saves
+   const unsaved = useRef<BackupSettings | null>(null);
+   const lastSave = useRef<Promise<void>>(Promise.resolve());
    const [isBackingUp, setIsBackingUp] = useState(false);
    const [busyName, setBusyName] = useState<string | null>(null);
 
@@ -137,7 +142,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
          const data = await res.json();
          if (data.settings) {
             const loaded = { ...DEFAULT_SETTINGS, ...data.settings };
-            setSettings(loaded);
+            if (!unsaved.current) setSettings(loaded);
             setSavedSettings(loaded);
          }
          setBackups(Array.isArray(data.backups) ? data.backups : []);
@@ -154,19 +159,17 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
       }
    }, [instanceId]);
 
+   const failedAt = failure?.time;
    useEffect(() => {
       fetchBackups();
-   }, [fetchBackups]);
+   }, [fetchBackups, failedAt]);
 
    const retry = () => {
       setIsLoading(true);
       fetchBackups();
    };
 
-   // Every schedule change is saved immediately
-   const saveSettings = async (next: BackupSettings) => {
-      setSettings(next);
-      setSaveState("saving");
+   const sendSettings = async (next: BackupSettings) => {
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/settings`, {
             method: "PUT",
@@ -175,16 +178,33 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
          });
          if (!res.ok) throw new Error(await errorDetail(res, "Failed to save backup schedule"));
          const saved = await res.json();
-         setSettings(saved);
          setSavedSettings(saved);
+         if (unsaved.current !== next) return;
+         unsaved.current = null;
+         setSettings(saved);
          setSaveState("saved");
          // Lowering the snapshot limit prunes old snapshots
          if (saved.snapshot_keep !== savedSettings.snapshot_keep) await fetchBackups();
       } catch (e) {
-         setSettings(savedSettings);
-         setSaveState("idle");
-         await showAlert((e as Error).message, "Backup Error");
+         if (unsaved.current === next) {
+            unsaved.current = null;
+            setSettings(savedSettings);
+            setSaveState("idle");
+            // An earlier change may have been saved since
+            await fetchBackups();
+         }
+         void showAlert((e as Error).message, "Backup Error");
       }
+   };
+
+   // Every schedule change is saved immediately, one after another. Each request holds the whole
+   // schedule, so a slow earlier one must not arrive last or put its answer over a newer change.
+   const saveSettings = (change: Partial<BackupSettings>) => {
+      const next = { ...(unsaved.current ?? settings), ...change };
+      unsaved.current = next;
+      setSettings(next);
+      setSaveState("saving");
+      lastSave.current = lastSave.current.then(() => (unsaved.current === next ? sendSettings(next) : undefined));
    };
 
    const backupNow = async () => {
@@ -330,7 +350,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
                      aria-label="Automatic backups"
                      className="w-5 h-5 accent-[#3E8ED0]"
                      checked={settings.enabled}
-                     onChange={(e) => saveSettings({ ...settings, enabled: e.target.checked })}
+                     onChange={(e) => saveSettings({ enabled: e.target.checked })}
                   />
                </label>
 
@@ -341,7 +361,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
                         id="backup-interval"
                         className="w-full bg-[#141414] border border-[#3A3A3A] p-2.5 rounded focus:outline-none focus:border-[#3E8ED0] text-[#E0E0E0] text-sm"
                         value={settings.interval_hours}
-                        onChange={(e) => saveSettings({ ...settings, interval_hours: Number(e.target.value) })}
+                        onChange={(e) => saveSettings({ interval_hours: Number(e.target.value) })}
                      >
                         {!isPreset && <option value={settings.interval_hours}>Every {settings.interval_hours} hours</option>}
                         {INTERVAL_PRESETS.map(p => (
@@ -351,7 +371,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
                   </div>
                   <div>
                      <label htmlFor="backup-keep" className="block text-xs font-bold text-neutral-400 uppercase tracking-widest mb-2">Backups to keep</label>
-                     <CountInput id="backup-keep" min={1} className="w-full" value={settings.keep} onSave={(keep) => saveSettings({ ...settings, keep })} />
+                     <CountInput id="backup-keep" min={1} className="w-full" value={settings.keep} onSave={(keep) => saveSettings({ keep })} />
                   </div>
                </div>
 
@@ -391,7 +411,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
 
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg overflow-hidden">
                   {backups.length === 0 ? (
-                     <div className="p-8 text-center text-neutral-500 italic text-sm">No backups yet.</div>
+                     <div className="p-8 text-center text-neutral-500 italic text-sm">{loadError ? "Unknown until the list loads." : "No backups yet."}</div>
                   ) : (
                      backups.map(b => renderItem(b, false))
                   )}
@@ -409,7 +429,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
                   </div>
                   <div className="shrink-0">
                      <label htmlFor="snapshot-keep" className="block text-xs font-bold text-neutral-400 uppercase tracking-widest mb-2 whitespace-nowrap">Snapshots to keep</label>
-                     <CountInput id="snapshot-keep" min={0} className="w-28" value={settings.snapshot_keep} onSave={(snapshot_keep) => saveSettings({ ...settings, snapshot_keep })} />
+                     <CountInput id="snapshot-keep" min={0} className="w-28" value={settings.snapshot_keep} onSave={(snapshot_keep) => saveSettings({ snapshot_keep })} />
                   </div>
                </div>
                {savedSettings.snapshot_keep === 0 && (
@@ -420,7 +440,7 @@ export function BackupsPanel({ instanceId, isRunning, onBackedUp, showAlert, sho
 
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg overflow-hidden">
                   {snapshots.length === 0 ? (
-                     <div className="p-8 text-center text-neutral-500 italic text-sm">No snapshots yet.</div>
+                     <div className="p-8 text-center text-neutral-500 italic text-sm">{loadError ? "Unknown until the list loads." : "No snapshots yet."}</div>
                   ) : (
                      snapshots.map(b => renderItem(b, true))
                   )}

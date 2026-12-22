@@ -16,9 +16,8 @@ import shutil
 import stat
 import time
 import zipfile
-import zlib
 from contextlib import contextmanager
-from typing import Any, BinaryIO, Callable, Iterable, Iterator, List, Optional, TextIO, Tuple
+from typing import IO, Any, BinaryIO, Callable, Iterable, Iterator, List, Optional, TextIO, Tuple
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
@@ -324,6 +323,8 @@ def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], ar
     """Whether zipping these folders again would give the files zipf already has.
 
     Names and sizes are compared first, so a changed world is usually found without reading it.
+    The contents are read from the archive too, not just its checksums, so a match also means
+    the archive is intact. A damaged one raises zipfile.BadZipFile or another error.
     """
     archived = {info.filename: info for info in zipf.infolist() if not info.is_dir()}
     for read_contents in (False, True):
@@ -340,19 +341,23 @@ def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], ar
                     info = archived.get(name)
                     if info is None or os.fstat(src.fileno()).st_size != info.file_size:
                         return False
-                    if read_contents and _crc32(src) != info.CRC:
-                        return False
+                    if read_contents:
+                        with zipf.open(info) as copy:
+                            if not _same_contents(src, copy):
+                                return False
                 found.add(name)
         if found != archived.keys():
             return False
     return True
 
 
-def _crc32(src: BinaryIO) -> int:
-    crc = 0
-    while chunk := src.read(1 << 20):
-        crc = zlib.crc32(chunk, crc)
-    return crc
+def _same_contents(a: IO[bytes], b: IO[bytes]) -> bool:
+    while True:
+        chunk = a.read(1 << 20)
+        if chunk != b.read(1 << 20):
+            return False
+        if not chunk:
+            return True
 
 
 def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:

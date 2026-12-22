@@ -172,6 +172,64 @@ test.describe("Scheduled backup results", () => {
     await expect(page.getByRole("button", { name: "Restore", exact: true }).first()).toBeEnabled()
   })
 
+  test("a list that was empty before a failed reload isn't called empty", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    let loads = 0
+    await page.route("**/api/instances/alpha/backups", (route) => {
+      if (route.request().method() === "POST") {
+        loads = -1000
+        return route.fulfill({ json: BACKUP })
+      }
+      return loads++ < 0 ? route.fulfill({ status: 500, body: "" }) : route.fulfill({ json: list({ backups: [] }) })
+    })
+    await openBackups(page)
+    await expect(page.getByText("No backups yet.")).toBeVisible()
+    await page.getByRole("button", { name: "Back Up Now" }).click()
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn't load the backups." })).toBeVisible()
+    await expect(page.getByText("No backups yet.")).toHaveCount(0)
+  })
+
+  test("the open tab shows a failure that happens meanwhile", async ({ page }) => {
+    let failed = false
+    await page.route("**/api/instances", (route) =>
+      route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
+    await page.route("**/api/instances/alpha/status", (route) =>
+      route.fulfill({
+        json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [],
+                backup_failure: failed ? { time: FAILED.time, error: FAILED.error } : null },
+      }))
+    await page.route("**/api/instances/alpha/backups", (route) =>
+      route.fulfill({ json: list({ last_scheduled: failed ? FAILED : { time: 1760529600, result: "created" } }) }))
+    await openBackups(page)
+    await expect(page.getByText(/Last scheduled backup: .*, saved/)).toBeVisible()
+    failed = true
+    await expect(page.getByText(/The last scheduled backup failed on/)).toBeVisible({ timeout: 20_000 })
+  })
+
+  test("quick schedule changes are saved in order and none is lost", async ({ page }) => {
+    const saved: { keep: number; enabled: boolean; interval_hours: number }[] = []
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    await page.route("**/api/instances/alpha/backups", (route) => route.fulfill({ json: list() }))
+    await page.route("**/api/instances/alpha/backups/settings", async (route) => {
+      saved.push(route.request().postDataJSON())
+      if (saved.length === 1) await held
+      return route.fulfill({ json: route.request().postDataJSON() })
+    })
+    await openBackups(page)
+    await page.getByLabel("Backups to keep").fill("4")
+    await page.getByLabel("Backups to keep").press("Enter")
+    await page.getByLabel("Frequency").selectOption({ label: "Weekly" })
+    await page.getByLabel("Automatic backups").uncheck()
+    expect(saved).toHaveLength(1)
+    release()
+    await expect(page.getByText("Schedule saved")).toBeVisible()
+    expect(saved.at(-1)).toMatchObject({ keep: 4, interval_hours: 168, enabled: false })
+    await expect(page.getByLabel("Backups to keep")).toHaveValue("4")
+    await expect(page.getByLabel("Frequency")).toHaveValue("168")
+    await expect(page.getByLabel("Automatic backups")).not.toBeChecked()
+  })
+
   test("the number boxes can be emptied and retyped (#345)", async ({ page }) => {
     const saved: { keep: number; snapshot_keep: number }[] = []
     await page.route("**/api/instances/alpha/backups", (route) => route.fulfill({ json: list() }))
