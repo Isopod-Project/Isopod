@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import yaml
 from fastapi import HTTPException, UploadFile
-from backend import main
+from backend import exports, main
 
 
 def zip_upload(entries):
@@ -170,7 +170,7 @@ class ImportComposeTests(unittest.TestCase):
             with self.subTest(name=name):
                 first = self.import_zip({"docker-compose.yml": export(service)}, name=name)
                 path = os.path.join(self.folder, first["id"], "docker-compose.yml")
-                second = self.import_zip({"docker-compose.yml": main.exported_compose_text(path)}, name=name + " copy")
+                second = self.import_zip({"docker-compose.yml": exports.exported_compose_text(path)}, name=name + " copy")
                 self.assertNotIn("warning", second)
                 if name != "bed":
                     self.assertEqual(self.service(second["id"])["mem_limit"], 5 * 1024 ** 3)
@@ -221,7 +221,7 @@ class ImportComposeTests(unittest.TestCase):
 
     def test_dollars_survive_export_and_import_again(self):
         first = self.import_zip({"docker-compose.yml": export({**JAVA, "environment": ["MOTD=Win $5 or $$$$10"]})}, name="one")
-        text = main.exported_compose_text(os.path.join(self.folder, first["id"], "docker-compose.yml"))
+        text = exports.exported_compose_text(os.path.join(self.folder, first["id"], "docker-compose.yml"))
         second = self.import_zip({"docker-compose.yml": text}, name="two")
         self.assertEqual(main.env_as_dict(self.service(second["id"])["environment"])["MOTD"], "Win $$5 or $$$$10")
 

@@ -58,7 +58,7 @@ class ScheduleCase(unittest.TestCase):
         paths = [os.path.join(self.servers, name) for name in os.listdir(self.servers)]
         before = {path: self.names(path) for path in paths}
         backups.run_due_backups(self.servers, main.get_instance_meta, main.try_save_instance_meta,
-                                lambda _: self.idle, lambda path: server_operations.current(path) is not None)
+                                lambda _: self.idle, lambda _: self.idle, lambda path: server_operations.current(path) is not None)
         for path in paths:
             for name in set(self.names(path)) - set(before[path]):
                 os.utime(os.path.join(backups.backups_dir(path), name), (self.now, self.now))
@@ -274,9 +274,9 @@ class OverlapTests(ScheduleCase):
 
 class SaveConfirmationTests(unittest.TestCase):
     def test_java(self):
-        for output, saved in (("Saving the game (this may take a moment!)Saved the game\n", True), ("Unknown command", False)):
+        for output, saved in (("Saving the game (this may take a moment!)Saved the game\n", True), ("Saved the world", True), ("Unknown command", False)):
             with mock.patch.object(backups.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=output)):
-                self.assertEqual(backups._rcon("/servers/one", "save-all flush", expect="Saved the game"), saved)
+                self.assertEqual(backups._rcon("/servers/one", "save-all flush", expect="Saved the "), saved)
 
     def test_bedrock_waits_until_the_data_is_saved(self):
         replies = iter([(True, "A previous save has not been completed."), (True, "Data saved. Files are now ready to be copied.\nBedrock level/level.dat:3057")])
@@ -343,18 +343,19 @@ class IdleTests(unittest.TestCase):
         found = [SimpleNamespace(status=s, attrs={"State": {"StartedAt": "2026-12-01T00:00:00Z"}}) for s in containers]
         with mock.patch.object(main, "instance_containers", return_value=found), \
                 mock.patch.object(main.autopause, "is_sleeping", return_value=sleeping):
-            return main.is_instance_idle("/servers/one")
+            return main.is_instance_idle("/servers/one"), main.is_instance_stopped("/servers/one")
 
     def test_states(self):
-        self.assertTrue(self.check())
-        self.assertTrue(self.check("exited"))
-        self.assertTrue(self.check("running", sleeping=True))
-        self.assertFalse(self.check("running"))
-        self.assertFalse(self.check("restarting", sleeping=True))
+        self.assertEqual(self.check(), (True, True))
+        self.assertEqual(self.check("exited"), (True, True))
+        self.assertEqual(self.check("running", sleeping=True), (True, False))
+        self.assertEqual(self.check("running"), (False, False))
+        self.assertEqual(self.check("restarting", sleeping=True), (False, False))
 
     def test_unknown_is_not_idle(self):
         with mock.patch.object(main, "instance_containers", side_effect=HTTPException(500, "no Docker")):
             self.assertFalse(main.is_instance_idle("/servers/one"))
+            self.assertFalse(main.is_instance_stopped("/servers/one"))
 
 
 class MatchTests(unittest.TestCase):

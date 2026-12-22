@@ -2,12 +2,13 @@
 import asyncio
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from unittest.mock import AsyncMock, patch
 
 import yaml
-from backend import main, server_hardening as hardening
+from backend import exports, main, server_hardening as hardening
 
 JAVA = hardening.JAVA_REPO
 BEDROCK = hardening.BEDROCK_REPO
@@ -240,8 +241,7 @@ class InstanceTests(unittest.TestCase):
         for name in (".rcon-cli.env", ".rcon-cli.yaml"):
             with open(os.path.join(data, name), "w") as f:
                 f.write(marker + "\n")
-        response = main.export_instance(slug)
-        with zipfile.ZipFile(response.path) as z:
+        with exports.create(path, exports.Parts(), threading.Event(), lambda _: True) as export, zipfile.ZipFile(export) as z:
             names = z.namelist()
             contents = b"".join(z.read(n) for n in names).decode()
             props = dict(line.split("=", 1) for line in z.read("data/server.properties").decode().splitlines())

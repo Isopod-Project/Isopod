@@ -11,6 +11,7 @@ next to backups but also hold the mods/config/plugins folders and the server con
 restoring one rolls the whole instance back. Their members are stored relative to the
 instance folder, and an isopod-snapshot.json manifest records why each was taken.
 """
+import contextlib
 import functools
 import json
 import os
@@ -22,7 +23,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional
 
 from . import instance_compose
 
@@ -33,6 +34,9 @@ BACKUPS_DIR_NAME = "backups"
 STATUS_KEY = "backup_status"
 # session.lock is held open by the running server and isn't needed to restore.
 SKIPPED_FILES = ("session.lock",)
+# In the instance folder while its server's saving is paused, so that it's turned back on even if
+# Isopod is stopped or updated in between
+SAVING_MARKER = ".isopod-saving-paused"
 ARCHIVE_NAME_RE = re.compile(r"^(backup|snapshot)-\d{8}-\d{6}(-\d+)?\.zip$")
 
 SNAPSHOT_MANIFEST = "isopod-snapshot.json"
@@ -168,14 +172,17 @@ def _with_archive_lock(work):
     return wrapper
 
 
-def _rcon(instance_path: str, command: str, expect: str = "") -> bool:
-    """Whether the server took the command, and answered with `expect` if given."""
+def _rcon(instance_path: str, command: str, expect: str = "") -> Optional[bool]:
+    """Whether the server took the command, and answered with `expect` if given. None if it didn't
+    answer in time and may still carry it out."""
     try:
         result = subprocess.run(
             instance_compose.command(instance_path, "exec", "-T", "mc", "rcon-cli", command),
             cwd=instance_path, capture_output=True, text=True, timeout=30,
         )
         return result.returncode == 0 and expect in result.stdout
+    except subprocess.TimeoutExpired:
+        return None
     except Exception:
         return False
 
@@ -196,6 +203,90 @@ def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: st
     safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES)
 
 
+class CopyCancelled(Exception):
+    pass
+
+
+class NotSavedError(RuntimeError):
+    pass
+
+
+@contextlib.contextmanager
+def _archive_lock_unless(instance_path: str, cancelled: Optional[threading.Event]) -> Iterator[None]:
+    """Hold the archive lock, or raise CopyCancelled if `cancelled` is set before it's free."""
+    lock = archive_lock(instance_path)
+    while not lock.acquire(timeout=0.25):
+        if cancelled and cancelled.is_set():
+            raise CopyCancelled()
+    try:
+        if cancelled and cancelled.is_set():
+            raise CopyCancelled()
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def saving_paused(instance_path: str, cancelled: Optional[threading.Event] = None) -> Iterator[Callable[[], bool]]:
+    """Keep a running server from writing its world while it is copied, and always let it go on after.
+
+    Yields a function that says whether the server confirms that everything is on disk. A stopped
+    server's files are left as they are. Holds the archive lock; raises CopyCancelled if `cancelled`
+    is set while waiting for it."""
+    with _archive_lock_unless(instance_path, cancelled):
+        marker = os.path.join(instance_path, SAVING_MARKER)
+        # An earlier copy may have paused saving and not been able to turn it back on
+        still_paused = os.path.exists(marker)
+        open(marker, "w").close()
+        # "Saved the game", or "Saved the world" before Minecraft 1.13. Both fail harmlessly when the server is stopped. Bedrock servers have no RCON; they pause
+        # saving through the console instead.
+        java = _rcon(instance_path, "save-off")
+        flushed = java and not (cancelled and cancelled.is_set()) and _rcon(instance_path, "save-all flush", expect="Saved the ")
+        held = bedrock.hold_saving(instance_path) if java is False else False
+        try:
+            yield lambda: bool(flushed or held and bedrock.saving_finished(instance_path))
+        finally:
+            if java is False and held is False and not still_paused:
+                _remove_marker(marker)
+            else:
+                _resume_saving(instance_path)
+
+
+def require_saved(instance_path: str, is_saved: Callable[[], bool], is_idle: Callable[[str], bool]) -> None:
+    """Raise NotSavedError if a running server's worlds may be incomplete on disk.
+
+    `is_saved` comes from saving_paused. `is_idle` says whether a server is stopped or asleep."""
+    if find_world_dirs(instance_path) and not is_idle(instance_path) and not is_saved():
+        raise NotSavedError("The server didn't confirm that its world is saved. "
+                            "If it's still starting, try again in a moment. Otherwise, stop it first.")
+
+
+def _resume_saving(instance_path: str) -> bool:
+    if not (_rcon(instance_path, "save-on") or bedrock.resume_saving(instance_path)):
+        # run_due_backups tries again
+        print(f"Couldn't turn saving back on for {os.path.basename(instance_path)} yet.")
+        return False
+    _remove_marker(os.path.join(instance_path, SAVING_MARKER))
+    return True
+
+
+def _remove_marker(marker: str) -> None:
+    with contextlib.suppress(OSError):
+        os.remove(marker)
+
+
+def _resume_if_left_paused(instance_path: str, is_idle: Callable[[str], bool], is_stopped: Callable[[str], bool]) -> None:
+    marker = os.path.join(instance_path, SAVING_MARKER)
+    if not os.path.exists(marker):
+        return
+    if is_stopped(instance_path):
+        # It saves again once it's started
+        _remove_marker(marker)
+    elif not is_idle(instance_path):
+        # One that's asleep can't answer, and still doesn't save when it wakes up
+        _resume_saving(instance_path)
+
+
 @_with_archive_lock
 def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFile], None],
                    unneeded: Optional[Callable[[], bool]] = None) -> Optional[dict]:
@@ -205,22 +296,14 @@ def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFil
     nothing is written and the result is None."""
     zip_path = _new_archive_path(instance_path, kind)
     tmp_path = zip_path + ".partial"
-    # Fails harmlessly when the server is stopped; then files are already consistent on disk.
-    saving_paused = _rcon(instance_path, "save-off")
-    flushed = saving_paused and _rcon(instance_path, "save-all flush", expect="Saved the game")
-    # Bedrock servers have no RCON; they pause saving through the console instead.
-    bedrock_held = not saving_paused and bedrock.hold_saving(instance_path)
     try:
-        if unneeded and (flushed or bedrock_held and bedrock.saving_finished(instance_path)) and unneeded():
-            return None
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-            fill(zipf)
+        with saving_paused(instance_path) as is_saved:
+            if unneeded and is_saved() and unneeded():
+                return None
+            with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                fill(zipf)
         os.replace(tmp_path, zip_path)
     finally:
-        if saving_paused:
-            _rcon(instance_path, "save-on")
-        if bedrock_held:
-            bedrock.resume_saving(instance_path)
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
@@ -491,11 +574,12 @@ def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], i
 
 
 def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta: Callable[[str, dict], None],
-                    is_idle: Callable[[str], bool], is_busy: Callable[[str], bool]) -> None:
+                    is_idle: Callable[[str], bool], is_stopped: Callable[[str], bool],
+                    is_busy: Callable[[str], bool]) -> None:
     """Back up every instance whose schedule is enabled and whose newest backup is older than its interval,
-    unless its world is the same as in that backup.
+    unless its world is the same as in that backup. Also turns saving back on where that was missed.
 
-    `is_idle` tells whether a server is certainly stopped or asleep. One that `is_busy`, for example
+    `is_idle` tells whether a server is certainly stopped or asleep, `is_stopped` whether it's stopped. One that `is_busy`, for example
     starting or being restored, or that is being archived already, gets its turn in a later run."""
     if not os.path.isdir(servers_dir):
         return
@@ -507,6 +591,7 @@ def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta
             continue
         try:
             if not is_busy(entry.path):
+                _resume_if_left_paused(entry.path, is_idle, is_stopped)
                 _run_if_due(entry.path, get_meta(entry.path), save_meta, is_idle)
         except Exception as e:
             print(f"Couldn't check the backup schedule of {entry.name}: {e}")

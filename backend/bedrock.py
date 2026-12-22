@@ -430,6 +430,9 @@ def online_players(instance_path: str) -> Optional[dict]:
     }
 
 
+SEND_TIMED_OUT = "The server didn't accept the command in time."
+
+
 def send_command(instance_path: str, command: str, timeout: int = 10) -> Tuple[bool, str]:
     """Type a command into the Bedrock server console. The output only shows up in the log."""
     try:
@@ -438,7 +441,7 @@ def send_command(instance_path: str, command: str, timeout: int = 10) -> Tuple[b
             cwd=instance_path, capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return False, "The server didn't accept the command in time."
+        return False, SEND_TIMED_OUT
     except Exception as e:
         print(f"Bedrock send-command failed: {e}")
         return False, "Couldn't send the command to the server."
@@ -526,12 +529,15 @@ def run_command(instance_path: str, command: str) -> Tuple[bool, str]:
 SAVE_HOLD_WAIT = 5
 
 
-def hold_saving(instance_path: str) -> bool:
-    """Stop a running Bedrock server writing its world files, so they can be copied. False if not running."""
-    ok, _ = send_command(instance_path, "save hold")
+def hold_saving(instance_path: str) -> Optional[bool]:
+    """Stop a running Bedrock server writing its world files, so they can be copied.
+
+    False if it isn't running, None if it didn't answer and may have stopped writing."""
+    ok, output = send_command(instance_path, "save hold")
     if ok:
         time.sleep(SAVE_HOLD_WAIT)
-    return ok
+        return True
+    return None if output == SEND_TIMED_OUT else False
 
 
 def saving_finished(instance_path: str, timeout: float = 15) -> bool:
@@ -546,5 +552,5 @@ def saving_finished(instance_path: str, timeout: float = 15) -> bool:
         time.sleep(1)
 
 
-def resume_saving(instance_path: str) -> None:
-    send_command(instance_path, "save resume")
+def resume_saving(instance_path: str) -> bool:
+    return send_command(instance_path, "save resume")[0]

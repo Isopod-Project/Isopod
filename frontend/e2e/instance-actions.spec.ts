@@ -89,10 +89,16 @@ test.describe("Sidebar actions on a stopped server", () => {
 
   test("Export lets you choose what to include and downloads the archive", async ({ page }) => {
     let exportUrl = ""
-    await page.route(/\/api\/instances\/alpha\/export\?/, (route) => {
+    let ready = () => {}
+    const prepared = new Promise<void>((resolve) => { ready = resolve })
+    await page.route(/\/api\/instances\/alpha\/export\?/, async (route) => {
+      expect(route.request().method()).toBe("POST")
       exportUrl = route.request().url()
-      return route.fulfill({ body: "PK", headers: { "Content-Disposition": 'attachment; filename="alpha.zip"' } })
+      await prepared
+      return route.fulfill({ json: { download: "/api/instances/alpha/export/token" } })
     })
+    await page.route("**/api/instances/alpha/export/token", (route) =>
+      route.fulfill({ body: "PK", headers: { "Content-Disposition": 'attachment; filename="alpha.zip"' } }))
     await sidebar(page).getByRole("button", { name: "Export" }).click()
     await expect(page.getByText("Export Instance")).toBeVisible()
     await page.getByText("Mods", { exact: true }).click()
@@ -102,6 +108,43 @@ test.describe("Sidebar actions on a stopped server", () => {
     await expect.poll(() => exportUrl).not.toBe("")
     const params = new URL(exportUrl).searchParams
     expect(Object.fromEntries(params)).toEqual({ world: "true", mods: "false", configs: "true", plugins: "true", logs: "true" })
+
+    // The dialog says it's working on it, and a stray Escape doesn't call it off
+    await expect(page.getByRole("button", { name: "Preparing…" })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(page.getByText(/Preparing the export/)).toBeVisible()
+    const download = page.waitForEvent("download")
+    ready()
+    expect((await download).suggestedFilename()).toBe("alpha.zip")
+    await expect(page.getByText("Export Instance")).toBeHidden()
+  })
+
+  test("a failed export says why and stays in the dashboard", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    await page.route(/\/api\/instances\/alpha\/export\?/, (route) =>
+      route.fulfill({ status: 500, json: { detail: "Couldn't export the server: No space left on device" } }))
+    await sidebar(page).getByRole("button", { name: "Export" }).click()
+    await page.getByRole("button", { name: "Export" }).last().click()
+    await expect(page.getByText("Couldn't export the server: No space left on device")).toBeVisible()
+    await page.getByRole("button", { name: "OK" }).click()
+    // The choices are still there to try again
+    await expect(page.getByText("Export Instance")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Export" }).last()).toBeEnabled()
+  })
+
+  test("Cancel calls off an export that is being prepared", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    await page.route(/\/api\/instances\/alpha\/export\?/, () => {})
+    await sidebar(page).getByRole("button", { name: "Export" }).click()
+    const aborted = page.waitForEvent("requestfailed", (req) => req.url().includes("/export?"))
+    await page.getByRole("button", { name: "Export" }).last().click()
+    await expect(page.getByRole("button", { name: "Preparing…" })).toBeVisible()
+    await page.getByRole("button", { name: "Cancel" }).click()
+    await aborted
+    await expect(page.getByText("Export Instance")).toBeHidden()
+    await expect(page.getByText("Export Failed")).toHaveCount(0)
+    await sidebar(page).getByRole("button", { name: "Export" }).click()
+    await expect(page.getByRole("button", { name: "Export" }).last()).toBeEnabled()
   })
 
   test("Export Cancel closes without downloading", async ({ page }) => {

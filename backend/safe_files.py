@@ -17,7 +17,7 @@ import stat
 import time
 import zipfile
 from contextlib import contextmanager
-from typing import IO, Any, BinaryIO, Callable, Iterable, Iterator, List, Optional, TextIO, Tuple
+from typing import IO, Any, BinaryIO, Callable, Container, Iterable, Iterator, List, Optional, TextIO, Tuple
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
@@ -263,7 +263,19 @@ def _open_entry(entry: str, dir_fd: Optional[int]) -> BinaryIO:
         raise _unsafe(e, os.path.basename(entry)) from e
 
 
-def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: str) -> bool:
+FileId = Tuple[int, int]
+
+
+def file_id(path: str) -> Optional[FileId]:
+    """What tells a file apart from others, whatever name or link leads to it. None if it isn't there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: str, never: Container[FileId] = ()) -> bool:
     try:
         try:
             src = open_source()
@@ -276,6 +288,10 @@ def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: st
         return False
     with src:
         st = os.fstat(src.fileno())
+        # Asked of the open file, so the server can't swap it after the check
+        if (st.st_dev, st.st_ino) in never:
+            print(f"Left {arcname} out of the archive: it's a link to a file that must stay out")
+            return False
         # Zip can't store dates before 1980
         info = zipfile.ZipInfo(arcname.replace(os.sep, "/"), max(time.localtime(st.st_mtime)[:6], (1980, 1, 1, 0, 0, 0)))
         info.compress_type = zipf.compression
@@ -286,10 +302,11 @@ def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: st
     return True
 
 
-def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str) -> bool:
+def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str, never: Container[FileId] = ()) -> bool:
     """Add a file to zipf. Returns False, adding nothing, for a link out of root, a special file,
-    or one that's gone: a running server deletes temporary files while they're being archived."""
-    return _zip(zipf, lambda: open_inside(root, path), arcname)
+    or one that's gone: a running server deletes temporary files while they're being archived.
+    The files in `never` are left out under any name."""
+    return _zip(zipf, lambda: open_inside(root, path), arcname, never)
 
 
 def _tree_files(root: str, folder: str, arc_root: str, skip: Iterable[str]) -> Iterator[Tuple[Callable[[], BinaryIO], str]]:
@@ -360,21 +377,22 @@ def _same_contents(a: IO[bytes], b: IO[bytes]) -> bool:
             return True
 
 
-def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:
+def copy_tree(src: str, dst: str, skip: Iterable[str] = (), check: Callable[[], None] = lambda: None) -> None:
     """Copy folder src to the new folder dst. Links are copied as links, never as what they point to.
 
     Names in skip are left out at every level, and so are special files such as named pipes.
-    If something can't be read, dst is removed again and the error raised.
+    If something can't be read, dst is removed again and the error raised. `check` is called all
+    the time and can raise an error to stop.
     """
     os.makedirs(dst)
     try:
-        _copy_into(src, dst, set(skip))
+        _copy_into(src, dst, set(skip), check)
     except BaseException:
         shutil.rmtree(dst, ignore_errors=True)
         raise
 
 
-def _copy_into(src: str, dst: str, skip: set) -> None:
+def _copy_into(src: str, dst: str, skip: set, check: Callable[[], None]) -> None:
     folders = []
     for rel, dirs, files, entry, at in walk(src, src):
         target = os.path.normpath(os.path.join(dst, rel))
@@ -384,6 +402,7 @@ def _copy_into(src: str, dst: str, skip: set) -> None:
         names = [n for n in dirs + files if n not in skip]
         enter = []
         for name in names:
+            check()
             copied = os.path.join(target, name)
             try:
                 st = os.stat(entry(name), dir_fd=at, follow_symlinks=False)
@@ -394,7 +413,9 @@ def _copy_into(src: str, dst: str, skip: set) -> None:
                         enter.append(name)
                 else:
                     with _open_entry(entry(name), at) as source, open_new(copied) as out:
-                        shutil.copyfileobj(source, out, 1 << 20)
+                        while chunk := source.read(1 << 20):
+                            check()
+                            out.write(chunk)
                         st = os.fstat(source.fileno())
                     os.chmod(copied, stat.S_IMODE(st.st_mode))
                     os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))

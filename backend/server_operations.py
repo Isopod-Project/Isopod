@@ -7,6 +7,10 @@ second request to arrive in the middle, so each server has at most one operation
 - a second start, or a rename during a start, is refused with a clear message
 - Stop, Force Kill and Delete interrupt a start, so a slow download can be called off
 - Force Kill also interrupts a stop that hangs
+
+Exports and duplicates only read the server's files, so several can go on at once (#322), but
+nothing may change the files under them: Stop and Delete call them off, and Force Kill leaves
+them be. Everything else has to wait for them.
 """
 import asyncio
 import contextlib
@@ -39,6 +43,7 @@ _BUSY = {
     "delete": "This server is being deleted.",
     "rename": "This server is being renamed. Try again in a moment.",
     "restore": "A backup is being restored on this server. Try again when it's done.",
+    "copy": "This server is being exported or duplicated. Try again when it's done.",
     "rollback": "A mod is being rolled back on this server. Try again when it's done.",
 }
 
@@ -47,7 +52,7 @@ _start_threads = ThreadPoolExecutor(max_workers=32, thread_name_prefix="server-s
 
 
 class Operation:
-    def __init__(self, kind: str):
+    def __init__(self, kind: str, cancelled: Optional[threading.Event] = None):
         self.kind = kind
         # What the dashboard shows meanwhile, when there's more to say than the kind
         self.detail: Optional[str] = None
@@ -55,7 +60,7 @@ class Operation:
         self.interrupted: Set[str] = set()
         # Host ports the server is starting with. Its settings may be saved with others meanwhile.
         self.ports: Set[int] = set()
-        self._cancelled = threading.Event()
+        self._cancelled = cancelled or threading.Event()
         self._on_cancel: Optional[Callable[[], None]] = None
 
     def cancel(self) -> None:
@@ -79,6 +84,7 @@ class Operation:
 
 
 _active: Dict[str, Operation] = {}
+_copies: Dict[str, List[Operation]] = {}
 _ended: Dict[str, float] = {}
 # How many times each server was asked to stop, counted when the request arrives
 _stop_requests: Dict[str, int] = {}
@@ -119,12 +125,12 @@ def stop_requests(instance_path: str) -> Optional[int]:
 
 
 @contextlib.contextmanager
-def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (),
+def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (), alongside: Iterable[str] = (),
               expected_stops: Optional[int] = None) -> Iterator[Operation]:
     """Claim the server for one operation, or raise a 409 if another one has it.
 
     Operations named in `interrupts` are called off instead. That waits for them to end, so
-    don't use it on the event loop.
+    don't use it on the event loop. Those in `alongside` are left to go on.
 
     With `expected_stops`, a 409 as for an interrupted operation if stop_requests isn't that number
     any more. A restart uses it so that it never brings back a server someone stopped meanwhile.
@@ -138,12 +144,14 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (),
             op.raise_if_cancelled()
         if kind in ("stop", "kill"):
             _stop_requests[key] = _stop_requests.get(key, 0) + 1
-        while (other := _active.get(key)) is not None:
+        while others := [o for o in [_active.get(key), *_copies.get(key, [])] if o and o.kind not in alongside]:
             left = deadline - time.monotonic()
-            if other.kind not in interrupts or left <= 0:
-                raise HTTPException(status_code=409, detail=_BUSY[other.kind])
-            other.cancel()
-            op.interrupted.add(other.kind)
+            for other in others:
+                if other.kind not in interrupts or left <= 0:
+                    raise HTTPException(status_code=409, detail=_BUSY[other.kind])
+            for other in others:
+                other.cancel()
+                op.interrupted.add(other.kind)
             _changed.wait(left)
         _active[key] = op
     try:
@@ -152,6 +160,29 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (),
         with _changed:
             del _active[key]
             _ended[key] = time.time()
+            _changed.notify_all()
+
+
+@contextlib.contextmanager
+def copying(instance_path: str, cancelled: threading.Event) -> Iterator[None]:
+    """Keep the server's files from being changed while they are copied, or raise a 409 if something
+    is changing them now. Several copies can go on at once.
+
+    `cancelled` is set when the server is to be stopped or deleted. End the copy soon then."""
+    key = _key(instance_path)
+    op = Operation("copy", cancelled)
+    with _changed:
+        if other := _active.get(key):
+            raise HTTPException(status_code=409, detail="This server is starting. Try again when it's running."
+                                if other.kind == "start" else _BUSY[other.kind])
+        _copies.setdefault(key, []).append(op)
+    try:
+        yield
+    finally:
+        with _changed:
+            _copies[key].remove(op)
+            if not _copies[key]:
+                del _copies[key]
             _changed.notify_all()
 
 
