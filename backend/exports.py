@@ -12,7 +12,7 @@ import threading
 import urllib.parse
 import zipfile
 from dataclasses import dataclass
-from typing import BinaryIO, Callable, Dict, Iterator, List, Set, Tuple
+from typing import BinaryIO, Callable, Dict, Iterator, List
 
 import yaml
 from starlette.responses import StreamingResponse
@@ -116,21 +116,13 @@ def create(path: str, parts: Parts, cancelled: threading.Event, is_idle: Callabl
         raise
 
 
-def _file_id(path: str) -> Tuple[int, int] | None:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_dev, st.st_ino
-
-
 def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.Event) -> None:
     worlds = backups.find_world_dirs(path)
     data_dir = os.path.join(path, "data")
     name = os.path.basename(path)
     # A link to one of these under another name would bring the RCON password along
-    secret_files: Set[Tuple[int, int] | None] = {
-        _file_id(os.path.join(path, f)) for f in (*RCON_SECRET_FILES, os.path.join("data", "server.properties"))}
+    secret_files = {
+        safe_files.file_id(os.path.join(path, f)) for f in (*RCON_SECRET_FILES, os.path.join("data", "server.properties"))}
     for root, _dirs, files in os.walk(path, onerror=safe_files.walk_error):
         for file in files:
             if cancelled.is_set():
@@ -150,12 +142,10 @@ def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.E
                     zipf.writestr(rel_path, exported_properties_text(file_path))
                 except OSError as e:
                     print(f"Left server.properties out of the {name} export: {e}")
-            elif (file_id := _file_id(file_path)) and file_id in secret_files:
-                print(f"Left {rel_path} out of the {name} export: it's a link to a file with the RCON password")
             else:
                 # Links in data/ may only point to the server's own files
                 in_data = rel_path.startswith("data" + os.sep)
-                safe_files.zip_file(zipf, data_dir if in_data else path, file_path, rel_path)
+                safe_files.zip_file(zipf, data_dir if in_data else path, file_path, rel_path, never=secret_files)
 
 
 class ExportDownload(StreamingResponse):

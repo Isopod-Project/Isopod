@@ -8905,6 +8905,7 @@ export default function App() {
                      </div>
                      <button
                         onClick={closeExport}
+                        aria-label="Close"
                         className="p-1 hover:bg-[#323232] rounded-full text-neutral-400 hover:text-white transition"
                      >
                         <X className="w-4 h-4" />

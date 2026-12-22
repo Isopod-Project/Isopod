@@ -3,6 +3,7 @@ import sys
 import subprocess
 import shutil
 import re
+import secrets
 import zipfile
 import tempfile
 import asyncio
@@ -3558,17 +3559,47 @@ def sync_bedrock_port_env(service: dict) -> None:
     elif bedrock.BEDROCK_PORT_ENV in env:
         env[bedrock.BEDROCK_PORT_ENV] = str(port)
 
+# Duplicates are made in here and moved out when they're complete. Nothing in it counts as a server,
+# since a server's docker-compose.yml is directly in a folder of SERVERS_DIR.
+UNFINISHED_COPIES_DIR = ".isopod-copies"
+# One duplicate at a time picks its name and ports, so that no two pick the same
+_publishing = threading.Lock()
+
+def remove_unfinished_copies() -> None:
+    """Remove what's left of duplicates that Isopod was stopped in the middle of."""
+    shutil.rmtree(os.path.join(SERVERS_DIR, UNFINISHED_COPIES_DIR), ignore_errors=True)
+
 @app.post("/api/instances/{instance_id}/duplicate")
 def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     old_path = get_instance_path(instance_id)
-    
+
     # Use provided name or default to "Copy of <original>"
     original_display_name = instance_id.replace('-', ' ').title()
     new_display_name = req.name or f"Copy of {original_display_name}"
-    
-    new_slug, new_path = new_instance_dir(new_display_name)
-    
-    # Clone the entire directory. A running server's world is copied as it was at one moment.
+    # Refuses a bad name before the work starts
+    new_instance_dir(new_display_name)
+
+    unfinished = os.path.join(SERVERS_DIR, UNFINISHED_COPIES_DIR)
+    copy_path = os.path.join(unfinished, secrets.token_hex(8))
+    try:
+        _copy_instance(old_path, copy_path)
+        with _publishing:
+            new_slug, new_path = new_instance_dir(new_display_name)
+            try:
+                _set_up_copy(copy_path, new_slug, new_display_name)
+                os.rename(copy_path, new_path)
+            except Exception as e:
+                print(f"Failed to set up the copy of {instance_id}: {e}")
+                raise HTTPException(status_code=500, detail="Couldn't set up the copy, so the server wasn't duplicated.")
+    finally:
+        shutil.rmtree(copy_path, ignore_errors=True)
+        # Unless another copy is being made
+        with contextlib.suppress(OSError):
+            os.rmdir(unfinished)
+    return {"id": new_slug, "message": "Instance duplicated"}
+
+def _copy_instance(old_path: str, copy_path: str) -> None:
+    """Copy a server's folder. A running server's world is copied as it was at one moment."""
     cancelled = threading.Event()
 
     def check() -> None:
@@ -3577,7 +3608,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     try:
         with server_operations.copying(old_path, cancelled), backups.saving_paused(old_path, cancelled) as is_saved:
             backups.require_saved(old_path, is_saved, is_instance_idle)
-            safe_files.copy_tree(old_path, new_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER), check=check)
+            safe_files.copy_tree(old_path, copy_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER), check=check)
     except HTTPException:
         raise
     except backups.CopyCancelled:
@@ -3587,51 +3618,47 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     except Exception as e:
         print(f"Failed to copy instance folder: {e}")
         raise HTTPException(status_code=500, detail="Couldn't copy the instance folder.")
-        
-    # Update docker-compose.yml to avoid conflicts
-    compose_path = os.path.join(new_path, "docker-compose.yml")
+
+def _set_up_copy(path: str, slug: str, display_name: str) -> None:
+    """Give a copied server its own container name, ports and RCON password."""
+    compose_path = os.path.join(path, "docker-compose.yml")
     if os.path.exists(compose_path):
-        try:
-            with open(compose_path, "r") as f:
-                config = instance_compose.read_yaml(f)
-            
-            services = config.get("services", {})
-            if services:
-                # Find all currently used host ports to pick a new one
-                used_ports = used_host_ports(new_slug)
+        with open(compose_path, "r") as f:
+            config = instance_compose.read_yaml(f)
 
-                # Pick the first service for container rename
-                service_name = "mc" if "mc" in services else list(services.keys())[0]
-                service = services[service_name]
-                service["container_name"] = f"isopod_{new_slug}"
-                # No two servers share an RCON password; write_yaml gives the copy a new one
-                server_hardening.forget_rcon_password(service)
+        services = config.get("services", {})
+        if services:
+            # Find all currently used host ports to pick a new one
+            used_ports = used_host_ports(slug)
 
-                # Move every published port (game port, cross-play UDP port) to a free one
-                bedrock.reassign_ports(service, used_ports)
-                sync_bedrock_port_env(service)
+            # Pick the first service for container rename
+            service_name = "mc" if "mc" in services else list(services.keys())[0]
+            service = services[service_name]
+            service["container_name"] = f"isopod_{slug}"
+            # No two servers share an RCON password; write_yaml gives the copy a new one
+            server_hardening.forget_rcon_password(service)
 
-                # Update MOTD in environment
-                env = service.get("environment", [])
-                if isinstance(env, list):
-                    for i, item in enumerate(env):
-                        for key in ("MOTD", "SERVER_NAME"):
-                            if item.startswith(f"{key}="):
-                                env[i] = f"{key}={new_display_name} Hosted by Isopod"
-                elif isinstance(env, dict):
+            # Move every published port (game port, cross-play UDP port) to a free one
+            bedrock.reassign_ports(service, used_ports)
+            sync_bedrock_port_env(service)
+
+            # Update MOTD in environment
+            env = service.get("environment", [])
+            if isinstance(env, list):
+                for i, item in enumerate(env):
                     for key in ("MOTD", "SERVER_NAME"):
-                        if key in env:
-                            env[key] = f"{new_display_name} Hosted by Isopod"
-            
-            instance_compose.write_yaml(compose_path, config)
-        except Exception as e:
-            print(f"Error updating compose after duplication: {e}")
+                        if item.startswith(f"{key}="):
+                            env[i] = f"{key}={display_name} Hosted by Isopod"
+            elif isinstance(env, dict):
+                for key in ("MOTD", "SERVER_NAME"):
+                    if key in env:
+                        env[key] = f"{display_name} Hosted by Isopod"
+
+        instance_compose.write_yaml(compose_path, config)
 
     # Backups stay with the original, and so does how they went
-    if backups.last_scheduled(get_instance_meta(new_path)):
-        try_save_instance_meta(new_path, {backups.STATUS_KEY: None})
-            
-    return {"id": new_slug, "message": "Instance duplicated"}
+    if backups.last_scheduled(get_instance_meta(path)):
+        try_save_instance_meta(path, {backups.STATUS_KEY: None})
 
 async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
     """Write the export in a thread, and stop if the client goes away."""
@@ -4519,12 +4546,22 @@ crash_watchdog = crashes.CrashWatchdog(
     container_log=_container_log_tail,
 )
 
+def _containers_up(path: str) -> Optional[list]:
+    """The server's containers that aren't stopped, or None if Docker can't tell."""
+    try:
+        return [c for c in instance_containers(os.path.basename(path), every_project=True)
+                if c.status not in ("created", "exited", "dead")]
+    except HTTPException:
+        return None
+
+def is_instance_stopped(path: str) -> bool:
+    """Whether Docker says the server is stopped. One that's asleep isn't: it goes on where it was."""
+    return _containers_up(path) == []
+
 def is_instance_idle(path: str) -> bool:
     """Whether Docker says the server is stopped, or paused by auto-pause, which saves the world first."""
-    try:
-        up = [c for c in instance_containers(os.path.basename(path), every_project=True)
-              if c.status not in ("created", "exited", "dead")]
-    except HTTPException:
+    up = _containers_up(path)
+    if up is None:
         return False
     started = [autopause.parse_started_at((c.attrs.get("State") or {}).get("StartedAt")) for c in up]
     return all(c.status == "running" and autopause.is_sleeping(path, at) for c, at in zip(up, started))
@@ -4534,7 +4571,7 @@ async def backup_schedule_loop():
     while True:
         try:
             await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta,
-                                    try_save_instance_meta, is_instance_idle,
+                                    try_save_instance_meta, is_instance_idle, is_instance_stopped,
                                     lambda path: server_operations.current(path) is not None)
         except Exception as e:
             print(f"Backup scheduler error: {e}")
@@ -6675,6 +6712,8 @@ async def update_check_loop():
 
 @app.on_event("startup")
 async def startup_event():
+    # Can be many gigabytes. Nothing waits for it.
+    threading.Thread(target=remove_unfinished_copies, daemon=True).start()
     banner.print_banner(ISOPOD_VERSION)
     # Until the admin exists, put the one-time setup code in the container log (#228)
     auth_store.announce_setup_code()

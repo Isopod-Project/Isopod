@@ -85,12 +85,29 @@ class ContentTests(ExportCase):
                 self.assertNotIn(b"sentinel", zipf.read(name), name)
 
 
+    @unittest.skipUnless(os.name == "posix", "needs links")
+    def test_a_file_swapped_for_a_link_just_before_it_is_opened(self):
+        self.write("data/server.properties", "rcon.password=sentinel\n")
+        jar, real = os.path.join(self.path, "data", "mods", "a.jar"), exports.safe_files.open_inside
+
+        def swap_then_open(root, path):
+            if path == jar:
+                os.remove(jar)
+                os.symlink("../server.properties", jar)
+            return real(root, path)
+        with mock.patch.object(exports.safe_files, "open_inside", swap_then_open):
+            self.assertNotIn("data/mods/a.jar", self.names())
+        self.assertTrue(os.path.islink(jar))
+
+
 class SavingTests(ExportCase):
     def copies(self):
         yield "export", lambda: self.create().close()
         yield "duplicate", lambda: main.duplicate_instance("one", main.DuplicateInstanceRequest(name=f"Copy {len(os.listdir(self.servers))}"))
 
     def test_a_running_server_pauses_and_resumes(self):
+        self.idle.return_value = False
+        self.enterContext(mock.patch.object(backups.bedrock, "saving_finished", return_value=True))
         java = {"save-off": True, "save-all flush": True, "save-on": True}
         bedrock = {"save hold": True, "save resume": True}
         for answers, expected in ((java, ["save-off", "save-all flush", "save-on"]),
@@ -126,8 +143,8 @@ class SavingTests(ExportCase):
         self.assertEqual(self.commands, ["save-off", "save hold"])
         self.assertFalse(os.path.exists(self.marker))
 
-    def run_schedule(self, idle=False):
-        backups.run_due_backups(self.servers, main.get_instance_meta, main.try_save_instance_meta, lambda _: idle, lambda _: False)
+    def run_schedule(self, idle=False, stopped=False):
+        backups.run_due_backups(self.servers, main.get_instance_meta, main.try_save_instance_meta, lambda _: idle, lambda _: stopped, lambda _: False)
 
     def test_a_missed_resume_is_made_up_for(self):
         self.answers = {"save-off": True, "save-all flush": True}
@@ -163,7 +180,7 @@ class SavingTests(ExportCase):
                     copy()
                 self.assertIn("didn't confirm", str(getattr(error.exception, "detail", error.exception)))
                 self.assertFalse(os.path.exists(self.marker))
-        self.assertEqual(os.listdir(self.servers), ["one"])
+        self.assertEqual([i.id for i in main.list_instances()], ["one"])
         # Nothing to wait for without the world
         self.assertIn("data/mods/a.jar", self.names(world=False))
 
@@ -184,7 +201,16 @@ class SavingTests(ExportCase):
 
     def test_a_server_stopped_meanwhile_needs_no_resume(self):
         open(self.marker, "w").close()
+        self.run_schedule(idle=True, stopped=True)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_a_sleeping_server_resumes_when_it_wakes_up(self):
+        open(self.marker, "w").close()
         self.run_schedule(idle=True)
+        self.assertEqual(self.commands, [])
+        self.assertTrue(os.path.exists(self.marker))
+        self.answers = {"save-on": True}
+        self.run_schedule()
         self.assertFalse(os.path.exists(self.marker))
 
 
@@ -259,6 +285,34 @@ class LifecycleTests(ExportCase):
                 self.assertIsInstance(error, HTTPException)
                 self.assertEqual(error.status_code, 409)
                 self.assertIn("stopped or deleted", error.detail)
+        self.assertEqual([i.id for i in main.list_instances()], ["one"])
+
+    def test_a_duplicate_is_no_server_until_it_is_complete(self):
+        self.write("docker-compose.yml", 'services: {mc: {image: itzg/minecraft-server, ports: ["25565:25565"]}}')
+        real, seen = main._set_up_copy, []
+
+        def look(path, *args):
+            self.assertTrue(os.path.exists(os.path.join(path, "docker-compose.yml")))
+            seen.append([i.id for i in main.list_instances()])
+            with self.assertRaises(HTTPException):
+                main.get_instance_path("copy")
+            real(path, *args)
+            seen.append([i.id for i in main.list_instances()])
+        self.go_on.set()
+        with mock.patch.object(main, "_set_up_copy", look):
+            self.duplicate()
+        self.assertEqual(seen, [["one"], ["one"]])
+        self.assertEqual({i.id for i in main.list_instances()}, {"one", "copy"})
+        with open(os.path.join(self.servers, "copy", "docker-compose.yml")) as f:
+            text = f.read()
+        self.assertIn("isopod_copy", text)
+        self.assertNotIn("25565:25565", text)
+
+    def test_a_duplicate_that_cannot_be_set_up_leaves_nothing(self):
+        self.go_on.set()
+        with mock.patch.object(main, "_set_up_copy", side_effect=ValueError("broken")), self.assertRaises(HTTPException):
+            self.duplicate()
+        self.assertEqual([i.id for i in main.list_instances()], ["one"])
         self.assertEqual(os.listdir(self.servers), ["one"])
 
     def test_no_copy_of_a_server_that_is_changing(self):
@@ -371,14 +425,14 @@ class RequestTests(ExportCase):
         started, cancelled_file = threading.Event(), []
         real = exports.safe_files.zip_file
 
-        def endless(zipf, root, path, arcname):
+        def endless(zipf, root, path, arcname, **_):
             started.set()
             with zipf.open("big.bin", "w") as out:
                 for _ in range(1000):
                     out.write(os.urandom(100_000))
                     time.sleep(0.01)
             cancelled_file.append("finished")
-            return real(zipf, root, path, arcname)
+            return real(zipf, root, path, arcname, **_)
 
         server = uvicorn.Server(uvicorn.Config(main.app, port=0, log_level="error", lifespan="off"))
         with mock.patch.object(exports.safe_files, "zip_file", endless), \

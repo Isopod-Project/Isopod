@@ -241,7 +241,7 @@ def saving_paused(instance_path: str, cancelled: Optional[threading.Event] = Non
         # "Saved the game", or "Saved the world" before Minecraft 1.13. Both fail harmlessly when the server is stopped. Bedrock servers have no RCON; they pause
         # saving through the console instead.
         java = _rcon(instance_path, "save-off")
-        flushed = java and _rcon(instance_path, "save-all flush", expect="Saved the ")
+        flushed = java and not (cancelled and cancelled.is_set()) and _rcon(instance_path, "save-all flush", expect="Saved the ")
         held = bedrock.hold_saving(instance_path) if java is False else False
         try:
             yield lambda: bool(flushed or held and bedrock.saving_finished(instance_path))
@@ -275,11 +275,16 @@ def _remove_marker(marker: str) -> None:
         os.remove(marker)
 
 
-def _resume_if_left_paused(instance_path: str, is_idle: Callable[[str], bool]) -> None:
+def _resume_if_left_paused(instance_path: str, is_idle: Callable[[str], bool], is_stopped: Callable[[str], bool]) -> None:
     marker = os.path.join(instance_path, SAVING_MARKER)
-    # A stopped server saves again once it's started
-    if os.path.exists(marker) and not _resume_saving(instance_path) and is_idle(instance_path):
+    if not os.path.exists(marker):
+        return
+    if is_stopped(instance_path):
+        # It saves again once it's started
         _remove_marker(marker)
+    elif not is_idle(instance_path):
+        # One that's asleep can't answer, and still doesn't save when it wakes up
+        _resume_saving(instance_path)
 
 
 @_with_archive_lock
@@ -569,11 +574,12 @@ def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], i
 
 
 def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta: Callable[[str, dict], None],
-                    is_idle: Callable[[str], bool], is_busy: Callable[[str], bool]) -> None:
+                    is_idle: Callable[[str], bool], is_stopped: Callable[[str], bool],
+                    is_busy: Callable[[str], bool]) -> None:
     """Back up every instance whose schedule is enabled and whose newest backup is older than its interval,
     unless its world is the same as in that backup. Also turns saving back on where that was missed.
 
-    `is_idle` tells whether a server is certainly stopped or asleep. One that `is_busy`, for example
+    `is_idle` tells whether a server is certainly stopped or asleep, `is_stopped` whether it's stopped. One that `is_busy`, for example
     starting or being restored, or that is being archived already, gets its turn in a later run."""
     if not os.path.isdir(servers_dir):
         return
@@ -585,7 +591,7 @@ def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta
             continue
         try:
             if not is_busy(entry.path):
-                _resume_if_left_paused(entry.path, is_idle)
+                _resume_if_left_paused(entry.path, is_idle, is_stopped)
                 _run_if_due(entry.path, get_meta(entry.path), save_meta, is_idle)
         except Exception as e:
             print(f"Couldn't check the backup schedule of {entry.name}: {e}")
