@@ -28,10 +28,11 @@ runs:
       env:
         TAG: ${{ inputs.tag }}
       run: |
-        if [ ! -x .compose-cache/docker-compose ]; then
-          docker build --target compose-builder -t compose-builder .
+        if [ -x .compose-cache/docker-compose ]; then
+          # Takes the place of the stage with this name
+          docker build --build-context compose-builder=.compose-cache -t "$TAG" .
+        else
+          docker build -t "$TAG" .
           mkdir -p .compose-cache
-          docker cp "$(docker create compose-builder)":/docker-compose .compose-cache/docker-compose
+          docker cp "$(docker create "$TAG")":/usr/lib/docker/cli-plugins/docker-compose .compose-cache/docker-compose
         fi
-        # Takes the place of the stage with this name
-        docker build --build-context compose-builder=.compose-cache -t "$TAG" .

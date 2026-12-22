@@ -36,10 +36,18 @@ RUN_ARGS = ["--cap-add", "SYS_ADMIN", "--cap-add", "NET_ADMIN", "--cap-add", "SY
             "--device", "/dev/fuse", "--cgroupns", "private"]
 
 
-def docker(*args: str, check: bool = True, **options) -> subprocess.CompletedProcess:
-    result = subprocess.run(["docker", *args], capture_output=True, **{"text": True, "encoding": "utf-8", "errors": "replace", **options})
+class WalkthroughError(Exception):
+    pass
+
+
+def docker(*args: str, check: bool = True, timeout: float = 120, **options) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=timeout, **options)
+    except subprocess.TimeoutExpired:
+        raise WalkthroughError(f"docker {args[0]} took more than {timeout:.0f} seconds") from None
     if check and result.returncode:
-        raise SystemExit(f"docker {args[0]} failed: {result.stderr}")
+        raise WalkthroughError(f"docker {args[0]} failed: {result.stderr}")
     return result
 
 
@@ -81,8 +89,8 @@ class Isopod:
         return self.call("GET", f"/api/instances/{server}/status").get("startup_status") == "Online"
 
     def shell(self, command: str) -> str:
-        """Run a command in the throwaway container, where the servers' containers are too."""
-        return docker("exec", self.container, "sh", "-c", command, check=False).stdout
+        """Run a command in the throwaway container, where the servers' containers are too. It has to succeed."""
+        return docker("exec", self.container, "sh", "-c", command).stdout
 
 
 def _request(opener, url: str, method: str, path: str, body=None) -> tuple:
@@ -101,23 +109,40 @@ def _free_port(first: int = 8100) -> int:
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", port)):
                 return port
-    raise SystemExit("No free port for the dashboard.")
+    raise WalkthroughError("No free port for the dashboard.")
 
 
 def _volumes(container: str) -> list:
     return [f"{container}-servers", f"{container}-docker"]
 
 
-def down(name: str, keep_image: bool = False) -> None:
+def _ours(name: str) -> list:
+    """(kind, name) of what this script made for this name and is still there. An error if something
+    else has one of the names, so that nothing of anyone else's is ever replaced or removed."""
     container = f"isopod-walk-{name}"
-    found = docker("inspect", "-f", f'{{{{index .Config.Labels "{LABEL}"}}}}', container, check=False)
-    if found.returncode == 0:
-        if found.stdout.strip() != "1":
-            raise SystemExit(f"{container} wasn't made by this script, so it stays.")
-        docker("rm", "-f", container)
-    docker("volume", "rm", "-f", *_volumes(container))
-    if not keep_image:
-        docker("image", "rm", f"isopod:walk-{name}", check=False)
+    found = []
+    for kind, item, labels in (("container", container, ".Config.Labels"), ("image", f"isopod:walk-{name}", ".Config.Labels"),
+                               *(("volume", v, ".Labels") for v in _volumes(container))):
+        result = docker(kind, "inspect", "-f", f'{{{{index {labels} "{LABEL}"}}}}', item, check=False)
+        if result.returncode:
+            if "no such" not in result.stderr.lower():
+                raise WalkthroughError(f"Couldn't look at the {kind} {item}: {result.stderr}")
+        elif result.stdout.strip() != "1":
+            raise WalkthroughError(f"The {kind} {item} wasn't made by this script. Pick another --name.")
+        else:
+            found.append((kind, item))
+    return found
+
+
+def down(name: str, keep_image: bool = False) -> None:
+    # The container comes first: it uses the others
+    for kind, item in _ours(name):
+        if kind == "container":
+            docker("rm", "-f", item)
+        elif kind == "volume":
+            docker("volume", "rm", item)
+        elif not keep_image:
+            docker("image", "rm", item)
 
 
 def _seed_images(container: str) -> None:
@@ -126,22 +151,27 @@ def _seed_images(container: str) -> None:
     for kind, image in (("JAVA", "itzg/minecraft-server"), ("BEDROCK", "itzg/minecraft-bedrock-server")):
         tag = f"{image}:{re.search(rf'{kind}_IMAGE_VERSION = .([^\"]+).', text).group(1)}"
         if docker("image", "inspect", tag, check=False).returncode:
-            docker("pull", "-q", tag)
+            docker("pull", "-q", tag, timeout=1800)
         with subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE) as save:
-            docker("exec", "-i", container, "docker", "load", "-q", stdin=save.stdout)
+            docker("exec", "-i", container, "docker", "load", "-q", stdin=save.stdout, timeout=600)
 
 
 def up(name: str, port: int | None, with_servers: bool) -> None:
     started = time.monotonic()
     container, image = f"isopod-walk-{name}", f"isopod:walk-{name}"
+    _ours(name)
     print("Building the image...", flush=True)
-    docker("build", "-q", "-t", image, str(ROOT))
+    docker("build", "-q", "--label", f"{LABEL}=1", "-t", image, str(ROOT), timeout=1800)
     down(name, keep_image=True)
     port = port or _free_port()
     servers, images = _volumes(container)
+    for volume in (servers, images):
+        docker("volume", "create", "--label", f"{LABEL}=1", volume)
+    # As in docker/isopod-compose.macos.yml
+    storage = ["-e", "DOCKER_STORAGE_DRIVER=overlay2"] if sys.platform == "darwin" else []
     docker("run", "-d", "--name", container, "--label", f"{LABEL}=1", *RUN_ARGS,
            "-p", f"127.0.0.1:{port}:8000", "-v", f"{servers}:/servers", "-v", f"{images}:/var/lib/docker",
-           "-e", "SERVERS_DIR=/servers", image)
+           "-e", "SERVERS_DIR=/servers", *storage, image)
     url = f"http://localhost:{port}"
     opener = urllib.request.build_opener()
 
@@ -154,7 +184,7 @@ def up(name: str, port: int | None, with_servers: bool) -> None:
     code = docker("exec", container, "cat", "/servers/.isopod_setup_code").stdout.strip()
     status, answer = _request(opener, url, "POST", "/api/auth/setup", {**LOGIN, "setup_code": code})
     if status >= 400:
-        raise SystemExit(f"Couldn't make the account: {answer}")
+        raise WalkthroughError(f"Couldn't make the account: {answer}")
     print(f"{url}   container {container}   user tester, password walkthrough-only", flush=True)
     if with_servers:
         print("Starting a Java and a Bedrock server...", flush=True)
@@ -175,7 +205,7 @@ def check_server(app: Isopod, server: str) -> list:
     """The everyday actions on one running server. Returns (what, how it went) pairs."""
     results = []
     at = f"/api/instances/{server}"
-    copy = f"{server}-copy"
+    made = {}
 
     def step(what: str, work) -> None:
         started = time.monotonic()
@@ -193,16 +223,19 @@ def check_server(app: Isopod, server: str) -> list:
                 return "the .zip is damaged or has no world"
 
     def back_up():
-        app.call("POST", f"{at}/backups")
-        if not app.call("GET", f"{at}/backups")["backups"]:
+        name = app.call("POST", f"{at}/backups")["name"]
+        if name not in [b["name"] for b in app.call("GET", f"{at}/backups")["backups"]]:
             return "it isn't listed"
+        made["backup"] = name
 
     def duplicate():
-        made = app.call("POST", f"{at}/duplicate", {"name": copy})["id"]
-        ports = app.shell(f"grep -h -A3 'ports:' /servers/{server}/docker-compose.yml /servers/{made}/docker-compose.yml | grep -- '- '").split()
-        published = [p for p in ports if p != "-"]
-        if len(set(published)) != len(published):
-            return f"it has the same ports as the original: {published}"
+        made["copy"] = app.call("POST", f"{at}/duplicate", {"name": f"{server} copy"})["id"]
+        ports = {i: app.shell(f"sed -n '/ports:/,/^[^-]*:$/p' /servers/{i}/docker-compose.yml | grep -oE '[0-9]+:[0-9]+[a-z/]*'").split()
+                 for i in (server, made["copy"])}
+        if not all(ports.values()):
+            return f"no ports found: {ports}"
+        if set(ports[server]) & set(ports[made["copy"]]):
+            return f"it has the same ports as the original: {ports}"
 
     def restart():
         app.call("POST", f"{at}/stop")
@@ -212,20 +245,22 @@ def check_server(app: Isopod, server: str) -> list:
         wait_for("its start", lambda: app.online(server))
 
     def restore():
+        if "backup" not in made:
+            return "there's no backup from this run"
         app.call("POST", f"{at}/stop")
-        name = app.call("GET", f"{at}/backups")["backups"][0]["name"]
-        app.call("POST", f"{at}/backups/{name}/restore")
+        app.call("POST", f"{at}/backups/{made['backup']}/restore")
         app.call("POST", f"{at}/start")
         wait_for("its start", lambda: app.online(server))
 
     def delete():
-        app.call("DELETE", f"/api/instances/{copy}")
-        if copy in [i["id"] for i in app.call("GET", "/api/instances")] or app.shell(f"ls -d /servers/{copy}").strip():
+        if "copy" not in made:
+            return "there's no duplicate from this run"
+        app.call("DELETE", f"/api/instances/{made['copy']}")
+        if made["copy"] in [i["id"] for i in app.call("GET", "/api/instances")] or made["copy"] in app.shell("ls /servers").split():
             return "it's still there"
 
     def leftovers():
-        return app.shell(f"ls -d /servers/{server}/.isopod-saving-paused /servers/.isopod-copy-* 2>/dev/null; "
-                         f"ls /servers/{server}/backups/*.partial 2>/dev/null").strip() or None
+        return app.shell(f"find /servers/{server} -maxdepth 2 '(' -name .isopod-saving-paused -o -name '*.partial' ')'").strip()
 
     for what, work in (("export", export), ("back up", back_up), ("duplicate", duplicate), ("delete the duplicate", delete),
                        ("stop and start", restart), ("restore the backup", restore), ("nothing left behind", leftovers)):
@@ -239,7 +274,10 @@ def check(name: str) -> int:
         results = [r for found in pool.map(lambda s: check_server(app, s), SERVERS) for r in found]
     for what, problem, seconds in results:
         print(f"{'FAIL' if problem else 'ok  '} {what} ({seconds:.1f} s){f': {problem}' if problem else ''}")
-    return 1 if any(problem for _, problem, _ in results) else 0
+    unfinished = app.shell("find /servers -maxdepth 1 -name '.isopod-copy-*'").strip()
+    if unfinished:
+        print(f"FAIL unfinished duplicates: {unfinished}")
+    return 1 if unfinished or any(problem for _, problem, _ in results) else 0
 
 
 if __name__ == "__main__":
@@ -251,10 +289,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", args.name):
         parser.error("--name can have lowercase letters, numbers and dashes")
-    if args.action == "up":
-        up(args.name, args.port, not args.no_servers)
-    elif args.action == "check":
-        sys.exit(check(args.name))
-    else:
-        down(args.name)
-        print("Removed.")
+    try:
+        if args.action == "up":
+            up(args.name, args.port, not args.no_servers)
+        elif args.action == "check":
+            sys.exit(check(args.name))
+        else:
+            down(args.name)
+            print("Removed.")
+    except (WalkthroughError, TimeoutError, AssertionError, OSError) as e:
+        sys.exit(f"Error: {e}")

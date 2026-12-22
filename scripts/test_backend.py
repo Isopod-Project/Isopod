@@ -31,9 +31,10 @@ def run_file(name: str) -> tuple:
                             cwd=ROOT, capture_output=True, text=True, errors="replace")
     ran = re.search(r"^Ran (\d+) tests?", result.stderr, re.M)
     count = int(ran.group(1)) if ran else 0
+    skipped = re.search(r"skipped=(\d+)", result.stderr)
     # A file whose tests can't be found must not count as passed
     ok = result.returncode == 0 and count > 0
-    print(f"{'ok  ' if ok else 'FAIL'} {name} ({count} tests, {time.monotonic() - started:.1f} s)", flush=True)
+    print(f"{'ok  ' if ok else 'FAIL'} {name} ({count} tests{f', {skipped.group(1)} skipped' if skipped else ''}, {time.monotonic() - started:.1f} s)", flush=True)
     return name, ok, count, result.stdout + result.stderr
 
 

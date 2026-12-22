@@ -2881,6 +2881,7 @@ export default function App() {
 
    const handleSaveGlobalSettings = async () => {
       setIsSavingGlobal(true);
+      const savedBefore = originalGlobalSettings;
       let updatedSettings = { ...globalSettings };
       if (newWhitelistUser.trim() && !updatedSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim())) {
          updatedSettings.defaultWhitelistUsers = [...updatedSettings.defaultWhitelistUsers, newWhitelistUser.trim()];
@@ -2908,7 +2909,10 @@ export default function App() {
          if (updatedSettings.defaultWhitelistUsers) setModalWhitelistUsers(updatedSettings.defaultWhitelistUsers);
       } catch (e) {
          console.error(e);
-         if (closedWhileSaving.current) await fetchGlobalSettings();
+         if (closedWhileSaving.current) {
+            setGlobalSettings(JSON.parse(savedBefore));
+            setOriginalGlobalSettings(savedBefore);
+         }
          await showAlert((e as Error).message, "Error");
       } finally {
          closedWhileSaving.current = false;

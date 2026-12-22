@@ -73,13 +73,14 @@ test("a saved theme sticks after closing", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light")
 })
 
-for (const works of [true, false]) {
-  test(`closing Settings during a save that ${works ? "works keeps" : "fails puts back"} the settings`, async ({ page, errors }) => {
+for (const [works, reopen] of [[true, false], [true, true], [false, false], [false, true]]) {
+  test(`closing Settings${reopen ? " and opening it again" : ""} during a save that ${works ? "works keeps" : "fails puts back"} the settings`, async ({ page, errors }) => {
     if (!works) errors.expect(/Disk full/, /500/)
     let answer = () => {}
     const waiting = new Promise<void>((resolve) => { answer = resolve })
     await page.route("**/api/settings", async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback()
+      // The backend stays away after a failed save
+      if (route.request().method() !== "PUT") return works ? route.fallback() : route.abort()
       await waiting
       return works ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 500, json: { detail: "Disk full" } })
     })
@@ -88,9 +89,11 @@ for (const works of [true, false]) {
     await saveButton(page).click()
     await page.keyboard.press("Escape")
     await expect(page.getByRole("heading", { name: "Application Settings" })).toBeHidden()
+    const openSettings = page.getByRole("button", { name: /^Settings$/ })
+    if (reopen) await openSettings.click()
     answer()
     if (!works) await page.getByRole("button", { name: "OK" }).click()
-    await page.getByRole("button", { name: /^Settings$/ }).click()
+    if (!reopen) await openSettings.click()
     await expect(saveButton(page)).toBeDisabled()
     await expect(page.locator("html")).toHaveAttribute("data-theme", works ? "light" : "dark")
   })
