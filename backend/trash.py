@@ -33,8 +33,9 @@ ENTRY = "entry.json"
 REMOVING = "removing.json"
 # In front of the folder with a deleted server's backups, in the global backup folder
 _BACKUPS_PREFIX = ".isopod-trash-"
-# In a server's folder, followed by the token of the entry that has its backups
-MARKER_PREFIX = ".isopod-trash-"
+# In front of the token in the name of the marker file. Not the same as above: the global backup
+# folder can be next to the servers.
+MARKER_PREFIX = ".isopod-backups-in-"
 # How long a restore waits for a backup or rename of the server to end
 WAIT = 30
 
@@ -140,7 +141,7 @@ def _move_archive(source: str, folder: str) -> None:
 def _home(servers_dir: str, token: str) -> Optional[str]:
     """The folder of the server that the backups in an entry belong to."""
     for server in os.scandir(servers_dir):
-        if os.path.lexists(os.path.join(server.path, MARKER_PREFIX + token)):
+        if os.path.isfile(os.path.join(server.path, MARKER_PREFIX + token)):
             return server.path
     return None
 
@@ -151,12 +152,17 @@ def server_around(servers_dir: str, folder: str) -> Optional[str]:
     return first if first not in (".", "..") and os.path.exists(os.path.join(servers_dir, first, "docker-compose.yml")) else None
 
 
-def _check_backup_folder(servers_dir: str) -> None:
+def check_backup_folder(servers_dir: str) -> None:
+    """Raise a TrashError if backups can't be moved safely from or to the global backup folder."""
     root = backups.backup_root()
     # The server could put links there that lead anywhere, and all backups would go when it's deleted
     around = root and server_around(servers_dir, root)
     if around:
         raise TrashError(f"The global backup folder is inside the server {around}. Choose another one in Settings first.")
+    if root and not os.path.isdir(root):
+        # A server's backups would look like there are none, and come up again when the disk is back
+        raise TrashError(f"The global backup folder {root} can't be found, so this server's backups can't be either. "
+                         "Connect it, or choose another one in Settings.")
 
 
 def _give_back(servers_dir: str, token: str, entry: dict, wait: float = 0) -> Optional[str]:
@@ -174,7 +180,7 @@ def _give_back(servers_dir: str, token: str, entry: dict, wait: float = 0) -> Op
         if archives:
             if home is None:
                 raise TrashError(f"Its backups are in {kept}, but the server they belong to isn't there any more.")
-            _check_backup_folder(servers_dir)
+            check_backup_folder(servers_dir)
             lock = backups.archive_lock(home)
             if not lock.acquire(timeout=wait):
                 raise Busy("Its backups weren't moved back yet, because the server is being backed up or renamed. Try again when that's done.")
@@ -212,7 +218,7 @@ def put(servers_dir: str, instance_path: str) -> str:
     stored = backups.backups_dir(instance_path)
     archives: List[str] = []
     if stored != os.path.join(instance_path, backups.BACKUPS_DIR_NAME):
-        _check_backup_folder(servers_dir)
+        check_backup_folder(servers_dir)
         # Only what Isopod made. The folder is the user's, and can hold anything else.
         archives = backups.archives_in(stored)
     kept = os.path.join(os.path.dirname(stored), _BACKUPS_PREFIX + token) if archives else None

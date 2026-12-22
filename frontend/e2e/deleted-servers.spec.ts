@@ -37,11 +37,10 @@ test.describe("Delete dialog", () => {
     })
   }
 
-  test("doesn't delete for good before the backups are counted", async ({ page, errors }) => {
-    errors.expect(/500/)
+  test("doesn't delete for good before the backups are counted", async ({ page }) => {
     let broken = true
     await page.route("**/api/instances/alpha/backups", (route) => broken
-      ? route.fulfill({ status: 500, json: {} })
+      ? route.fulfill({ json: { deleted_with_server: null } })
       : route.fulfill({ json: { deleted_with_server: { backups: 3, snapshots: 0 } } }))
     await askToDelete(page)
     await expect(dialog(page)).toContainText("its world, files and any backups")

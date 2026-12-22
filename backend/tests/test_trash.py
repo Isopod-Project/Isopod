@@ -28,6 +28,8 @@ class TrashCase(unittest.TestCase):
         self.add("one", 25565)
 
     def add(self, name, port):
+        if self.backup_root:
+            os.makedirs(self.backup_root, exist_ok=True)
         path = os.path.join(self.servers, name)
         self.write(os.path.join(path, "data", "world", "level.dat"), f"world of {name}")
         instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": {
@@ -259,6 +261,39 @@ class CrashTests(TrashCase):
         main.remove_deleted_server(entry["token"])
         self.assertEqual(self.deleted(), [])
 
+    def test_nothing_is_deleted_while_the_backup_folder_is_not_connected(self):
+        away = self.backup_root + "-away"
+        os.rename(self.backup_root, away)
+        self.assertIsNone(main.get_backups("two")["deleted_with_server"])
+        self.run_docker.reset_mock()
+        for permanent in (False, True):
+            with self.assertRaises(HTTPException) as error:
+                main.delete_instance("two", permanent=permanent)
+            self.assertIn("can't be found", error.exception.detail)
+        # It isn't stopped for nothing either
+        self.run_docker.assert_not_called()
+        self.assertEqual(self.ids(), ["one", "two"])
+        os.rename(away, self.backup_root)
+        main.delete_instance("two", permanent=True)
+        self.assertEqual(os.listdir(self.backup_root), [])
+
+    def test_a_backup_folder_next_to_the_servers(self):
+        self.backup_root = os.path.join(self.servers, "backups")
+        main.update_settings({"backupsPath": self.backup_root})
+        self.assertTrue(os.path.isdir(self.backup_root))
+        self.add("three", 25571)
+        main.delete_instance("three")
+        real = os.scandir
+        # Whichever folder the disk lists first
+        for reverse in (False, True):
+            def scandir(path):
+                found = real(path)
+                return iter(sorted(found, key=lambda e: e.name, reverse=reverse)) if path == self.servers else found
+            with self.subTest(reverse), mock.patch.object(trash.os, "scandir", scandir):
+                main.restore_deleted_server(self.deleted()[0]["token"])
+            self.assertEqual((self.saved("three"), os.listdir(self.backup_root)), (1, ["three"]))
+            main.delete_instance("three")
+
     def test_backups_that_cannot_be_listed_are_not_forgotten(self):
         main.delete_instance("two")
         [entry] = self.deleted()
@@ -371,6 +406,7 @@ class CrashTests(TrashCase):
     def test_backups_can_go_to_another_disk(self):
         main.delete_instance("two")
         self.backup_root = os.path.join(self.root, "other")
+        os.mkdir(self.backup_root)
         real = os.rename
 
         def rename(src, dst):

@@ -62,7 +62,7 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
                </label>
                {permanent && countFailed && (
                   <p role="alert" className="text-red-400">
-                     Couldn't count its backups.{" "}
+                     Couldn't count its backups. Check that the backup folder is connected.{" "}
                      <button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)}>Try again</button>
                   </p>
                )}

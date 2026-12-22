@@ -2454,6 +2454,12 @@ def update_settings(new_settings: Dict[str, Any]):
         raise HTTPException(status_code=400, detail="Backup folder must be an absolute path.")
     if backups_path and trash.server_around(SERVERS_DIR, backups_path):
         raise HTTPException(status_code=400, detail="The backup folder can't be inside a server's folder. The server could change it, and deleting the server would remove it.")
+    # From here on, a folder that's missing is one that isn't connected
+    if backups_path and backups_path != (get_settings().get("backupsPath") or "").strip():
+        try:
+            os.makedirs(backups_path, exist_ok=True)
+        except OSError as e:
+            raise HTTPException(status_code=400, detail=f"Couldn't create the backup folder: {e.strerror or e}.")
     bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
     if bedrock_address and not bedrock.valid_address(bedrock_address):
         raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
@@ -3439,6 +3445,11 @@ def delete_instance(instance_id: str, permanent: bool = False):
     return {"message": "Instance deleted", "restorable_days": 0 if permanent else trash.KEEP_DAYS}
 
 def _delete_instance(instance_id: str, path: str, operation: server_operations.Operation, permanent: bool) -> str:
+    # Before the server is stopped for nothing
+    try:
+        trash.check_backup_folder(SERVERS_DIR)
+    except trash.TrashError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     if not permanent:
         # It may be restored, so it gets to save its world like with Stop
         autopause.wake(path)
@@ -4252,6 +4263,16 @@ def probe_instance_running(path: str) -> Tuple[Optional[bool], Optional[str]]:
         return None, "Couldn't check server status via Docker. Check that Docker is running and retry."
 
 
+def _count_for_delete(path: str) -> Optional[dict]:
+    """How many backups go when a server is deleted, or None if that can't be found out. It's more than
+    the listed ones if some were made before a global backup folder was set."""
+    try:
+        trash.check_backup_folder(SERVERS_DIR)
+        saved, snapshots = backups.count_archives(path)
+    except (trash.TrashError, OSError):
+        return None
+    return {"backups": saved, "snapshots": snapshots}
+
 @app.get("/api/instances/{instance_id}/backups")
 def get_backups(instance_id: str):
     path = get_instance_path(instance_id)
@@ -4260,8 +4281,7 @@ def get_backups(instance_id: str):
         "last_scheduled": backups.last_scheduled(get_instance_meta(path)),
         "backups": backups.list_backups(path),
         "snapshots": backups.list_snapshots(path),
-        # More than these if some were made before a global backup folder was set
-        "deleted_with_server": dict(zip(("backups", "snapshots"), backups.count_archives(path))),
+        "deleted_with_server": _count_for_delete(path),
         "pending_snapshot": get_instance_meta(path).get("pending_snapshot"),
         "worlds": backups.find_world_dirs(path),
         "location": backups.backups_dir(path),
