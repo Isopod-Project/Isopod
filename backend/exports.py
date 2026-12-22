@@ -12,7 +12,7 @@ import threading
 import urllib.parse
 import zipfile
 from dataclasses import dataclass
-from typing import BinaryIO, Dict, Iterator, List
+from typing import BinaryIO, Callable, Dict, Iterator, List, Set, Tuple
 
 import yaml
 from starlette.responses import StreamingResponse
@@ -93,12 +93,17 @@ class _StoppableFile:
         return getattr(self._file, name)
 
 
-def create(path: str, parts: Parts, cancelled: threading.Event) -> BinaryIO:
-    """The export as an open file without a name. Raises ExportCancelled soon after `cancelled` is set."""
+def create(path: str, parts: Parts, cancelled: threading.Event, is_idle: Callable[[str], bool]) -> BinaryIO:
+    """The export as an open file without a name. Raises ExportCancelled soon after `cancelled` is set.
+
+    `is_idle` says whether a server is stopped or asleep. A running one has to confirm that its
+    world is saved, or this raises backups.NotSavedError."""
     out = tempfile.TemporaryFile()
     try:
         # Also waits for a backup or restore of this server to end
-        with backups.saving_paused(path):
+        with backups.saving_paused(path, cancelled) as is_saved:
+            if parts.world:
+                backups.require_saved(path, is_saved, is_idle)
             with zipfile.ZipFile(_StoppableFile(out, cancelled), "w", zipfile.ZIP_DEFLATED) as zipf:
                 _fill(zipf, path, parts, cancelled)
         out.seek(0)
@@ -111,10 +116,21 @@ def create(path: str, parts: Parts, cancelled: threading.Event) -> BinaryIO:
         raise
 
 
+def _file_id(path: str) -> Tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
 def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.Event) -> None:
     worlds = backups.find_world_dirs(path)
     data_dir = os.path.join(path, "data")
     name = os.path.basename(path)
+    # A link to one of these under another name would bring the RCON password along
+    secret_files: Set[Tuple[int, int] | None] = {
+        _file_id(os.path.join(path, f)) for f in (*RCON_SECRET_FILES, os.path.join("data", "server.properties"))}
     for root, _dirs, files in os.walk(path, onerror=safe_files.walk_error):
         for file in files:
             if cancelled.is_set():
@@ -134,6 +150,8 @@ def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.E
                     zipf.writestr(rel_path, exported_properties_text(file_path))
                 except OSError as e:
                     print(f"Left server.properties out of the {name} export: {e}")
+            elif (file_id := _file_id(file_path)) and file_id in secret_files:
+                print(f"Left {rel_path} out of the {name} export: it's a link to a file with the RCON password")
             else:
                 # Links in data/ may only point to the server's own files
                 in_data = rel_path.startswith("data" + os.sep)

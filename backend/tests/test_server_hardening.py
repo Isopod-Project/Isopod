@@ -241,7 +241,7 @@ class InstanceTests(unittest.TestCase):
         for name in (".rcon-cli.env", ".rcon-cli.yaml"):
             with open(os.path.join(data, name), "w") as f:
                 f.write(marker + "\n")
-        with exports.create(path, exports.Parts(), threading.Event()) as export, zipfile.ZipFile(export) as z:
+        with exports.create(path, exports.Parts(), threading.Event(), lambda _: True) as export, zipfile.ZipFile(export) as z:
             names = z.namelist()
             contents = b"".join(z.read(n) for n in names).decode()
             props = dict(line.split("=", 1) for line in z.read("data/server.properties").decode().splitlines())

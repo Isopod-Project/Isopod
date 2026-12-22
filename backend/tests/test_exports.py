@@ -15,7 +15,7 @@ from unittest import mock
 import uvicorn
 from fastapi import HTTPException
 
-from backend import backups, exports, main
+from backend import backups, exports, main, server_operations
 
 
 class ExportCase(unittest.TestCase):
@@ -29,6 +29,7 @@ class ExportCase(unittest.TestCase):
         self.enterContext(mock.patch.object(backups, "_rcon", self.command))
         self.enterContext(mock.patch.object(backups.bedrock, "hold_saving", lambda path: self.command(path, "save hold")))
         self.enterContext(mock.patch.object(backups.bedrock, "resume_saving", lambda path: self.command(path, "save resume")))
+        self.idle = self.enterContext(mock.patch.object(main, "is_instance_idle", return_value=True))
         self.path = os.path.join(self.servers, "one")
         self.marker = os.path.join(self.path, backups.SAVING_MARKER)
         self.write("docker-compose.yml", "services: {mc: {image: itzg/minecraft-server}}")
@@ -51,8 +52,11 @@ class ExportCase(unittest.TestCase):
         self.commands.append(command)
         return self.answers.get(command, False)
 
+    def create(self, cancelled=None, **parts):
+        return exports.create(self.path, exports.Parts(**parts), cancelled or threading.Event(), main.is_instance_idle)
+
     def names(self, **parts):
-        with exports.create(self.path, exports.Parts(**parts), threading.Event()) as file, zipfile.ZipFile(file) as zipf:
+        with self.create(**parts) as file, zipfile.ZipFile(file) as zipf:
             self.assertIsNone(zipf.testzip())
             return set(zipf.namelist())
 
@@ -67,10 +71,23 @@ class ContentTests(ExportCase):
         self.assertEqual(self.names(**{**nothing, "mods": True}), {"data/mods/a.jar"})
         self.assertEqual(self.names(), self.WORLDS | {"docker-compose.yml", "data/server.properties", "data/mods/a.jar"})
 
+    @unittest.skipUnless(os.name == "posix", "needs links")
+    def test_links_never_bring_the_rcon_password_along(self):
+        self.write("data/server.properties", "rcon.password=sentinel\n")
+        self.write("data/.rcon-cli.env", "password=sentinel\n")
+        for i, secret in enumerate(("server.properties", ".rcon-cli.env")):
+            os.symlink(f"../{secret}", os.path.join(self.path, "data", "world", f"soft{i}"))
+            os.link(os.path.join(self.path, "data", secret), os.path.join(self.path, "data", f"hard{i}"))
+        os.symlink("mods/a.jar", os.path.join(self.path, "data", "harmless"))
+        with self.create() as file, zipfile.ZipFile(file) as zipf:
+            self.assertIn("data/harmless", zipf.namelist())
+            for name in zipf.namelist():
+                self.assertNotIn(b"sentinel", zipf.read(name), name)
+
 
 class SavingTests(ExportCase):
     def copies(self):
-        yield "export", lambda: exports.create(self.path, exports.Parts(), threading.Event()).close()
+        yield "export", lambda: self.create().close()
         yield "duplicate", lambda: main.duplicate_instance("one", main.DuplicateInstanceRequest(name=f"Copy {len(os.listdir(self.servers))}"))
 
     def test_a_running_server_pauses_and_resumes(self):
@@ -99,7 +116,9 @@ class SavingTests(ExportCase):
 
     def test_saving_resumes_when_pausing_got_no_answer(self):
         self.answers = {"save-off": None, "save-on": True}
-        self.names()
+        self.idle.return_value = False
+        with self.assertRaises(backups.NotSavedError):
+            self.create()
         self.assertEqual(self.commands, ["save-off", "save-on"])
 
     def test_a_stopped_server_is_left_alone(self):
@@ -123,10 +142,131 @@ class SavingTests(ExportCase):
         self.run_schedule()
         self.assertEqual(self.commands, [])
 
+    def test_a_later_copy_does_not_forget_a_missed_resume(self):
+        self.answers = {"save-off": True, "save-all flush": True}
+        self.names()
+        self.answers = {}
+        self.names()
+        self.assertTrue(os.path.exists(self.marker))
+        self.answers = {"save-on": True}
+        self.run_schedule()
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_a_running_server_that_does_not_confirm_is_not_copied(self):
+        self.idle.return_value = False
+        for answers in ({}, {"save-off": True, "save-on": True}, {"save hold": True, "save resume": True}):
+            self.answers = answers
+            for name, copy in self.copies():
+                with self.subTest(name, answers=answers), \
+                        mock.patch.object(backups.bedrock, "saving_finished", return_value=False), \
+                        self.assertRaises((backups.NotSavedError, HTTPException)) as error:
+                    copy()
+                self.assertIn("didn't confirm", str(getattr(error.exception, "detail", error.exception)))
+                self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(os.listdir(self.servers), ["one"])
+        # Nothing to wait for without the world
+        self.assertIn("data/mods/a.jar", self.names(world=False))
+
+    def test_a_copy_cancelled_while_waiting_leaves_the_server_alone(self):
+        cancelled, ended = threading.Event(), []
+
+        def wait():
+            with self.assertRaises(exports.ExportCancelled):
+                self.create(cancelled)
+            ended.append(True)
+        with backups.archive_lock(self.path):
+            thread = threading.Thread(target=wait)
+            thread.start()
+            cancelled.set()
+            thread.join(5)
+            self.assertEqual(ended, [True])
+        self.assertEqual(self.commands, [])
+
     def test_a_server_stopped_meanwhile_needs_no_resume(self):
         open(self.marker, "w").close()
         self.run_schedule(idle=True)
         self.assertFalse(os.path.exists(self.marker))
+
+
+class LifecycleTests(ExportCase):
+    """What else may happen to a server while it's copied."""
+
+    def setUp(self):
+        super().setUp()
+        self.copying, self.go_on = threading.Event(), threading.Event()
+        self.addCleanup(self.go_on.set)
+        for name in ("_zip", "_open_entry"):
+            self.enterContext(mock.patch.object(exports.safe_files, name, self.slow(getattr(exports.safe_files, name))))
+
+    def slow(self, real):
+        def wrapper(*args):
+            self.copying.set()
+            # Lets a copy that was called off go on to its next check
+            for _ in range(500):
+                if self.go_on.wait(0.01) or any(op.cancelled for ops in server_operations._copies.values() for op in ops):
+                    break
+            return real(*args)
+        return wrapper
+
+    def in_background(self, copy):
+        results = []
+
+        def run():
+            try:
+                results.append(copy())
+            except Exception as e:
+                results.append(e)
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.assertTrue(self.copying.wait(5))
+
+        def result():
+            thread.join(10)
+            return results[0]
+        return result
+
+    def export(self):
+        async def receive():
+            await asyncio.sleep(60)
+        return asyncio.run(main.prepare_export(SimpleNamespace(receive=receive), self.path, exports.Parts()))
+
+    def duplicate(self):
+        return main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Copy"))
+
+    def test_changes_wait_for_the_copy(self):
+        result = self.in_background(self.export)
+        for kind in ("start", "rename", "restore", "rollback"):
+            with self.subTest(kind), self.assertRaises(HTTPException) as error:
+                with server_operations.operation(self.path, kind):
+                    pass
+            self.assertIn("exported or duplicated", error.exception.detail)
+        with server_operations.operation(self.path, "kill", interrupts=("start", "stop"), alongside=("copy",)):
+            pass
+        self.go_on.set()
+        with result() as file, zipfile.ZipFile(file) as zipf:
+            self.assertIn("data/world/level.dat", zipf.namelist())
+        with server_operations.operation(self.path, "start"):
+            pass
+
+    def test_stop_and_delete_call_the_copy_off(self):
+        for copy in (self.export, self.duplicate):
+            with self.subTest(copy.__name__):
+                self.copying.clear()
+                result = self.in_background(copy)
+                with server_operations.operation(self.path, "stop", interrupts=("start", "copy")):
+                    self.assertEqual(server_operations._copies, {})
+                error = result()
+                self.assertIsInstance(error, HTTPException)
+                self.assertEqual(error.status_code, 409)
+                self.assertIn("stopped or deleted", error.detail)
+        self.assertEqual(os.listdir(self.servers), ["one"])
+
+    def test_no_copy_of_a_server_that_is_changing(self):
+        with server_operations.operation(self.path, "restore"):
+            for copy in (self.export, self.duplicate):
+                with self.subTest(copy.__name__), self.assertRaises(HTTPException) as error:
+                    copy()
+                self.assertEqual(error.exception.status_code, 409)
 
 
 class NoAnswerTests(unittest.TestCase):
@@ -246,8 +386,10 @@ class RequestTests(ExportCase):
             thread = threading.Thread(target=server.run)
             thread.start()
             try:
-                while not server.started:
+                deadline = time.monotonic() + 10
+                while not server.started and thread.is_alive() and time.monotonic() < deadline:
                     time.sleep(0.01)
+                self.assertTrue(server.started)
                 port = server.servers[0].sockets[0].getsockname()[1]
                 with socket.create_connection(("127.0.0.1", port)) as browser:
                     browser.sendall(b"POST /api/instances/one/export HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")

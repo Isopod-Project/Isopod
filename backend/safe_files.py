@@ -360,21 +360,22 @@ def _same_contents(a: IO[bytes], b: IO[bytes]) -> bool:
             return True
 
 
-def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:
+def copy_tree(src: str, dst: str, skip: Iterable[str] = (), check: Callable[[], None] = lambda: None) -> None:
     """Copy folder src to the new folder dst. Links are copied as links, never as what they point to.
 
     Names in skip are left out at every level, and so are special files such as named pipes.
-    If something can't be read, dst is removed again and the error raised.
+    If something can't be read, dst is removed again and the error raised. `check` is called all
+    the time and can raise an error to stop.
     """
     os.makedirs(dst)
     try:
-        _copy_into(src, dst, set(skip))
+        _copy_into(src, dst, set(skip), check)
     except BaseException:
         shutil.rmtree(dst, ignore_errors=True)
         raise
 
 
-def _copy_into(src: str, dst: str, skip: set) -> None:
+def _copy_into(src: str, dst: str, skip: set, check: Callable[[], None]) -> None:
     folders = []
     for rel, dirs, files, entry, at in walk(src, src):
         target = os.path.normpath(os.path.join(dst, rel))
@@ -384,6 +385,7 @@ def _copy_into(src: str, dst: str, skip: set) -> None:
         names = [n for n in dirs + files if n not in skip]
         enter = []
         for name in names:
+            check()
             copied = os.path.join(target, name)
             try:
                 st = os.stat(entry(name), dir_fd=at, follow_symlinks=False)
@@ -394,7 +396,9 @@ def _copy_into(src: str, dst: str, skip: set) -> None:
                         enter.append(name)
                 else:
                     with _open_entry(entry(name), at) as source, open_new(copied) as out:
-                        shutil.copyfileobj(source, out, 1 << 20)
+                        while chunk := source.read(1 << 20):
+                            check()
+                            out.write(chunk)
                         st = os.fstat(source.fileno())
                     os.chmod(copied, stat.S_IMODE(st.st_mode))
                     os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))

@@ -42,6 +42,7 @@ class PlantedLinksTestCase(unittest.TestCase):
             mock.patch.object(main, "SERVERS_DIR", self.servers),
             mock.patch.object(main, "get_instance_path", side_effect=lambda i: os.path.join(self.servers, i)),
             mock.patch.object(main, "get_minecraft_uuid", return_value="u"),
+            mock.patch.object(main, "is_instance_idle", return_value=True),
             mock.patch.object(subprocess, "run", side_effect=lambda c, **k: subprocess.CompletedProcess(c, 1, "", "")),
         ):
             patcher.start()
@@ -111,7 +112,7 @@ class ReadTests(PlantedLinksTestCase):
         self.assertFalse(os.path.exists(os.path.join(new, "backups")))
 
     def test_export_leaves_out_what_links_lead_to(self):
-        with exports.create(self.inst, exports.Parts(), threading.Event()) as export:
+        with exports.create(self.inst, exports.Parts(), threading.Event(), lambda _: True) as export:
             names = self.assert_no_canary_in(export)
         self.assertIn("data/world/level.dat", names)
         self.assertIn("data/world/own-link.dat", names)
@@ -160,7 +161,7 @@ class ReadTests(PlantedLinksTestCase):
             with self.assertRaises(OSError):
                 backups.create_backup(self.inst)
             with self.assertRaises(OSError):
-                exports.create(self.inst, exports.Parts(), threading.Event())
+                exports.create(self.inst, exports.Parts(), threading.Event(), lambda _: True)
         self.assertEqual(sorted(os.listdir(self.servers)), [".canary.json", "inst", "victim"])
         self.assertEqual(os.listdir(os.path.join(self.inst, "backups")), [])
 

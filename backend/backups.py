@@ -203,27 +203,62 @@ def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: st
     safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES)
 
 
+class CopyCancelled(Exception):
+    pass
+
+
+class NotSavedError(RuntimeError):
+    pass
+
+
 @contextlib.contextmanager
-def saving_paused(instance_path: str) -> Iterator[Callable[[], bool]]:
+def _archive_lock_unless(instance_path: str, cancelled: Optional[threading.Event]) -> Iterator[None]:
+    """Hold the archive lock, or raise CopyCancelled if `cancelled` is set before it's free."""
+    lock = archive_lock(instance_path)
+    while not lock.acquire(timeout=0.25):
+        if cancelled and cancelled.is_set():
+            raise CopyCancelled()
+    try:
+        if cancelled and cancelled.is_set():
+            raise CopyCancelled()
+        yield
+    finally:
+        lock.release()
+
+
+@contextlib.contextmanager
+def saving_paused(instance_path: str, cancelled: Optional[threading.Event] = None) -> Iterator[Callable[[], bool]]:
     """Keep a running server from writing its world while it is copied, and always let it go on after.
 
     Yields a function that says whether the server confirms that everything is on disk. A stopped
-    server's files are left as they are. Holds the archive lock."""
-    with archive_lock(instance_path):
+    server's files are left as they are. Holds the archive lock; raises CopyCancelled if `cancelled`
+    is set while waiting for it."""
+    with _archive_lock_unless(instance_path, cancelled):
         marker = os.path.join(instance_path, SAVING_MARKER)
+        # An earlier copy may have paused saving and not been able to turn it back on
+        still_paused = os.path.exists(marker)
         open(marker, "w").close()
-        # Both fail harmlessly when the server is stopped. Bedrock servers have no RCON; they pause
+        # "Saved the game", or "Saved the world" before Minecraft 1.13. Both fail harmlessly when the server is stopped. Bedrock servers have no RCON; they pause
         # saving through the console instead.
         java = _rcon(instance_path, "save-off")
-        flushed = java and _rcon(instance_path, "save-all flush", expect="Saved the game")
+        flushed = java and _rcon(instance_path, "save-all flush", expect="Saved the ")
         held = bedrock.hold_saving(instance_path) if java is False else False
         try:
             yield lambda: bool(flushed or held and bedrock.saving_finished(instance_path))
         finally:
-            if java is False and held is False:
+            if java is False and held is False and not still_paused:
                 _remove_marker(marker)
             else:
                 _resume_saving(instance_path)
+
+
+def require_saved(instance_path: str, is_saved: Callable[[], bool], is_idle: Callable[[str], bool]) -> None:
+    """Raise NotSavedError if a running server's worlds may be incomplete on disk.
+
+    `is_saved` comes from saving_paused. `is_idle` says whether a server is stopped or asleep."""
+    if find_world_dirs(instance_path) and not is_idle(instance_path) and not is_saved():
+        raise NotSavedError("The server didn't confirm that its world is saved. "
+                            "If it's still starting, try again in a moment. Otherwise, stop it first.")
 
 
 def _resume_saving(instance_path: str) -> bool:

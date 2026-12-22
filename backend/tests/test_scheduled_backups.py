@@ -274,9 +274,9 @@ class OverlapTests(ScheduleCase):
 
 class SaveConfirmationTests(unittest.TestCase):
     def test_java(self):
-        for output, saved in (("Saving the game (this may take a moment!)Saved the game\n", True), ("Unknown command", False)):
+        for output, saved in (("Saving the game (this may take a moment!)Saved the game\n", True), ("Saved the world", True), ("Unknown command", False)):
             with mock.patch.object(backups.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=output)):
-                self.assertEqual(backups._rcon("/servers/one", "save-all flush", expect="Saved the game"), saved)
+                self.assertEqual(backups._rcon("/servers/one", "save-all flush", expect="Saved the "), saved)
 
     def test_bedrock_waits_until_the_data_is_saved(self):
         replies = iter([(True, "A previous save has not been completed."), (True, "Data saved. Files are now ready to be copied.\nBedrock level/level.dat:3057")])

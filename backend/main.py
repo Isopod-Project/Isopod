@@ -1089,7 +1089,7 @@ def stop_instance(instance_id: str):
 
 def stop_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "stop", interrupts=("start",), expected_stops=expected_stops) as operation:
+    with server_operations.operation(path, "stop", interrupts=("start", "copy"), expected_stops=expected_stops) as operation:
         # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
         autopause.wake(path)
         repair_compose_service(path)
@@ -1104,7 +1104,7 @@ def stop_server(instance_id: str, expected_stops: Optional[int] = None):
 @app.post("/api/instances/{instance_id}/kill")
 def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "kill", interrupts=("start", "stop")) as operation:
+    with server_operations.operation(path, "kill", interrupts=("start", "stop"), alongside=("copy",)) as operation:
         # A killed container exits non-zero; this keeps it from showing as crashed
         try_save_instance_meta(path, {"manual_stop_at": time.time()})
         repair_compose_service(path)
@@ -3408,7 +3408,7 @@ async def _create_instance(req):
 @app.delete("/api/instances/{instance_id}")
 def delete_instance(instance_id: str):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "delete", interrupts=("start",)) as operation:
+    with server_operations.operation(path, "delete", interrupts=("start", "copy")) as operation:
         return _delete_instance(instance_id, path, operation)
 
 def _delete_instance(instance_id: str, path: str, operation: server_operations.Operation):
@@ -3569,9 +3569,21 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     new_slug, new_path = new_instance_dir(new_display_name)
     
     # Clone the entire directory. A running server's world is copied as it was at one moment.
+    cancelled = threading.Event()
+
+    def check() -> None:
+        if cancelled.is_set():
+            raise backups.CopyCancelled()
     try:
-        with backups.saving_paused(old_path):
-            safe_files.copy_tree(old_path, new_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER))
+        with server_operations.copying(old_path, cancelled), backups.saving_paused(old_path, cancelled) as is_saved:
+            backups.require_saved(old_path, is_saved, is_instance_idle)
+            safe_files.copy_tree(old_path, new_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER), check=check)
+    except HTTPException:
+        raise
+    except backups.CopyCancelled:
+        raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so it wasn't duplicated.")
+    except backups.NotSavedError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         print(f"Failed to copy instance folder: {e}")
         raise HTTPException(status_code=500, detail="Couldn't copy the instance folder.")
@@ -3632,7 +3644,12 @@ async def prepare_export(request: Request, path: str, parts: exports.Parts) -> B
         cancelled.set()
 
     watcher = asyncio.ensure_future(watch())
-    work = asyncio.ensure_future(asyncio.to_thread(exports.create, path, parts, cancelled))
+
+    # Claimed in the thread, which can outlive the request
+    def create() -> BinaryIO:
+        with server_operations.copying(path, cancelled):
+            return exports.create(path, parts, cancelled, is_instance_idle)
+    work = asyncio.ensure_future(asyncio.to_thread(create))
 
     def drop(done: asyncio.Future) -> None:
         if not done.cancelled() and not done.exception():
@@ -3648,8 +3665,12 @@ async def prepare_export(request: Request, path: str, parts: exports.Parts) -> B
         work.add_done_callback(drop)
         raise
     except exports.ExportCancelled:
-        # Nobody is there to read this
-        raise HTTPException(status_code=499, detail="The export was cancelled.")
+        # If the browser called it off, nobody is there to read this
+        raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so it wasn't exported.")
+    except HTTPException:
+        raise
+    except backups.NotSavedError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         print(f"Export of {os.path.basename(path)} failed: {e}")
         reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
@@ -4472,7 +4493,7 @@ def _instance_restart_policy(path: str) -> str:
 def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
     """Stop a crash loop and record it, unless someone started or stopped the server since the crash."""
     try:
-        with server_operations.operation(path, "stop") as operation:
+        with server_operations.operation(path, "stop", interrupts=("copy",)) as operation:
             if server_operations.ended_since(path, crashed_at):
                 return
             try_save_instance_meta(path, meta)
