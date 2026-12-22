@@ -11,6 +11,7 @@ next to backups but also hold the mods/config/plugins folders and the server con
 restoring one rolls the whole instance back. Their members are stored relative to the
 instance folder, and an isopod-snapshot.json manifest records why each was taken.
 """
+import functools
 import json
 import os
 import re
@@ -152,8 +153,19 @@ _archive_locks_guard = threading.Lock()
 def archive_lock(instance_path: str) -> threading.RLock:
     """Held while an instance's worlds are archived or restored. Two archives at once would turn
     each other's saving pause off, and a restore would swap the world out from under one."""
+    # The schedule and the API can name the same folder differently
+    key = os.path.normcase(os.path.realpath(instance_path))
     with _archive_locks_guard:
-        return _archive_locks.setdefault(os.path.normpath(instance_path), threading.RLock())
+        return _archive_locks.setdefault(key, threading.RLock())
+
+
+def _with_archive_lock(work):
+    """Take the lock before looking at the worlds, so what's found is what gets archived or replaced."""
+    @functools.wraps(work)
+    def wrapper(instance_path: str, *args, **kwargs):
+        with archive_lock(instance_path):
+            return work(instance_path, *args, **kwargs)
+    return wrapper
 
 
 def _rcon(instance_path: str, command: str, expect: str = "") -> bool:
@@ -184,18 +196,14 @@ def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: st
     safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES)
 
 
+@_with_archive_lock
 def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFile], None],
                    unneeded: Optional[Callable[[], bool]] = None) -> Optional[dict]:
     """Write an archive via fill(). If the server is running, flush and pause saving while copying.
 
     `unneeded` is asked once a running server confirms it has saved everything. If it says so,
     nothing is written and the result is None."""
-    with archive_lock(instance_path):
-        return _write_archive_locked(instance_path, _new_archive_path(instance_path, kind), fill, unneeded)
-
-
-def _write_archive_locked(instance_path: str, zip_path: str, fill: Callable[[zipfile.ZipFile], None],
-                          unneeded: Optional[Callable[[], bool]]) -> Optional[dict]:
+    zip_path = _new_archive_path(instance_path, kind)
     tmp_path = zip_path + ".partial"
     # Fails harmlessly when the server is stopped; then files are already consistent on disk.
     saving_paused = _rcon(instance_path, "save-off")
@@ -235,6 +243,7 @@ def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str])
         return False
 
 
+@_with_archive_lock
 def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle: bool = False) -> Optional[dict]:
     """Zip all world folders.
 
@@ -260,6 +269,7 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
                           unneeded=unchanged if skip_unchanged else None)
 
 
+@_with_archive_lock
 def create_snapshot(instance_path: str, reason: str) -> dict:
     """Zip the worlds, mods/config/plugins folders, and server config, so the instance can be rolled back."""
     data_dir = os.path.join(instance_path, "data")
@@ -372,6 +382,7 @@ def _staged_restore(zipf: zipfile.ZipFile, members: List[str], base: str, replac
     shutil.rmtree(aside, ignore_errors=True)
 
 
+@_with_archive_lock
 def restore_snapshot(instance_path: str, name: str) -> List[str]:
     """Put the worlds, mod folders, and server config back as they were. Caller must ensure the server is stopped."""
     zip_path = backup_file_path(instance_path, name)
@@ -394,13 +405,9 @@ def restore_snapshot(instance_path: str, name: str) -> List[str]:
     return list(manifest.get("worlds", [])) + list(manifest.get("data_dirs", [])) + list(manifest.get("files", []))
 
 
+@_with_archive_lock
 def restore_backup(instance_path: str, name: str) -> List[str]:
     """Replace the world folders contained in the backup. Caller must ensure the server is stopped."""
-    with archive_lock(instance_path):
-        return _restore(instance_path, name)
-
-
-def _restore(instance_path: str, name: str) -> List[str]:
     if name.startswith("snapshot-"):
         return restore_snapshot(instance_path, name)
     zip_path = backup_file_path(instance_path, name)

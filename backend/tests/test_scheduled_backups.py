@@ -250,6 +250,28 @@ class OverlapTests(ScheduleCase):
         self.assertEqual(len(self.names()), 2)
 
 
+    def test_a_waiting_backup_or_snapshot_holds_the_worlds_there_are_when_its_turn_comes(self):
+        made = []
+        with backups.archive_lock(self.server):
+            finish = [self.in_background(lambda: made.append(backups.create_backup(self.server))),
+                      self.in_background(lambda: made.append(backups.create_snapshot(self.server, "test")))]
+            self.write(os.path.join(self.server, "data", "nether", "level.dat"), "restored meanwhile")
+        for wait in finish:
+            wait()
+        self.assertEqual(len(made), 2)
+        for archive in made:
+            with zipfile.ZipFile(os.path.join(self.server, "backups", archive["name"])) as zipf:
+                self.assertTrue(any(n.endswith("nether/level.dat") for n in zipf.namelist()))
+
+    def test_one_lock_however_the_folder_is_named(self):
+        absolute = backups.archive_lock(self.server)
+        self.assertIs(backups.archive_lock(os.path.join(self.servers, "two", "..", "one")), absolute)
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.servers)
+        self.assertIs(backups.archive_lock("./one"), absolute)
+
+
 class SaveConfirmationTests(unittest.TestCase):
     def test_java(self):
         for output, saved in (("Saving the game (this may take a moment!)Saved the game\n", True), ("Unknown command", False)):
