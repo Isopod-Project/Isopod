@@ -322,6 +322,16 @@ A server's mods and plugins can put anything in its `data/` folder, including li
 
 ---
 
+## 💾 Isopod's own JSON files
+
+Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go through `backend/state_files.py` (#320). Don't open them for writing yourself.
+
+- **Saving** writes a temporary file and swaps it in with `os.replace`, so a save that is cut off leaves the previous file. Saves to one file wait for each other.
+- **Metadata**: `save_instance_meta(path, {...})` merges the keys you pass, so pass only the ones you change. If the new value depends on the saved one, use `change_instance_meta(path, change)`, which hands you the current metadata and saves what you return.
+- **Damaged files**: reading one logs a warning and gives the defaults. The next save first copies it to `<name>.damaged-<date>-<time>` next to the original. A file that can't be opened at all is left alone and the save fails.
+
+---
+
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.15)
 - **Frontend**: React + Vite (TypeScript)
