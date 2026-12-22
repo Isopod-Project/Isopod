@@ -168,7 +168,7 @@ class ModpackEndpointTests(unittest.TestCase):
 
         self.started = []
         with mock.patch.object(modpacks, "load_target", side_effect=load_target), \
-                mock.patch.object(main, "is_instance_up", return_value=running), \
+                mock.patch.object(main, "is_instance_up", side_effect=running if callable(running) else lambda path: running), \
                 mock.patch.object(main, "stop_instance") as self.stop, \
                 mock.patch.object(main, "start_instance", side_effect=start), \
                 mock.patch.object(main.backups, "create_snapshot", return_value={"name": "snapshot-20260101-000000.zip", "reason": "r"}) as self.snapshot, \
@@ -247,6 +247,32 @@ class ModpackEndpointTests(unittest.TestCase):
         self.assertEqual(service["image"], main.server_hardening.java_image("java21"))
         self.assertEqual(res.json()["image"], service["image"])
         self.assertEqual(res.json()["environment"]["MODRINTH_VERSION"], "new22222")
+
+    def test_running_check_uses_the_servers_own_project(self):
+        answer = mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+        for host, project in ((True, ["--project-name", "isopod-instance-packy"]), (False, [])):
+            with self.subTest(host=host), mock.patch.object(main.instance_compose, "uses_host_docker", return_value=host), \
+                    mock.patch.object(main.subprocess, "run", return_value=answer) as run:
+                self.assertTrue(main.is_instance_up(self.path))
+                self.assertEqual(run.call_args.args[0][:2 + len(project)], ["docker", "compose", *project])
+        answer.stdout = ""
+        with mock.patch.object(main.subprocess, "run", return_value=answer):
+            self.assertFalse(main.is_instance_up(self.path))
+
+    def test_a_server_that_is_still_starting_counts_as_running(self):
+        with main.server_operations.operation(self.path, "start"), mock.patch.object(main.subprocess, "run") as run:
+            self.assertTrue(main.is_instance_up(self.path))
+            run.assert_not_called()
+
+    def test_update_says_so_when_docker_cannot_tell_if_it_runs(self):
+        real_check = main.is_instance_up
+        for problem in ({"side_effect": main.subprocess.TimeoutExpired("docker", 30)},
+                        {"return_value": mock.Mock(returncode=1, stdout="", stderr="no daemon")}):
+            with self.subTest(problem=problem), mock.patch.object(main.subprocess, "run", **problem):
+                result = self.post_update(running=real_check).json()
+                self.assertFalse(result["restarted"])
+                self.assertIn("Couldn't check via Docker", result["restart_error"])
+                self.assertEqual(self.started, [])
 
     def test_update_saves_the_new_mod_list(self):
         self.post_update()
