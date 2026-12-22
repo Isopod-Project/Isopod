@@ -177,8 +177,12 @@ class OnlineStatusTests(ServerCase):
         container.name, container.image.tags = "isopod_one", ["itzg/minecraft-server"]
         self.docker.containers.list.side_effect = lambda **kw: [container]
         done = subprocess.CompletedProcess([], 0, log, "")
-        with mock.patch.object(main.subprocess, "run", return_value=done):
-            return main.read_instance_status("one")
+        with mock.patch.object(main.subprocess, "run", return_value=done) as run:
+            status = main.read_instance_status("one")
+        # Without this, a restart after a crash would find the last run's "Done"
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--since") + 1], started)
+        return status
 
     def test_stays_online_after_a_lot_of_output(self):
         self.assertFalse(self.status("Loading properties")["is_ready"])
@@ -187,6 +191,11 @@ class OnlineStatusTests(ServerCase):
             status = self.status(log)
             self.assertTrue(status["is_ready"])
             self.assertEqual((status["startup_status"], status["startup_percent"]), ("Online", 100))
+
+    def test_an_installer_that_is_done_doesnt_count(self):
+        status = self.status("Installing Forge\nDone!\nLoading libraries, please wait...")
+        self.assertFalse(status["is_ready"])
+        self.assertEqual(status["startup_status"], "Starting Minecraft server...")
 
     def test_a_new_run_starts_over(self):
         self.status("Done (5.1s)! For help")
@@ -199,9 +208,11 @@ class OnlineStatusTests(ServerCase):
 
     def test_a_stopping_server_isnt_online(self):
         self.status("Done (5.1s)! For help")
-        status = self.status("Stopping server", health="healthy")
-        self.assertFalse(status["is_ready"])
-        self.assertEqual(status["startup_status"], "Stopping...")
+        for log in ("Stopping server", "Done (5.1s)!\nStopping server\n<Steve> downloading a map"):
+            with self.subTest(log=log):
+                status = self.status(log, health="healthy")
+                self.assertFalse(status["is_ready"])
+                self.assertEqual((status["startup_status"], status["startup_percent"]), ("Stopping...", 0))
 
 
 class StatusDuringOperationTests(ServerCase):

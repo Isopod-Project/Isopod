@@ -609,6 +609,9 @@ def instance_containers(instance_id: str, every_project: bool = False) -> list:
         raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
     return containers
 
+# "Done (5.123s)! For help, type "help"". Installers print a plain "Done!" long before that.
+JAVA_READY = re.compile(r"Done \([\d.,]+ ?s\)!")
+
 # The last run (console_stream.run_id) in which each server was seen to finish starting
 _ready_runs: Dict[str, str] = {}
 
@@ -637,28 +640,29 @@ def read_instance_status(instance_id: str) -> dict:
     if is_running:
         startup_status = "Starting..."
         try:
-            # Check most recent logs for Minecraft heartbeats
+            # Only this run's log: after a crash the same container still has the last run's "Done"
+            started = max(((c.attrs.get("State") or {}).get("StartedAt") or "" for c in containers if c.status == "running"))
+            since = ["--since", started] if started else []
             log_result = subprocess.run(
-                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", "mc"),
+                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", *since, "mc"),
                 cwd=get_instance_path(instance_id),
                 capture_output=True, text=True, timeout=5
             )
             stdout = log_result.stdout
             lines = stdout.splitlines()
             for line in reversed(lines):
-                # Check for stopping / shutdown first (most recent event)
                 if any(x in line for x in ["Stopping server", "Stopping the server", "Closing Server"]):
-                    is_ready = False
                     startup_status = "Stopping..."
                     break
-                # Check for online / ready
-                if "Done (" in line or "Done!" in line or bedrock.READY_MARKER in line:
+                if JAVA_READY.search(line) or bedrock.READY_MARKER in line:
                     is_ready = True
                     startup_status = "Online"
                     startup_percent = 100
                     break
+            # Once it's ready or stopping, a chat message about downloading something means nothing
+            progress = [] if startup_percent or startup_status == "Stopping..." else lines
+            for line in reversed(progress):
                 # Parse logs for startup state
-                import re
                 m = re.search(r"Preparing spawn area:\s*(\d+)%", line)
                 if m:
                     pct = int(m.group(1))
