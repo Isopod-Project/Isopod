@@ -105,6 +105,10 @@ class ParseOnlinePlayersTests(unittest.TestCase):
         self.assertEqual(bedrock.parse_online_players(listed("list") + connected("Alex", XUID_ALEX)),
                          {"list": None, "Alex": XUID_ALEX})
 
+    def test_a_player_can_be_called_starting_server(self):
+        log = listed("Alex", "Starting Server") + connected("Starting Server", "1")
+        self.assertEqual(bedrock.parse_online_players(log), {"Alex": None, "Starting Server": "1"})
+
     def test_an_add_on_quoting_a_list_reply_changes_nothing(self):
         log = START + connected("Alex", XUID_ALEX)
         for quote in ("[2026-10-28 12:40:00:000 INFO] [Scripting] There are 0/10 players online:\n",

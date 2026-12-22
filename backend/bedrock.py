@@ -51,7 +51,8 @@ GAMEMODES = {"survival", "creative", "adventure"}
 READY_MARKER = "Server started."
 
 # BDS logs this at the start of every run. Players listed before it belong to an earlier run.
-START_MARKER = "Starting Server"
+# With the end of the line's "[... INFO] " prefix, because a player can be called "Starting Server"
+START_MARKER = "] Starting Server"
 
 # "Player connected: Tacoz YouTube, xuid: 2535400000000001"
 # "Player disconnected: Tacoz YouTube, xuid: 2535400000000001, pfid: 7f3c..."
