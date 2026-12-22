@@ -108,7 +108,7 @@ test.describe("Scheduled backup results", () => {
         failed = false
         return route.fulfill({ json: BACKUP })
       }
-      return route.fulfill({ json: list({ last_scheduled: FAILED }) })
+      return route.fulfill({ json: list({ last_scheduled: { ...FAILED, settled: !failed } }) })
     })
     await page.route("**/api/instances", (route) =>
       route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
@@ -123,6 +123,7 @@ test.describe("Scheduled backup results", () => {
     await expect(page.getByText(/The last scheduled backup failed on .*: No space left on device/)).toBeVisible()
     await page.getByRole("button", { name: "Back Up Now" }).click()
     await expect(badge).toHaveCount(0)
+    await expect(page.getByText(/A manual backup has worked since/)).toBeVisible()
   })
 
   for (const [result, text] of [

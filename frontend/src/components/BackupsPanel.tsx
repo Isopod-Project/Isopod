@@ -21,6 +21,8 @@ interface ScheduledResult {
    time: number;
    result: "created" | "unchanged" | "failed" | "no_world";
    error?: string;
+   // A manual backup has worked since the failure
+   settled?: boolean;
 }
 
 export interface BackupFailure {
@@ -80,9 +82,9 @@ export function BackupFailedBadge({ failure }: { failure?: BackupFailure | null 
 function LastScheduled({ last, enabled }: { last: ScheduledResult | null; enabled: boolean }) {
    if (last?.result === "failed") {
       return (
-         <div role="status" className="flex items-start gap-2 text-xs text-amber-400">
+         <div role="status" className={`flex items-start gap-2 text-xs ${last.settled ? "text-neutral-400" : "text-amber-400"}`}>
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
-            <span className="min-w-0 [overflow-wrap:anywhere]">The last scheduled backup failed on {formatTime(last.time)}: {last.error || "unknown error"}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">The last scheduled backup failed on {formatTime(last.time)}: {last.error || "unknown error"}{last.settled && ". A manual backup has worked since."}</span>
          </div>
       );
    }
@@ -224,8 +226,8 @@ export function BackupsPanel({ instanceId, isRunning, failure, onBackedUp, showA
    const restoreBackup = async (name: string, isSnapshot: boolean) => {
       const confirmed = await showConfirm(
          isSnapshot
-            ? `Restore ${name}? This puts the world, mods, config, and server settings back to how they were before the update. Everything since then is lost. The server must be stopped.`
-            : `Restore ${name}? This reverts the world to this backup. Everything since then is lost, so consider backing up first. The server must be stopped.`,
+            ? `Restore ${name}? This puts the world, mods, config, and server settings back to how they were before the update. Everything since then is lost.`
+            : `Restore ${name}? This reverts the world to this backup. Everything since then is lost, so consider backing up first.`,
          isSnapshot ? "Restore Snapshot" : "Restore Backup",
       );
       if (!confirmed) return;
