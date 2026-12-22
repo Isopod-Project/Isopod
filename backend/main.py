@@ -570,7 +570,8 @@ async def shared_docker_check(func, *args):
     except TimeoutError as e:
         raise HTTPException(status_code=504, detail="Docker didn't answer in time while checking server status.") from e
 
-def read_instance_status(instance_id: str) -> dict:
+def instance_containers(instance_id: str) -> list:
+    """Every container of a server, running or not."""
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
@@ -584,6 +585,10 @@ def read_instance_status(instance_id: str) -> dict:
     except (docker.errors.DockerException, OSError) as e:
         print(f"Couldn't list containers for {instance_id}: {e}")
         raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
+    return containers
+
+def read_instance_status(instance_id: str) -> dict:
+    containers = instance_containers(instance_id)
 
     is_running = any(c.status == "running" for c in containers)
     
@@ -3424,16 +3429,45 @@ def _delete_instance(instance_id: str, path: str, operation: server_operations.O
 @app.post("/api/instances/{instance_id}/rename")
 def rename_instance(instance_id: str, req: RenameInstanceRequest):
     old_path = get_instance_path(instance_id)
-    with server_operations.operation(old_path, "rename"):
-        return _rename_instance(old_path, req)
+    with server_operations.operation(old_path, "rename") as operation:
+        return _rename_instance(old_path, req, operation)
 
-def _rename_instance(old_path: str, req: RenameInstanceRequest):
+def remove_stopped_containers(path: str, operation: server_operations.Operation) -> None:
+    """Remove a stopped server's container and network. A 409 if the server isn't stopped.
+
+    Compose finds them by a project name made from the folder's name, so they have to go before
+    the folder is renamed. Otherwise the container stays behind, holding its port (#318).
+    """
+    containers = instance_containers(os.path.basename(path))
+    # "restarting" is a crash loop between two attempts
+    if any(c.status in ("running", "restarting", "paused") for c in containers):
+        raise HTTPException(status_code=409, detail="Stop the server before renaming it.")
+    try:
+        for container in containers:
+            # Compose commands can't reach projects from before names were lowercased. The folder
+            # check leaves someone else's project with the same name alone.
+            if container.labels.get("com.docker.compose.project.working_dir") == path:
+                container.remove()
+    except docker.errors.NotFound:
+        pass
+    except (docker.errors.DockerException, OSError) as e:
+        print(f"Couldn't remove the old container of {path}: {e}")
+        raise HTTPException(status_code=503, detail="Couldn't remove the server's old container, so it wasn't renamed. Try again.") from e
+    if containers:
+        # What's left is the network, which does no harm if it stays
+        result = server_operations.run(instance_compose.command(path, "down"), cwd=path, op=operation,
+                                       timeout=server_operations.KILL_TIMEOUT, doing="removing the server's old container")
+        if result.returncode != 0:
+            print(f"Couldn't clean up after {path}: {result.stderr.strip()}")
+
+def _rename_instance(old_path: str, req: RenameInstanceRequest, operation: server_operations.Operation):
     new_slug = generate_slug(req.name)
     new_path = instance_dir(new_slug)
     if new_path is None:
         raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
     if os.path.exists(new_path):
         raise HTTPException(status_code=400, detail="Instance with that name already exists")
+    remove_stopped_containers(old_path, operation)
 
     # Rename the directory
     old_backups = backups.backups_dir(old_path)

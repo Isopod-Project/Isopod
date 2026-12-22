@@ -185,6 +185,63 @@ class StatusDuringOperationTests(ServerCase):
                 self.assertEqual(op.detail is not None, missing)
 
 
+class RenameTests(ServerCase):
+    def rename(self, *containers, **run):
+        self.docker.containers.list.return_value = list(containers)
+        done = SimpleNamespace(returncode=0, stdout="", stderr="", **run)
+        with mock.patch.object(server_operations, "run", return_value=done) as command:
+            result = main.rename_instance("one", main.RenameInstanceRequest(name="Two"))
+        return result, command
+
+    def container(self, status, folder=None):
+        return mock.MagicMock(status=status, labels={"com.docker.compose.project.working_dir": folder or self.path})
+
+    def assert_refused(self, code, *containers):
+        with self.assertRaises(HTTPException) as caught:
+            self.rename(*containers)
+        self.assertEqual(caught.exception.status_code, code)
+        self.assertEqual(os.listdir(self.folder), ["one"])
+        self.assertIsNone(server_operations.current(self.path))
+        return caught.exception.detail
+
+    def test_active_server_is_not_renamed(self):
+        # A sleeping server's container is running too
+        for status in ("running", "restarting", "paused"):
+            with self.subTest(status=status):
+                container = self.container(status)
+                self.assertEqual(self.assert_refused(409, container), "Stop the server before renaming it.")
+                container.remove.assert_not_called()
+
+    def test_stopped_server_loses_its_old_container(self):
+        for host in (True, False):
+            with self.subTest(host=host), mock.patch.object(main.instance_compose, "uses_host_docker", return_value=host):
+                container, stranger = self.container("exited"), self.container("exited", "/home/user/one")
+
+                def moved():
+                    self.assertTrue(os.path.isdir(self.path), "the folder moved before the container was removed")
+                container.remove.side_effect = moved
+                result, command = self.rename(container, stranger)
+                self.assertEqual(result["id"], "two")
+                container.remove.assert_called_once()
+                stranger.remove.assert_not_called()
+                self.assertIn("down", command.call_args.args[0])
+                self.assertEqual("isopod-instance-one" in command.call_args.args[0], host)
+                self.assertEqual(os.listdir(self.folder), ["two"])
+                os.rename(os.path.join(self.folder, "two"), self.path)
+
+    def test_server_without_a_container_needs_no_docker_command(self):
+        result, command = self.rename()
+        self.assertEqual(result["id"], "two")
+        command.assert_not_called()
+
+    def test_nothing_moves_when_docker_cannot_say_or_remove(self):
+        container = self.container("exited")
+        container.remove.side_effect = main.docker.errors.APIError("busy")
+        self.assertIn("wasn't renamed", self.assert_refused(503, container))
+        self.docker.containers.list.side_effect = main.docker.errors.DockerException("no socket")
+        self.assert_refused(503)
+
+
 class OneOperationTests(ServerCase):
     def test_second_operation_is_refused_and_the_claim_ends(self):
         with server_operations.operation(self.path, "start"):

@@ -243,6 +243,17 @@ test.describe("Instance context menu", () => {
     await expect.poll(() => renames).toEqual([{ name: "Renamed Server" }])
   })
 
+  test("a refused rename explains why", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    await page.route("**/api/instances/alpha/rename", (route) =>
+      route.fulfill({ status: 400, json: { detail: "Instance with that name already exists" } }),
+    )
+    await menu(page).getByRole("button", { name: "Rename" }).click()
+    await page.locator("#dialog-input").fill("Beta Server")
+    await page.locator("#dialog-input").press("Enter")
+    await expect(page.getByText("Instance with that name already exists")).toBeVisible()
+  })
+
   test("Rename with the same name sends nothing", async ({ page }) => {
     const renames = recordPosts(page, "**/api/instances/alpha/rename")
     await menu(page).getByRole("button", { name: "Rename" }).click()
@@ -315,21 +326,34 @@ test.describe("Instance context menu", () => {
 })
 
 test.describe("Instance context menu on a running server", () => {
-  test("Restart, Stop and Force Kill are offered, Start is disabled", async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
     await page.route("**/api/instances/*/status", (route) =>
       route.fulfill({ json: { instance_id: "alpha", is_running: true, is_ready: true, containers: [] } }),
     )
     await page.route("**/api/instances", (route) =>
       route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }),
     )
-    const stops = recordPosts(page, "**/api/instances/alpha/stop")
     await openDashboard(page)
     await page.getByRole("main").getByText(MOCK_INSTANCES[0].name).click({ button: "right" })
+  })
+
+  test("Restart, Stop and Force Kill are offered, Start is disabled", async ({ page }) => {
+    const stops = recordPosts(page, "**/api/instances/alpha/stop")
     const menu = page.locator(".z-\\[1000\\]").filter({ hasText: "Rename" })
     await expect(menu.getByRole("button", { name: "Start", exact: true })).toBeDisabled()
     await expect(menu.getByRole("button", { name: "Restart" })).toBeEnabled()
     await expect(menu.getByRole("button", { name: "Force Kill" })).toBeEnabled()
     await menu.getByRole("button", { name: "Stop" }).click()
     await expect.poll(() => stops.length).toBe(1)
+  })
+
+  test("Rename asks to stop the server first", async ({ page }) => {
+    const renames = recordPosts(page, "**/api/instances/alpha/rename")
+    const menu = page.locator(".z-\\[1000\\]").filter({ hasText: "Rename" })
+    await expect(menu.getByRole("button", { name: "Stop" })).toBeEnabled()
+    await menu.getByRole("button", { name: "Rename" }).click()
+    await expect(page.getByText("Stop the server before renaming it.")).toBeVisible()
+    await expect(page.locator("#dialog-input")).toHaveCount(0)
+    expect(renames).toEqual([])
   })
 })

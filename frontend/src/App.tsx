@@ -543,6 +543,10 @@ export default function App() {
 
    const handleRename = async (id: string) => {
       const inst = instances.find(i => i.id === id);
+      if (statuses[id]?.is_running) {
+         await showAlert("Stop the server before renaming it.", "Rename Instance");
+         return;
+      }
       const newName = await showPrompt("Enter new name for instance:", inst?.name, "Rename Instance");
       if (newName && newName !== inst?.name) {
          try {
@@ -559,10 +563,10 @@ export default function App() {
                   setSelectedId(data.id);
                }
             } else {
-               await showAlert("Failed to rename instance", "Error");
+               throw await responseError(res, "Failed to rename instance");
             }
          } catch (e) {
-            await showAlert("Error renaming instance", "Error");
+            await showAlert(errorMessage(e), "Rename Failed");
          }
       }
    };
