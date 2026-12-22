@@ -609,6 +609,20 @@ def instance_containers(instance_id: str, every_project: bool = False) -> list:
         raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
     return containers
 
+# The last run (console_stream.run_id) in which each server was seen to finish starting
+_ready_runs: Dict[str, str] = {}
+
+def _started_earlier(instance_id: str, containers: list) -> bool:
+    """Whether a running server finished starting before the part of its log that status reads."""
+    for c in containers:
+        if c.status != "running":
+            continue
+        # The images' health check pings the server. It covers runs that began before Isopod did.
+        health = ((c.attrs.get("State") or {}).get("Health") or {}).get("Status")
+        if health == "healthy" or _ready_runs.get(instance_id) == console_stream.run_id(c):
+            return True
+    return False
+
 def read_instance_status(instance_id: str) -> dict:
     containers = instance_containers(instance_id)
 
@@ -672,7 +686,12 @@ def read_instance_status(instance_id: str) -> dict:
                     startup_percent = 10
                     break
         except: pass
+        if not is_ready and startup_status != "Stopping..." and _started_earlier(instance_id, containers):
+            is_ready = True
+            startup_status = "Online"
+            startup_percent = 100
         if is_ready:
+            _ready_runs.update({instance_id: console_stream.run_id(c) for c in containers if c.status == "running"})
             started = [autopause.parse_started_at(c.attrs.get("State", {}).get("StartedAt")) for c in containers if c.status == "running"]
             is_paused = autopause.is_sleeping(get_instance_path(instance_id), max((t for t in started if t), default=None))
             if is_paused:

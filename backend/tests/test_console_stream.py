@@ -41,7 +41,8 @@ class FakeContainer:
         self.calls = []
         self.streams = []
 
-    def logs(self, stream, follow, since):
+    def logs(self, stream, follow, since, tail):
+        assert tail == console_stream.TAIL_LINES
         self.calls.append((stream, follow, since))
         result = FakeLog(self.chunks, self.hold_open and follow)
         self.streams.append(result)
@@ -124,6 +125,14 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(running.calls, [(True, True, int(console_stream.started_at(running)))])
         self.assertEqual(exited.calls, [])
+
+    async def test_output_that_arrives_byte_by_byte_goes_out_as_whole_lines(self):
+        text = "héllo\r\nworld\r\nlast".encode()
+        container = FakeContainer(status="exited", chunks=[bytes([b]) for b in text])
+        with mock.patch.object(asyncio.Queue, "put_nowait", autospec=True, side_effect=asyncio.Queue.put_nowait) as put:
+            events = await self.collect(container, container, container)
+        self.assertEqual([data for name, data in events if name == "message"], ["héllo\r", "world\r", "last"])
+        self.assertLessEqual(put.call_count, 5)
 
     async def test_stopped_run_is_replayed_once(self):
         exited = FakeContainer(status="exited", chunks=[b"previous run\n"])
