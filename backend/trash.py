@@ -8,8 +8,9 @@ get them.
 Isopod can be stopped at any point, so what's on disk says what's left to do:
 - entry.json became removing.json: it's being removed for good, which can only go on.
 - `server` is there: it's deleted, and can be restored.
-- `server` isn't there: the server is at its place, under the entry's "home". Backups that are still
-  here belong to it, and `settle` gives them back.
+- `server` isn't there: the server is at its place. Backups that are still here belong to it, and
+  `settle` gives them back. The server is the one with this entry's marker file in it, whatever its
+  name is by then.
 So the backups go before the server when deleting, and after it when restoring.
 """
 import contextlib
@@ -32,6 +33,10 @@ ENTRY = "entry.json"
 REMOVING = "removing.json"
 # In front of the folder with a deleted server's backups, in the global backup folder
 _BACKUPS_PREFIX = ".isopod-trash-"
+# In a server's folder, followed by the token of the entry that has its backups
+MARKER_PREFIX = ".isopod-trash-"
+# How long a restore waits for a backup or rename of the server to end
+WAIT = 30
 
 _busy: set = set()
 _busy_guard = threading.Lock()
@@ -90,12 +95,9 @@ def _write(folder: str, entry: dict) -> None:
     os.replace(path + ".new", path)
 
 
-def _forget(folder: str) -> None:
-    """Remove an entry that has nothing left in it. Never removes a server: rmdir needs an empty folder."""
-    for name in (ENTRY, ENTRY + ".new", REMOVING, REMOVING + ".new"):
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(folder, name))
-    os.rmdir(folder)
+def _tidy(remove: Callable[[str], None], path: str) -> None:
+    with contextlib.suppress(OSError):
+        remove(path)
 
 
 def _reason(error: OSError) -> str:
@@ -135,29 +137,69 @@ def _move_archive(source: str, folder: str) -> None:
         os.remove(source)
 
 
-def _give_back(servers_dir: str, folder: str, entry: dict) -> None:
-    """Move the backups in an entry to the server they belong to, and forget the entry."""
-    kept = entry.get("backups_path")
-    if kept and os.path.isdir(kept):
-        home = os.path.join(servers_dir, entry["home"])
-        archives = backups.archives_in(kept)
-        if archives and not os.path.isdir(home):
-            raise TrashError(f"The server {entry['home']} isn't there any more. Its backups are in {kept}.")
-        lock = backups.archive_lock(home)
-        if not lock.acquire(blocking=False):
-            raise Busy("A backup of this server is being made. Try again when it's done.")
+def _home(servers_dir: str, token: str) -> Optional[str]:
+    """The folder of the server that the backups in an entry belong to."""
+    for server in os.scandir(servers_dir):
+        if os.path.lexists(os.path.join(server.path, MARKER_PREFIX + token)):
+            return server.path
+    return None
+
+
+def server_around(servers_dir: str, folder: str) -> Optional[str]:
+    """The id of the server that a folder is in, if any."""
+    first = os.path.relpath(os.path.realpath(folder), os.path.realpath(servers_dir)).split(os.sep)[0]
+    return first if first not in (".", "..") and os.path.exists(os.path.join(servers_dir, first, "docker-compose.yml")) else None
+
+
+def _check_backup_folder(servers_dir: str) -> None:
+    root = backups.backup_root()
+    # The server could put links there that lead anywhere, and all backups would go when it's deleted
+    around = root and server_around(servers_dir, root)
+    if around:
+        raise TrashError(f"The global backup folder is inside the server {around}. Choose another one in Settings first.")
+
+
+def _give_back(servers_dir: str, token: str, entry: dict, wait: float = 0) -> Optional[str]:
+    """Move the backups in an entry to the server they belong to, and forget the entry.
+
+    Returns the server's id if it had backups here. A TrashError means that some may still be here."""
+    folder = _entry_dir(servers_dir, token)
+    kept, home = entry.get("backups_path"), None
+    if kept:
         try:
-            target = backups.backups_dir(home)
-            if archives:
-                os.makedirs(target, exist_ok=True)
-            for name in archives:
-                _move_archive(os.path.join(kept, name), target)
-            os.rmdir(kept)
+            archives = sorted(name for name in os.listdir(kept) if backups.ARCHIVE_NAME_RE.match(name))
         except OSError as e:
-            raise TrashError(f"The backups of {entry['home']} couldn't be moved back ({_reason(e)}). They're in {kept}.") from e
-        finally:
-            lock.release()
-    _forget(folder)
+            raise TrashError(f"Its backups can't be reached in {kept} ({_reason(e)}).") from e
+        home = _home(servers_dir, token)
+        if archives:
+            if home is None:
+                raise TrashError(f"Its backups are in {kept}, but the server they belong to isn't there any more.")
+            _check_backup_folder(servers_dir)
+            lock = backups.archive_lock(home)
+            if not lock.acquire(timeout=wait):
+                raise Busy("Its backups weren't moved back yet, because the server is being backed up or renamed. Try again when that's done.")
+            try:
+                if _home(servers_dir, token) != home:
+                    raise Busy("Its backups weren't moved back yet, because the server was renamed or deleted. Try again.")
+                target = backups.backups_dir(home)
+                os.makedirs(target, exist_ok=True)
+                for name in archives:
+                    _move_archive(os.path.join(kept, name), target)
+            except OSError as e:
+                raise TrashError(f"Its backups couldn't be moved back ({_reason(e)}). They're in {kept}.") from e
+            finally:
+                lock.release()
+    # Nothing is here any more. Without its entry, what's left to tidy up means nothing.
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(folder, ENTRY))
+    if kept:
+        _tidy(os.rmdir, kept)
+    if home:
+        _tidy(os.remove, os.path.join(home, MARKER_PREFIX + token))
+    _tidy(os.remove, os.path.join(folder, ENTRY + ".new"))
+    # Never removes a server, because the folder has to be empty
+    _tidy(os.rmdir, folder)
+    return home and os.path.basename(home)
 
 
 def put(servers_dir: str, instance_path: str) -> str:
@@ -168,38 +210,37 @@ def put(servers_dir: str, instance_path: str) -> str:
     folder = _entry_dir(servers_dir, token)
     server_id = os.path.basename(instance_path)
     stored = backups.backups_dir(instance_path)
-    archives, inside = [], os.path.realpath(instance_path) + os.sep
+    archives: List[str] = []
     if stored != os.path.join(instance_path, backups.BACKUPS_DIR_NAME):
-        if (os.path.realpath(os.path.dirname(stored)) + os.sep).startswith(inside):
-            raise TrashError("The global backup folder is inside this server's folder, so other servers' backups would go too. "
-                             "Choose another backup folder in Settings first.")
+        _check_backup_folder(servers_dir)
         # Only what Isopod made. The folder is the user's, and can hold anything else.
         archives = backups.archives_in(stored)
-    entry = {"id": server_id, "home": server_id, "deleted_at": time.time(), "backups": sum(backups.count_archives(instance_path)),
-             "backups_path": os.path.join(os.path.dirname(stored), _BACKUPS_PREFIX + token) if archives else None}
+    kept = os.path.join(os.path.dirname(stored), _BACKUPS_PREFIX + token) if archives else None
+    entry = {"id": server_id, "deleted_at": time.time(), "backups": sum(backups.count_archives(instance_path)), "backups_path": kept}
     with _claim(token):
-        os.makedirs(folder)
         try:
-            # First, so that there's never a folder here that nobody knows the name of
+            os.makedirs(folder)
+            if kept:
+                os.mkdir(kept)
+            # Before anything is moved, so that it's always known whose it is
             _write(folder, entry)
-            if archives:
-                os.mkdir(entry["backups_path"])
+            if kept:
+                open(os.path.join(instance_path, MARKER_PREFIX + token), "w").close()
                 for name in archives:
-                    os.rename(os.path.join(stored, name), os.path.join(entry["backups_path"], name))
+                    os.rename(os.path.join(stored, name), os.path.join(kept, name))
             os.rename(instance_path, os.path.join(folder, "server"))
         except OSError as e:
             try:
-                _give_back(servers_dir, folder, entry)
+                _give_back(servers_dir, token, entry)
             except (TrashError, OSError) as left:
                 print(f"Couldn't undo deleting {server_id}: {left}")
-                if archives:
+                if kept and os.path.isdir(kept):
                     raise TrashError(f"Couldn't move the server's folder ({_reason(e)}). The server is still there, but some of its "
-                                     f"backups may be in {entry['backups_path']}. Isopod keeps trying to move them back.") from e
+                                     f"backups may be in {kept}. Isopod keeps trying to move them back.") from e
             raise
-        if archives:
+        if kept:
             # Stays if there's something else in it
-            with contextlib.suppress(OSError):
-                os.rmdir(stored)
+            _tidy(os.rmdir, stored)
     return token
 
 
@@ -208,7 +249,7 @@ def _problem(folder: str, entry: dict) -> Optional[str]:
     if entry["removing"]:
         return entry.get("error") or "Removing it didn't finish."
     if not os.path.isdir(os.path.join(folder, "server")):
-        return f"The server is at its place, but its backups weren't moved back yet. They're in {entry['backups_path']}."
+        return f"The server isn't deleted, but its backups weren't moved back yet. They're in {entry['backups_path']}."
     return None
 
 
@@ -224,9 +265,8 @@ def entries(servers_dir: str) -> List[dict]:
                 continue
             kept = entry.get("backups_path")
             here = os.path.isdir(os.path.join(folder, "server"))
-            only_backups = not here and not entry["removing"]
-            # One that's being deleted or restored right now has its server elsewhere too
-            if only_backups and (token in _busy or not (kept and os.path.isdir(kept))):
+            # Its server is at its place. That's so while it's being deleted or restored, too.
+            if not here and not entry["removing"] and (token in _busy or not kept):
                 continue
             found.append({
                 "token": token, "id": entry["id"], "deleted_at": entry["deleted_at"], "backups": entry["backups"],
@@ -238,11 +278,10 @@ def entries(servers_dir: str) -> List[dict]:
     return sorted(found, key=lambda e: e["deleted_at"], reverse=True)
 
 
-def restore(servers_dir: str, token: str, place: Callable[[str, str, Callable[[str], None]], None]) -> str:
+def restore(servers_dir: str, token: str, place: Callable[[str, str], str]) -> str:
     """Bring a deleted server back and return its id.
 
-    `place(folder, id, going_to)` moves the folder to its place, under the old id if that's free. It calls
-    `going_to` with the id it chose right before it does."""
+    `place(folder, id)` moves the folder to its place, under the old id if that's free, and returns its new id."""
     folder = _entry_dir(servers_dir, token)
     with _claim(token):
         entry = _read(folder)
@@ -250,21 +289,18 @@ def restore(servers_dir: str, token: str, place: Callable[[str, str, Callable[[s
             raise NotFound("This deleted server isn't there any more.")
         if entry["removing"]:
             raise TrashError("Parts of this server are removed already, so it can't be restored.")
-
-        def going_to(server_id: str) -> None:
-            entry["home"] = server_id
-            _write(folder, entry)
-        server = os.path.join(folder, "server")
+        server, placed = os.path.join(folder, "server"), None
         if os.path.isdir(server):
-            place(server, entry["id"], going_to)
+            placed = place(server, entry["id"])
         try:
-            _give_back(servers_dir, folder, entry)
+            home = _give_back(servers_dir, token, entry, WAIT)
         except TrashError as e:
-            raise type(e)(f"The server is back. {e}") from e
+            raise type(e)(f"The server is back. {e}" if placed else str(e)) from e
         except OSError as e:
             # Nothing is in it any more, and `settle` tidies up
             print(f"Couldn't remove {folder}: {e}")
-        return entry["home"]
+            home = None
+        return placed or home or entry["id"]
 
 
 def remove(servers_dir: str, token: str) -> None:
@@ -274,57 +310,75 @@ def remove(servers_dir: str, token: str) -> None:
         entry = _read(folder)
         if entry is None:
             raise NotFound("This deleted server isn't there any more.")
-        if not entry["removing"]:
-            # Said before anything is gone, in case Isopod is stopped in the middle. Renaming works on a full disk too.
-            try:
-                os.replace(os.path.join(folder, ENTRY), os.path.join(folder, REMOVING))
-            except OSError as e:
-                raise TrashError(f"Couldn't start removing it: {_reason(e)}.") from e
-            entry["removing"] = True
-        failed: Dict[str, str] = {}
-        where = {os.path.join(folder, "server"): ""}
-        if entry.get("backups_path"):
-            where[entry["backups_path"]] = "backups"
-        for start, label in where.items():
-            def note(_function, path, error, start=start, label=label):
-                # A folder that isn't empty only repeats what's wrong inside it
-                if not isinstance(error, FileNotFoundError) and not (os.path.isdir(path) and failed):
-                    failed[os.path.join(label, os.path.relpath(path, start))] = getattr(error, "strerror", None) or str(error)
+        _remove(folder, entry)
+
+
+def _remove(folder: str, entry: dict) -> None:
+    if not entry["removing"]:
+        # Said before anything is gone, in case Isopod is stopped in the middle. Renaming works on a full disk too.
+        try:
+            os.replace(os.path.join(folder, ENTRY), os.path.join(folder, REMOVING))
+        except OSError as e:
+            raise TrashError(f"Couldn't start removing it: {_reason(e)}.") from e
+        entry["removing"] = True
+    failed: Dict[str, str] = {}
+    server, kept = os.path.join(folder, "server"), entry.get("backups_path")
+    # Perhaps on a disk that isn't connected. Said once, in case it's gone for good.
+    unreachable = kept and not os.path.lexists(kept) and not entry.get("unreachable")
+    for start, label in ((server, ""), (kept, "backups")):
+        def note(_function, path, error, start=start, label=label):
+            # A folder that isn't empty only repeats what's wrong inside it
+            if not isinstance(error, FileNotFoundError) and not (os.path.isdir(path) and failed):
+                failed[os.path.join(label, os.path.relpath(path, start))] = getattr(error, "strerror", None) or str(error)
+        if start:
             shutil.rmtree(start, onexc=note)
-        left = [start for start in where if os.path.lexists(start)]
-        if left:
-            names = [f"{name} ({reason})" for name, reason in failed.items()] or left
-            more = f" and {len(names) - 3} more" if len(names) > 3 else ""
-            entry["error"] = f"Couldn't remove {', '.join(names[:3])}{more}."
-            with contextlib.suppress(OSError):
-                _write(folder, entry)
-            raise TrashError(entry["error"])
+    left = [start for start in (server, kept) if start and os.path.lexists(start)]
+    if not left and not unreachable:
         shutil.rmtree(folder, ignore_errors=True)
+        return
+    problems = []
+    if left:
+        names = [f"{name} ({reason})" for name, reason in failed.items()] or left
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        problems.append(f"Couldn't remove {', '.join(names[:3])}{more}.")
+    if unreachable:
+        entry["unreachable"] = True
+        problems.append(f"Its backups in {kept} can't be reached. Connect that folder and try again, or try again without it to take this off the list.")
+    elif kept not in left:
+        entry["backups_path"] = None
+    entry["error"] = " ".join(problems)
+    with contextlib.suppress(OSError):
+        _write(folder, entry)
+    raise TrashError(entry["error"])
 
 
-def settle(servers_dir: str, now: Optional[float] = None) -> None:
-    """Finish what Isopod was stopped in the middle of, and remove the servers whose time is up."""
+def settle(servers_dir: str, now: Optional[float] = None, removing: bool = True) -> None:
+    """Finish what Isopod was stopped in the middle of, and remove the servers whose time is up.
+
+    Without `removing`, only give backups back, which is quick."""
     root = os.path.join(servers_dir, TRASH_DIR)
     if not os.path.isdir(root):
         return
     now = time.time() if now is None else now
     for token in os.listdir(root):
-        folder = os.path.join(root, token)
-        entry = _read(folder) if TOKEN_RE.fullmatch(token) else None
-        if entry is None:
+        if not TOKEN_RE.fullmatch(token):
             continue
+        folder = os.path.join(root, token)
         try:
-            if not entry["removing"] and not os.path.isdir(os.path.join(folder, "server")):
-                with _claim(token):
-                    # Again, because a delete or restore may have ended just now
-                    entry = _read(folder)
-                    if entry and not entry["removing"] and not os.path.isdir(os.path.join(folder, "server")):
-                        _give_back(servers_dir, folder, entry)
-            # One that couldn't be removed is left to the user, instead of failing every minute
-            elif not entry.get("error") and (entry["removing"] or now - entry["deleted_at"] > KEEP_DAYS * 86400):
-                remove(servers_dir, token)
-                print(f"Removed the deleted server {entry['id']}.")
+            # Nothing else changes it from here on, so what's read stays true
+            with _claim(token):
+                entry = _read(folder)
+                if entry is None:
+                    # Only if it's empty
+                    _tidy(os.rmdir, folder)
+                elif entry["removing"] or os.path.isdir(os.path.join(folder, "server")):
+                    # One that couldn't be removed is left to the user, instead of failing every minute
+                    if removing and not entry.get("error") and (entry["removing"] or now - entry["deleted_at"] > KEEP_DAYS * 86400):
+                        _remove(folder, entry)
+                        print(f"Removed the deleted server {entry['id']}.")
+                else:
+                    _give_back(servers_dir, token, entry)
         except Busy:
             pass
         except (TrashError, OSError) as e:
-            print(f"Couldn't finish with the deleted server {entry['id']}: {e}")
+            print(f"Couldn't finish with the deleted server {token}: {e}")

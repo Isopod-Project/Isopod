@@ -145,7 +145,7 @@ test.describe("Deleted Servers", () => {
   })
 
   test("one whose backups weren't moved back can be restored again", async ({ page }) => {
-    servers = [server("a".repeat(16), "half", { error: "The server is at its place, but its backups weren't moved back yet." })]
+    servers = [server("a".repeat(16), "half", { error: "The server isn't deleted, but its backups weren't moved back yet." })]
     await open(page)
     const row = page.getByRole("listitem").filter({ hasText: "Half" })
     await expect(row).toContainText("weren't moved back yet")

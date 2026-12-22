@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import BinaryIO, Callable, Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -2452,6 +2452,8 @@ def update_settings(new_settings: Dict[str, Any]):
     backups_path = (new_settings.get("backupsPath") or "").strip()
     if backups_path and not os.path.isabs(backups_path):
         raise HTTPException(status_code=400, detail="Backup folder must be an absolute path.")
+    if backups_path and trash.server_around(SERVERS_DIR, backups_path):
+        raise HTTPException(status_code=400, detail="The backup folder can't be inside a server's folder. The server could change it, and deleting the server would remove it.")
     bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
     if bedrock_address and not bedrock.valid_address(bedrock_address):
         raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
@@ -3113,9 +3115,12 @@ ICON_URL_RE = re.compile(r"https://(?:cdn\.modrinth\.com|media\.forgecdn\.net)/[
 
 @app.post("/api/instances")
 async def create_instance(req: CreateInstanceRequest):
-    with _publishing:
-        warning = validate_game_port(req.port, bedrock.is_bedrock(req.template))
-        pending_game_ports.add(req.port)
+    def reserve_port() -> Optional[str]:
+        with _publishing:
+            warning = validate_game_port(req.port, bedrock.is_bedrock(req.template))
+            pending_game_ports.add(req.port)
+            return warning
+    warning = await asyncio.to_thread(reserve_port)
     try:
         result = await _create_instance(req)
         if warning:
@@ -3142,10 +3147,12 @@ async def _create_instance(req):
     path = instance_dir(slug)
     if path is None:
         raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
-    with _publishing:
-        if os.path.exists(path):
-            raise HTTPException(status_code=400, detail="Instance with similar name already exists")
-        os.makedirs(path)
+    def reserve_name() -> None:
+        with _publishing:
+            if os.path.exists(path):
+                raise HTTPException(status_code=400, detail="Instance with similar name already exists")
+            os.makedirs(path)
+    await asyncio.to_thread(reserve_name)
 
     # Check default whitelist settings if not passed in request
     settings = get_settings()
@@ -3492,15 +3499,15 @@ def remove_deleted_server(token: str):
 def restore_deleted_server(token: str):
     moved_ports = []
 
-    def place(folder: str, old_id: str, going_to: Callable[[str], None]) -> None:
+    def place(folder: str, old_id: str) -> str:
         with _publishing:
             slug, path = new_instance_dir(old_id)
             try:
                 moved_ports.extend(_fit_in_again(folder, slug))
             except ValueError as e:
                 raise trash.TrashError(f"{e} Delete a server or change its port, then restore this one.") from e
-            going_to(slug)
             os.rename(folder, path)
+            return slug
     try:
         return {"id": trash.restore(SERVERS_DIR, token, place), "moved_ports": moved_ports}
     except trash.TrashError as e:
@@ -3577,16 +3584,20 @@ def remove_stopped_containers(path: str) -> None:
         with contextlib.suppress(docker.errors.DockerException, OSError):
             get_docker_client().networks.get(name).remove()
 
-def _rename_instance(old_path: str, req: RenameInstanceRequest):
-    new_slug = generate_slug(req.name)
-    new_path = instance_dir(new_slug)
-    if new_path is None:
-        raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
-    if os.path.exists(new_path):
-        raise HTTPException(status_code=400, detail="Instance with that name already exists")
-    remove_stopped_containers(old_path)
+@contextlib.contextmanager
+def _backups_held(*paths: str) -> Iterator[None]:
+    """Keep the backups of these servers where they are, or a 409 if one is being made."""
+    with contextlib.ExitStack() as held:
+        for path in paths:
+            lock = backups.archive_lock(path)
+            if not lock.acquire(timeout=5):
+                raise HTTPException(status_code=409, detail="A backup of this server is being made. Try again when it's done.")
+            held.callback(lock.release)
+        yield
 
-    # Rename the directory
+def _move_instance(old_path: str, new_path: str) -> None:
+    """Move a stopped server's folder, and its backups in a global backup folder."""
+    remove_stopped_containers(old_path)
     old_backups = backups.backups_dir(old_path)
     try:
         with _publishing:
@@ -3607,7 +3618,17 @@ def _rename_instance(old_path: str, req: RenameInstanceRequest):
             shutil.move(old_backups, new_backups)
         except Exception as e:
             print(f"Failed to move backups for renamed instance: {e}")
-    
+
+def _rename_instance(old_path: str, req: RenameInstanceRequest):
+    new_slug = generate_slug(req.name)
+    new_path = instance_dir(new_slug)
+    if new_path is None:
+        raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
+    if os.path.exists(new_path):
+        raise HTTPException(status_code=400, detail="Instance with that name already exists")
+    # Until the backups are at the new name too, so that a server that gets the old one doesn't mix them up
+    with _backups_held(old_path, new_path):
+        _move_instance(old_path, new_path)
     # Update docker-compose.yml
     compose_path = os.path.join(new_path, "docker-compose.yml")
     if os.path.exists(compose_path):
@@ -3659,7 +3680,7 @@ def sync_bedrock_port_env(service: dict) -> None:
 # doesn't count as a server there: a server's docker-compose.yml is directly in a folder of SERVERS_DIR.
 UNFINISHED_COPY_PREFIX = ".isopod-copy-"
 # Held while a new, copied, imported, renamed or restored server takes its name or ports, so that no two
-# take the same. Only for quick work: the event loop waits for it too.
+# take the same. Only for quick work, and never on the event loop.
 _publishing = threading.Lock()
 
 def remove_unfinished_copies() -> None:
@@ -3704,7 +3725,8 @@ def _copy_instance(old_path: str, copy_path: str) -> None:
     try:
         with server_operations.copying(old_path, cancelled), backups.saving_paused(old_path, cancelled) as is_saved:
             backups.require_saved(old_path, is_saved, is_instance_idle)
-            safe_files.copy_tree(old_path, copy_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER), check=check)
+            markers = [name for name in os.listdir(old_path) if name.startswith(trash.MARKER_PREFIX)]
+            safe_files.copy_tree(old_path, copy_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers), check=check)
     except HTTPException:
         raise
     except backups.CopyCancelled:
@@ -3889,9 +3911,13 @@ async def import_instance(
 
         # Generate a unique slug for the new instance
         base_name = name if name else file.filename.rsplit('.', 1)[0]
-        with _publishing:
-            new_slug, target_path = new_instance_dir(base_name)
-            os.makedirs(target_path)
+
+        def reserve_name() -> Tuple[str, str]:
+            with _publishing:
+                slug, path = new_instance_dir(base_name)
+                os.makedirs(path)
+                return slug, path
+        new_slug, target_path = await asyncio.to_thread(reserve_name)
 
         port_val = None
         if isinstance(port, str) and port:
@@ -3960,30 +3986,32 @@ async def import_instance(
 
             service = config["services"]["mc"]
             check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
-            with _publishing:
-                bedrock.reassign_ports(service, used_host_ports(new_slug), port_val)
-                sync_bedrock_port_env(service)
+            def publish() -> None:
+                with _publishing:
+                    bedrock.reassign_ports(service, used_host_ports(new_slug), port_val)
+                    sync_bedrock_port_env(service)
 
-                env = env_as_dict(service["environment"])
-                # The user accepted the EULA for this import
-                env["EULA"] = "TRUE"
-                overrides = {"DIFFICULTY": difficulty, "MODE": gamemode, "SEED": seed,
-                             "LEVEL_TYPE": level_type, "MEMORY": memory}
-                if generate_structures is not None:
-                    overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
-                env.update({k: v for k, v in overrides.items() if v})
-                try:
-                    # The import form can't tell a Bedrock export from a Java one, so it offers the Java
-                    # settings; only the ones this server has are applied
-                    is_bedrock_export = service.get("image") == bedrock.BEDROCK_IMAGE
-                    known = {f["env"] for f in server_properties.fields(is_bedrock_export)}
-                    props = server_properties.validate(
-                        {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
-                except ValueError as e:
-                    raise HTTPException(status_code=400, detail=str(e))
-                env.update(props)
-                service["environment"] = [f"{k}={v}" for k, v in env.items()]
-                instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
+                    env = env_as_dict(service["environment"])
+                    # The user accepted the EULA for this import
+                    env["EULA"] = "TRUE"
+                    overrides = {"DIFFICULTY": difficulty, "MODE": gamemode, "SEED": seed,
+                                 "LEVEL_TYPE": level_type, "MEMORY": memory}
+                    if generate_structures is not None:
+                        overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
+                    env.update({k: v for k, v in overrides.items() if v})
+                    try:
+                        # The import form can't tell a Bedrock export from a Java one, so it offers the Java
+                        # settings; only the ones this server has are applied
+                        is_bedrock_export = service.get("image") == bedrock.BEDROCK_IMAGE
+                        known = {f["env"] for f in server_properties.fields(is_bedrock_export)}
+                        props = server_properties.validate(
+                            {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
+                    except ValueError as e:
+                        raise HTTPException(status_code=400, detail=str(e))
+                    env.update(props)
+                    service["environment"] = [f"{k}={v}" for k, v in env.items()]
+                    instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
+            await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)
         else:
             src_dir = os.path.dirname(level_dat_found)
@@ -3999,46 +4027,48 @@ async def import_instance(
                                 
             # Generate the default docker-compose.yml for this single player world
             check_import_port(port_val, False)
-            with _publishing:
-                used_ports = used_host_ports(new_slug)
+            def publish() -> None:
+                with _publishing:
+                    used_ports = used_host_ports(new_slug)
             
-                new_port = port_val if port_val else 25565
-                while new_port in used_ports or new_port < 1024:
-                    new_port += 1
+                    new_port = port_val if port_val else 25565
+                    while new_port in used_ports or new_port < 1024:
+                        new_port += 1
                 
-                compose_content = {
-                    "services": {
-                        "mc": {
-                            "image": server_hardening.java_image("latest"),
-                            "container_name": f"isopod_{new_slug}",
-                            "ports": [f"{new_port}:25565"],
-                            "environment": [
-                                "EULA=TRUE",
-                                "TYPE=VANILLA",
-                                "VERSION=latest",
-                                f"MEMORY={memory or '2G'}",
-                                f"MOTD={base_name} Hosted by Isopod",
-                                "ENABLE_RCON=true",
-                                        f"SEED={seed or ''}",
-                                f"LEVEL_TYPE={level_type or 'DEFAULT'}",
-                                f"DIFFICULTY={difficulty or 'easy'}",
-                                f"MODE={gamemode or 'survival'}",
-                                f"GENERATE_STRUCTURES={'true' if gen_struct_bool else 'false'}",
-                                "JVM_OPTS=--add-opens java.base/sun.misc=ALL-UNNAMED"
-                            ],
-                            "volumes": ["./data:/data"],
-                            "restart": "unless-stopped"
+                    compose_content = {
+                        "services": {
+                            "mc": {
+                                "image": server_hardening.java_image("latest"),
+                                "container_name": f"isopod_{new_slug}",
+                                "ports": [f"{new_port}:25565"],
+                                "environment": [
+                                    "EULA=TRUE",
+                                    "TYPE=VANILLA",
+                                    "VERSION=latest",
+                                    f"MEMORY={memory or '2G'}",
+                                    f"MOTD={base_name} Hosted by Isopod",
+                                    "ENABLE_RCON=true",
+                                            f"SEED={seed or ''}",
+                                    f"LEVEL_TYPE={level_type or 'DEFAULT'}",
+                                    f"DIFFICULTY={difficulty or 'easy'}",
+                                    f"MODE={gamemode or 'survival'}",
+                                    f"GENERATE_STRUCTURES={'true' if gen_struct_bool else 'false'}",
+                                    "JVM_OPTS=--add-opens java.base/sun.misc=ALL-UNNAMED"
+                                ],
+                                "volumes": ["./data:/data"],
+                                "restart": "unless-stopped"
+                            }
                         }
                     }
-                }
-                # The MOTD comes from the uploaded file's name, which whoever shared it chose
-                service = compose_content["services"]["mc"]
-                try:
-                    props = server_properties.validate(requested_properties, False)
-                except ValueError as e:
-                    raise HTTPException(status_code=400, detail=str(e))
-                service["environment"] = apply_env_overrides(service["environment"], props)
-                instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
+                    # The MOTD comes from the uploaded file's name, which whoever shared it chose
+                    service = compose_content["services"]["mc"]
+                    try:
+                        props = server_properties.validate(requested_properties, False)
+                    except ValueError as e:
+                        raise HTTPException(status_code=400, detail=str(e))
+                    service["environment"] = apply_env_overrides(service["environment"], props)
+                    instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
+            await asyncio.to_thread(publish)
                 
             save_instance_meta(target_path, {"group": "No group"})
 
@@ -6822,6 +6852,11 @@ async def startup_event():
         await asyncio.to_thread(remove_unfinished_copies)
     except OSError as exc:
         print(f"Warning: could not remove unfinished duplicates: {exc}")
+    # Before anything can be done with a server that waits for its backups
+    try:
+        await asyncio.to_thread(trash.settle, SERVERS_DIR, removing=False)
+    except OSError as exc:
+        print(f"Warning: could not check the deleted servers: {exc}")
     banner.print_banner(ISOPOD_VERSION)
     # Until the admin exists, put the one-time setup code in the container log (#228)
     auth_store.announce_setup_code()

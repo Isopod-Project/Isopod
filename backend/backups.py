@@ -84,6 +84,10 @@ def set_backup_root_provider(provider: Callable[[], Optional[str]]) -> None:
     _backup_root = provider
 
 
+def backup_root() -> Optional[str]:
+    return _backup_root()
+
+
 def backups_dir(instance_path: str) -> str:
     root = _backup_root()
     if root:

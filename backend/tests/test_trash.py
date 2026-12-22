@@ -174,6 +174,112 @@ class CrashTests(TrashCase):
             real(src, dst)
         return mock.patch.object(os, "rename", rename)
 
+    def backups_stuck(self):
+        """The kept backups can't be moved back."""
+        real = os.rename
+
+        def rename(src, dst):
+            if trash._BACKUPS_PREFIX in src:
+                raise OSError(5, "Input/output error")
+            real(src, dst)
+        return mock.patch.object(os, "rename", rename)
+
+    def test_a_server_that_is_back_does_not_expire(self):
+        main.delete_instance("two")
+        [entry] = self.deleted()
+        real, late = trash._claim, entry["removed_at"] + 60
+
+        # A restore that fails halfway, right after the expiry looked at the entry
+        def claim(token):
+            with mock.patch.object(trash, "_claim", real), self.backups_stuck(), self.assertRaises(HTTPException):
+                main.restore_deleted_server(token)
+            return real(token)
+        with mock.patch.object(trash, "_claim", claim):
+            trash.settle(self.servers, late)
+        self.assertEqual((self.ids(), self.saved(), self.deleted()), (["one", "two"], 2, []))
+
+    def test_a_new_server_with_the_name_does_not_get_the_backups(self):
+        with self.stop_at(2), self.assertRaises(KeyboardInterrupt):
+            main.delete_instance("two")
+        # Deleted again before the backups were given back, and then made anew
+        shutil.rmtree(self.path)
+        self.add("two", 25570)
+        trash.settle(self.servers)
+        self.assertEqual(self.saved(), 1)
+        self.assertIn("weren't moved back", self.deleted()[0]["error"])
+
+    def test_backups_find_a_server_that_was_renamed(self):
+        with self.stop_at(2), self.assertRaises(KeyboardInterrupt):
+            main.delete_instance("two")
+        main.rename_instance("two", main.RenameInstanceRequest(name="other"))
+        self.add("two", 25571)
+        trash.settle(self.servers)
+        self.assertEqual((self.saved("other"), self.saved("two"), self.deleted()), (2, 1, []))
+        self.assertFalse([n for n in os.listdir(os.path.join(self.servers, "other")) if n.startswith(trash.MARKER_PREFIX)])
+
+    def test_restoring_waits_until_a_rename_has_moved_its_backups(self):
+        main.delete_instance("two")
+        [entry] = self.deleted()
+        self.add("two", 25570)
+        real, restored = shutil.move, []
+        thread = threading.Thread(target=lambda: restored.append(main.restore_deleted_server(entry["token"])))
+
+        def move(src, dst):
+            thread.start()
+            thread.join(0.3)
+            return real(src, dst)
+        with mock.patch.object(shutil, "move", move):
+            main.rename_instance("two", main.RenameInstanceRequest(name="other"))
+        thread.join(10)
+        self.assertEqual(restored, [{"id": "two", "moved_ports": [[25570, 25571]]}])
+        self.assertEqual((self.saved("other"), self.saved("two")), (1, 2))
+
+    def test_a_backup_folder_that_is_not_connected(self):
+        away = self.backup_root + "-away"
+        main.delete_instance("two")
+        [entry] = self.deleted()
+        os.rename(self.backup_root, away)
+        with self.assertRaises(HTTPException) as error:
+            main.restore_deleted_server(entry["token"])
+        self.assertIn("The server is back. Its backups can't be reached", error.exception.detail)
+        trash.settle(self.servers)
+        self.assertEqual(len(self.deleted()), 1)
+        os.rename(away, self.backup_root)
+        self.assertEqual(main.restore_deleted_server(entry["token"])["id"], "two")
+        self.assertEqual((self.saved(), self.deleted()), (2, []))
+
+        main.delete_instance("two")
+        [entry] = self.deleted()
+        os.rename(self.backup_root, away)
+        with self.assertRaises(HTTPException) as error:
+            main.remove_deleted_server(entry["token"])
+        self.assertIn("can't be reached", error.exception.detail)
+        self.assertEqual(len(self.deleted()), 1)
+        # The disk is gone for good
+        main.remove_deleted_server(entry["token"])
+        self.assertEqual(self.deleted(), [])
+
+    def test_backups_that_cannot_be_listed_are_not_forgotten(self):
+        main.delete_instance("two")
+        [entry] = self.deleted()
+        real = os.listdir
+
+        def listdir(path):
+            if trash._BACKUPS_PREFIX in path:
+                raise PermissionError(13, "Permission denied")
+            return real(path)
+        with mock.patch.object(os, "listdir", listdir), self.assertRaises(HTTPException) as error:
+            main.restore_deleted_server(entry["token"])
+        self.assertIn("Permission denied", error.exception.detail)
+        self.assertEqual(len(self.deleted()), 1)
+
+    def test_a_copy_does_not_get_the_backups(self):
+        with self.stop_at(2), self.assertRaises(KeyboardInterrupt):
+            main.delete_instance("two")
+        with mock.patch.object(backups, "_rcon", return_value=False), mock.patch.object(main, "is_instance_idle", return_value=True):
+            copy = main.duplicate_instance("two", main.DuplicateInstanceRequest(name="a copy"))["id"]
+        self.assertFalse([n for n in os.listdir(os.path.join(self.servers, copy)) if n.startswith(trash.MARKER_PREFIX)])
+
     def test_stopped_while_deleting(self):
         # Two backups and then the server are moved
         for step in range(3):
@@ -185,6 +291,13 @@ class CrashTests(TrashCase):
                 trash.settle(self.servers, late)
                 self.assertEqual((self.ids(), self.saved(), self.deleted()), (["one", "two"], 2, []))
                 self.assertEqual(os.listdir(self.backup_root), ["two"])
+
+    def test_starting_up_gives_backups_back_but_leaves_the_slow_work(self):
+        main.delete_instance("one")
+        with self.stop_at(2), self.assertRaises(KeyboardInterrupt):
+            main.delete_instance("two")
+        trash.settle(self.servers, trash.time.time() + 30 * DAY, removing=False)
+        self.assertEqual((self.saved(), [e["id"] for e in self.deleted()]), (2, ["one"]))
 
     def test_stopped_while_restoring(self):
         for step in range(3):
@@ -223,13 +336,7 @@ class CrashTests(TrashCase):
         main.delete_instance("two")
         self.add("two", 25571)
         [entry] = self.deleted()
-        real = os.rename
-
-        def rename(src, dst):
-            if trash._BACKUPS_PREFIX in src:
-                raise OSError(5, "Input/output error")
-            real(src, dst)
-        with mock.patch.object(os, "rename", rename), self.assertRaises(HTTPException) as error:
+        with self.backups_stuck(), self.assertRaises(HTTPException) as error:
             main.restore_deleted_server(entry["token"])
         self.assertIn("The server is back.", error.exception.detail)
         self.assertTrue(self.deleted()[0]["restorable"])
@@ -282,12 +389,18 @@ class CrashTests(TrashCase):
         self.assertEqual(os.listdir(self.backup_root), ["two"])
         self.assertEqual(os.listdir(os.path.dirname(notes)), ["notes.txt"])
 
-    def test_a_backup_folder_inside_the_server_is_refused(self):
-        self.backup_root = os.path.join(self.servers, "two", "data", "all")
-        with self.assertRaises(HTTPException) as error:
-            main.delete_instance("two")
-        self.assertIn("Choose another backup folder", error.exception.detail)
+    def test_a_backup_folder_inside_a_server_is_refused(self):
+        for server in ("one", "two"):
+            self.backup_root = os.path.join(self.servers, server, "data", "all")
+            with self.subTest(server), self.assertRaises(HTTPException) as error:
+                main.delete_instance("two")
+            self.assertIn("Choose another one in Settings", error.exception.detail)
+            with self.assertRaises(HTTPException) as error:
+                main.update_settings({"backupsPath": self.backup_root})
+            self.assertEqual(error.exception.status_code, 400)
         self.assertEqual(self.ids(), ["one", "two"])
+        # Next to the servers is fine
+        main.update_settings({"backupsPath": os.path.join(self.servers, "backups")})
 
     def test_backups_from_before_the_global_folder_are_counted(self):
         self.write(os.path.join(self.path, "backups", "backup-20250101-000000.zip"), "x")
@@ -303,10 +416,6 @@ class CrashTests(TrashCase):
         self.assertEqual((self.ids(), self.deleted()), (["one", "two"], []))
         main.delete_instance("two")
         [entry] = self.deleted()
-        with full, self.assertRaises(HTTPException) as error:
-            main.restore_deleted_server(entry["token"])
-        self.assertIn("still under Deleted Servers", error.exception.detail)
-        self.assertEqual(len(self.deleted()), 1)
         # Removing is what makes room again
         with full:
             main.remove_deleted_server(entry["token"])

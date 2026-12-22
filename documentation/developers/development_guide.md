@@ -361,7 +361,7 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 - `DELETE /api/instances/{id}` moves the server to `<servers>/.isopod-trash/<token>/` (`backend/trash.py`, #323), where it stays for 7 days. With `?permanent=true` it's removed from there right away. If Docker can't confirm that the server is stopped, nothing is deleted.
 - Backups in the server's folder move along. From a global backup folder, only the archives Isopod made are moved, to `.isopod-trash-<token>` next to the server's backup folder. So a new server with the same name doesn't get them, and other files stay.
-- Moving the server's folder is one rename, and it decides whether the server is deleted. Backups go before it when deleting and after it when restoring. If Isopod is stopped in between, `trash.settle` gives them back to the server. It runs at startup and every minute, and also removes servers whose time is up.
+- Moving the server's folder is one rename, and it decides whether the server is deleted. Backups go before it when deleting and after it when restoring. If Isopod is stopped in between, `trash.settle` gives them back to the server, which a marker file in its folder identifies even if it was renamed. It runs at startup and every minute, and also removes servers whose time is up.
 - `GET /api/trash` lists deleted servers, `POST /api/trash/{token}/restore` brings one back and `DELETE /api/trash/{token}` removes it. A restored server gets another id or port if its old one is taken.
 - What can't be removed stays listed with the reason, and isn't tried again on its own.
 - Hold `main._publishing` while a new, copied, imported, renamed or restored server takes its name or ports.
