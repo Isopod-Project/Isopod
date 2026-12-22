@@ -5,7 +5,9 @@ Run from the repo root: python -m unittest discover backend/tests
 import os
 import subprocess
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from backend import bedrock, players
@@ -88,10 +90,22 @@ class ParseOnlinePlayersTests(unittest.TestCase):
         self.assertEqual(bedrock.parse_online_players(START + connected("Alex", XUID_ALEX) + header), {"Alex": XUID_ALEX})
         self.assertIsNone(bedrock.parse_online_players(header))
 
-    def test_log_lines_inside_a_list_reply_are_not_names(self):
+    def test_a_list_reply_with_something_in_between_is_ignored(self):
         header, names = listed("Alex").splitlines(keepends=True)
-        log = header + "[2026-10-28 12:40:00:000 INFO] Running AutoCompaction...\r\n" + names
-        self.assertEqual(bedrock.parse_online_players(log), {"Alex": None})
+        for between in (disconnected("Alex", XUID_ALEX), "list\r\n", "[2026-10-28 12:40:00:000 INFO] Running AutoCompaction...\r\n",
+                        "\r\n", "one, two\r\n"):
+            with self.subTest(between=between):
+                self.assertIsNone(bedrock.parse_online_players(header + between + names))
+        # What came in between still counts
+        log = START + connected("Alex", XUID_ALEX) + header + disconnected("Alex", XUID_ALEX) + names
+        self.assertEqual(bedrock.parse_online_players(log), {})
+
+    def test_an_add_on_quoting_a_list_reply_changes_nothing(self):
+        log = START + connected("Alex", XUID_ALEX)
+        for quote in ("[2026-10-28 12:40:00:000 INFO] [Scripting] There are 0/10 players online:\n",
+                      "[2026-10-28 12:40:00:000 INFO] There are 0/10 players online: really\n"):
+            with self.subTest(quote=quote):
+                self.assertEqual(bedrock.parse_online_players(log + quote), {"Alex": XUID_ALEX})
 
 
 class MaxPlayersTests(unittest.TestCase):
@@ -150,6 +164,7 @@ class OnlinePlayersTests(unittest.TestCase):
         sent = []
 
         def run_command(path, command):
+            time.sleep(0.05)
             sent.append(command)
             log.append(answer)
             return True, ""
@@ -165,9 +180,21 @@ class OnlinePlayersTests(unittest.TestCase):
             self.assertEqual(bedrock.online_players(self.dir.name)["players"], ["Tacoz YouTube"])
         self.assertEqual(sent, ["list"])
 
-    def test_unavailable_when_the_log_rotated_and_list_isnt_answered(self):
-        self.rotated("")
-        self.assertIsNone(bedrock.online_players(self.dir.name))
+    def test_requests_at_the_same_time_send_list_once(self):
+        sent = self.rotated(listed("Tacoz YouTube"))
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(bedrock.online_players, [self.dir.name] * 4))
+        self.assertEqual([r["players"] for r in results], [["Tacoz YouTube"]] * 4)
+        self.assertEqual(sent, ["list"])
+
+    def test_a_server_that_doesnt_answer_list_is_asked_again_later(self):
+        sent = self.rotated("")
+        for _ in range(3):
+            self.assertIsNone(bedrock.online_players(self.dir.name))
+        self.assertEqual(sent, ["list"])
+        with mock.patch.object(bedrock, "LIST_RETRY_SECONDS", 0):
+            self.assertIsNone(bedrock.online_players(self.dir.name))
+        self.assertEqual(sent, ["list", "list"])
 
 
 if __name__ == "__main__":

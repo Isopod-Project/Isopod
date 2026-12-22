@@ -16,6 +16,7 @@ import os
 import re
 import stat
 import subprocess
+import threading
 import time
 import ipaddress
 from typing import Callable, Dict, List, Optional, Tuple
@@ -56,8 +57,12 @@ START_MARKER = "Starting Server"
 # "Player disconnected: Tacoz YouTube, xuid: 2535400000000001, pfid: 7f3c..."
 PLAYER_EVENT = re.compile(r"Player (connected|disconnected): (.+?), xuid: ?(\d*)")
 
-# "There are 2/10 players online:", then the names on the next line: "Tacoz YouTube, Alex"
-LIST_REPLY = re.compile(r"There are (\d+)/\d+ players online:")
+# "[2024-01-01 12:00:00:123 INFO] " in front of BDS's own log lines
+BDS_LINE_PREFIX = re.compile(r"^\[\d{4}-\d{2}-\d{2} [\d:]+ \w+\] ")
+
+# "There are 2/10 players online:", then the names on the next line: "Tacoz YouTube, Alex".
+# The whole line has to match, because add-ons can write to the log too.
+LIST_REPLY = re.compile(BDS_LINE_PREFIX.pattern + r"There are (\d+)/\d+ players online:\s*$")
 
 # Docker only drops old lines once a log is full, and what's left is always much longer than
 # this, even if it's all empty lines. A server that is still starting has a far shorter log.
@@ -395,15 +400,15 @@ def parse_online_players(log: str) -> Optional[Dict[str, Optional[str]]]:
 
     Rebuilt from connect/disconnect lines, starting over at each server start, so players
     still listed when the server stopped or crashed don't carry over into the next run.
-    A reply to `list` names everyone online, so the list starts over there too.
+    A reply to `list` names everyone online, so the list starts over there too. One whose
+    names don't directly follow it, or don't add up, is ignored.
 
     None if the log has neither, so it can't tell who joined before its first line.
     """
     online: Dict[str, Optional[str]] = {}
     known = False
     xuids: Dict[str, str] = {}
-    listed: List[str] = []  # Names read so far from the `list` reply being read
-    expected = 0            # How many names that reply has; 0 when not reading one
+    expected = 0  # How many names this line should have, right after a `list` reply's first line
 
     def leave(name: str) -> None:
         # Gamertags are case-insensitive, so a rejoin with different casing replaces the old entry
@@ -411,12 +416,19 @@ def parse_online_players(log: str) -> Optional[Dict[str, Optional[str]]]:
             del online[same]
 
     for line in (log or "").splitlines():
+        if expected:
+            names = [name.strip() for name in line.split(",")]
+            # "list" by itself is the command, echoed by the console's TTY
+            if len(names) == expected and all(names) and names != ["list"] and not BDS_LINE_PREFIX.match(line):
+                online, known, expected = {name: xuids.get(name.lower()) for name in names}, True, 0
+                continue
+            expected = 0
         if START_MARKER in line:
-            online, known, expected = {}, True, 0
+            online, known = {}, True
             continue
-        reply = LIST_REPLY.search(line)
+        reply = LIST_REPLY.match(line)
         if reply:
-            listed, expected = [], int(reply.group(1))
+            expected = int(reply.group(1))
             if not expected:
                 online, known = {}, True
             continue
@@ -428,12 +440,6 @@ def parse_online_players(log: str) -> Optional[Dict[str, Optional[str]]]:
                 online[name] = event.group(3) or None
                 if event.group(3):
                     xuids[name.lower()] = event.group(3)
-            continue
-        if expected and not BDS_LINE_PREFIX.match(line):
-            listed += [name.strip() for name in line.split(",") if name.strip()]
-            if len(listed) >= expected:
-                online = {name: xuids.get(name.lower()) for name in listed}
-                known, expected = True, 0
     return online if known else None
 
 
@@ -462,6 +468,31 @@ def _read_log(instance_path: str) -> Optional[str]:
     return result.stdout if result.returncode == 0 else None
 
 
+# A server that didn't answer `list` isn't asked again for this long
+LIST_RETRY_SECONDS = 30
+_list_lock = threading.Lock()
+_list_unanswered: Dict[str, float] = {}
+
+
+def _ask_who_is_online(instance_path: str) -> Optional[Dict[str, Optional[str]]]:
+    """Have `list` put everyone's names back in the log. None if the server doesn't answer."""
+    with _list_lock:
+        # Someone else may have asked while this waited
+        online = parse_online_players(_read_log(instance_path) or "")
+        if online is not None:
+            return online
+        asked = _list_unanswered.get(instance_path)
+        if asked is not None and time.monotonic() - asked < LIST_RETRY_SECONDS:
+            return None
+        run_command(instance_path, "list")
+        online = parse_online_players(_read_log(instance_path) or "")
+        if online is None:
+            _list_unanswered[instance_path] = time.monotonic()
+        else:
+            _list_unanswered.pop(instance_path, None)
+        return online
+
+
 def online_players(instance_path: str) -> Optional[dict]:
     """Online players of a running BDS instance, read from its container log. None if it can't tell.
 
@@ -473,8 +504,7 @@ def online_players(instance_path: str) -> Optional[dict]:
         return None
     online = parse_online_players(log)
     if online is None and len(log) >= ROTATED_LOG_MIN:
-        run_command(instance_path, "list")
-        online = parse_online_players(_read_log(instance_path) or "")
+        online = _ask_who_is_online(instance_path)
         if online is None:
             return None
     online = online or {}
@@ -512,9 +542,6 @@ COMMAND_POLL_INTERVAL = 0.1
 
 # Log lines BDS writes on its own, which can land between a command and its reply
 UNRELATED_LINE = re.compile(r"^(Player (connected|disconnected|Spawned): |Running AutoCompaction)")
-
-# "[2024-01-01 12:00:00:123 INFO] " in front of BDS's own log lines
-BDS_LINE_PREFIX = re.compile(r"^\[\d{4}-\d{2}-\d{2} [\d:]+ \w+\] ")
 
 
 def _log_lines_after(instance_path: str, after: Optional[str]) -> Optional[List[Tuple[str, str]]]:
