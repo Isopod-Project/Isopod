@@ -107,9 +107,15 @@ def ended_since(instance_path: str, moment: float) -> bool:
         return _ended.get(_key(instance_path), 0) >= moment
 
 
-def stop_requests(instance_path: str) -> int:
+def stop_requests(instance_path: str) -> Optional[int]:
+    """How many times this server was asked to stop, or None while a request to stop it is going on."""
+    key = _key(instance_path)
     with _changed:
-        return _stop_requests.get(_key(instance_path), 0)
+        op = _active.get(key)
+        # Only a request to stop or delete the server calls off another operation
+        if op and (op.cancelled or op.kind in ("stop", "kill", "delete")):
+            return None
+        return _stop_requests.get(key, 0)
 
 
 @contextlib.contextmanager

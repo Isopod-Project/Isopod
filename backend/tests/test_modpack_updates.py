@@ -273,6 +273,16 @@ class ModpackEndpointTests(unittest.TestCase):
             start.cancel()
             self.assertFalse(main.is_instance_up(self.path))
 
+        # A Stop that came before the update's check and ends after it
+        running = mock.Mock(side_effect=lambda path: True)
+        for kind in ("stop", "kill", "delete"):
+            with self.subTest(pending=kind), operations.operation(self.path, kind):
+                result = self.post_update(running=running).json()
+                self.assertEqual((result["restarted"], result["restart_error"], self.started), (False, None, []))
+        with operations.operation(self.path, "start") as start:
+            start.cancel()
+            self.assertFalse(self.post_update(running=running).json()["restarted"])
+
         # A Stop or Force Kill at any other moment of the update, from the check to the start
         done = mock.Mock(returncode=0, stdout="abc123", stderr="")
         real_stop, real_start = main.stop_server, main.start_server

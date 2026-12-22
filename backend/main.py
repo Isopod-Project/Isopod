@@ -4661,7 +4661,7 @@ async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
     if req.restart:
         try:
             stops = server_operations.stop_requests(path)
-            if await asyncio.to_thread(is_instance_up, path):
+            if stops is not None and await asyncio.to_thread(is_instance_up, path):
                 # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
                 await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
                 await start_server(instance_id, expected_stops=stops + 1)
