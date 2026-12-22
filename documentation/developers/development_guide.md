@@ -297,6 +297,17 @@ ISOPOD_CORS_ORIGINS=http://localhost:5173,https://isopod.example.com
 
 ---
 
+## 🔗 Files in a server's data folder
+
+A server's mods and plugins can put anything in its `data/` folder, including links to Isopod's own files or to other servers. Isopod runs as root, so it must not follow them. Use `backend/safe_files.py` instead of plain `open`, `shutil` or `zipf.write` for anything in `data/`:
+- `open_file`, `open_text` and `read_json` read a file directly in `data/`. `open_inside` reads deeper ones.
+- `write_text` and `write_json` replace a file and keep its owner. Pass `root` for files in subfolders.
+- `zip_tree` and `copy_tree` archive or copy a folder. `open_folder` and `walk` hold folders open, so swapping one for a link can't redirect what follows.
+
+`backend/tests/test_planted_links.py` covers this. It needs Linux, or Windows with permission to create symbolic links.
+
+---
+
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.15)
 - **Frontend**: React + Vite (TypeScript)
