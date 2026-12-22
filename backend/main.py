@@ -2452,14 +2452,8 @@ def update_settings(new_settings: Dict[str, Any]):
     backups_path = (new_settings.get("backupsPath") or "").strip()
     if backups_path and not os.path.isabs(backups_path):
         raise HTTPException(status_code=400, detail="Backup folder must be an absolute path.")
-    if backups_path and trash.server_around(SERVERS_DIR, backups_path):
+    if backups_path and os.path.isdir(SERVERS_DIR) and trash.server_around(SERVERS_DIR, backups_path):
         raise HTTPException(status_code=400, detail="The backup folder can't be inside a server's folder. The server could change it, and deleting the server would remove it.")
-    # From here on, a folder that's missing is one that isn't connected
-    if backups_path and backups_path != (get_settings().get("backupsPath") or "").strip():
-        try:
-            os.makedirs(backups_path, exist_ok=True)
-        except OSError as e:
-            raise HTTPException(status_code=400, detail=f"Couldn't create the backup folder: {e.strerror or e}.")
     bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
     if bedrock_address and not bedrock.valid_address(bedrock_address):
         raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
@@ -2468,7 +2462,16 @@ def update_settings(new_settings: Dict[str, Any]):
     if "bedrockAddress" in new_settings:
         new_settings["bedrockAddress"] = bedrock_address
     os.makedirs(SERVERS_DIR, exist_ok=True)
+    before, old_root = state_files.read(get_settings_path()) or {}, get_backup_root()
     state_files.update(get_settings_path(), lambda _: new_settings, indent=4)
+    # From here on, a backup folder that's missing is one that isn't connected
+    root = get_backup_root()
+    if root and root != old_root:
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError as e:
+            state_files.update(get_settings_path(), lambda _: before, indent=4)
+            raise HTTPException(status_code=400, detail=f"Couldn't create the backup folder: {e.strerror or e}.")
     return {"message": "Settings updated"}
 
 class CurseForgeKeyRequest(BaseModel):

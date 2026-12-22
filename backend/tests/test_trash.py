@@ -312,8 +312,10 @@ class CrashTests(TrashCase):
         with self.stop_at(2), self.assertRaises(KeyboardInterrupt):
             main.delete_instance("two")
         with mock.patch.object(backups, "_rcon", return_value=False), mock.patch.object(main, "is_instance_idle", return_value=True):
-            copy = main.duplicate_instance("two", main.DuplicateInstanceRequest(name="a copy"))["id"]
-        self.assertFalse([n for n in os.listdir(os.path.join(self.servers, copy)) if n.startswith(trash.MARKER_PREFIX)])
+            main.duplicate_instance("two", main.DuplicateInstanceRequest(name="a copy"))
+        self.assertIn("a-copy", self.ids())
+        marked = [i for i in self.ids() for name in os.listdir(os.path.join(self.servers, i)) if name.startswith(trash.MARKER_PREFIX)]
+        self.assertEqual(marked, ["two"])
 
     def test_stopped_while_deleting(self):
         # Two backups and then the server are moved
@@ -435,6 +437,12 @@ class CrashTests(TrashCase):
                 main.update_settings({"backupsPath": self.backup_root})
             self.assertEqual(error.exception.status_code, 400)
         self.assertEqual(self.ids(), ["one", "two"])
+        # One that can't be made isn't saved
+        self.write(os.path.join(self.root, "file"), "x")
+        with self.assertRaises(HTTPException) as error:
+            main.update_settings({"backupsPath": os.path.join(self.root, "file", "backups"), "defaultPort": "1"})
+        self.assertIn("Couldn't create", error.exception.detail)
+        self.assertNotIn("defaultPort", main.state_files.read(main.get_settings_path()))
         # Next to the servers is fine
         main.update_settings({"backupsPath": os.path.join(self.servers, "backups")})
 

@@ -56,9 +56,13 @@ class Busy(TrashError):
 
 
 def _entry_dir(servers_dir: str, token: str) -> str:
-    if not TOKEN_RE.fullmatch(token):
+    """The folder of an entry. Its name is the token, checked, so take that instead of what was asked for."""
+    root = os.path.realpath(os.path.join(servers_dir, TRASH_DIR))
+    path = os.path.realpath(os.path.join(root, token))
+    # The containment check is also what CodeQL recognizes as a path-injection sanitizer
+    if not TOKEN_RE.fullmatch(token) or not path.startswith(root + os.sep):
         raise NotFound("This deleted server isn't there any more.")
-    return os.path.join(servers_dir, TRASH_DIR, token)
+    return path
 
 
 @contextlib.contextmanager
@@ -149,7 +153,10 @@ def _home(servers_dir: str, token: str) -> Optional[str]:
 def server_around(servers_dir: str, folder: str) -> Optional[str]:
     """The id of the server that a folder is in, if any."""
     first = os.path.relpath(os.path.realpath(folder), os.path.realpath(servers_dir)).split(os.sep)[0]
-    return first if first not in (".", "..") and os.path.exists(os.path.join(servers_dir, first, "docker-compose.yml")) else None
+    for server in os.scandir(servers_dir):
+        if server.name == first and os.path.exists(os.path.join(server.path, "docker-compose.yml")):
+            return server.name
+    return None
 
 
 def check_backup_folder(servers_dir: str) -> None:
@@ -289,6 +296,7 @@ def restore(servers_dir: str, token: str, place: Callable[[str, str], str]) -> s
 
     `place(folder, id)` moves the folder to its place, under the old id if that's free, and returns its new id."""
     folder = _entry_dir(servers_dir, token)
+    token = os.path.basename(folder)
     with _claim(token):
         entry = _read(folder)
         if entry is None:
@@ -312,6 +320,7 @@ def restore(servers_dir: str, token: str, place: Callable[[str, str], str]) -> s
 def remove(servers_dir: str, token: str) -> None:
     """Remove a deleted server for good. A TrashError says what couldn't be removed."""
     folder = _entry_dir(servers_dir, token)
+    token = os.path.basename(folder)
     with _claim(token):
         entry = _read(folder)
         if entry is None:
