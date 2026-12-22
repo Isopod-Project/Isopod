@@ -1,0 +1,56 @@
+import { test, expect, MOCK_DISK } from "./fixtures"
+
+const GB = 1024 ** 3
+const lowServers = { name: "servers", total: 60 * GB, free: 1.2 * GB, low: true, message: "The disk with your servers is almost full: 1.2 GB of 60.0 GB is free." }
+const backups = { name: "backups", total: 1000 * GB, free: 900 * GB, low: false, message: "" }
+
+test.describe("Disk space", () => {
+  test("the side panel shows what a stopped server uses and what is free", async ({ page, errors }) => {
+    await page.goto("/")
+    const panel = page.getByTestId("instance-disk")
+    await expect(panel).toContainText("Server files2.0 GB")
+    await expect(panel).toContainText("Backups512 MB")
+    await expect(panel).toContainText("Free space200.0 GB")
+    await expect(page.getByText("almost full")).toHaveCount(0)
+    expect(errors.problems).toEqual([])
+  })
+
+  test("the top bar shows free space when there is room for it", async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 900 })
+    await page.goto("/")
+    await expect(page.getByTestId("disk-total")).toContainText("200.0 GB")
+    await page.setViewportSize({ width: 1366, height: 768 })
+    await expect(page.getByTestId("disk-total")).toBeHidden()
+  })
+
+  test("a full disk warns, and a separate backup disk is listed", async ({ page }) => {
+    await page.route("**/api/system/disk", route => route.fulfill({ json: { disks: [lowServers, backups], max_upload: GB } }))
+    await page.goto("/")
+    await expect(page.getByRole("status").filter({ hasText: lowServers.message })).toHaveCount(1)
+    const panel = page.getByTestId("instance-disk")
+    await expect(panel).toContainText("Free for servers1.2 GB")
+    await expect(panel).toContainText("Free for backups900.0 GB")
+  })
+
+  test("sizes that can't be read say so", async ({ page, errors }) => {
+    errors.expect(/500/)
+    await page.route("**/api/instances/*/disk", route => route.fulfill({ status: 500, json: { detail: "no" } }))
+    await page.goto("/")
+    await expect(page.getByTestId("instance-disk")).toContainText("Server filesUnknown")
+  })
+
+  test("a file that is too big isn't uploaded", async ({ page }) => {
+    await page.route("**/api/system/disk", route => route.fulfill({ json: { ...MOCK_DISK, max_upload: 10 } }))
+    let uploads = 0
+    await page.route("**/api/instances/import", route => { uploads++; return route.fulfill({ json: { id: "x" } }) })
+    await page.goto("/")
+    await page.getByRole("button", { name: "Add Instance" }).click()
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await page.locator('input[type="file"][accept=".zip"]').setInputFiles({ name: "World.zip", mimeType: "application/zip", buffer: Buffer.alloc(100) })
+    await page.getByRole("button", { name: "Next" }).click()
+    await page.getByRole("checkbox", { name: /EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect(page.getByRole("heading", { name: "Not Enough Disk Space" })).toBeVisible()
+    expect(uploads).toBe(0)
+  })
+})

@@ -130,6 +130,11 @@ Isopod runs servers on its own Docker daemon inside the container (DinD). On cgr
 - `memory_allocated` is the instance's `MEMORY` setting (the Java heap) in bytes, or `null` if unset.
 - Only running instances appear in `instances`. Each call takes about a second because Docker samples CPU twice.
 
+Disk space is separate (`backend/disk_space.py`), so it also works when Docker doesn't:
+- `GET /api/system/disk` returns `{disks: [{name: "servers"|"backups", total, free, low, message}], max_upload}`. `backups` is only there if the global backup folder is on another disk. `max_upload` is the largest file that can be imported; the dashboard checks it before uploading.
+- `GET /api/instances/{id}/disk` returns `{server, backups}` in bytes. Measuring `server` reads the whole folder, so it's cached for 5 minutes and only asked for the selected server.
+- Before writing something large, call `disk_space.require(folder, bytes, what)`. If the final size isn't certain, write inside `disk_space.guard(folder, what)` and call the check it gives you all the time. Both raise `NotEnoughSpace`, which the API answers with a 507.
+
 ---
 
 ## 📱 Bedrock Support

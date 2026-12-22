@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional, Tuple, TypeVar
 
 import httpx
 
-from . import safe_files
+from . import disk_space, safe_files
 
 T = TypeVar("T")
 
@@ -325,6 +325,10 @@ def extract_zip_archive(
                     f"{budget.label} contains a symbolic link ({info.filename}).",
                     status_code=400,
                 )
+        try:
+            disk_space.require(extract_root, sum(info.file_size for info in infos), f"this {budget.label.lower()}")
+        except disk_space.NotEnoughSpace as e:
+            raise ContentLimitError(str(e), status_code=507) from e
         for info in infos:
             budget.check_deadline()
             target_file = safe_extract_target(extract_root, info.filename)

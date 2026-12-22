@@ -1,0 +1,181 @@
+"""Free disk space: what the dashboard shows, and work that stops before it fills the disk (#325).
+
+Run from the repo root: python -m unittest discover backend/tests
+"""
+import asyncio
+import errno
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from collections import namedtuple
+from unittest import mock
+
+import yaml
+
+from backend import backups, disk_space, main, safe_files
+
+Usage = namedtuple("Usage", "total used free")
+GB = 1024 ** 3
+MB = 1024 ** 2
+
+
+def write(path, size):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(os.urandom(size))
+
+
+class DiskCase(unittest.TestCase):
+    def setUp(self):
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(main, "SERVERS_DIR", self.folder))
+        self.enterContext(mock.patch.object(main, "get_settings", return_value={}))
+        self.enterContext(mock.patch.object(main, "is_instance_idle", return_value=True))
+        self.enterContext(mock.patch.object(main, "is_instance_running", return_value=False))
+        self.free = 100 * GB
+        self.total = 200 * GB
+        self.enterContext(mock.patch.object(disk_space.shutil, "disk_usage",
+                                            side_effect=lambda path: Usage(self.total, 0, self.free)))
+        disk_space._sizes.clear()
+        self.addCleanup(disk_space._sizes.clear)
+        self.path = os.path.join(self.folder, "one")
+        write(os.path.join(self.path, "data", "world", "level.dat"), 1000)
+        write(os.path.join(self.path, "data", "world", "region", "r.0.0.mca"), 3 * MB)
+        write(os.path.join(self.path, "data", "mods", "a.jar"), 500)
+        with open(os.path.join(self.path, "docker-compose.yml"), "w") as f:
+            yaml.safe_dump({"services": {"mc": {"image": "itzg/minecraft-server", "ports": ["25565:25565"],
+                                                "environment": ["TYPE=PAPER"], "volumes": ["./data:/data"]}}}, f)
+
+    def archives(self):
+        folder = backups.backups_dir(self.path)
+        return os.listdir(folder) if os.path.isdir(folder) else []
+
+
+class OverviewTests(DiskCase):
+    def test_low_needs_little_space_and_a_small_share(self):
+        for total, free, low in ((2000, 6, False), (2000, 4, True), (20, 4, False), (20, 1.9, True), (500, 100, False)):
+            with self.subTest(total=total, free=free):
+                self.total, self.free = total * GB, free * GB
+                disk = disk_space.overview(self.folder, None)["disks"][0]
+                self.assertEqual((disk["low"], bool(disk["message"])), (low, low))
+
+    def test_a_backup_folder_on_the_same_disk_isnt_listed_twice(self):
+        for root in (None, self.folder, os.path.join(self.folder, "not-connected")):
+            with self.subTest(root=root):
+                self.assertEqual([d["name"] for d in disk_space.overview(self.folder, root)["disks"]], ["servers"])
+
+    def test_a_separate_backup_disk_is_listed(self):
+        with tempfile.TemporaryDirectory() as other:
+            real = os.stat
+            with mock.patch.object(disk_space.os, "stat", side_effect=lambda p, *a, **k: mock.Mock(st_dev=2) if p == other else real(p, *a, **k)), \
+                    mock.patch.object(disk_space.os.path, "isdir", return_value=True):
+                disks = disk_space.overview(self.folder, other)["disks"]
+        self.assertEqual([d["name"] for d in disks], ["servers", "backups"])
+
+    def test_the_endpoint_answers_without_docker(self):
+        with mock.patch.object(main, "get_docker_client", return_value=None):
+            data = asyncio.run(main.get_disk_space())
+        self.assertEqual(data["disks"][0]["free"], 100 * GB)
+        self.assertEqual(data["max_upload"], 50 * GB - disk_space.RESERVE_BYTES)
+
+
+class ServerSizeTests(DiskCase):
+    def test_a_servers_files_and_backups_are_counted_apart(self):
+        backups.create_backup(self.path)
+        size = os.path.getsize(os.path.join(backups.backups_dir(self.path), self.archives()[0]))
+        use = main.get_instance_disk_use("one")
+        self.assertEqual(use["backups"], size)
+        self.assertEqual(use["server"], 1000 + 3 * MB + 500 + os.path.getsize(os.path.join(self.path, "docker-compose.yml")))
+
+    def test_the_folder_is_measured_once_in_a_while(self):
+        with mock.patch.object(safe_files, "tree_size", return_value=5) as measure:
+            for _ in range(3):
+                self.assertEqual(main.get_instance_disk_use("one")["server"], 5)
+            self.assertEqual(measure.call_count, 1)
+            with mock.patch.object(disk_space, "SIZE_SECONDS", -1):
+                main.get_instance_disk_use("one")
+            self.assertEqual(measure.call_count, 2)
+
+    def test_links_count_for_nothing(self):
+        before = safe_files.tree_size(self.path, self.path)
+        os.symlink("/etc", os.path.join(self.path, "data", "etc"))
+        os.symlink("/etc/passwd", os.path.join(self.path, "data", "passwd"))
+        self.assertEqual(safe_files.tree_size(self.path, self.path), before)
+
+
+class NoRoomTests(DiskCase):
+    def test_a_backup_that_cant_fit_doesnt_start(self):
+        self.free = disk_space.RESERVE_BYTES + 1 * MB
+        with self.assertRaises(disk_space.NotEnoughSpace) as refused:
+            asyncio.run(main.create_backup("one"))
+        self.assertIn("isn't enough disk space for the backup", str(refused.exception))
+        self.assertEqual(self.archives(), [])
+
+    def test_a_backup_that_might_fit_is_tried(self):
+        self.free = disk_space.RESERVE_BYTES + 2 * MB
+        self.assertTrue(asyncio.run(main.create_backup("one")))
+
+    def test_the_error_is_a_507_with_the_message(self):
+        response = asyncio.run(main.not_enough_space(None, disk_space.NotEnoughSpace("No room.")))
+        self.assertEqual((response.status_code, response.body), (507, b'{"detail":"No room."}'))
+        self.assertIs(main.app.exception_handlers[disk_space.NotEnoughSpace], main.not_enough_space)
+
+    def filling_up(self):
+        """The disk is fine when the work starts and almost full right after."""
+        sizes = iter([100 * GB])
+        return mock.patch.multiple(disk_space, CHECK_SECONDS=0, _usage=lambda p: Usage(200 * GB, 0, next(sizes, 10 * MB)))
+
+    def test_a_backup_stops_before_the_disk_is_full_and_leaves_nothing(self):
+        for make in (lambda: backups.create_backup(self.path), lambda: backups.create_snapshot(self.path, "test")):
+            with self.filling_up(), self.assertRaises(disk_space.NotEnoughSpace) as stopped:
+                make()
+            self.assertIn("almost full", str(stopped.exception))
+            self.assertEqual(self.archives(), [])
+
+    def test_a_failed_write_says_the_disk_is_full(self):
+        with self.assertRaises(disk_space.NotEnoughSpace), disk_space.guard(self.folder, "the backup"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with self.assertRaises(PermissionError), disk_space.guard(self.folder, "the backup"):
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+    def test_a_scheduled_backup_records_why_it_failed(self):
+        self.free = disk_space.RESERVE_BYTES + 1 * MB
+        saved = {}
+        meta = {"backups": {"enabled": True, "interval_hours": 1, "keep": 3}}
+        with mock.patch.dict(backups._last_attempt, clear=True):
+            backups._run_if_due(self.path, meta, lambda path, change: saved.update(change), lambda path: True)
+        self.assertEqual(saved[backups.STATUS_KEY]["result"], "failed")
+        self.assertIn("enough disk space", saved[backups.STATUS_KEY]["error"])
+
+    def test_a_duplicate_that_cant_fit_leaves_nothing(self):
+        self.free = disk_space.RESERVE_BYTES + 2 * MB
+        with self.assertRaises(disk_space.NotEnoughSpace):
+            main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))
+        self.assertEqual(os.listdir(self.folder), ["one"])
+        with self.filling_up(), self.assertRaises(disk_space.NotEnoughSpace):
+            main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))
+        self.assertEqual(os.listdir(self.folder), ["one"])
+
+    def test_a_duplicates_size_leaves_out_the_backups(self):
+        backups.create_backup(self.path)
+        self.free = disk_space.RESERVE_BYTES + 4 * MB
+        self.assertEqual(main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))["id"], "two")
+
+    def test_an_import_is_checked_for_its_unpacked_size(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("world/level.dat", b"0" * (5 * MB))
+        data.seek(0)
+        self.free = disk_space.RESERVE_BYTES + 1 * MB
+        upload = main.UploadFile(file=data, filename="world.zip")
+        with self.assertRaises(main.HTTPException) as refused:
+            asyncio.run(main.import_instance(file=upload, name="World", eula_accepted="true"))
+        self.assertEqual(refused.exception.status_code, 507)
+        self.assertIn("isn't enough disk space for this import", refused.exception.detail)
+        self.assertEqual(os.listdir(self.folder), ["one"])
+
+
+if __name__ == "__main__":
+    unittest.main()

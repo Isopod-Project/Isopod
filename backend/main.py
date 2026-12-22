@@ -38,6 +38,7 @@ from . import memory_advice
 from . import curseforge_key
 from . import curseforge_installs
 from . import crashes
+from . import disk_space
 from . import rollback
 from . import bedrock
 from . import bedrock_users
@@ -68,6 +69,10 @@ load_dotenv()
 # FastAPI's /docs, /redoc and /openapi.json are off: they sit outside /api, so they'd show the whole
 # API to anyone who can reach the port, and nothing in Isopod uses them (#290).
 app = FastAPI(title="Isopod Backend", docs_url=None, redoc_url=None, openapi_url=None)
+
+@app.exception_handler(disk_space.NotEnoughSpace)
+async def not_enough_space(request: Request, error: disk_space.NotEnoughSpace):
+    return JSONResponse({"detail": str(error)}, status_code=507)
 
 ISOPOD_VERSION = "v0.5.0"
 GITHUB_REPO = os.getenv("GITHUB_REPO", "Isopod-Project/Isopod")
@@ -437,6 +442,20 @@ def read_resource_usage() -> dict:
     instances = list_instances()
     allocated = {inst.id: server_memory.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
+
+@app.get("/api/system/disk")
+async def get_disk_space():
+    """Free space for servers and backups. Apart from /api/resources, so it works without Docker."""
+    return await shared_docker_check(read_disk_space)
+
+def read_disk_space() -> dict:
+    return disk_space.overview(SERVERS_DIR, backups.backup_root())
+
+@app.get("/api/instances/{instance_id}/disk")
+def get_instance_disk_use(instance_id: str):
+    """What one server takes up. Asked for the selected server only, because measuring reads its whole folder."""
+    path = get_instance_path(instance_id)
+    return {"server": disk_space.folder_size(path, (backups.BACKUPS_DIR_NAME,)), "backups": backups.archives_size(path)}
 
 @app.get("/api/system/memory-check")
 def check_server_memory(memory: Optional[str] = None, instance_id: Optional[str] = None):
@@ -3767,8 +3786,11 @@ def _copy_instance(old_path: str, copy_path: str) -> None:
         with server_operations.copying(old_path, cancelled), backups.saving_paused(old_path, cancelled) as is_saved:
             backups.require_saved(old_path, is_saved, is_instance_idle)
             markers = [name for name in os.listdir(old_path) if name.startswith(trash.MARKER_PREFIX)]
-            safe_files.copy_tree(old_path, copy_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers), check=check)
-    except HTTPException:
+            skip = (backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers)
+            disk_space.require(SERVERS_DIR, safe_files.tree_size(old_path, old_path, skip), "the copy")
+            with disk_space.guard(SERVERS_DIR, "the copy") as check_space:
+                safe_files.copy_tree(old_path, copy_path, skip=skip, check=lambda: (check(), check_space()))
+    except (HTTPException, disk_space.NotEnoughSpace):
         raise
     except backups.CopyCancelled:
         raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so it wasn't duplicated.")

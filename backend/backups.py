@@ -28,6 +28,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
 from . import instance_compose
 
 from . import bedrock
+from . import disk_space
 from . import safe_files
 
 BACKUPS_DIR_NAME = "backups"
@@ -149,6 +150,12 @@ def count_archives(instance_path: str) -> Tuple[int, int]:
     return saved, len(names) - saved
 
 
+def archives_size(instance_path: str) -> int:
+    """How much space a server's backups and snapshots take, in the same folders as count_archives."""
+    folders = {backups_dir(instance_path), os.path.join(instance_path, BACKUPS_DIR_NAME)}
+    return sum(disk_space.files_size(folder, archives_in(folder)) for folder in folders)
+
+
 def list_backups(instance_path: str) -> List[dict]:
     return _list_archives(instance_path, "backup")
 
@@ -218,8 +225,8 @@ def _new_archive_path(instance_path: str, kind: str) -> str:
     return os.path.join(bdir, name)
 
 
-def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: str) -> None:
-    safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES)
+def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: str, check: Callable[[], None]) -> None:
+    safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=SKIPPED_FILES, check=check)
 
 
 class CopyCancelled(Exception):
@@ -306,10 +313,18 @@ def _resume_if_left_paused(instance_path: str, is_idle: Callable[[str], bool], i
         _resume_saving(instance_path)
 
 
+# Zipping shrinks a world a little, but rarely to less than this. A world that might still fit is
+# tried: disk_space.guard stops it before the disk is full.
+SMALLEST_SHARE = 0.5
+
+
 @_with_archive_lock
-def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFile], None],
+def _write_archive(instance_path: str, kind: str, data_folders: List[str], fill: Callable[[zipfile.ZipFile, Callable[[], None]], None],
                    unneeded: Optional[Callable[[], bool]] = None) -> Optional[dict]:
-    """Write an archive via fill(). If the server is running, flush and pause saving while copying.
+    """Write an archive via fill(zipf, check). If the server is running, flush and pause saving while copying.
+
+    data_folders are the ones in data/ that go in, to tell if there's room. fill calls check all
+    the time, which raises disk_space.NotEnoughSpace if the disk is getting full.
 
     `unneeded` is asked once a running server confirms it has saved everything. If it says so,
     nothing is written and the result is None."""
@@ -319,8 +334,12 @@ def _write_archive(instance_path: str, kind: str, fill: Callable[[zipfile.ZipFil
         with saving_paused(instance_path) as is_saved:
             if unneeded and is_saved() and unneeded():
                 return None
-            with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-                fill(zipf)
+            data_dir = os.path.join(instance_path, "data")
+            size = sum(safe_files.tree_size(data_dir, os.path.join(data_dir, f), SKIPPED_FILES) for f in data_folders)
+            disk_space.require(os.path.dirname(zip_path), size * SMALLEST_SHARE, f"the {kind}")
+            with disk_space.guard(os.path.dirname(zip_path), f"the {kind}") as check, \
+                    zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                fill(zipf, check)
         os.replace(tmp_path, zip_path)
     finally:
         if os.path.exists(tmp_path):
@@ -363,11 +382,11 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
     if skip_unchanged and server_idle and unchanged():
         return None
 
-    def fill(zipf: zipfile.ZipFile) -> None:
+    def fill(zipf: zipfile.ZipFile, check: Callable[[], None]) -> None:
         for world in worlds:
-            _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir)
+            _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir, check)
 
-    return _write_archive(instance_path, "backup", fill,
+    return _write_archive(instance_path, "backup", worlds, fill,
                           unneeded=unchanged if skip_unchanged else None)
 
 
@@ -387,15 +406,15 @@ def create_snapshot(instance_path: str, reason: str) -> dict:
         "files": files,
     }
 
-    def fill(zipf: zipfile.ZipFile) -> None:
+    def fill(zipf: zipfile.ZipFile, check: Callable[[], None]) -> None:
         for folder in worlds + data_dirs:
-            _zip_tree(zipf, data_dir, os.path.join(data_dir, folder), instance_path)
+            _zip_tree(zipf, data_dir, os.path.join(data_dir, folder), instance_path, check)
         for file in files:
             root = data_dir if file.startswith("data/") else instance_path
             safe_files.zip_file(zipf, root, os.path.join(instance_path, file), file)
         zipf.writestr(SNAPSHOT_MANIFEST, json.dumps(manifest, indent=2))
 
-    snapshot = _write_archive(instance_path, "snapshot", fill)
+    snapshot = _write_archive(instance_path, "snapshot", worlds + data_dirs, fill)
     snapshot["reason"] = reason
     return snapshot
 
