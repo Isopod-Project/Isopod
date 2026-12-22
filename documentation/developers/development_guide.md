@@ -333,6 +333,16 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 ---
 
+## 🗄️ Scheduled backups
+
+`backups.run_due_backups` runs once a minute (#321).
+
+- **Unchanged worlds** are skipped. `create_backup(skip_unchanged=True)` compares the world with the newest backup by file name, size and checksum, so a restored world counts as unchanged too. A running server first saves everything with `save-all flush`; if it can't, a backup is made anyway. A stopped or sleeping server is compared as it is, without waking it.
+- **The result** goes in `isopod-meta.json` under `backup_status`: `time`, `result` (`created`, `unchanged`, `failed` or `no_world`) and `error`. `GET /api/instances/{id}/backups` returns it as `last_scheduled`.
+- **Failures** show as `backup_failure` in the server's status, which draws the Backup Failed badge, until a scheduled or manual backup works or the schedule is turned off.
+
+---
+
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.15)
 - **Frontend**: React + Vite (TypeScript)

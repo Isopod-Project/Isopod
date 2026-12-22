@@ -1,4 +1,5 @@
-import { test, expect } from "./fixtures"
+import type { Page } from "@playwright/test"
+import { test, expect, MOCK_INSTANCES } from "./fixtures"
 
 const BACKUP = { name: "backup-20261015-120000.zip", size: 2048, created: 1760529600 }
 const SNAPSHOT = {
@@ -76,5 +77,123 @@ test.describe("Instance backups tab", () => {
     await page.getByLabel("Snapshots to keep").press("Enter")
     expect((await request).postDataJSON()).toEqual({ enabled: false, interval_hours: 24, keep: 7, snapshot_keep: 0 })
     await expect(page.getByText("Snapshots are off.", { exact: false })).toBeVisible()
+  })
+})
+
+test.describe("Scheduled backup results", () => {
+  const SETTINGS = { enabled: true, interval_hours: 24, keep: 7, snapshot_keep: 3 }
+  const FAILED = { time: 1760616000, result: "failed", error: "No space left on device" }
+  const list = (extra = {}) => ({ settings: SETTINGS, backups: [BACKUP], snapshots: [SNAPSHOT], worlds: ["world"], ...extra })
+  const status = (page: Page, extra = {}) =>
+    page.route("**/api/instances/alpha/status", (route) =>
+      route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], ...extra } }),
+    )
+  const openBackups = async (page: Page) => {
+    await page.goto("/")
+    await page.getByText("Alpha Server").first().click()
+    await page.getByRole("button", { name: "Edit" }).first().click()
+    await page.getByRole("button", { name: "Backups", exact: true }).click()
+  }
+
+  test("a failure shows on the dashboard and in the tab until a backup works", async ({ page }) => {
+    let failed = true
+    await page.route("**/api/instances/alpha/status", (route) =>
+      route.fulfill({
+        json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [],
+                backup_failure: failed ? { time: FAILED.time, error: FAILED.error } : null },
+      }),
+    )
+    await page.route("**/api/instances/alpha/backups", (route) => {
+      if (route.request().method() === "POST") {
+        failed = false
+        return route.fulfill({ json: BACKUP })
+      }
+      return route.fulfill({ json: list({ last_scheduled: FAILED }) })
+    })
+    await page.route("**/api/instances", (route) =>
+      route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
+    await page.goto("/")
+    const badge = page.getByText("Backup Failed", { exact: true })
+    await expect(badge).toBeVisible()
+    await expect(badge).toHaveAttribute("title", /No space left on device/)
+
+    await page.getByText("Alpha Server").first().click()
+    await page.getByRole("button", { name: "Edit" }).first().click()
+    await page.getByRole("button", { name: "Backups", exact: true }).click()
+    await expect(page.getByText(/The last scheduled backup failed on .*: No space left on device/)).toBeVisible()
+    await page.getByRole("button", { name: "Back Up Now" }).click()
+    await expect(badge).toHaveCount(0)
+  })
+
+  for (const [result, text] of [
+    ["created", /Last scheduled backup: .*, saved\./],
+    ["unchanged", /skipped because the world hasn't changed/],
+    ["no_world", /There's no world to back up yet/],
+  ] as const) {
+    test(`says when the last one was: ${result}`, async ({ page }) => {
+      await page.route("**/api/instances/alpha/backups", (route) =>
+        route.fulfill({ json: list({ last_scheduled: { time: 1760616000, result } }) }))
+      await openBackups(page)
+      await expect(page.getByText(text)).toBeVisible()
+    })
+  }
+
+  test("a failed load shows the error and Retry instead of an empty list", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    let broken = true
+    await page.route("**/api/instances/alpha/backups", (route) =>
+      broken ? route.fulfill({ status: 500, json: { detail: "The backup folder can't be read." } }) : route.fulfill({ json: list() }))
+    await openBackups(page)
+    const alert = page.getByRole("alert").filter({ hasText: "Couldn't load the backups." })
+    await expect(alert).toContainText("The backup folder can't be read.")
+    await expect(page.getByText("No backups yet.")).toHaveCount(0)
+    // The schedule isn't known either, so it can't be overwritten with defaults
+    await expect(page.getByLabel("Automatic backups")).toHaveCount(0)
+
+    broken = false
+    await alert.getByRole("button", { name: "Retry" }).click()
+    await expect(page.getByText(/backup-20261015-120000\.zip/)).toBeVisible()
+    await expect(alert).toHaveCount(0)
+  })
+
+  test("Restore is off with a reason while the server runs", async ({ page }) => {
+    await status(page, { is_running: true, is_ready: true })
+    await page.route("**/api/instances/alpha/backups", (route) => route.fulfill({ json: list() }))
+    await openBackups(page)
+    await expect(page.getByText("Stop the server to restore one of these.")).toHaveCount(2)
+    for (const button of await page.getByRole("button", { name: "Restore", exact: true }).all()) await expect(button).toBeDisabled()
+  })
+
+  test("Restore works once the server is stopped", async ({ page }) => {
+    await status(page)
+    await page.route("**/api/instances/alpha/backups", (route) => route.fulfill({ json: list() }))
+    await openBackups(page)
+    await expect(page.getByText("Stop the server to restore one of these.")).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Restore", exact: true }).first()).toBeEnabled()
+  })
+
+  test("the number boxes can be emptied and retyped (#345)", async ({ page }) => {
+    const saved: { keep: number; snapshot_keep: number }[] = []
+    await page.route("**/api/instances/alpha/backups", (route) => route.fulfill({ json: list() }))
+    await page.route("**/api/instances/alpha/backups/settings", (route) => {
+      saved.push(route.request().postDataJSON())
+      return route.fulfill({ json: route.request().postDataJSON() })
+    })
+    await openBackups(page)
+    for (const [label, original] of [["Backups to keep", "7"], ["Snapshots to keep", "3"]]) {
+      const box = page.getByLabel(label)
+      await box.press("End")
+      await box.press("Backspace")
+      await expect(box).toHaveValue("")
+      await box.press("Enter")
+      await expect(box).toHaveValue(original)
+      await box.press("End")
+      await box.press("Backspace")
+      await box.pressSequentially("5")
+      await expect(box).toHaveValue("5")
+      await box.press("Enter")
+      await expect(page.getByText("Schedule saved")).toBeVisible()
+    }
+    expect(saved.map((s) => [s.keep, s.snapshot_keep])).toEqual([[5, 3], [5, 5]])
   })
 })

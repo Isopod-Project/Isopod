@@ -16,6 +16,7 @@ import shutil
 import stat
 import time
 import zipfile
+import zlib
 from contextlib import contextmanager
 from typing import Any, BinaryIO, Callable, Iterable, Iterator, List, Optional, TextIO, Tuple
 
@@ -292,25 +293,66 @@ def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str) -> bool:
     return _zip(zipf, lambda: open_inside(root, path), arcname)
 
 
+def _tree_files(root: str, folder: str, arc_root: str, skip: Iterable[str]) -> Iterator[Tuple[Callable[[], BinaryIO], str]]:
+    """How to open each file in a folder, and its path from arc_root. Open it before asking for the next."""
+    prefix = os.path.relpath(folder, arc_root)
+    for rel, _dirs, files, entry, at in walk(root, folder):
+        for name in files:
+            if name in skip:
+                continue
+
+            def source() -> BinaryIO:
+                try:
+                    return _open_entry(entry(name), at)
+                except UnsafePathError:
+                    # A link to one of the server's own files is fine
+                    return open_inside(root, os.path.join(folder, rel, name))
+
+            yield source, os.path.normpath(os.path.join(prefix, rel, name))
+
+
 def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip: Iterable[str] = ()) -> None:
     """Add folder's files to zipf under their path from arc_root, leaving out links that lead outside root."""
-    prefix = os.path.relpath(folder, arc_root)
     try:
-        for rel, _dirs, files, entry, at in walk(root, folder):
-            for name in files:
-                if name in skip:
-                    continue
-
-                def source() -> BinaryIO:
-                    try:
-                        return _open_entry(entry(name), at)
-                    except UnsafePathError:
-                        # A link to one of the server's own files is fine
-                        return open_inside(root, os.path.join(folder, rel, name))
-
-                _zip(zipf, source, os.path.normpath(os.path.join(prefix, rel, name)))
+        for source, arcname in _tree_files(root, folder, arc_root, skip):
+            _zip(zipf, source, arcname)
     except UnsafePathError as e:
         print(f"Left {os.path.basename(folder)} out of the archive: {e}")
+
+
+def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], arc_root: str, skip: Iterable[str] = ()) -> bool:
+    """Whether zipping these folders again would give the files zipf already has.
+
+    Names and sizes are compared first, so a changed world is usually found without reading it.
+    """
+    archived = {info.filename: info for info in zipf.infolist() if not info.is_dir()}
+    for read_contents in (False, True):
+        found = set()
+        for folder in folders:
+            for source, arcname in _tree_files(root, folder, arc_root, skip):
+                try:
+                    src = source()
+                except (UnsafePathError, FileNotFoundError):
+                    # Left out when zipping too; if the archive has it, the names won't match
+                    continue
+                with src:
+                    name = arcname.replace(os.sep, "/")
+                    info = archived.get(name)
+                    if info is None or os.fstat(src.fileno()).st_size != info.file_size:
+                        return False
+                    if read_contents and _crc32(src) != info.CRC:
+                        return False
+                found.add(name)
+        if found != archived.keys():
+            return False
+    return True
+
+
+def _crc32(src: BinaryIO) -> int:
+    crc = 0
+    while chunk := src.read(1 << 20):
+        crc = zlib.crc32(chunk, crc)
+    return crc
 
 
 def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:
