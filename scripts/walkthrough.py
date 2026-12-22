@@ -71,6 +71,8 @@ class Isopod:
 
     def __init__(self, name: str = "main"):
         self.container = f"isopod-walk-{name}"
+        if ("container", self.container) not in _ours(name):
+            raise WalkthroughError(f"There's no {self.container}. Start it with: python scripts/walkthrough.py up --name {name}")
         self.url = f"http://{docker('port', self.container, '8000/tcp').stdout.split()[0]}"
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.call("POST", "/api/auth/login", LOGIN)
@@ -116,6 +118,11 @@ def _volumes(container: str) -> list:
     return [f"{container}-servers", f"{container}-docker"]
 
 
+def _label(kind: str, name: str) -> str:
+    """Says what it's on, because a container also has the labels of its image."""
+    return f"{LABEL}={kind}:{name}"
+
+
 def _ours(name: str) -> list:
     """(kind, name) of what this script made for this name and is still there. An error if something
     else has one of the names, so that nothing of anyone else's is ever replaced or removed."""
@@ -127,7 +134,7 @@ def _ours(name: str) -> list:
         if result.returncode:
             if "no such" not in result.stderr.lower():
                 raise WalkthroughError(f"Couldn't look at the {kind} {item}: {result.stderr}")
-        elif result.stdout.strip() != "1":
+        elif f"{LABEL}={result.stdout.strip()}" != _label(kind, name):
             raise WalkthroughError(f"The {kind} {item} wasn't made by this script. Pick another --name.")
         else:
             found.append((kind, item))
@@ -153,7 +160,14 @@ def _seed_images(container: str) -> None:
         if docker("image", "inspect", tag, check=False).returncode:
             docker("pull", "-q", tag, timeout=1800)
         with subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE) as save:
-            docker("exec", "-i", container, "docker", "load", "-q", stdin=save.stdout, timeout=600)
+            try:
+                docker("exec", "-i", container, "docker", "load", "-q", stdin=save.stdout, timeout=600)
+                if save.wait(30):
+                    raise WalkthroughError(f"docker save failed for {tag}")
+            except subprocess.TimeoutExpired:
+                raise WalkthroughError(f"docker save didn't finish for {tag}") from None
+            finally:
+                save.kill()
 
 
 def up(name: str, port: int | None, with_servers: bool) -> None:
@@ -161,15 +175,15 @@ def up(name: str, port: int | None, with_servers: bool) -> None:
     container, image = f"isopod-walk-{name}", f"isopod:walk-{name}"
     _ours(name)
     print("Building the image...", flush=True)
-    docker("build", "-q", "--label", f"{LABEL}=1", "-t", image, str(ROOT), timeout=1800)
+    docker("build", "-q", "--label", _label("image", name), "-t", image, str(ROOT), timeout=1800)
     down(name, keep_image=True)
     port = port or _free_port()
     servers, images = _volumes(container)
     for volume in (servers, images):
-        docker("volume", "create", "--label", f"{LABEL}=1", volume)
+        docker("volume", "create", "--label", _label("volume", name), volume)
     # As in docker/isopod-compose.macos.yml
     storage = ["-e", "DOCKER_STORAGE_DRIVER=overlay2"] if sys.platform == "darwin" else []
-    docker("run", "-d", "--name", container, "--label", f"{LABEL}=1", *RUN_ARGS,
+    docker("run", "-d", "--name", container, "--label", _label("container", name), *RUN_ARGS,
            "-p", f"127.0.0.1:{port}:8000", "-v", f"{servers}:/servers", "-v", f"{images}:/var/lib/docker",
            "-e", "SERVERS_DIR=/servers", *storage, image)
     url = f"http://localhost:{port}"

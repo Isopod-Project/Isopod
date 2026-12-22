@@ -371,7 +371,7 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 - Add `--build` to `test_backend.py --docker` after changing the Dockerfile or `backend/requirements.txt`.
 - In PowerShell, set a variable first: `$env:E2E_BUILD = "development"; npm run test:e2e`.
 - Set `E2E_PORT` to run the browser tests from two checkouts at once.
-- CI splits the browser tests into three parts for each build. The `e2e` check passes only if all parts do.
+- CI splits the browser tests for each build into parts that run at the same time. The `e2e` check passes only if all parts do.
 - CI keeps the compiled Docker Compose between runs (`.github/actions/build-image`) until its stage in the Dockerfile changes. The rest of the image is always built fresh, and releases are built from scratch.
 
 ---
