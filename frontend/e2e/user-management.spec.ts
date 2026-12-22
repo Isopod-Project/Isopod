@@ -1,4 +1,5 @@
 import { test, expect } from "./fixtures"
+import type { Route } from "@playwright/test"
 
 test.describe("User Management autocomplete", () => {
   test.beforeEach(async ({ page }) => {
@@ -19,10 +20,53 @@ test.describe("User Management autocomplete", () => {
     await expect(page.getByText("Suggested Gamertags (1)")).toBeVisible()
   })
 
+  test("a name that doesn't exist and one that couldn't be checked look different", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    const name = page.getByPlaceholder("Minecraft Gamertag...")
+    await page.route("https://playerdb.co/**", (route) =>
+      route.fulfill({ status: 400, json: { success: false, code: "minecraft.invalid_username", data: {} } }))
+    await name.fill("Nobody Here")
+    await expect(page.getByText("There's no Java account with this name")).toBeVisible()
+
+    for (const fail of [
+      (route: Route) => route.abort(),
+      (route: Route) => route.fulfill({ status: 500, json: { success: false, code: "minecraft.api_failure", data: {} } }),
+      (route: Route) => route.fulfill({ status: 502, body: "<html>" }),
+    ]) {
+      await page.route("https://playerdb.co/**", fail)
+      await name.fill("")
+      await expect(page.getByText("Couldn't check this name")).toHaveCount(0)
+      await name.fill("Alexander")
+      await expect(page.getByText("Couldn't check this name")).toBeVisible()
+      await expect(page.getByText("There's no Java account")).toHaveCount(0)
+    }
+
+    await page.route("https://playerdb.co/**", (route) =>
+      route.fulfill({ json: { success: true, code: "player.found", data: { player: { username: "Alexander", id: "1" } } } }))
+    await name.fill("Alexander ")
+    await expect(page.getByText("FOUND", { exact: true })).toBeVisible()
+    await expect(page.getByText("Couldn't check this name")).toHaveCount(0)
+  })
+
   test("a fresh install suggests no unknown players", async ({ page }) => {
     for (const name of ["Dream", "Grian", "Technoblade"]) {
       await page.getByPlaceholder("Minecraft Gamertag...").fill(name)
       await expect(page.getByText(/Suggested Gamertags/)).toHaveCount(0)
     }
   })
+})
+
+test("the default whitelist tells a missing player apart from a failed check", async ({ page, errors }) => {
+  errors.expect(/Failed to load resource/)
+  await page.goto("/")
+  await page.getByRole("button", { name: "Settings", exact: true }).first().click()
+  await page.getByRole("button", { name: "Defaults" }).click()
+  const name = page.getByPlaceholder("Add username...")
+  await page.route("https://playerdb.co/**", (route) => route.abort())
+  await name.fill("Alexander")
+  await expect(page.getByText("Couldn't check this name")).toBeVisible()
+  await page.route("https://playerdb.co/**", (route) =>
+    route.fulfill({ status: 400, json: { success: false, code: "minecraft.invalid_username", data: {} } }))
+  await name.fill("Alexandera")
+  await expect(page.getByText("There's no Java account with this name")).toBeVisible()
 })

@@ -5028,6 +5028,8 @@ async def check_mod_compatibility(req: Dict[str, Any]):
     results = {
         "compatible": [],
         "incompatible": [],
+        # Nobody could tell, for example because Modrinth didn't answer. Not the same as incompatible: those get removed.
+        "unchecked": [],
     }
     
     async with httpx.AsyncClient() as client:
@@ -5040,12 +5042,15 @@ async def check_mod_compatibility(req: Dict[str, Any]):
                 url = f"https://api.modrinth.com/v2/project/{mid}/version"
                 res = await client.get(url, params={"loaders": loaders_param, "game_versions": versions_param})
                 
-                if res.status_code == 200 and len(res.json()) > 0:
-                    results["compatible"].append({"id": mid, "provider": "modrinth"})
+                if res.status_code == 404:
+                    result = "incompatible"
+                elif res.status_code == 200:
+                    result = "compatible" if res.json() else "incompatible"
                 else:
-                    results["incompatible"].append({"id": mid, "provider": "modrinth"})
-            except:
-                results["incompatible"].append({"id": mid, "provider": "modrinth"})
+                    result = "unchecked"
+            except Exception:
+                result = "unchecked"
+            results[result].append({"id": mid, "provider": "modrinth"})
 
         # CurseForge Compatibility Check. Only project IDs (what Isopod adds); hand-written slugs or URLs stay as they are.
         for cid in req.get("curseforge_ids", []):
@@ -5057,9 +5062,10 @@ async def check_mod_compatibility(req: Dict[str, Any]):
                 continue
             try:
                 file = await cf_newest_file(client, cid, target_mc, instance_mod_loader({"TYPE": target_loader}))
-                results["compatible" if file else "incompatible"].append(entry)
+                result = "compatible" if file else "incompatible"
             except Exception:
-                results["incompatible"].append(entry)
+                result = "unchecked"
+            results[result].append(entry)
 
     return results
 

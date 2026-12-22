@@ -26,6 +26,7 @@ import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, Pl
 import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
+import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./lib/playerLookup";
 import { formatBytes, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
@@ -125,6 +126,7 @@ interface PendingSnapshot {
 
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
+const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
 const NEW_GROUP_OPTION = "+ New Group...";
 
 function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean }) {
@@ -146,7 +148,13 @@ export default function App() {
    const [playerLists, setPlayerLists] = useState<Record<string, PlayerList>>({});
    const [loading, setLoading] = useState(true);
    // States from branch 3
-   const [groups, setGroups] = useState<string[]>(["No group"]);
+   const [savedGroups, setGroups] = useState<string[]>(["No group"]);
+   // A server can be in a group that wasn't there when the groups were loaded (#344)
+   const groups = useMemo(() => {
+      const names = new Set([...savedGroups, ...instances.map(i => i.group || "No group")]);
+      names.delete("No group");
+      return ["No group", ...[...names].sort()];
+   }, [savedGroups, instances]);
    const [simplifiedConsole, setSimplifiedConsole] = useState(true);
    const [catMode, setCatMode] = useState(false);
    const [pendingIconId, setPendingIconId] = useState<string | null>(null);
@@ -402,10 +410,14 @@ export default function App() {
    const [updateLoader, setUpdateLoader] = useState(true);
    const [updateMods, setUpdateMods] = useState(true);
    const [isCheckingCompatibility, setIsCheckingCompatibility] = useState(false);
-   const [compatibility, setCompatibility] = useState<{ compatible: any[], incompatible: any[] }>({ compatible: [], incompatible: [] });
+   const [compatibility, setCompatibility] = useState<{ compatible: any[], incompatible: any[], unchecked: any[] }>(NOTHING_CHECKED);
+   const [compatibilityError, setCompatibilityError] = useState("");
+   const latestCompatibilityRef = useRef(0);
 
    // File Browser States
    const [fileList, setFileList] = useState<any[]>([]);
+   const [filesError, setFilesError] = useState("");
+   const latestFileListRef = useRef(0);
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
    const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean, notice: string } | null>(null);
@@ -454,6 +466,7 @@ export default function App() {
    const [isSavingGlobal, setIsSavingGlobal] = useState(false);
    const [seenPlayers, setSeenPlayers] = useState<{ name: string, uuid: string }[]>([]);
    const [newWhitelistUser, setNewWhitelistUser] = useState("");
+   const [whitelistProblem, setWhitelistProblem] = useState<LookupProblem>("");
    const hasPendingWhitelistUser = Boolean(newWhitelistUser.trim() && !globalSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim()));
    const globalSettingsDirty = JSON.stringify(globalSettings) !== originalGlobalSettings || hasPendingWhitelistUser;
    const [whitelistPreview, setWhitelistPreview] = useState<{ name: string, uuid: string } | null>(null);
@@ -492,6 +505,7 @@ export default function App() {
    const [isUsersSyncRetrying, setIsUsersSyncRetrying] = useState(false);
    const [userPermissionSync, setUserPermissionSync] = useState<UserPermissionSync | null>(null);
    const [userSearchText, setUserSearchText] = useState("");
+   const [userSearchProblem, setUserSearchProblem] = useState<LookupProblem>("");
    const [userSearchPreview, setUserSearchPreview] = useState<{ name: string, uuid: string } | null>(null);
    const [isUserSearchVerifying, setIsUserSearchVerifying] = useState(false);
    const [isUserSearchFocused, setIsUserSearchFocused] = useState(false);
@@ -527,6 +541,8 @@ export default function App() {
    const [resourcePackProvider, setResourcePackProvider] = useState<"modrinth">("modrinth");
    const [resourcePackResults, setResourcePackResults] = useState<any[]>([]);
    const [isResourcePackSearching, setIsResourcePackSearching] = useState(false);
+   const [resourcePackSearchError, setResourcePackSearchError] = useState("");
+   const latestResourcePackSearchRef = useRef(0);
    const [resourcePackListView, setResourcePackListView] = useState<"list" | "search">("list");
    const [installedResourcePacksMeta, setInstalledResourcePacksMeta] = useState<any[]>([]);
    const [isResourcePackMetaLoading, setIsResourcePackMetaLoading] = useState(false);
@@ -1378,36 +1394,37 @@ export default function App() {
    // a Bedrock gamertag is used as typed.
    const lookupJavaUsers = !isBedrockType(config.environment?.["TYPE"]);
    useEffect(() => {
+      let current = true;
+      setUserSearchProblem("");
       const timer = setTimeout(async () => {
-         if (userSearchText.length >= 3 && lookupJavaUsers) {
+         let found: Player | null = null;
+         let problem: LookupProblem = "";
+         if (userSearchText.trim().length >= 3 && lookupJavaUsers) {
             setIsUserSearchVerifying(true);
             try {
-               const res = await fetch(`https://playerdb.co/api/player/minecraft/${userSearchText}`);
-               if (res.ok) {
-                  const data = await res.json();
-                  if (data.success && data.data && data.data.player) {
-                     const p = {
-                        name: data.data.player.username,
-                        uuid: data.data.player.id
-                     };
-                     setUserSearchPreview(p);
-                     setSeenPlayers(prev => {
-                        if (prev.find(x => x.name.toLowerCase() === p.name.toLowerCase())) return prev;
-                        return [p, ...prev].slice(0, 50);
-                     });
-                  } else {
-                     setUserSearchPreview(null);
-                  }
-               } else {
-                  setUserSearchPreview(null);
-               }
-            } catch (e) { setUserSearchPreview(null); }
-            finally { setIsUserSearchVerifying(false); }
-         } else {
-            setUserSearchPreview(null);
+               found = await lookupPlayer(userSearchText.trim());
+               if (!found) problem = "missing";
+            } catch {
+               problem = "unverified";
+            }
+            if (!current) return;
+            setIsUserSearchVerifying(false);
+         }
+         setUserSearchPreview(found);
+         setUserSearchProblem(problem);
+         if (found) {
+            const p = found;
+            setSeenPlayers(prev => {
+               if (prev.find(x => x.name.toLowerCase() === p.name.toLowerCase())) return prev;
+               return [p, ...prev].slice(0, 50);
+            });
          }
       }, 500);
-      return () => clearTimeout(timer);
+      return () => {
+         current = false;
+         clearTimeout(timer);
+         setIsUserSearchVerifying(false);
+      };
    }, [userSearchText, lookupJavaUsers]);
 
    const fetchMcVersions = async () => {
@@ -1644,7 +1661,9 @@ export default function App() {
    };
 
    const fetchFileList = async (id: string | null, path: string = ".") => {
+      const request = ++latestFileListRef.current;
       setIsFilesLoading(true);
+      setFilesError("");
       try {
          const url = id
             ? `/api/instances/${id}/files?path=${encodeURIComponent(path)}`
@@ -1652,13 +1671,20 @@ export default function App() {
          const res = await fetch(url);
          if (!res.ok) throw await responseError(res, "Failed to list files");
          const data = await res.json();
+         if (request !== latestFileListRef.current) return;
          setFileList(data.items || []);
          // The breadcrumb splits this, so never store a missing path
          setCurrentFilePath(typeof data.path === "string" ? data.path : path);
       } catch (e) {
          console.error("Failed to fetch files", e);
+         if (request !== latestFileListRef.current) return;
+         // The old folder's files under the new folder's name would be worse than none
+         setFileList([]);
+         setSelectedFileNames([]);
+         setCurrentFilePath(path);
+         setFilesError(errorMessage(e));
       } finally {
-         setIsFilesLoading(false);
+         if (request === latestFileListRef.current) setIsFilesLoading(false);
       }
    };
 
@@ -1667,8 +1693,10 @@ export default function App() {
 
       setPendingVersion(vId);
       setIsVersionModalOpen(true);
+      const request = ++latestCompatibilityRef.current;
       setIsCheckingCompatibility(true);
-      setCompatibility({ compatible: [], incompatible: [] });
+      setCompatibility(NOTHING_CHECKED);
+      setCompatibilityError("");
 
       try {
          const loader = getInstanceModLoader(environment) || "VANILLA";
@@ -1685,12 +1713,15 @@ export default function App() {
                curseforge_ids: curseforgeIds
             })
          });
+         if (!res.ok) throw await responseError(res, `The server answered ${res.status}`);
          const data = await res.json();
-         setCompatibility(data);
+         if (!Array.isArray(data?.compatible) || !Array.isArray(data?.incompatible)) throw new Error("The answer couldn't be read");
+         if (request === latestCompatibilityRef.current) setCompatibility({ ...NOTHING_CHECKED, ...data });
       } catch (e) {
          console.error("Compatibility check failed", e);
+         if (request === latestCompatibilityRef.current) setCompatibilityError(errorMessage(e));
       } finally {
-         setIsCheckingCompatibility(false);
+         if (request === latestCompatibilityRef.current) setIsCheckingCompatibility(false);
       }
    };
 
@@ -1717,16 +1748,19 @@ export default function App() {
       }
    };
 
+   const compatibilityUnknown = Boolean(compatibilityError) || compatibility.unchecked.length > 0;
+
    const applyVersionChange = () => {
       const newEnv = { ...config.environment };
       newEnv["VERSION"] = pendingVersion;
 
-      if (updateMods) {
-         // Keep only compatible ones
-         const compatibleIds = (provider: ModProvider) => compatibility.compatible.filter((m: any) => m.provider === provider).map((m: any) => m.id).join(',');
+      if (updateMods && !compatibilityError) {
+         // Only mods known not to work are left out
+         const keptIds = (provider: ModProvider) => [...compatibility.compatible, ...compatibility.unchecked]
+            .filter((m: any) => m.provider === provider).map((m: any) => m.id).join(',');
 
-         newEnv["MODRINTH_PROJECTS"] = compatibleIds("modrinth");
-         if (newEnv["CURSEFORGE_FILES"]) newEnv["CURSEFORGE_FILES"] = compatibleIds("curseforge");
+         newEnv["MODRINTH_PROJECTS"] = keptIds("modrinth");
+         if (newEnv["CURSEFORGE_FILES"]) newEnv["CURSEFORGE_FILES"] = keptIds("curseforge");
       }
 
       if (updateLoader) {
@@ -2429,17 +2463,22 @@ export default function App() {
    }, [editorOpen, editTab, modListView, dialog, filteredInstanceMods, selectedMods]);
 
    const handleResourcePackSearch = async (query: string, provider: string) => {
+      const request = ++latestResourcePackSearchRef.current;
       setIsResourcePackSearching(true);
+      setResourcePackSearchError("");
       try {
          const mc_version = config?.environment ? (config.environment["VERSION"] || "") : "";
          const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&class_type=resourcepack&mc_version=${mc_version}`);
-         if (!res.ok) throw new Error(`Server returned ${res.status}`);
+         if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
          const data = await res.json();
-         setResourcePackResults(data);
+         if (request === latestResourcePackSearchRef.current) setResourcePackResults(Array.isArray(data) ? data : []);
       } catch (e: any) {
          console.error("Resource pack search failed", e);
+         if (request !== latestResourcePackSearchRef.current) return;
+         setResourcePackResults([]);
+         setResourcePackSearchError(errorMessage(e));
       } finally {
-         setIsResourcePackSearching(false);
+         if (request === latestResourcePackSearchRef.current) setIsResourcePackSearching(false);
       }
    };
 
@@ -3161,29 +3200,37 @@ export default function App() {
 
    // Verify Minecraft User for Global Whitelist
    useEffect(() => {
+      let current = true;
+      setWhitelistProblem("");
       const timer = setTimeout(async () => {
-         if (newWhitelistUser.length >= 3) {
+         let found: Player | null = null;
+         let problem: LookupProblem = "";
+         if (newWhitelistUser.trim().length >= 3) {
             setIsVerifyingUser(true);
             try {
-               const res = await fetch(`https://playerdb.co/api/player/minecraft/${newWhitelistUser}`);
-               const data = await res.json();
-               if (data.success) {
-                  const p = { name: data.data.player.username, uuid: data.data.player.id };
-                  setWhitelistPreview(p);
-                  setSeenPlayers(prev => {
-                     if (prev.find(x => x.uuid === p.uuid)) return prev;
-                     return [...prev, p].slice(-20); // Keep last 20
-                  });
-               } else {
-                  setWhitelistPreview(null);
-               }
-            } catch (e) { setWhitelistPreview(null); }
-            finally { setIsVerifyingUser(false); }
-         } else {
-            setWhitelistPreview(null);
+               found = await lookupPlayer(newWhitelistUser.trim());
+               if (!found) problem = "missing";
+            } catch {
+               problem = "unverified";
+            }
+            if (!current) return;
+            setIsVerifyingUser(false);
+         }
+         setWhitelistPreview(found);
+         setWhitelistProblem(problem);
+         if (found) {
+            const p = found;
+            setSeenPlayers(prev => {
+               if (prev.find(x => x.uuid === p.uuid)) return prev;
+               return [...prev, p].slice(-20); // Keep last 20
+            });
          }
       }, 600);
-      return () => clearTimeout(timer);
+      return () => {
+         current = false;
+         clearTimeout(timer);
+         setIsVerifyingUser(false);
+      };
    }, [newWhitelistUser]);
 
    const selectedInstance = instances.find(i => i.id === selectedId);
@@ -5665,6 +5712,7 @@ export default function App() {
                                              Add Player
                                           </button>
                                        </div>
+                                       {userSearchProblem && <p role="status" className="text-xs text-amber-400 message-warning">{lookupMessage(userSearchProblem)}</p>}
                                     </div>
                                  </div>
 
@@ -6862,7 +6910,30 @@ export default function App() {
 
                                     <div className="flex-1 overflow-auto p-4 bg-[#1E1E1E]">
                                        <div className="grid grid-cols-1 gap-2">
-                                          {resourcePackResults.length === 0 ? (
+                                          {resourcePackSearchError ? (
+                                             <div role="alert" className="flex flex-col items-center justify-center p-12 text-red-400 message-error gap-2 text-center">
+                                                <AlertCircle className="w-10 h-10" />
+                                                <p className="text-sm font-medium">Couldn't load resource packs</p>
+                                                <p className="text-xs break-words max-w-md">{resourcePackSearchError}</p>
+                                                {isCurseForgeKeyError(resourcePackSearchError) ? (
+                                                   <button
+                                                      type="button"
+                                                      onClick={() => openSettings("curseforge")}
+                                                      className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#2B6A9E] text-[#fff] font-bold text-xs"
+                                                   >
+                                                      Open CurseForge settings
+                                                   </button>
+                                                ) : (
+                                                   <button
+                                                      type="button"
+                                                      onClick={() => handleResourcePackSearch(resourcePackQuery, resourcePackProvider)}
+                                                      className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#2B6A9E] text-[#fff] font-bold text-xs"
+                                                   >
+                                                      Retry
+                                                   </button>
+                                                )}
+                                             </div>
+                                          ) : resourcePackResults.length === 0 ? (
                                              <div className="flex flex-col items-center justify-center p-12 text-neutral-600 opacity-50">
                                                 <Search className="w-12 h-12 mb-3" />
                                                 <p className="text-sm font-medium text-center">{resourcePackQuery ? "No packs found matching your query." : "Search for a pack above!"}</p>
@@ -7265,6 +7336,19 @@ export default function App() {
                                           <div className="flex flex-col items-center justify-center h-64 text-neutral-500 gap-3">
                                              <RefreshCw className="w-8 h-8 animate-spin text-[#3E8ED0]" />
                                              <span className="text-sm font-medium">Scanning directory...</span>
+                                          </div>
+                                       ) : filesError ? (
+                                          <div role="alert" className="flex flex-col items-center justify-center h-64 text-red-400 message-error gap-2 px-6 text-center">
+                                             <AlertCircle className="w-10 h-10" />
+                                             <p className="text-sm font-medium">Couldn't load this folder</p>
+                                             <p className="text-xs break-words max-w-md">{filesError}</p>
+                                             <button
+                                                type="button"
+                                                onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath)}
+                                                className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#2B6A9E] text-[#fff] font-bold text-xs"
+                                             >
+                                                Retry
+                                             </button>
                                           </div>
                                        ) : fileList.length === 0 && !inlineEditing ? (
                                           <div
@@ -8059,6 +8143,29 @@ export default function App() {
                         </div>
                      ) : (
                         <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
+                           {compatibilityUnknown && (
+                              <div role="alert" className="p-5 bg-amber-500/10 border border-amber-500/30 rounded-lg space-y-3">
+                                 <div className="flex items-center gap-2 text-amber-400 message-warning font-bold">
+                                    <AlertCircle className="w-5 h-5 shrink-0" />
+                                    <span>{compatibilityError ? "Couldn't check mod compatibility" : `Couldn't check ${compatibility.unchecked.length} of your mods`}</span>
+                                 </div>
+                                 <p className="text-xs text-neutral-400 leading-relaxed break-words">
+                                    {compatibilityError && <>{compatibilityError.replace(/\.$/, "")}. </>}
+                                    If you continue, {compatibilityError ? "all your mods" : "these mods"} are kept, but they may not work on {pendingVersion}.
+                                 </p>
+                                 {compatibility.unchecked.length > 0 && (
+                                    <div className="flex flex-wrap gap-2">
+                                       {compatibility.unchecked.map((m: any) => (
+                                          <span key={`${m.provider}:${m.id}`} className="text-[10px] px-2 py-1 bg-amber-500/20 text-amber-300 message-warning rounded-md font-bold">{m.name || m.id}</span>
+                                       ))}
+                                    </div>
+                                 )}
+                                 <button type="button" onClick={() => handleVersionClick(pendingVersion)} className="px-3 py-1.5 rounded bg-[#323232] hover:bg-[#404040] text-neutral-200 font-bold text-xs">
+                                    Check again
+                                 </button>
+                              </div>
+                           )}
+
                            {compatibility.incompatible.length > 0 && (
                               <div className="p-5 bg-red-500/10 border border-red-500/30 rounded-lg space-y-3 shadow-[0_0_20px_rgba(239,68,68,0.1)]">
                                  <div className="flex items-center gap-2 text-red-400 font-bold">
@@ -8086,7 +8193,7 @@ export default function App() {
                               </div>
                            )}
 
-                           {compatibility.incompatible.length === 0 && compatibility.compatible.length === 0 && updateMods && (
+                           {compatibility.incompatible.length === 0 && compatibility.compatible.length === 0 && !compatibilityUnknown && updateMods && (
                               <p className="text-xs text-neutral-500 italic text-center py-4">No mods detected to check compatibility for.</p>
                            )}
                         </div>
@@ -8105,7 +8212,7 @@ export default function App() {
                         disabled={isCheckingCompatibility}
                         className={`flex-[1.5] px-4 py-3 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white font-bold rounded-lg shadow-xl shadow-[#3E8ED0]/10 transition-all ${isCheckingCompatibility ? 'opacity-50 cursor-not-allowed' : ''}`}
                      >
-                        Change to {pendingVersion}
+                        {compatibilityUnknown && !isCheckingCompatibility ? "Continue anyway" : `Change to ${pendingVersion}`}
                      </button>
                   </div>
                </div>
@@ -8494,6 +8601,7 @@ export default function App() {
                                                 Add
                                              </button>
                                           </div>
+                                          {whitelistProblem && <p role="status" className="text-xs text-amber-400 message-warning">{lookupMessage(whitelistProblem)}</p>}
 
                                           <div className="flex flex-wrap gap-2 min-h-[40px] p-3 bg-[#141414] rounded-lg border border-[#333]">
                                              {globalSettings.defaultWhitelistUsers.length === 0 ? (

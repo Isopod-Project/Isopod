@@ -222,7 +222,7 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
 
    return (
       <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-4">
-         <div className="flex items-start gap-4 bg-[#222] border border-[#333] rounded-lg p-4">
+         <div className="shrink-0 flex items-start gap-4 bg-[#222] border border-[#333] rounded-lg p-4">
             {project.icon_url ? (
                <img src={project.icon_url} alt="" className="w-16 h-16 rounded object-cover shrink-0" />
             ) : (
@@ -247,14 +247,14 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
          </div>
 
          {error && (
-            <div className="flex items-start gap-2 text-xs text-amber-300 bg-amber-500/5 border border-amber-500/30 rounded p-3">
+            <div className="shrink-0 flex items-start gap-2 text-xs text-amber-300 bg-amber-500/5 border border-amber-500/30 rounded p-3">
                <AlertCircle className="w-4 h-4 shrink-0" />
                <span>{error}</span>
             </div>
          )}
 
          {updateAvailable && latest && (
-            <div role="region" aria-label="Update available" className="bg-emerald-500/5 border border-emerald-500/30 rounded-lg p-4 flex flex-col gap-2">
+            <div role="region" aria-label="Update available" className="shrink-0 bg-emerald-500/5 border border-emerald-500/30 rounded-lg p-4 flex flex-col gap-2">
                <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
                      <div className="font-bold text-emerald-300 break-words">Update available: {latest.version_number}</div>
@@ -273,7 +273,7 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
             </div>
          )}
 
-         <div className="bg-[#222] border border-[#333] rounded-lg p-4">
+         <div className="shrink-0 bg-[#222] border border-[#333] rounded-lg p-4">
             <div className="text-[10px] font-bold uppercase tracking-widest text-neutral-500 mb-1">Current version</div>
             {current ? (
                <>
@@ -288,7 +288,7 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
             )}
          </div>
 
-         <div className="bg-[#222] border border-[#333] rounded-lg overflow-hidden">
+         <div className="shrink-0 bg-[#222] border border-[#333] rounded-lg overflow-hidden">
             <div className="text-[10px] font-bold uppercase tracking-widest text-neutral-500 px-4 pt-3 pb-2">All versions ({versions.length})</div>
             <ul className="divide-y divide-[#323232]">
                {versions.map((version) => {

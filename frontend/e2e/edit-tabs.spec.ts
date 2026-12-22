@@ -226,6 +226,45 @@ test.describe("Versions tab", () => {
     expect(env).toMatchObject({ VERSION: "1.21.1", MODRINTH_PROJECTS: "sodium" })
   })
 
+  test("a failed check isn't shown as all clear, and continuing keeps the mods", async ({ page, errors }) => {
+    errors.expect(/502/, /Compatibility check failed/)
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ status: 502, json: { detail: "Modrinth is down." } }))
+    await page.getByText("1.21.1", { exact: true }).click()
+    const alert = page.getByRole("alert")
+    await expect(alert).toContainText("Couldn't check mod compatibility")
+    await expect(alert).toContainText("Modrinth is down.")
+    await expect(page.getByText(/No mods detected|verified compatible/)).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Continue anyway" }).click()
+    const env = await saveAndConfirm(page)
+    expect(env).toMatchObject({ VERSION: "1.21.1", MODRINTH_PROJECTS: "sodium" })
+  })
+
+  test("Check again repeats a failed check", async ({ page, errors }) => {
+    errors.expect(/502/, /Compatibility check failed/)
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ status: 502, json: { detail: "no" } }), { times: 1 })
+    await page.getByText("1.21.1", { exact: true }).click()
+    await page.getByRole("button", { name: "Check again" }).click()
+    await expect(page.getByText("1 Mods verified compatible.")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toBeVisible()
+    await expect(page.getByRole("alert")).toHaveCount(0)
+  })
+
+  test("mods that couldn't be checked are named and kept", async ({ page }) => {
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ json: {
+      compatible: [{ id: "sodium", provider: "modrinth" }],
+      incompatible: [{ id: "oldmod", provider: "modrinth" }],
+      unchecked: [{ id: "lithium", provider: "modrinth" }],
+    } }))
+    await page.getByText("1.21.1", { exact: true }).click()
+    await expect(page.getByRole("alert")).toContainText("Couldn't check 1 of your mods")
+    await expect(page.getByRole("alert")).toContainText("lithium")
+    await page.getByRole("button", { name: "Continue anyway" }).click()
+    const env = await saveAndConfirm(page)
+    expect(env.MODRINTH_PROJECTS).toBe("sodium,lithium")
+  })
+
   test("Cancel leaves the version alone", async ({ page }) => {
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Cancel" }).click()
@@ -430,6 +469,24 @@ test.describe("Resource Packs tab", () => {
 
     const env = await saveAndConfirm(page)
     expect(env.RESOURCE_PACKS_MODRINTH).toBe("faithful")
+  })
+
+  test("a failed resource pack search says so and can be retried", async ({ page, errors }) => {
+    errors.expect(/502/, /Resource pack search failed/)
+    let fails = true
+    await page.route("**/api/mods/search/modrinth?*class_type=resourcepack*", (route) => fails
+      ? route.fulfill({ status: 502, json: { detail: "Modrinth is down." } })
+      : route.fulfill({ json: [PACK] }))
+    await page.getByRole("button", { name: "Add Packs" }).click()
+    await page.getByPlaceholder("Search for textures, packs, assets...").fill("faithful")
+    const alert = page.getByRole("alert")
+    await expect(alert).toContainText("Couldn't load resource packs")
+    await expect(alert).toContainText("Modrinth is down.")
+    await expect(page.getByText(/No packs found|Search for a pack above/)).toHaveCount(0)
+    fails = false
+    await page.getByRole("button", { name: "Retry" }).click()
+    await expect(page.getByText("Faithful 32x")).toBeVisible()
+    await expect(alert).toHaveCount(0)
   })
 
   test("Required makes players accept the pack, with the install message", async ({ page }) => {

@@ -57,6 +57,21 @@ test.describe("Files tab", () => {
     await expect(row(page, "server.properties")).toBeVisible()
   })
 
+  test("a folder that can't be loaded shows an error instead of the old files", async ({ page, errors }) => {
+    errors.expect(/500/, /Failed to fetch files/)
+    await page.route("**/api/instances/alpha/files?path=world", (route) =>
+      route.fulfill({ status: 500, json: { detail: "The disk didn't answer." } }), { times: 1 })
+    await row(page, "world").dblclick()
+    const alert = page.getByRole("alert")
+    await expect(alert).toContainText("Couldn't load this folder")
+    await expect(alert).toContainText("The disk didn't answer.")
+    await expect(row(page, "server.properties")).toHaveCount(0)
+    await expect(page.getByText("Empty folder")).toHaveCount(0)
+    await page.getByRole("button", { name: "Retry" }).click()
+    await expect(row(page, "level.dat")).toBeVisible()
+    await expect(alert).toHaveCount(0)
+  })
+
   test("double-clicking a text file shows its content, and the viewer closes", async ({ page }) => {
     await row(page, "server.properties").dblclick()
     await expect(page.getByText("motd=Hello from the test")).toBeVisible()

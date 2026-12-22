@@ -5,6 +5,7 @@ Run from the repo root: python -m unittest discover backend/tests
 import asyncio
 import json
 import unittest
+from unittest import mock
 
 import httpx
 
@@ -65,6 +66,31 @@ class NewestFileTest(unittest.TestCase):
             async with cf_client(files) as client:
                 return await main.cf_newest_file(client, "1", "1.20.1", "FORGE")
         self.assertIsNone(run(go()))
+
+
+class CompatibilityTest(unittest.TestCase):
+    """A mod nobody could check mustn't count as incompatible, because those get removed (#104)."""
+
+    def check(self, answers):
+        def handler(request):
+            answer = answers[request.url.path.split("/")[3]]
+            if isinstance(answer, Exception):
+                raise answer
+            return httpx.Response(answer[0], json=answer[1])
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            result = run(main.check_mod_compatibility({
+                "mc_version": "1.21", "loader": "FABRIC",
+                "modrinth_ids": [i for i in answers if not i.isdigit()], "curseforge_ids": [i for i in answers if i.isdigit()]}))
+        return {kind: [m["id"] for m in mods] for kind, mods in result.items()}
+
+    def test_only_real_answers_decide(self):
+        self.assertEqual(self.check({
+            "sodium": (200, [{"id": "v"}]), "oldmod": (200, []), "gone": (404, {}),
+            "limited": (429, {}), "down": (503, {}), "offline": httpx.ConnectError("no network"),
+            "1": (200, {"data": [{"id": 1}]}), "2": (200, {"data": []}), "3": (403, {}), "4": httpx.ReadTimeout("slow"),
+        }), {"compatible": ["sodium", "1"], "incompatible": ["oldmod", "gone", "2"],
+             "unchecked": ["limited", "down", "offline", "3", "4"]})
 
 
 class ClientOnlyTest(unittest.TestCase):

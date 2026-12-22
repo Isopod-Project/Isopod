@@ -92,6 +92,20 @@ test.describe("Add Instance group", () => {
     await expect.poll(() => created.map((c) => c.group)).toEqual(["Survival"])
   })
 
+  test("a server in a new group shows up without a reload", async ({ page }) => {
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() === "POST" || !created.length) return route.fallback()
+      return route.fulfill({ json: [...MOCK_INSTANCES, { ...MOCK_INSTANCES[0], id: "new-server", name: "New Server", group: "Creative" }] })
+    })
+    await group(page).selectOption("+ New Group...")
+    await page.getByRole("textbox").last().fill("Creative")
+    await page.getByRole("button", { name: "OK" }).click()
+    await createCustom(page)
+    // The mocked group list never has it, like the one loaded before the server was created
+    await expect(page.getByRole("main").getByText("New Server")).toBeVisible()
+    await expect(page.getByRole("main").getByText("Creative")).toBeVisible()
+  })
+
   test("+ New Group... prompts for a name and selects it", async ({ page }) => {
     await group(page).selectOption("+ New Group...")
     await page.getByRole("textbox").last().fill("Creative")
