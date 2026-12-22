@@ -5,6 +5,7 @@ Run from the repo root: python -m unittest discover backend/tests
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -92,13 +93,17 @@ class ParseOnlinePlayersTests(unittest.TestCase):
 
     def test_a_list_reply_with_something_in_between_is_ignored(self):
         header, names = listed("Alex").splitlines(keepends=True)
-        for between in (disconnected("Alex", XUID_ALEX), "list\r\n", "[2026-10-28 12:40:00:000 INFO] Running AutoCompaction...\r\n",
+        for between in (disconnected("Alex", XUID_ALEX), "list\r\n", "save hold\r\n", "[2026-10-28 12:40:00:000 INFO] Running AutoCompaction...\r\n",
                         "\r\n", "one, two\r\n"):
             with self.subTest(between=between):
                 self.assertIsNone(bedrock.parse_online_players(header + between + names))
         # What came in between still counts
         log = START + connected("Alex", XUID_ALEX) + header + disconnected("Alex", XUID_ALEX) + names
         self.assertEqual(bedrock.parse_online_players(log), {})
+
+    def test_a_player_can_be_called_list(self):
+        self.assertEqual(bedrock.parse_online_players(listed("list") + connected("Alex", XUID_ALEX)),
+                         {"list": None, "Alex": XUID_ALEX})
 
     def test_an_add_on_quoting_a_list_reply_changes_nothing(self):
         log = START + connected("Alex", XUID_ALEX)
@@ -186,6 +191,12 @@ class OnlinePlayersTests(unittest.TestCase):
             results = list(pool.map(bedrock.online_players, [self.dir.name] * 4))
         self.assertEqual([r["players"] for r in results], [["Tacoz YouTube"]] * 4)
         self.assertEqual(sent, ["list"])
+
+    def test_a_stuck_server_doesnt_hold_up_another(self):
+        self.rotated(listed("Tacoz YouTube"))
+        with bedrock._list_locks.setdefault("/servers/stuck", threading.Lock()), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(bedrock.online_players, self.dir.name).result(timeout=5)
+        self.assertEqual(result["players"], ["Tacoz YouTube"])
 
     def test_a_server_that_doesnt_answer_list_is_asked_again_later(self):
         sent = self.rotated("")

@@ -400,37 +400,37 @@ def parse_online_players(log: str) -> Optional[Dict[str, Optional[str]]]:
 
     Rebuilt from connect/disconnect lines, starting over at each server start, so players
     still listed when the server stopped or crashed don't carry over into the next run.
-    A reply to `list` names everyone online, so the list starts over there too. One whose
-    names don't directly follow it, or don't add up, is ignored.
+    A reply to `list` names everyone online, so the list starts over there too. One is
+    ignored if its names don't directly follow it, don't add up, or could be something else.
 
     None if the log has neither, so it can't tell who joined before its first line.
     """
     online: Dict[str, Optional[str]] = {}
     known = False
     xuids: Dict[str, str] = {}
-    expected = 0  # How many names this line should have, right after a `list` reply's first line
 
     def leave(name: str) -> None:
         # Gamertags are case-insensitive, so a rejoin with different casing replaces the old entry
         for same in [n for n in online if n.lower() == name.lower()]:
             del online[same]
 
-    for line in (log or "").splitlines():
-        if expected:
-            names = [name.strip() for name in line.split(",")]
-            # "list" by itself is the command, echoed by the console's TTY
-            if len(names) == expected and all(names) and names != ["list"] and not BDS_LINE_PREFIX.match(line):
-                online, known, expected = {name: xuids.get(name.lower()) for name in names}, True, 0
-                continue
-            expected = 0
+    lines = (log or "").splitlines()
+
+    def unprefixed(at: int) -> str:
+        line = lines[at].strip() if at < len(lines) else ""
+        return "" if BDS_LINE_PREFIX.match(line) else line
+
+    for i, line in enumerate(lines):
         if START_MARKER in line:
             online, known = {}, True
             continue
         reply = LIST_REPLY.match(line)
         if reply:
-            expected = int(reply.group(1))
-            if not expected:
-                online, known = {}, True
+            count = int(reply.group(1))
+            names = [name.strip() for name in unprefixed(i + 1).split(",")] if count else []
+            # With more text after the names, either line could be a command typed meanwhile
+            if len(names) == count and all(names) and not (count and unprefixed(i + 2)):
+                online, known = {name: xuids.get(name.lower()) for name in names}, True
             continue
         event = PLAYER_EVENT.search(line)
         if event:
@@ -470,13 +470,13 @@ def _read_log(instance_path: str) -> Optional[str]:
 
 # A server that didn't answer `list` isn't asked again for this long
 LIST_RETRY_SECONDS = 30
-_list_lock = threading.Lock()
+_list_locks: Dict[str, threading.Lock] = {}
 _list_unanswered: Dict[str, float] = {}
 
 
 def _ask_who_is_online(instance_path: str) -> Optional[Dict[str, Optional[str]]]:
     """Have `list` put everyone's names back in the log. None if the server doesn't answer."""
-    with _list_lock:
+    with _list_locks.setdefault(instance_path, threading.Lock()):
         # Someone else may have asked while this waited
         online = parse_online_players(_read_log(instance_path) or "")
         if online is not None:
