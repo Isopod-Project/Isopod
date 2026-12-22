@@ -41,6 +41,11 @@ services:
       - /dev/fuse
     cgroup: private
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     network_mode: bridge
     ports:
       - "8000:8000"
