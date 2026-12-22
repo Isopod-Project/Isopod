@@ -148,7 +148,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build image
-        run: docker build -t isopod:audit .
+        uses: $/.github/actions/build-image
+        with:
+          tag: isopod:audit
       - name: Scan for fixable high and critical vulnerabilities
         run: |
           docker run --rm \
@@ -169,4 +171,4 @@ jobs:
         with:
           python-version: "3.15"
       - name: zizmor
-        run: pipx run zizmor==1.31.1 --offline .github/workflows
+        run: pipx run zizmor==1.31.1 --offline .github/workflows .github/actions

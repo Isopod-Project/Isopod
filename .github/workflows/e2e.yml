@@ -19,12 +19,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  e2e:
+  # Every test runs against both builds (see frontend/playwright.config.ts), in parts to be quick
+  tests:
+    name: ${{ matrix.build }} ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The development build is slower to run
+        include:
+          - { build: production, part: 1/3 }
+          - { build: production, part: 2/3 }
+          - { build: production, part: 3/3 }
+          - { build: development, part: 1/5 }
+          - { build: development, part: 2/5 }
+          - { build: development, part: 3/5 }
+          - { build: development, part: 4/5 }
+          - { build: development, part: 5/5 }
     defaults:
       run:
         working-directory: frontend
+    env:
+      E2E_BUILD: ${{ matrix.build }}
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,23 +57,63 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Find the Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Run unit tests
-        run: npm test
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      # The runner already has the system libraries that Chromium needs
+      - name: Install Chromium
+        run: npx playwright install --only-shell chromium
 
       - name: Run Playwright suite
-        env:
-          CI: "true"
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard="$PART"
 
       - name: Upload Playwright report
-        if: always()
+        # Also for a test that only passed when it was tried again
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.build }}-${{ strategy.job-index }}
           path: |
             frontend/playwright-report
             frontend/test-results
           retention-days: 14
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run unit tests
+        run: npm test
+
+  # One result for all parts. Skipped or cancelled parts count as failed.
+  e2e:
+    needs: [tests, unit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TESTS: ${{ needs.tests.result }}
+          UNIT: ${{ needs.unit.result }}
+        run: |
+          echo "Browser tests: $TESTS, unit tests: $UNIT"
+          [ "$TESTS" = success ] && [ "$UNIT" = success ]

@@ -13,7 +13,7 @@ Every release gets three checks. The maintainer's `github-releases` agent skill 
 | Static analysis | Bandit on `backend/` | high severity, high confidence; medium findings are listed in the job summary |
 | CodeQL | Python and JavaScript/TypeScript, `security-extended` queries | new high alerts, through code scanning's PR check; all alerts are on the Security tab |
 | Secrets | gitleaks: the PR's commits, the commits since the previous tag, or the full history on manual runs | any leak |
-| Container image | Trivy on the image built from `Dockerfile` | fixable high or critical vulnerabilities |
+| Container image | Trivy on the image built from `Dockerfile`. Pull requests reuse the compiled Docker Compose; release tags build everything | fixable high or critical vulnerabilities |
 | Workflow hygiene | zizmor on `.github/workflows` | any finding |
 
 To run it on `main` before a release:

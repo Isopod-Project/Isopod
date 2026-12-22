@@ -444,6 +444,7 @@ export default function App() {
       layout: 'instance' as 'instance' | 'console'
    });
    const [originalGlobalSettings, setOriginalGlobalSettings] = useState("");
+   const closedWhileSaving = useRef(false);
    const [isSavingGlobal, setIsSavingGlobal] = useState(false);
    const [seenPlayers, setSeenPlayers] = useState<{ name: string, uuid: string }[]>([]);
    const [newWhitelistUser, setNewWhitelistUser] = useState("");
@@ -2868,7 +2869,10 @@ export default function App() {
 
    // Leaving Settings without saving puts back anything changed, such as a previewed theme
    const closeSettings = () => {
-      if (JSON.stringify(globalSettings) !== originalGlobalSettings) {
+      if (isSavingGlobal) {
+         // They're being saved, so they stay unless that fails
+         closedWhileSaving.current = true;
+      } else if (JSON.stringify(globalSettings) !== originalGlobalSettings) {
          setGlobalSettings(JSON.parse(originalGlobalSettings));
       }
       setNewWhitelistUser("");
@@ -2877,6 +2881,7 @@ export default function App() {
 
    const handleSaveGlobalSettings = async () => {
       setIsSavingGlobal(true);
+      const savedBefore = originalGlobalSettings;
       let updatedSettings = { ...globalSettings };
       if (newWhitelistUser.trim() && !updatedSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim())) {
          updatedSettings.defaultWhitelistUsers = [...updatedSettings.defaultWhitelistUsers, newWhitelistUser.trim()];
@@ -2904,8 +2909,13 @@ export default function App() {
          if (updatedSettings.defaultWhitelistUsers) setModalWhitelistUsers(updatedSettings.defaultWhitelistUsers);
       } catch (e) {
          console.error(e);
+         if (closedWhileSaving.current) {
+            setGlobalSettings(JSON.parse(savedBefore));
+            setOriginalGlobalSettings(savedBefore);
+         }
          await showAlert((e as Error).message, "Error");
       } finally {
+         closedWhileSaving.current = false;
          setIsSavingGlobal(false);
       }
    };

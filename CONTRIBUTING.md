@@ -39,7 +39,7 @@ npx playwright install chromium   # first time only
 npm run test:e2e
 
 # Backend (from the repo root)
-python -m unittest discover backend/tests
+python scripts/test_backend.py --docker
 ```
 
 Add or update tests for what you changed: Playwright specs live in `frontend/e2e/`, backend tests in `backend/tests/`.
@@ -50,7 +50,7 @@ Add or update tests for what you changed: Playwright specs live in `frontend/e2e
 2. Keep each PR to one issue. Small PRs get reviewed faster.
 3. Write commit messages in the [Conventional Commits](https://www.conventionalcommits.org/) style the history uses, e.g. `fix: keep the console scrolled to the bottom (#142)`.
 4. Open the PR against `main` and fill in the template. `Closes #<number>` links it to the issue.
-5. CI runs a security audit on every PR, plus the Playwright suite when `frontend/` changes. Both need to pass.
+5. CI runs a security audit on every PR, plus the backend tests and the Playwright suite when their code changes. All of them need to pass.
 
 ## 📖 Docs and the wiki
 
