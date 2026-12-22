@@ -51,6 +51,8 @@ On Linux, host `docker ps` lists each running server and `docker logs <container
 
 The dashboard has root-equivalent access to the host through `/var/run/docker.sock`. Keep dashboard access private. Only forward your servers' game ports. Each server container runs unprivileged, with no Linux capabilities, a read-only root filesystem, its own RCON password and its own network, so the game port is the one part meant to face the internet. See the wiki's *How Server Containers Are Locked Down*. Server data defaults to `/DATA/AppData/isopod/servers`. To use another directory, set `ISOPOD_SERVERS_DIR` to its absolute host path in the repo's `.env` file. Use the real path if the directory is a symlink. Compose mounts it at the same path inside Isopod so the host daemon can mount each instance's data.
 
+Docker keeps the newest 20 to 30 MB of each server's log and of Isopod's own log, and drops anything older, so a noisy mod or a crash loop can't fill your disk. Older console output of a Java server is in its `logs` folder.
+
 ## Migrate from Docker-in-Docker on Linux
 
 Existing installs can keep using `docker compose -f isopod-compose.yml`. To switch to host Docker, schedule downtime and follow these steps from the repository directory:
@@ -114,6 +116,8 @@ Some releases change the container itself, and installs from before v0.5.0 don't
 git pull
 docker compose up -d --build
 ```
+
+These commands also apply changes to the Compose file, such as the log size limit on Isopod's own container. **Update Now** doesn't. Servers made by older versions get their log limit the next time you start them.
 
 Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
 

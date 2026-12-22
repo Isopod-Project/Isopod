@@ -2,6 +2,7 @@
 import asyncio
 import os
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -160,6 +161,58 @@ class ResponsiveTests(ServerCase):
         with self.assertRaises(HTTPException) as caught:
             asyncio.run(main.get_instance_status("one"))
         self.assertEqual(caught.exception.status_code, 503)
+
+
+class OnlineStatusTests(ServerCase):
+    """A running server's status once "Done" is further back than the part of the log that's read (#324)."""
+
+    def setUp(self):
+        super().setUp()
+        main._ready_runs.clear()
+        self.addCleanup(main._ready_runs.clear)
+
+    def status(self, log, started="2026-12-07T10:00:00Z", health=None):
+        state = {"StartedAt": started, **({"Health": {"Status": health}} if health else {})}
+        container = mock.Mock(id="c1", short_id="c1", status="running", attrs={"State": state})
+        container.name, container.image.tags = "isopod_one", ["itzg/minecraft-server"]
+        self.docker.containers.list.side_effect = lambda **kw: [container]
+        done = subprocess.CompletedProcess([], 0, log, "")
+        with mock.patch.object(main.subprocess, "run", return_value=done) as run:
+            status = main.read_instance_status("one")
+        # Without this, a restart after a crash would find the last run's "Done"
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--since") + 1], started)
+        return status
+
+    def test_stays_online_after_a_lot_of_output(self):
+        self.assertFalse(self.status("Loading properties")["is_ready"])
+        self.assertTrue(self.status("Done (5.1s)! For help")["is_ready"])
+        for log in ("<Steve> hi\n" * 200, "<Steve> downloading a map"):
+            status = self.status(log)
+            self.assertTrue(status["is_ready"])
+            self.assertEqual((status["startup_status"], status["startup_percent"]), ("Online", 100))
+
+    def test_an_installer_that_is_done_doesnt_count(self):
+        status = self.status("Installing Forge\nDone!\nLoading libraries, please wait...")
+        self.assertFalse(status["is_ready"])
+        self.assertEqual(status["startup_status"], "Starting Minecraft server...")
+
+    def test_a_new_run_starts_over(self):
+        self.status("Done (5.1s)! For help")
+        self.assertFalse(self.status("Loading properties", started="2026-12-07T11:00:00Z")["is_ready"])
+
+    def test_the_health_check_counts_when_isopod_didnt_see_the_start(self):
+        for health, ready in (("starting", False), ("unhealthy", False), ("healthy", True), ("unhealthy", True)):
+            with self.subTest(health=health):
+                self.assertEqual(self.status("<Steve> hi\n" * 200, health=health)["is_ready"], ready)
+
+    def test_a_stopping_server_isnt_online(self):
+        self.status("Done (5.1s)! For help")
+        for log in ("Stopping server", "Done (5.1s)!\nStopping server\n<Steve> downloading a map"):
+            with self.subTest(log=log):
+                status = self.status(log, health="healthy")
+                self.assertFalse(status["is_ready"])
+                self.assertEqual((status["startup_status"], status["startup_percent"]), ("Stopping...", 0))
 
 
 class StatusDuringOperationTests(ServerCase):

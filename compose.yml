@@ -6,6 +6,12 @@ services:
     image: isopod:latest
     container_name: isopod
     restart: unless-stopped
+    # Without a limit, Docker lets the container's log grow until the disk is full
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "8000:8000"
     volumes:

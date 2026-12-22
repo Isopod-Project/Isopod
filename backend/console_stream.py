@@ -1,7 +1,7 @@
 """A server's live console output, sent to the dashboard as server-sent events (#210).
 
-The stream starts with everything the container has printed since it last started (setup,
-mod downloads, world loading) and then follows new output. When the container restarts or is
+The stream starts with what the container has printed since it last started (setup, mod
+downloads, world loading), up to TAIL_LINES, and then follows new output. When the container restarts or is
 recreated, the stream sends `reset` and starts over with the new run.
 
 Events:
@@ -19,6 +19,8 @@ from typing import Awaitable, Callable, Optional
 POLL_SECONDS = 1.0
 # A comment line every so often keeps proxies from closing a quiet stream
 HEARTBEAT_SECONDS = 15.0
+# The dashboard's console doesn't keep more lines than this (CONSOLE_MAX_LINES in lib/console.ts)
+TAIL_LINES = 10_000
 
 
 def started_at(container) -> float:
@@ -53,14 +55,22 @@ async def _pump(container, follow: bool):
     since = int(started_at(container))  # whole seconds; Docker rounds down anyway
 
     def read():
+        # A container with a terminal (Bedrock) comes in one byte at a time, so pass on whole lines
+        unfinished = bytearray()
         try:
-            stream = container.logs(stream=True, follow=follow, since=since if since > 0 else None)
+            stream = container.logs(stream=True, follow=follow, since=since if since > 0 else None, tail=TAIL_LINES)
             holder["stream"] = stream
             for chunk in stream:
-                loop.call_soon_threadsafe(queue.put_nowait, chunk)
+                unfinished += chunk
+                if b"\n" in chunk:
+                    end = unfinished.rindex(b"\n") + 1
+                    loop.call_soon_threadsafe(queue.put_nowait, bytes(unfinished[:end]))
+                    del unfinished[:end]
         except Exception:
             pass
         finally:
+            if unfinished:
+                loop.call_soon_threadsafe(queue.put_nowait, bytes(unfinished))
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     threading.Thread(target=read, daemon=True, name="console-stream").start()

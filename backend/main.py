@@ -609,6 +609,23 @@ def instance_containers(instance_id: str, every_project: bool = False) -> list:
         raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
     return containers
 
+# "Done (5.123s)! For help, type "help"". Installers print a plain "Done!" long before that.
+JAVA_READY = re.compile(r"Done \([\d.,]+ ?s\)!")
+
+# The last run (console_stream.run_id) in which each server was seen to finish starting
+_ready_runs: Dict[str, str] = {}
+
+def _started_earlier(instance_id: str, containers: list) -> bool:
+    """Whether a running server finished starting before the part of its log that status reads."""
+    for c in containers:
+        if c.status != "running":
+            continue
+        # The images' health check pings the server. It covers runs that began before Isopod did.
+        health = ((c.attrs.get("State") or {}).get("Health") or {}).get("Status")
+        if health == "healthy" or _ready_runs.get(instance_id) == console_stream.run_id(c):
+            return True
+    return False
+
 def read_instance_status(instance_id: str) -> dict:
     containers = instance_containers(instance_id)
 
@@ -623,28 +640,29 @@ def read_instance_status(instance_id: str) -> dict:
     if is_running:
         startup_status = "Starting..."
         try:
-            # Check most recent logs for Minecraft heartbeats
+            # Only this run's log: after a crash the same container still has the last run's "Done"
+            started = max(((c.attrs.get("State") or {}).get("StartedAt") or "" for c in containers if c.status == "running"))
+            since = ["--since", started] if started else []
             log_result = subprocess.run(
-                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", "mc"),
+                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", *since, "mc"),
                 cwd=get_instance_path(instance_id),
                 capture_output=True, text=True, timeout=5
             )
             stdout = log_result.stdout
             lines = stdout.splitlines()
             for line in reversed(lines):
-                # Check for stopping / shutdown first (most recent event)
                 if any(x in line for x in ["Stopping server", "Stopping the server", "Closing Server"]):
-                    is_ready = False
                     startup_status = "Stopping..."
                     break
-                # Check for online / ready
-                if "Done (" in line or "Done!" in line or bedrock.READY_MARKER in line:
+                if JAVA_READY.search(line) or bedrock.READY_MARKER in line:
                     is_ready = True
                     startup_status = "Online"
                     startup_percent = 100
                     break
+            # Once it's ready or stopping, a chat message about downloading something means nothing
+            progress = [] if startup_percent or startup_status == "Stopping..." else lines
+            for line in reversed(progress):
                 # Parse logs for startup state
-                import re
                 m = re.search(r"Preparing spawn area:\s*(\d+)%", line)
                 if m:
                     pct = int(m.group(1))
@@ -672,7 +690,12 @@ def read_instance_status(instance_id: str) -> dict:
                     startup_percent = 10
                     break
         except: pass
+        if not is_ready and startup_status != "Stopping..." and _started_earlier(instance_id, containers):
+            is_ready = True
+            startup_status = "Online"
+            startup_percent = 100
         if is_ready:
+            _ready_runs.update({instance_id: console_stream.run_id(c) for c in containers if c.status == "running"})
             started = [autopause.parse_started_at(c.attrs.get("State", {}).get("StartedAt")) for c in containers if c.status == "running"]
             is_paused = autopause.is_sleeping(get_instance_path(instance_id), max((t for t in started if t), default=None))
             if is_paused:
@@ -901,9 +924,13 @@ def validate_start_compose(config, path: str) -> None:
     # image or introduce other mounts when Compose loads the service.
     supported = {"image", "container_name", "ports", "environment", "volumes", "restart",
                  "dns", "stdin_open", "tty", "user", "cap_drop", "cap_add", "security_opt",
-                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit"}
+                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit", "logging"}
     if set(service) - supported:
         raise HTTPException(status_code=400, detail="The server's Compose file contains unsupported service settings.")
+    # Another driver could send the log to any address, or let it grow until the disk is full
+    if "logging" in service and service["logging"] != server_hardening.log_limit():
+        raise HTTPException(status_code=400, detail="The server's Compose file has its own logging settings, which Isopod "
+                            "doesn't support. Remove the logging section from docker-compose.yml and start the server again.")
 
 
 @app.post("/api/instances/{instance_id}/start")

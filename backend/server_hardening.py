@@ -13,6 +13,7 @@ gets as few powers as the itzg images can run with:
 - A PID limit stops a runaway or hostile process from fork-bombing the host.
 - Each Java server gets its own random RCON password. RCON is never published; Isopod
   reaches it through `docker compose exec`, inside the container.
+- The container's log is capped, so a noisy mod or a crash loop can't fill the disk (#324).
 - The image is pinned to a tested itzg release, updated deliberately with Isopod releases.
 
 Auto-pause is the one exception. Its knockd watches the game port through a raw socket,
@@ -53,6 +54,16 @@ SERVER_GID = 1000
 SERVER_USER = f"{SERVER_UID}:{SERVER_GID}"
 
 PIDS_LIMIT = 4096
+
+# Docker keeps this much of each server's log and drops the oldest part. The driver is named
+# because the host's default may be one that refuses these options.
+LOG_MAX_MB = 10
+LOG_FILES = 3
+
+
+def log_limit() -> dict:
+    return {"driver": "json-file", "options": {"max-size": f"{LOG_MAX_MB}m", "max-file": str(LOG_FILES)}}
+
 
 # Older versions wrote this on every server. It bypassed the host's own DNS settings.
 LEGACY_DNS = ["8.8.8.8", "1.1.1.1"]
@@ -162,6 +173,8 @@ def apply(service: dict, bedrock_server: bool) -> bool:
     service["pids_limit"] = PIDS_LIMIT
     service["read_only"] = True
     service["tmpfs"] = ["/tmp:exec"]
+    # Settings someone else wrote stay, so Start refuses them instead of quietly replacing them
+    service.setdefault("logging", log_limit())
     for key in ("privileged", "network_mode", "pid", "ipc", "devices"):
         service.pop(key, None)
     if service.get("dns") == LEGACY_DNS:

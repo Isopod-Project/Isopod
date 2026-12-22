@@ -39,7 +39,7 @@ else
     mkdir -p /var/log /var/run
     prepare_unprivileged_dind
     enable_cgroup_nesting
-    dockerd > /var/log/dockerd.log 2>&1 &
+    dockerd --log-driver=json-file --log-opt=max-size=10m --log-opt=max-file=3 > /var/log/dockerd.log 2>&1 &
     DOCKERD_PID=$!
     WAIT_COUNT=0
     while [ $WAIT_COUNT -lt 30 ]; do
