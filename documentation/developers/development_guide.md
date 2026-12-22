@@ -357,6 +357,22 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 ---
 
+## ✅ Tests
+
+| Command | What it does |
+|---|---|
+| `python scripts/test_backend.py --docker` | The whole backend suite in the production image, several files at once |
+| `npm run test:e2e` in `frontend/` | The whole browser suite against a production build |
+| `E2E_BUILD=development npm run test:e2e` | The same against a development build, where React's warnings fail a test |
+| `python scripts/walkthrough.py up` | A throwaway Isopod with a running Java and Bedrock server |
+| `python scripts/walkthrough.py check` | Exports, backups, restores, duplicates and restarts on those servers |
+
+- Set `E2E_PORT` to run the browser tests from two checkouts at once.
+- CI splits the browser tests into three parts for each build. The `e2e` check passes only if all parts do.
+- CI keeps the compiled Docker Compose between runs (`.github/actions/build-image`) until its stage in the Dockerfile changes. The rest of the image is always built fresh, and releases are built from scratch.
+
+---
+
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.15)
 - **Frontend**: React + Vite (TypeScript)

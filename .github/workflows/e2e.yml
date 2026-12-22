@@ -19,12 +19,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  e2e:
+  # Every test runs against both builds (see frontend/playwright.config.ts), in parts to be quick
+  tests:
+    name: ${{ matrix.build }} ${{ matrix.part }}/3
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [production, development]
+        part: [1, 2, 3]
     defaults:
       run:
         working-directory: frontend
+    env:
+      E2E_BUILD: ${{ matrix.build }}
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,22 +50,51 @@ jobs:
         run: npm ci
 
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run unit tests
-        run: npm test
+        run: npx playwright install --with-deps --only-shell chromium
 
       - name: Run Playwright suite
-        env:
-          CI: "true"
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard="$PART/3"
 
       - name: Upload Playwright report
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.build }}-${{ matrix.part }}
           path: |
             frontend/playwright-report
             frontend/test-results
           retention-days: 14
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run unit tests
+        run: npm test
+
+  # One result for all parts. Skipped or cancelled parts count as failed.
+  e2e:
+    needs: [tests, unit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TESTS: ${{ needs.tests.result }}
+          UNIT: ${{ needs.unit.result }}
+        run: |
+          echo "Browser tests: $TESTS, unit tests: $UNIT"
+          [ "$TESTS" = success ] && [ "$UNIT" = success ]

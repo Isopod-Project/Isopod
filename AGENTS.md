@@ -6,7 +6,9 @@ Run these from the repo root. [Getting started](documentation/everyone/getting-s
 - **macOS (the maintainer's machine):** `docker compose -f isopod-compose.yml -f docker/isopod-compose.macos.yml up -d --build`. Plain `isopod-compose.yml` fails with `mounts denied`, because its `/DATA/AppData` paths only exist on CasaOS. The overlay also sets the storage driver Docker Desktop needs. Server data lands in `data/servers`.
 - **Windows:** `scripts\start-isopod.ps1`. **Linux:** `docker compose up -d --build`, which uses `compose.yml` and the host's Docker.
 - **Stop:** `down`, with the same `-f` files. Add `-v` only on a throwaway instance.
-- **Backend tests, the way CI runs them:** `docker build -t isopod:backend-test . && docker run --rm -v "$PWD/frontend/src:/app/frontend/src:ro" --entrypoint python isopod:backend-test -m unittest discover backend/tests`
+- **Backend tests, the way CI runs them:** `python scripts/test_backend.py --docker`, about 15 seconds. Add `--build` after changing the Dockerfile or `backend/requirements.txt`, and file names such as `test_exports` to run only those.
+- **Browser tests:** `npm run test:e2e` in `frontend/`, under a minute. It builds the frontend first and doesn't need the backend.
+- **A throwaway Isopod with running servers:** `python scripts/walkthrough.py up --name <issue>`. See [walkthrough.md](docs/agents/walkthrough.md) for checking a change in the real app.
 - **Before working around a setup problem,** search closed issues and PRs (`gh issue list --state all --search "<error>"`). It may already be fixed.
 
 ## Agent skills
