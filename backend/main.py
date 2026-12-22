@@ -20,7 +20,6 @@ import yaml
 from typing import Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
-import io
 import json
 import time
 from . import resource_packs as rp
@@ -3447,7 +3446,7 @@ def exported_compose_text(compose_path: str) -> str:
 
 def exported_properties_text(properties_path: str) -> str:
     """server.properties with rcon.password blanked. The server writes its own back on start."""
-    with io.TextIOWrapper(safe_files.open_file(properties_path), encoding="utf-8", errors="replace") as f:
+    with safe_files.open_text(properties_path) as f:
         lines = f.read().splitlines(keepends=True)
     return "".join("rcon.password=\n" if line.split("=", 1)[0].strip() == "rcon.password" else line
                    for line in lines)
@@ -4815,7 +4814,7 @@ def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.Arc
         label=os.path.basename(jar_path),
     )
     try:
-        with zipfile.ZipFile(jar_path, 'r') as z:
+        with safe_files.open_file(jar_path) as jar, zipfile.ZipFile(jar) as z:
             infos = z.infolist()
             info_map = {}
             for info in infos:
@@ -6041,7 +6040,7 @@ def instance_server_properties(instance_id: str):
     is_bedrock_server = bedrock.is_bedrock(read_compose_env(path).get("TYPE"))
     current = {}
     try:
-        with open(os.path.join(path, "data", "server.properties"), "r", encoding="utf-8", errors="replace") as f:
+        with safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
             current = server_properties.current_values(f.read(), is_bedrock_server)
     except OSError:
         pass

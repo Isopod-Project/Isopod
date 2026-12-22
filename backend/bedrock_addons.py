@@ -172,11 +172,11 @@ def parse_manifest(raw: bytes) -> dict:
     }
 
 
-def _lang_value(pack_dir: str, key: str) -> Optional[str]:
+def _lang_value(pack_dir: str, key: str, root: str) -> Optional[str]:
     """key's text in the pack's texts/en_US.lang, for packs whose manifest names are translation keys."""
     path = os.path.join(pack_dir, "texts", "en_US.lang")
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        with safe_files.open_text(path, root, encoding="utf-8-sig") as f:
             for line in f:
                 k, sep, v = line.partition("=")
                 if sep and k.strip() == key:
@@ -186,12 +186,15 @@ def _lang_value(pack_dir: str, key: str) -> Optional[str]:
     return None
 
 
-def resolve_names(manifest: dict, pack_dir: str, fallback: str) -> None:
-    """Replace translation keys like pack.name in manifest's name and description with their text."""
+def resolve_names(manifest: dict, pack_dir: str, fallback: str, root: str) -> None:
+    """Replace translation keys like pack.name in manifest's name and description with their text.
+
+    root is the folder the pack's files may not lead out of.
+    """
     for field in ("name", "description"):
         value = manifest.get(field) or ""
         if value and " " not in value and "." in value:
-            manifest[field] = _lang_value(pack_dir, value) or value
+            manifest[field] = _lang_value(pack_dir, value, root) or value
     if not manifest.get("name"):
         manifest["name"] = fallback
 
@@ -357,7 +360,7 @@ def unpack_addon(
                 raise AddonError(f"{where} can't be installed. {e}")
             dest = os.path.join(work_dir, str(i))
             _extract(pack_zip, files, dest, budget)
-            resolve_names(manifest, dest, fallback)
+            resolve_names(manifest, dest, fallback, work_dir)
             manifest["path"] = dest
             result.append(manifest)
 
@@ -375,7 +378,7 @@ def level_name(data_dir: str, env: Optional[dict] = None) -> str:
     """The world BDS loads: level-name in server.properties, else LEVEL_NAME, else BDS's default."""
     name = None
     try:
-        with open(os.path.join(data_dir, "server.properties"), "r", encoding="utf-8", errors="replace") as f:
+        with safe_files.open_text(os.path.join(data_dir, "server.properties")) as f:
             for line in f:
                 key, sep, value = line.partition("=")
                 if sep and key.strip() == "level-name":
@@ -457,7 +460,7 @@ def _scan_packs(data_dir: str) -> List[dict]:
                 with safe_files.open_inside(data_dir, manifest_path) as f:
                     pack.update(parse_manifest(f.read()))
                 pack["kind"] = kind
-                resolve_names(pack, entry.path, entry.name)
+                resolve_names(pack, entry.path, entry.name, data_dir)
             except (AddonError, OSError) as e:
                 pack.update({"uuid": None, "name": entry.name, "error": str(e)})
             found.append(pack)

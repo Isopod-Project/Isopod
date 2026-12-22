@@ -18,7 +18,7 @@ from typing import Dict, List, Optional
 
 import httpx
 
-from . import content_limits
+from . import content_limits, safe_files
 
 MODRINTH_API = "https://api.modrinth.com/v2"
 
@@ -112,8 +112,7 @@ def saved_filenames(instance_path: str) -> List[str]:
 
 def _installed_manifest(data_dir: str) -> Optional[dict]:
     try:
-        with open(os.path.join(data_dir, ".modrinth-modpack-manifest.json"), "r") as f:
-            return json.load(f)
+        return safe_files.read_json(os.path.join(data_dir, ".modrinth-modpack-manifest.json"))
     except (OSError, ValueError):
         return None
 

@@ -207,7 +207,7 @@ def _entry(key: tuple, read, filename: str) -> dict:
 
 
 def _read_file(path: str) -> bytes:
-    with open(path, "rb") as f:
+    with safe_files.open_file(path) as f:
         return f.read()
 
 
@@ -223,7 +223,10 @@ def read_mods_dir(mods_dir: str) -> Dict[str, dict]:
     for e in sorted(os.scandir(mods_dir), key=lambda e: e.name):
         if e.is_file() and _is_jar(e.name):
             st = e.stat()
-            entry = _entry(("file", e.path, st.st_size, st.st_mtime_ns), lambda p=e.path: _read_file(p), e.name)
+            try:
+                entry = _entry(("file", e.path, st.st_size, st.st_mtime_ns), lambda p=e.path: _read_file(p), e.name)
+            except safe_files.UnsafePathError:
+                continue
             mods.setdefault(entry["id"], entry)
     return mods
 

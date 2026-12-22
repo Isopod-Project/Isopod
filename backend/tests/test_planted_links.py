@@ -15,7 +15,7 @@ from unittest import mock
 
 from fastapi import HTTPException
 
-from backend import backups, bedrock, bedrock_addons, bedrock_users, instance_compose, main, players, rollback, safe_files
+from backend import backups, bedrock, bedrock_addons, bedrock_users, crashes, instance_compose, main, players, rollback, safe_files
 
 SECRET = '[{"name": "SECRET"}]'
 
@@ -239,6 +239,52 @@ class WriteTests(PlantedLinksTestCase):
             bedrock_addons.write_world_packs(self.data, "W", "behavior", [{"pack_id": "x"}])
         self.assertEqual(os.listdir(self.victim), ["world"])
         self.assertEqual(os.listdir(level + "-aside"), ["world_behavior_packs.json"])
+
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "needs dir_fd")
+    def test_folder_swapped_while_its_path_is_checked(self):
+        """Whatever a path resolves to is checked itself, however often the server swaps it."""
+        level = os.path.join(self.data, "worlds")
+        os.makedirs(level)
+        real, seen = os.path.realpath, []
+
+        def realpath(path, **kwargs):
+            result = real(path, **kwargs)
+            if path == level:
+                seen.append(path)
+                return result if len(seen) == 1 else self.victim
+            return result
+
+        with mock.patch.object(os.path, "realpath", side_effect=realpath):
+            for _ in range(3):
+                try:
+                    safe_files.write_text(os.path.join(level, "x.json"), "x", root=self.data)
+                except safe_files.UnsafePathError:
+                    pass
+        self.assertEqual(os.listdir(self.victim), ["world"])
+        for rel in ("../victim/world/level.dat", "world/../../../victim/world/level.dat", "/etc/passwd"):
+            with self.assertRaises(safe_files.UnsafePathError):
+                safe_files._open_beneath(self.data, rel)
+
+    def test_linked_text_files_are_not_read(self):
+        pack = os.path.join(self.data, "behavior_packs", "p")
+        os.makedirs(os.path.join(pack, "texts"))
+        self.write(os.path.join(pack, "manifest.json"), json.dumps({
+            "format_version": 2, "header": {"name": "pack.name", "uuid": "11111111-1111-1111-1111-111111111111", "version": [1, 0, 0]},
+            "modules": [{"type": "data", "uuid": "21111111-1111-1111-1111-111111111111", "version": [1, 0, 0]}]}))
+        source = os.path.join(self.victim, "text")
+        self.write(source, "pack.name=SECRET\nlevel-name=SECRET\nmax-players=77\n")
+        os.symlink(source, os.path.join(pack, "texts", "en_US.lang"))
+        self.link(source, "server.properties")
+        listed = bedrock_addons.list_addons(self.data)
+        self.assertNotIn("SECRET", json.dumps(listed))
+        self.assertEqual(listed["addons"][0]["name"], "pack.name")
+        self.assertNotEqual(bedrock.read_max_players(self.data), 77)
+        for folder, name in (("logs", "latest.log"), ("crash-reports", "crash.txt")):
+            os.makedirs(os.path.join(self.data, folder))
+            self.write(source, crashes.HEAP_OOM)
+            self.link(source, folder, name)
+        self.assertFalse(crashes.heap_exhausted(self.inst))
+        self.assertIsNone(crashes.latest_crash_report(self.inst))
 
     def test_linked_world_packs_file_is_an_addon_error(self):
         level = os.path.join(self.data, "worlds", "W")

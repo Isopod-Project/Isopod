@@ -12,6 +12,8 @@ import re
 import time
 from typing import Callable, Dict, List, Optional
 
+from . import safe_files
+
 # Isopod's restart policy names -> the compose `restart:` value. "always" keeps
 # unless-stopped so servers still come back after the machine restarts.
 RESTART_POLICIES = {"always": "unless-stopped", "on-failure": "on-failure", "never": "no"}
@@ -154,7 +156,7 @@ def heap_exhausted(instance_path: str) -> bool:
     """Whether the server's latest log ends in Java running out of heap."""
     log = os.path.join(instance_path, "data", "logs", "latest.log")
     try:
-        with open(log, "rb") as f:
+        with safe_files.open_inside(os.path.join(instance_path, "data"), log) as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - LOG_TAIL_BYTES))
             tail = f.read().decode("utf-8", errors="replace")
@@ -179,8 +181,11 @@ def latest_crash_report(instance_path: str, mod_files: List[str] = ()) -> Option
     if not reports:
         return None
     newest = max(reports, key=lambda e: e.stat().st_mtime)
-    with open(newest.path, "r", encoding="utf-8", errors="replace") as f:
-        text = f.read(MAX_REPORT_CHARS)
+    try:
+        with safe_files.open_text(newest.path, os.path.join(instance_path, "data")) as f:
+            text = f.read(MAX_REPORT_CHARS)
+    except safe_files.UnsafePathError:
+        return None
     return {"name": newest.name, "created": newest.stat().st_mtime, "text": text, **analyze_report(text, mod_files)}
 
 

@@ -8,6 +8,7 @@ here open each part of the path without following links; writes go to a new file
 takes the target's place.
 """
 import errno
+import io
 import json
 import os
 import secrets
@@ -16,7 +17,7 @@ import stat
 import time
 import zipfile
 from contextlib import contextmanager
-from typing import Any, BinaryIO, Iterable, Iterator, Optional
+from typing import Any, BinaryIO, Iterable, Iterator, List, Optional, TextIO
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
@@ -28,6 +29,21 @@ _HAS_DIR_FD = os.open in os.supports_dir_fd
 
 class UnsafePathError(OSError):
     """The path leads outside the folder it belongs to, or isn't a regular file."""
+
+
+def _parts_inside(base: str, real: str) -> List[str]:
+    """The names leading from folder base to real, both already resolved.
+
+    Purely textual, so what was checked is exactly what gets opened: resolving links a second
+    time could give another answer if the server swapped something in between.
+    """
+    if real == base:
+        return []
+    prefix = base.rstrip(os.sep) + os.sep
+    parts = real[len(prefix):].split(os.sep) if real.startswith(prefix) else [".."]
+    if any(p in ("", ".", "..") for p in parts):
+        raise UnsafePathError(f"{os.path.basename(real)} is outside this server's folder.")
+    return parts
 
 
 def is_inside(root: str, path: str) -> bool:
@@ -70,7 +86,8 @@ def open_folder(root: str, path: str, create: bool = False) -> Iterator[Optional
     them (#202). The descriptor is None on Windows, which has no dir_fd (development only).
     """
     base = os.path.realpath(root)
-    real = os.path.realpath(require_inside(base, path))
+    real = os.path.realpath(path)
+    parts = _parts_inside(base, real)
     if not _HAS_DIR_FD:
         if create:
             os.makedirs(real, exist_ok=True)
@@ -79,7 +96,7 @@ def open_folder(root: str, path: str, create: bool = False) -> Iterator[Optional
     folder = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
         owner = os.fstat(folder)
-        for part in [] if real == base else os.path.relpath(real, base).split(os.sep):
+        for part in parts:
             made = False
             if create:
                 try:
@@ -102,13 +119,16 @@ def open_folder(root: str, path: str, create: bool = False) -> Iterator[Optional
 
 def _open_beneath(root: str, rel: str) -> BinaryIO:
     """Open root/rel for reading without following a link in any part of rel."""
-    name = os.path.basename(rel)
+    parts = _parts_inside(root, os.path.join(root, rel))
+    if not parts:
+        raise UnsafePathError("That's a folder, not a file.")
+    *folders, name = parts
     try:
         if not _HAS_DIR_FD:
             return _regular(os.open(os.path.join(root, rel), _READ), name)
         folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            for part in rel.split(os.sep)[:-1]:
+            for part in folders:
                 child = os.open(part, _DIR, dir_fd=folder)
                 os.close(folder)
                 folder = child
@@ -125,14 +145,20 @@ def open_inside(root: str, path: str) -> BinaryIO:
     """Open path for reading bytes. A link is followed only if it stays inside root."""
     base = os.path.realpath(root)
     real = os.path.realpath(path)
-    if real == base or not is_inside(base, real):
-        raise UnsafePathError(f"{os.path.basename(path)} is outside this server's folder.")
-    return _open_beneath(base, os.path.relpath(real, base))
+    try:
+        return _open_beneath(base, os.sep.join(_parts_inside(base, real)))
+    except UnsafePathError as e:
+        raise UnsafePathError(f"{os.path.basename(path)} is a link to somewhere outside this server's folder, or a special file.") from e
 
 
 def open_file(path: str) -> BinaryIO:
     """Open path for reading bytes, refusing a link or anything but a regular file at the end of it."""
     return _open_beneath(os.path.dirname(os.path.abspath(path)), os.path.basename(path))
+
+
+def open_text(path: str, root: Optional[str] = None, encoding: str = "utf-8") -> TextIO:
+    """Open a text file for reading. Pass root when path is deeper than a folder the server can't swap."""
+    return io.TextIOWrapper(open_inside(root, path) if root else open_file(path), encoding=encoding, errors="replace")
 
 
 def read_json(path: str) -> Any:

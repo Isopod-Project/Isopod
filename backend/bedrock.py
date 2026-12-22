@@ -388,7 +388,7 @@ def parse_online_players(log: str) -> Dict[str, Optional[str]]:
 def read_max_players(data_dir: str) -> int:
     """max-players from server.properties, or BDS's default if it's missing or unreadable."""
     try:
-        with open(os.path.join(data_dir, "server.properties")) as f:
+        with safe_files.open_text(os.path.join(data_dir, "server.properties")) as f:
             for line in f:
                 key, sep, value = line.partition("=")
                 if sep and key.strip() == "max-players":
