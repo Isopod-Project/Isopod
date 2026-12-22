@@ -145,6 +145,8 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         return response
 
+# Added first so it runs last, only for requests that are allowed
+app.add_middleware(disk_space.UploadSpaceMiddleware)
 app.add_middleware(AuthorizationMiddleware)
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
@@ -3967,13 +3969,13 @@ async def import_instance(
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
     # Stream uploaded zip with a hard size budget before creating the instance folder (#222)
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
-    os.close(tmp_fd)
-    target_path = None
+    tmp_path = target_path = None
     try:
         try:
             disk_space.require(tempfile.gettempdir(), file.size or 0, "this import archive")
             with disk_space.guard(tempfile.gettempdir(), "this import archive") as check:
+                tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+                os.close(tmp_fd)
                 await content_limits.save_upload_bounded(
                     file,
                     tmp_path,
@@ -4167,7 +4169,7 @@ async def import_instance(
             raise
         raise HTTPException(status_code=500, detail=f"Extraction failed: {str(e)}")
     finally:
-        if os.path.exists(tmp_path):
+        if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
 
 def find_mc_container(instance_id: str):

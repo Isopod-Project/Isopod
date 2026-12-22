@@ -350,6 +350,7 @@ def tree_size(root: str, folder: str, skip: Iterable[str] = (), check: Callable[
     total = 0
     try:
         for _rel, dirs, files, entry, at in walk(root, folder):
+            check()
             dirs[:] = [name for name in dirs if name not in skip]
             for name in files:
                 check()

@@ -11,6 +11,8 @@ import tempfile
 import time
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
+from fastapi import HTTPException
+
 from . import safe_files
 
 GIB = 1024 ** 3
@@ -69,6 +71,39 @@ def guard(folder: str, what: str) -> Iterator[Callable[[], None]]:
         if e.errno in (errno.ENOSPC, errno.EDQUOT):
             raise full from e
         raise
+
+
+class UploadSpaceMiddleware:
+    """Refuse a file upload that doesn't fit in the temporary folder. FastAPI saves uploads there
+    before the endpoint runs, so the endpoint itself would be too late."""
+    IN_MEMORY = 1024 ** 2  # Smaller files aren't written to the disk
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        headers = dict(scope.get("headers") or [])
+        if scope["type"] != "http" or not headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data"):
+            await self.app(scope, receive, send)
+            return
+        folder = tempfile.gettempdir()
+        length = headers.get(b"content-length", b"")
+        received = 0
+        with guard(folder, "the upload") as check:
+            async def checked_receive():
+                nonlocal received
+                try:
+                    if not received and length.isdigit() and int(length) > self.IN_MEMORY:
+                        require(folder, int(length), "the upload")
+                    message = await receive()
+                    received += len(message.get("body", b""))
+                    if received > self.IN_MEMORY:
+                        check()
+                except NotEnoughSpace as e:
+                    # The one kind of error FastAPI passes on while it reads an upload
+                    raise HTTPException(status_code=507, detail=str(e)) from e
+                return message
+            await self.app(scope, checked_receive, send)
 
 
 def _disk(name: str, folder: str, what: str, advice: str) -> dict:

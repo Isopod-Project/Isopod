@@ -334,7 +334,8 @@ def _write_archive(instance_path: str, kind: str, size: int, fill: Callable[[zip
 
     `unneeded` is asked once a running server confirms it has saved everything. If it says so,
     nothing is written and the result is None."""
-    zip_path = _new_archive_path(instance_path, kind)
+    with disk_space.guard(backups_dir(instance_path), f"the {kind}"):
+        zip_path = _new_archive_path(instance_path, kind)
     tmp_path = zip_path + ".partial"
     try:
         with saving_paused(instance_path) as is_saved:
