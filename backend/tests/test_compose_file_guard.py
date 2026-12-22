@@ -56,7 +56,7 @@ class ComposeGuardTests(unittest.TestCase):
                                 ({"volumes": ["./other:/data"]}, "volume"),
                                 ({"volumes": []}, "volume"),
                                 ({"extends": "other"}, "unsupported")):
-            with self.subTest(changes=changes), patch.object(main.subprocess, "run") as run:
+            with self.subTest(changes=changes), patch.object(main.server_operations, "run") as run:
                 (self.root / "docker-compose.yml").write_text(
                     yaml.safe_dump({"services": {"mc": {**valid, **changes}}}))
                 response = self.client.post("/api/instances/test/start")
@@ -69,7 +69,7 @@ class ComposeGuardTests(unittest.TestCase):
         stored = {"services": {"mc": {"image": "itzg/minecraft-server", "volumes": ["./data:/data"],
                                       "environment": ["EULA=TRUE", "MOTD=Lobby $${SERVERS_DIR}"]}}}
         (self.root / "docker-compose.yml").write_text(yaml.safe_dump(stored))
-        with patch.object(main.subprocess, "run") as run:
+        with patch.object(main.server_operations, "run") as run:
             run.return_value.returncode = 0
             response = self.client.post("/api/instances/test/start")
         self.assertEqual(response.status_code, 200, response.text)

@@ -111,7 +111,7 @@ class HeapExhaustedTests(unittest.TestCase):
             resolve_instance=lambda project: self.path,
             save_meta=lambda path, meta: saved.update(meta),
             get_policy=lambda path: "always",
-            halt=lambda path: None,
+            halt=lambda *args: None,
         )
         event = {"Type": "container", "Action": "die",
                  "Actor": {"ID": "c1", "Attributes": {"com.docker.compose.project": "atm", "exitCode": "1"}}}
@@ -128,7 +128,7 @@ class HeapExhaustedTests(unittest.TestCase):
             resolve_instance=lambda project: self.path,
             save_meta=lambda path, meta: saved.update(meta),
             get_policy=lambda path: "always",
-            halt=lambda path: None,
+            halt=lambda *args: None,
             container_log=lambda cid: "Terminating due to java.lang.OutOfMemoryError: Java heap space\n",
         )
         event = {"Type": "container", "Action": "die",

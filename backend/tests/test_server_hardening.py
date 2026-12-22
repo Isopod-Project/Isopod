@@ -176,7 +176,7 @@ class InstanceTests(unittest.TestCase):
 
     def start(self, slug):
         done = type("Done", (), {"returncode": 0, "stderr": ""})()
-        with patch.object(main.subprocess, "run", return_value=done) as run, \
+        with patch.object(main.server_operations, "run", return_value=done) as run, \
              patch.object(hardening, "prepare_data_dir") as prepare:
             asyncio.run(main.start_instance(slug))
         return run, prepare

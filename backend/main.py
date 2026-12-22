@@ -6,6 +6,7 @@ import re
 import zipfile
 import tempfile
 import asyncio
+import contextlib
 import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,7 +50,9 @@ from . import banner
 from . import self_update
 from . import server_properties
 from . import safe_files
+from . import server_operations
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 for stream in (sys.stdout, sys.stderr):
     if hasattr(stream, "reconfigure"):
@@ -333,12 +336,30 @@ def get_instance_meta(instance_path: str) -> dict:
         except: pass
     return {"group": "No group"}
 
-def save_instance_meta(instance_path: str, meta: dict):
-    existing = get_instance_meta(instance_path)
-    existing.update(meta)
+_instance_meta_lock = threading.Lock()
+
+def save_instance_meta(instance_path: str, meta: dict, only_if: Optional[dict] = None):
+    """Merge into the instance's metadata. Requests do this from several threads, so one waits for
+    the other, and the file is replaced in one step so a reader never gets half of it.
+
+    With only_if, nothing is saved unless the metadata still has those values."""
     meta_path = os.path.join(instance_path, "isopod-meta.json")
-    with open(meta_path, 'w') as f:
-        json.dump(existing, f, indent=2)
+    with _instance_meta_lock:
+        existing = get_instance_meta(instance_path)
+        if only_if and any(existing.get(k) != v for k, v in only_if.items()):
+            return
+        existing.update(meta)
+        fd, tmp = tempfile.mkstemp(prefix=".isopod-meta.", suffix=".tmp", dir=instance_path)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(existing, f, indent=2)
+            if os.path.exists(meta_path):
+                shutil.copymode(meta_path, tmp)
+            os.replace(tmp, meta_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
 
 @app.get("/api/instances", response_model=List[Instance])
 def list_instances():
@@ -382,8 +403,11 @@ def get_instance_memory_setting(instance_path: str) -> Optional[str]:
         return None
 
 @app.get("/api/resources")
-def get_resource_usage():
+async def get_resource_usage():
     """Live CPU and RAM usage per running instance, plus totals across all instances."""
+    return await shared_docker_check(read_resource_usage)
+
+def read_resource_usage() -> dict:
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
@@ -509,15 +533,57 @@ def rename_group(group_name: str, req: RenameGroupRequest):
 @app.get("/api/instances/{instance_id}/status")
 async def get_instance_status(instance_id: str):
     """Pull real running status of the Docker containers for an instance."""
+    status = dict(await shared_docker_check(read_instance_status, instance_id))
+    status["public_ip"] = await get_public_ip()
+    # The address Bedrock players join on: the Bedrock Address setting, else the public IP
+    status["bedrock_address"] = (await bedrock_advertise_address() or status["public_ip"]) if status["bedrock_port"] else None
+    return status
+
+# The dashboard asks for every server's status and resources every few seconds. The checks have
+# their own few threads, so a Docker that stops answering can't use up the ones other requests need (#317).
+STATUS_TIMEOUT = 10
+_status_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="server-status")
+_docker_checks: Dict[tuple, Tuple[asyncio.Future, float]] = {}
+
+async def shared_docker_check(func, *args):
+    """Run a check in a thread. Requests that arrive during the same check share its answer.
+
+    They also share its deadline. Browsers open only 6 connections, so if each new request waited
+    the full time on a stuck Docker, they'd leave none for the rest of the dashboard.
+    """
+    loop = asyncio.get_running_loop()
+    key = (func.__name__, *args)
+    check, deadline = _docker_checks.get(key, (None, 0))
+    if check is None or check.get_loop() is not loop:
+        check, deadline = loop.run_in_executor(_status_threads, func, *args), loop.time() + STATUS_TIMEOUT
+        _docker_checks[key] = check, deadline
+
+        def forget(done: asyncio.Future):
+            if _docker_checks.get(key, (None,))[0] is done:
+                del _docker_checks[key]
+            # Marks an error as seen when every request gave up waiting
+            if not done.cancelled():
+                done.exception()
+        check.add_done_callback(forget)
+    try:
+        return await asyncio.wait_for(asyncio.shield(check), max(deadline - loop.time(), 0))
+    except TimeoutError as e:
+        raise HTTPException(status_code=504, detail="Docker didn't answer in time while checking server status.") from e
+
+def read_instance_status(instance_id: str) -> dict:
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
 
-    for project in instance_compose.project_names(instance_id):
-        filters = {"label": f"com.docker.compose.project={project}"}
-        containers = client.containers.list(all=True, filters=filters)
-        if containers:
-            break
+    try:
+        for project in instance_compose.project_names(instance_id):
+            filters = {"label": f"com.docker.compose.project={project}"}
+            containers = client.containers.list(all=True, filters=filters)
+            if containers:
+                break
+    except (docker.errors.DockerException, OSError) as e:
+        print(f"Couldn't list containers for {instance_id}: {e}")
+        raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
 
     is_running = any(c.status == "running" for c in containers)
     
@@ -633,9 +699,6 @@ async def get_instance_status(instance_id: str):
     except Exception as e:
         print(f"Error parsing compose for status: {e}")
 
-    public_ip = await get_public_ip()
-    bedrock_address = (await bedrock_advertise_address() or public_ip) if bedrock_port else None
-
     container_info = []
     for c in containers:
         container_info.append({
@@ -660,6 +723,21 @@ async def get_instance_status(instance_id: str):
     elif crash and crash["state"] == "restarting":
         startup_status = "Restarting after crash..."
 
+    try:
+        operation = server_operations.current(get_instance_path(instance_id))
+    except HTTPException:
+        operation = None
+    if operation and operation.kind == "start" and not is_running:
+        # No container yet, for as long as the image takes to download
+        is_running = True
+        crash = None
+        startup_status = operation.detail or "Starting..."
+        startup_percent = 0
+    elif operation and operation.kind in ("stop", "kill") and is_running:
+        is_ready = is_paused = False
+        startup_status = "Stopping..."
+        startup_percent = 0
+
     return {
         "instance_id": instance_id,
         "is_running": is_running,
@@ -673,9 +751,6 @@ async def get_instance_status(instance_id: str):
         "port": port,
         # UDP port Bedrock players join on (the game port itself on a Bedrock server); None without cross-play
         "bedrock_port": bedrock_port,
-        "public_ip": public_ip,
-        # The address Bedrock players join on: the Bedrock Address setting, else the public IP
-        "bedrock_address": bedrock_address,
         "last_online": last_online,
         "containers": container_info,
         "startup_status": startup_status,
@@ -803,7 +878,41 @@ def validate_start_compose(config, path: str) -> None:
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
     path = get_instance_path(instance_id)
+    with server_operations.operation(path, "start") as operation:
+        return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
+
+def _compose_up(path: str, config: dict, operation: server_operations.Operation) -> subprocess.CompletedProcess:
+    operation.raise_if_cancelled()
+    # The server runs as its own user and can't chown /data itself (#237)
+    server_hardening.prepare_data_dir(os.path.join(path, "data"))
+    timeout = server_operations.START_TIMEOUT
+    if not _images_present(config):
+        operation.detail = "Downloading server image..."
+        timeout = server_operations.START_WITH_DOWNLOAD_TIMEOUT
+    return server_operations.run(
+        instance_compose.command(path, "up", "-d", from_stdin=True),
+        # config holds settings as typed; Compose gets them escaped, as on disk (#289)
+        input=yaml.safe_dump(instance_compose.environment_values(config, encode=True)),
+        cwd=path, timeout=timeout, op=operation, doing="starting the server")
+
+def _images_present(config: dict) -> bool:
+    """Whether Docker has every image the server needs. False when it can't say."""
+    client = get_docker_client()
+    if not client:
+        return False
+    try:
+        for service in config["services"].values():
+            client.images.get(service["image"])
+        return True
+    except Exception:
+        return False
+
+async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
+    # Everything that waits comes before the Compose file is read. From there to the last repair
+    # no other async handler can run, so a config save that arrives meanwhile is never overwritten.
+    advertise_address = await bedrock_advertise_address()
+    await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     repair_compose_service(path)
 
     try:
@@ -820,14 +929,16 @@ async def start_instance(instance_id: str):
         instance_compose.write_yaml(compose_path, config)
     # Bedrock servers and cross-play move to NetherNet and learn the address players use (#176)
     mc_service = (config.get("services") or {}).get("mc")
-    if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, await bedrock_advertise_address())
+    if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, advertise_address)
                                          | bedrock.repair_allow_list(mc_service)):
         instance_compose.write_yaml(compose_path, config)
-    curseforge_installs.clear_broken_cache(os.path.join(path, "data"))
     
     services = config.get("services", {})
     if not services:
         raise HTTPException(status_code=400, detail="No services found in compose file")
+    # Saving other ports while it starts doesn't free the ones this start is about to use
+    operation.ports = {port for service in services.values() for mapping in service.get("ports") or []
+                       if (port := bedrock.host_port(mapping)) is not None}
         
     first_service = list(services.keys())[0]
     raw_env = services[first_service].get("environment", {})
@@ -909,11 +1020,13 @@ async def start_instance(instance_id: str):
                             env["RESOURCE_PACK"] = public_url
                             env["RESOURCE_PACK_SHA1"] = sha1
                             env["RESOURCE_PACK_ID"] = "" # Clear legacy
-                            # Save back to compose so it persists
                             config['services'][first_service]['environment'] = env
-                            instance_compose.write_yaml(compose_path, config)
-                            # Update cache key
-                            with open(hash_file, "w") as f: f.write(pack_list_key)
+                            # Save back to compose so it persists, unless other packs were saved meanwhile
+                            saved = read_compose_env(path)
+                            if f"{saved.get('RESOURCE_PACKS_MODRINTH', '')}|{saved.get('VERSION', '1.20.4')}" == pack_list_key:
+                                set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
+                                # Update cache key
+                                with open(hash_file, "w") as f: f.write(pack_list_key)
             except content_limits.ContentLimitError as e:
                 raise HTTPException(status_code=e.status_code, detail=f"Resource pack bundling failed: {e}")
             except Exception as e:
@@ -921,36 +1034,33 @@ async def start_instance(instance_id: str):
 
     # Sync whitelist/allowlist and operator files from users.json before starting so removed
     # operators stay removed even if a running server failed live deop and rewrote disk files on stop (#224).
+    pending_users = get_instance_meta(path).get(user_sync.META_KEY)
     reconcile_user_files_for_start(instance_id, path, env)
 
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
 
-    # The server runs as its own user and can't chown /data itself (#237)
-    await asyncio.to_thread(server_hardening.prepare_data_dir, os.path.join(path, "data"))
-
-    # Start all services
-    result = subprocess.run(instance_compose.command(path, "up", "-d", from_stdin=True),
-                            # config holds settings as typed; Compose gets them escaped, as on disk (#289)
-                            input=yaml.safe_dump(instance_compose.environment_values(config, encode=True)),
-                            cwd=path, capture_output=True, text=True)
+    result = await server_operations.run_start(operation, _compose_up, path, config, operation)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
         clean_err = "\n".join(err_lines).strip() or "\n".join(raw_lines[-5:]).strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
     # The fresh container boots from the reconciled files and environment, clearing pending live sync.
-    save_instance_meta(path, {user_sync.META_KEY: None})
+    # A change saved while it was starting came too late for that, so it stays pending.
+    save_instance_meta(path, {user_sync.META_KEY: None}, only_if={user_sync.META_KEY: pending_users})
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
 def stop_instance(instance_id: str):
     path = get_instance_path(instance_id)
-    # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
-    autopause.wake(path)
-    repair_compose_service(path)
-    # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
-    result =subprocess.run(instance_compose.command(path, "down"), cwd=path, capture_output=True, text=True)
+    with server_operations.operation(path, "stop", interrupts=("start",)) as operation:
+        # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
+        autopause.wake(path)
+        repair_compose_service(path)
+        # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
+        result = server_operations.run(instance_compose.command(path, "down"), cwd=path, op=operation,
+                                       timeout=server_operations.STOP_TIMEOUT, doing="stopping the server")
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -959,10 +1069,18 @@ def stop_instance(instance_id: str):
 @app.post("/api/instances/{instance_id}/kill")
 def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
-    # A killed container exits non-zero; this keeps it from showing as crashed
-    save_instance_meta(path, {"manual_stop_at": time.time()})
-    repair_compose_service(path)
-    result = subprocess.run(instance_compose.command(path, "kill"), cwd=path, capture_output=True, text=True)
+    with server_operations.operation(path, "kill", interrupts=("start", "stop")) as operation:
+        # A killed container exits non-zero; this keeps it from showing as crashed
+        save_instance_meta(path, {"manual_stop_at": time.time()})
+        repair_compose_service(path)
+        result = server_operations.run(instance_compose.command(path, "kill"), cwd=path, op=operation,
+                                       timeout=server_operations.KILL_TIMEOUT, doing="killing the server")
+        # A start that was called off may not have made a container yet, and Compose can't kill nothing
+        if result.returncode != 0 and "start" in operation.interrupted:
+            left = server_operations.run(instance_compose.command(path, "ps", "--all", "--quiet"), cwd=path, op=operation,
+                                         timeout=server_operations.KILL_TIMEOUT, doing="checking the server")
+            if left.returncode == 0 and not left.stdout.strip():
+                return {"message": "Killed"}
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -1007,7 +1125,7 @@ pending_game_ports = set()
 
 
 def used_host_ports(exclude=None):
-    ports = pending_game_ports.copy()
+    ports = pending_game_ports | server_operations.reserved_ports(exclude)
     if not os.path.isdir(SERVERS_DIR):
         return ports
     for entry in os.scandir(SERVERS_DIR):
@@ -3261,11 +3379,15 @@ async def _create_instance(req):
 @app.delete("/api/instances/{instance_id}")
 def delete_instance(instance_id: str):
     path = get_instance_path(instance_id)
+    with server_operations.operation(path, "delete", interrupts=("start",)) as operation:
+        return _delete_instance(instance_id, path, operation)
+
+def _delete_instance(instance_id: str, path: str, operation: server_operations.Operation):
     # Safely stop and remove containers and volumes before purging
     # Use --volumes to ensure bind mounts or volumes are handled, --remove-orphans for completeness
-    result = subprocess.run(
+    result = server_operations.run(
         instance_compose.command(path, "down", "-v", "--remove-orphans", "--timeout", "5"),
-        cwd=path, capture_output=True, text=True,
+        cwd=path, timeout=server_operations.STOP_TIMEOUT, op=operation, doing="removing the server's container",
     )
     if instance_compose.uses_host_docker() and result.returncode != 0:
         raise HTTPException(status_code=500, detail=result.stderr.strip() or "Could not remove server containers.")
@@ -3302,6 +3424,10 @@ def delete_instance(instance_id: str):
 @app.post("/api/instances/{instance_id}/rename")
 def rename_instance(instance_id: str, req: RenameInstanceRequest):
     old_path = get_instance_path(instance_id)
+    with server_operations.operation(old_path, "rename"):
+        return _rename_instance(old_path, req)
+
+def _rename_instance(old_path: str, req: RenameInstanceRequest):
     new_slug = generate_slug(req.name)
     new_path = instance_dir(new_slug)
     if new_path is None:
@@ -3550,6 +3676,17 @@ def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
         raise HTTPException(status_code=400, detail=f"Port must be between {low} and {high}.")
 
 
+def find_import_entry(folder: str) -> Tuple[Optional[str], Optional[str]]:
+    """The docker-compose.yml of a server export, and the level.dat of a world, in an extracted import."""
+    level_dat = None
+    for root, _dirs, files in os.walk(folder):
+        for file in files:
+            if file.lower() in ('docker-compose.yml', 'docker-compose.yaml'):
+                return os.path.join(root, file), level_dat
+            if file.lower() == 'level.dat':
+                level_dat = os.path.join(root, file)
+    return None, level_dat
+
 @app.post("/api/instances/import")
 async def import_instance(
     file: UploadFile = File(...),
@@ -3634,17 +3771,7 @@ async def import_instance(
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail="Invalid or corrupted .zip archive.")
                         
-        compose_file_found = None
-        level_dat_found = None
-        for root, dirs, files in os.walk(temp_extract_dir):
-            for file in files:
-                if file.lower() in ('docker-compose.yml', 'docker-compose.yaml'):
-                    compose_file_found = os.path.join(root, file)
-                    break
-                elif file.lower() == 'level.dat':
-                    level_dat_found = os.path.join(root, file)
-            if compose_file_found:
-                break
+        compose_file_found, level_dat_found = await asyncio.to_thread(find_import_entry, temp_extract_dir)
                 
         if not compose_file_found and not level_dat_found:
             raise HTTPException(
@@ -3671,7 +3798,7 @@ async def import_instance(
                     dropped.append(f"file {item}")
 
             if os.path.exists(temp_extract_dir):
-                shutil.rmtree(temp_extract_dir)
+                await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
 
             service = config["services"]["mc"]
             check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
@@ -3709,7 +3836,7 @@ async def import_instance(
                 shutil.move(src_item, dst_item)
                 
             if os.path.exists(temp_extract_dir):
-                shutil.rmtree(temp_extract_dir)
+                await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
                                 
             # Generate the default docker-compose.yml for this single player world
             check_import_port(port_val, False)
@@ -3766,7 +3893,7 @@ async def import_instance(
         return result
     except BaseException as e:
         if target_path:
-            shutil.rmtree(target_path, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, target_path, ignore_errors=True)
         if isinstance(e, HTTPException):
             raise e
         if isinstance(e, asyncio.CancelledError):
@@ -3965,7 +4092,7 @@ async def create_backup(instance_id: str):
         backup = await asyncio.to_thread(backups.create_backup, path)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    backups.prune_backups(path, backups.get_settings(get_instance_meta(path))["keep"])
+    await asyncio.to_thread(backups.prune_backups, path, backups.get_settings(get_instance_meta(path))["keep"])
     return backup
 
 @app.get("/api/instances/{instance_id}/backups/{name}")
@@ -3996,14 +4123,15 @@ def dismiss_pending_snapshot(instance_id: str):
 @app.post("/api/instances/{instance_id}/backups/{name}/restore")
 async def restore_backup(instance_id: str, name: str):
     path = get_instance_path(instance_id)
-    if is_instance_running(path):
-        raise HTTPException(status_code=409, detail="Stop the server before restoring a backup.")
-    try:
-        worlds = await asyncio.to_thread(backups.restore_backup, path, name)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Backup not found")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    with server_operations.operation(path, "restore"):
+        if await asyncio.to_thread(is_instance_running, path):
+            raise HTTPException(status_code=409, detail="Stop the server before restoring a backup.")
+        try:
+            worlds = await server_operations.in_thread(backups.restore_backup, path, name)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Backup not found")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     clear_pending_snapshot(path, name)
     return {"restored": worlds}
 
@@ -4253,6 +4381,10 @@ class ModRollbackRequest(BaseModel):
 async def rollback_crash_mod(instance_id: str, req: ModRollbackRequest):
     """Put a suspect mod (and the mods that changed with it) back to the jars a snapshot recorded."""
     path = get_instance_path(instance_id)
+    with server_operations.operation(path, "rollback"):
+        return await _rollback_crash_mod(instance_id, path, req)
+
+async def _rollback_crash_mod(instance_id: str, path: str, req: ModRollbackRequest):
     if await asyncio.to_thread(is_instance_running, path):
         raise HTTPException(status_code=409, detail="Stop the server before rolling back a mod.")
     mods_dir, folder = _mods_folder(instance_id)
@@ -4280,10 +4412,16 @@ async def rollback_crash_mod(instance_id: str, req: ModRollbackRequest):
     new_env = await modrinth_pins(members, snap["mods"], env)
     # A fresh snapshot of the crashing setup, so the rollback itself can be undone
     await asyncio.to_thread(take_pre_update_snapshot, path, f"{ROLLBACK_SNAPSHOT_REASON} {suggestion['name']}", True)
-    written = await asyncio.to_thread(rollback.swap_jars, mods_dir, members, current, jars)
     changed_env = {k: v for k, v in new_env.items() if env.get(k) != v}
-    if changed_env:
-        set_compose_env(path, changed_env)
+
+    def swap():
+        # Together, so a cancelled request can't leave old jars that the next start updates again
+        written = rollback.swap_jars(mods_dir, members, current, jars)
+        if changed_env:
+            set_compose_env(path, changed_env)
+        return written
+
+    written = await server_operations.in_thread(swap)
     return {
         "restored": [{"name": m["name"], "version": m["previous"]} for m in members],
         "files": written,
@@ -4310,8 +4448,18 @@ def _instance_restart_policy(path: str) -> str:
     except Exception:
         return crashes.DEFAULT_RESTART_POLICY
 
-def _halt_crash_loop(path: str) -> None:
-    result = subprocess.run(instance_compose.command(path, "stop"), cwd=path, capture_output=True, text=True, timeout=120)
+def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
+    """Stop a crash loop and record it, unless someone started or stopped the server since the crash."""
+    try:
+        with server_operations.operation(path, "stop") as operation:
+            if server_operations.ended_since(path, crashed_at):
+                return
+            save_instance_meta(path, meta)
+            result = server_operations.run(instance_compose.command(path, "stop"), cwd=path, op=operation,
+                                           timeout=120, doing="stopping the server")
+    except HTTPException as e:
+        print(f"[watchdog] Didn't stop {os.path.basename(path)}: {e.detail}")
+        return
     if result.returncode != 0:
         print(f"[watchdog] Failed to stop {os.path.basename(path)}: {result.stderr.strip()}")
 
@@ -4455,7 +4603,7 @@ async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
 
     restarted = False
     restart_error = None
-    if req.restart and is_instance_up(path):
+    if req.restart and await asyncio.to_thread(is_instance_up, path):
         # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
         try:
             await asyncio.to_thread(stop_instance, instance_id)
@@ -6549,7 +6697,7 @@ async def perform_update():
             if os.path.exists(".git"):
                 print("Git repository detected. Pulling latest code...")
                 try:
-                    subprocess.run(["git", "pull"], check=False, timeout=30)
+                    await asyncio.to_thread(subprocess.run, ["git", "pull"], check=False, timeout=30)
                 except Exception as ge:
                     print(f"Git pull warning: {ge}")
 

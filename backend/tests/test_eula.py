@@ -111,7 +111,7 @@ class EulaTests(unittest.TestCase):
 
     def start(self, slug):
         done = type("Done", (), {"returncode": 0, "stderr": ""})()
-        with patch.object(main.subprocess, "run", return_value=done):
+        with patch.object(main.server_operations, "run", return_value=done):
             asyncio.run(main.start_instance(slug))
 
     def test_servers_from_before_the_checkbox_still_start_accepted(self):

@@ -1,0 +1,467 @@
+"""Starting a server leaves the rest of Isopod answering, and one operation runs per server (#317, #250)."""
+import asyncio
+import os
+import stat
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest import mock
+
+import httpx
+import yaml
+from fastapi import HTTPException
+
+from backend import main, server_operations
+
+SERVICE = {"image": "itzg/minecraft-server:java21", "ports": ["25565:25565"], "volumes": ["./data:/data"],
+           "environment": ["EULA=TRUE", "TYPE=PAPER", "VERSION=1.21.1"]}
+# Stands in for the docker command. Like the real one, the work is in a child process, and
+# `slow` in the server's folder makes it hang until it's told to stop.
+FAKE_DOCKER = """#!/bin/sh
+echo "$@" >> "$PWD/calls"
+case "$*" in
+  *" up "*) [ -e stubborn ] && { sh -c 'trap "" TERM; echo $$ > child; while :; do sleep 0.2; done' > /dev/null 2>&1 & wait; }
+    [ -e slow ] && { sleep 60 & echo $! > child; wait; } ;;
+  *" kill"*) [ -e no-kill ] && { echo "daemon unavailable" >&2; exit 1; } ;;
+  *" ps "*) [ -e has-container ] && echo abc123 ;;
+  *" down"*) [ -e slow-stop ] && { sleep 60 & echo $! > child; wait; } ;;
+esac
+exit 0
+"""
+
+
+async def longest_stall(work):
+    """Run `work` and return its result with the longest time the event loop was blocked."""
+    longest = 0.0
+    task = asyncio.ensure_future(work)
+    while not task.done():
+        before = time.monotonic()
+        await asyncio.sleep(0.01)
+        longest = max(longest, time.monotonic() - before)
+    return task, longest
+
+
+class ServerCase(unittest.TestCase):
+    def setUp(self):
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(main, "SERVERS_DIR", self.folder))
+        self.enterContext(mock.patch.object(main, "get_settings", return_value={}))
+        self.enterContext(mock.patch.object(main.server_hardening, "prepare_data_dir"))
+        self.enterContext(mock.patch.object(main, "get_public_ip", new=mock.AsyncMock(return_value="203.0.113.5")))
+        self.docker = mock.MagicMock()
+        self.docker.containers.list.return_value = []
+        self.enterContext(mock.patch.object(main, "get_docker_client", return_value=self.docker))
+        self.path = self.add_server("one")
+
+    def add_server(self, slug, port=25565):
+        path = os.path.join(self.folder, slug)
+        os.makedirs(os.path.join(path, "data"))
+        with open(os.path.join(path, "docker-compose.yml"), "w") as f:
+            yaml.safe_dump({"services": {"mc": {**SERVICE, "ports": [f"{port}:25565"]}}}, f)
+        return path
+
+    def meta(self):
+        return main.get_instance_meta(self.path)
+
+
+class ResponsiveTests(ServerCase):
+    def test_event_loop_keeps_running_during_a_slow_start(self):
+        def slow_up(*args, **kwargs):
+            time.sleep(1)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        async def scenario():
+            return await longest_stall(main.start_instance("one"))
+
+        with mock.patch.object(server_operations, "run", side_effect=slow_up):
+            task, stall = asyncio.run(scenario())
+        self.assertEqual(task.result(), {"message": "Started"})
+        self.assertLess(stall, 0.5)
+
+    def test_port_suggestion_answers_during_a_start_and_skips_its_port(self):
+        started, finish = threading.Event(), threading.Event()
+
+        def slow_up(*args, **kwargs):
+            started.set()
+            finish.wait(10)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        async def scenario():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(main.app), base_url="http://localhost") as client:
+                start = asyncio.create_task(client.post("/api/instances/one/start"))
+                self.assertTrue(await asyncio.to_thread(started.wait, 10))
+                try:
+                    # Another port saved now is for the next start, so this one's stays taken
+                    config = {"services": {"mc": dict(SERVICE)}}
+                    config["services"]["mc"]["ports"] = ["25570:25565"]
+                    main.instance_compose.write_yaml(os.path.join(self.path, "docker-compose.yml"), config)
+                    ports, mods = await asyncio.wait_for(asyncio.gather(
+                        client.get("/api/game-ports"),
+                        client.get("/api/mods/search/modrinth", params={"query": "x", "project_type": "modpack"})), 5)
+                    self.assertEqual(mods.status_code, 200)
+                    self.assertFalse(start.done())
+                finally:
+                    finish.set()
+                self.assertEqual((await start).status_code, 200)
+                return ports
+
+        catalog = httpx.MockTransport(lambda request: httpx.Response(200, json={"hits": []}))
+        client_class = httpx.AsyncClient
+        with mock.patch.object(server_operations, "run", side_effect=slow_up), \
+                mock.patch.object(httpx, "AsyncClient", side_effect=lambda **kw: client_class(**{"transport": catalog, **kw})), \
+                mock.patch.object(main.auth_store, "username_for", return_value="admin"):
+            ports = asyncio.run(scenario())
+        self.assertEqual(ports.json()["port"], 25566)
+        self.assertEqual(server_operations.reserved_ports(), set())
+
+    def test_status_checks_stay_off_the_event_loop_and_are_shared(self):
+        def slow_list(**kwargs):
+            time.sleep(0.6)
+            return []
+        self.docker.containers.list.side_effect = slow_list
+
+        async def scenario():
+            return await longest_stall(asyncio.gather(*(main.get_instance_status("one") for _ in range(5))))
+
+        task, stall = asyncio.run(scenario())
+        self.assertLess(stall, 0.4)
+        self.assertEqual([s["is_running"] for s in task.result()], [False] * 5)
+        self.assertEqual(self.docker.containers.list.call_count, len(main.instance_compose.project_names("one")))
+
+    def test_status_gives_up_on_a_stuck_docker(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.docker.containers.list.side_effect = lambda **kw: release.wait(5) and []
+
+        async def scenario():
+            try:
+                with self.assertRaises(HTTPException) as caught:
+                    await main.get_instance_status("one")
+                # Later requests don't wait again, which would use up the browser's connections
+                began = time.monotonic()
+                for _ in range(5):
+                    with self.assertRaises(HTTPException):
+                        await main.get_instance_status("one")
+                self.assertLess(time.monotonic() - began, 0.15)
+                return caught.exception
+            finally:
+                release.set()
+
+        with mock.patch.object(main, "STATUS_TIMEOUT", 0.2):
+            error = asyncio.run(scenario())
+        self.assertEqual(error.status_code, 504)
+        self.assertIn("Docker didn't answer in time", error.detail)
+
+    def test_status_says_so_when_docker_is_unreachable(self):
+        self.docker.containers.list.side_effect = main.docker.errors.DockerException("no socket")
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.get_instance_status("one"))
+        self.assertEqual(caught.exception.status_code, 503)
+
+
+class StatusDuringOperationTests(ServerCase):
+    def test_a_start_without_a_container_shows_as_starting(self):
+        with server_operations.operation(self.path, "start") as op:
+            self.assertEqual(main.read_instance_status("one")["startup_status"], "Starting...")
+            op.detail = "Downloading server image..."
+            status = main.read_instance_status("one")
+        self.assertTrue(status["is_running"])
+        self.assertFalse(status["is_ready"])
+        self.assertEqual(status["startup_status"], "Downloading server image...")
+        self.assertFalse(main.read_instance_status("one")["is_running"])
+
+    def test_only_a_missing_image_gets_the_long_timeout(self):
+        config = {"services": {"mc": SERVICE}}
+        for missing, timeout in ((False, server_operations.START_TIMEOUT),
+                                 (True, server_operations.START_WITH_DOWNLOAD_TIMEOUT)):
+            self.docker.images.get.side_effect = main.docker.errors.ImageNotFound("x") if missing else None
+            with self.subTest(missing=missing), mock.patch.object(server_operations, "run") as run:
+                op = server_operations.Operation("start")
+                main._compose_up(self.path, config, op)
+                self.assertEqual(run.call_args.kwargs["timeout"], timeout)
+                self.assertEqual(op.detail is not None, missing)
+
+
+class OneOperationTests(ServerCase):
+    def test_second_operation_is_refused_and_the_claim_ends(self):
+        with server_operations.operation(self.path, "start"):
+            for action in (lambda: asyncio.run(main.start_instance("one")),
+                           lambda: main.rename_instance("one", main.RenameInstanceRequest(name="Two")),
+                           lambda: asyncio.run(main.restore_backup("one", "x.zip"))):
+                with self.assertRaises(HTTPException) as caught:
+                    action()
+                self.assertEqual(caught.exception.status_code, 409)
+                self.assertEqual(caught.exception.detail, "This server is already starting.")
+            # Another server isn't affected
+            with server_operations.operation(self.add_server("two"), "start"):
+                pass
+        self.assertIsNone(server_operations.current(self.path))
+
+    def test_claim_ends_when_the_operation_fails(self):
+        with self.assertRaises(RuntimeError):
+            with server_operations.operation(self.path, "start"):
+                raise RuntimeError
+        self.assertIsNone(server_operations.current(self.path))
+
+    def test_cancelled_restore_keeps_the_claim_until_its_files_are_done(self):
+        started, finish = threading.Event(), threading.Event()
+
+        def restore(*args):
+            started.set()
+            finish.wait(10)
+            return ["world"]
+
+        async def scenario():
+            task = asyncio.create_task(main.restore_backup("one", "x.zip"))
+            await asyncio.to_thread(started.wait, 10)
+            for _ in range(3):
+                task.cancel()
+                await asyncio.sleep(0.05)
+            try:
+                self.assertEqual(server_operations.current(self.path).kind, "restore")
+            finally:
+                finish.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        with mock.patch.object(main, "is_instance_running", return_value=False), \
+                mock.patch.object(main.backups, "restore_backup", side_effect=restore):
+            asyncio.run(scenario())
+        self.assertIsNone(server_operations.current(self.path))
+
+    def test_stop_calls_off_a_start_that_waits_for_a_thread(self):
+        release = threading.Event()
+        with ThreadPoolExecutor(1) as busy, ThreadPoolExecutor(1) as pool, \
+                mock.patch.object(server_operations, "_start_threads", busy), \
+                mock.patch.object(server_operations, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
+            busy.submit(release.wait, 10)
+            try:
+                start = pool.submit(lambda: asyncio.run(main.start_instance("one")))
+                deadline = time.monotonic() + 10
+                while busy._work_queue.empty() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                began = time.monotonic()
+                self.assertEqual(main.stop_instance("one"), {"message": "Stopped"})
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertEqual(start.exception(5).headers, {server_operations.INTERRUPTED_HEADER: "start"})
+                self.assertFalse([c for c in run.call_args_list if "up" in c.args[0]])
+            finally:
+                release.set()
+
+    def test_stop_calls_off_a_start_that_is_still_preparing(self):
+        preparing = threading.Event()
+
+        async def slow_address():
+            preparing.set()
+            await asyncio.sleep(20)
+
+        with ThreadPoolExecutor(1) as pool, mock.patch.object(main, "bedrock_advertise_address", new=slow_address), \
+                mock.patch.object(server_operations, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+            start = pool.submit(lambda: asyncio.run(main.start_instance("one")))
+            preparing.wait(10)
+            self.assertEqual(main.stop_instance("one"), {"message": "Stopped"})
+            self.assertEqual(start.exception(5).status_code, 409)
+
+    def test_a_save_while_a_start_prepares_is_kept(self):
+        compose_path = os.path.join(self.path, "docker-compose.yml")
+
+        def save(port, **env):
+            service = {**SERVICE, "ports": [f"{port}:25565"],
+                       "environment": {"TYPE": "PAPER", "VERSION": "1.21.1", **env}}
+            main.instance_compose.write_yaml(compose_path, {"services": {"mc": service}})
+
+        def saved():
+            with open(compose_path) as f:
+                return main.instance_compose.read_yaml(f)["services"]["mc"]
+
+        async def address():
+            save(25566)
+            return None
+
+        async def upload(bundle):
+            save(25567, RESOURCE_PACKS_MODRINTH="pack", MOTD="New")
+            # The start already read 25566, so that port is taken too
+            self.assertEqual(server_operations.reserved_ports(), {25566})
+            return "https://example.test/pack.zip", "abc"
+
+        # No EULA key, which the start adds to the file (#217)
+        save(25565)
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(main, "bedrock_advertise_address", new=address), \
+                mock.patch.object(server_operations, "run", return_value=done) as run:
+            asyncio.run(main.start_instance("one"))
+        self.assertEqual(saved()["ports"], ["25566:25565"])
+        self.assertIn("25566:25565", run.call_args.kwargs["input"])
+
+        save(25566, RESOURCE_PACKS_MODRINTH="pack")
+        with mock.patch.object(main.rp, "get_latest_version_url", new=mock.AsyncMock(return_value="https://example.test/p.zip")), \
+                mock.patch.object(main.rp, "download_file", new=mock.AsyncMock(return_value=True)), \
+                mock.patch.object(main.rp, "merge_resource_packs"), \
+                mock.patch.object(main.rp, "upload_to_mcpacks", new=upload), \
+                mock.patch.object(server_operations, "run", return_value=done) as run:
+            asyncio.run(main.start_instance("one"))
+        env = main.env_as_dict(saved()["environment"])
+        self.assertEqual((saved()["ports"], env["MOTD"], env["RESOURCE_PACK"]),
+                         (["25567:25565"], "New", "https://example.test/pack.zip"))
+        self.assertIn("25566:25565", run.call_args.kwargs["input"])
+        self.assertIn("https://example.test/pack.zip", run.call_args.kwargs["input"])
+
+    def test_crash_loop_is_left_alone_after_a_newer_start(self):
+        crashed_at, meta = time.time(), {"crash_loop_halted": {"count": 3}}
+        with mock.patch.object(server_operations, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
+            with server_operations.operation(self.path, "start"):
+                main._halt_crash_loop(self.path, crashed_at, meta)
+            main._halt_crash_loop(self.path, crashed_at, meta)
+            run.assert_not_called()
+            self.assertNotIn("crash_loop_halted", self.meta())
+            main._halt_crash_loop(self.path, time.time() + 1, meta)
+            self.assertIn("stop", run.call_args.args[0])
+            self.assertIn("crash_loop_halted", self.meta())
+
+    def test_users_changed_during_a_start_stay_pending(self):
+        def up(*args, **kwargs):
+            main.save_instance_meta(self.path, {main.user_sync.META_KEY: {"late": True}})
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(server_operations, "run", side_effect=up):
+            asyncio.run(main.start_instance("one"))
+        self.assertEqual(self.meta()[main.user_sync.META_KEY], {"late": True})
+
+    def test_metadata_saved_from_many_threads_keeps_every_change(self):
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(lambda n: main.save_instance_meta(self.path, {f"k{n}": n}), range(100)))
+        self.assertEqual({k: v for k, v in self.meta().items() if k != "group"}, {f"k{n}": n for n in range(100)})
+        self.assertEqual([f for f in os.listdir(self.path) if f.endswith(".tmp")], [])
+
+
+@unittest.skipUnless(os.name == "posix", "the stand-in docker command is a shell script")
+class DockerCommandTests(ServerCase):
+    def setUp(self):
+        super().setUp()
+        bin_dir = self.enterContext(tempfile.TemporaryDirectory())
+        script = os.path.join(bin_dir, "docker")
+        with open(script, "w") as f:
+            f.write(FAKE_DOCKER)
+        os.chmod(script, stat.S_IRWXU)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": bin_dir + os.pathsep + os.environ["PATH"]}))
+
+    def mark(self, name):
+        open(os.path.join(self.path, name), "w").close()
+
+    def wait_for_child(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                with open(os.path.join(self.path, "child")) as f:
+                    if pid := f.read().strip():
+                        return int(pid)
+            except OSError:
+                pass
+            time.sleep(0.02)
+        self.fail("the command didn't start")
+
+    def assert_ended(self, pid):
+        for _ in range(100):
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                        return
+            except OSError:
+                return
+            time.sleep(0.02)
+        self.fail("the command's child is still running")
+
+    def start_in_background(self):
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+        return pool.submit(lambda: asyncio.run(main.start_instance("one")))
+
+    def test_a_stuck_start_ends_with_a_clear_error(self):
+        self.mark("slow")
+        with mock.patch.object(server_operations, "START_TIMEOUT", 0.5):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(main.start_instance("one"))
+        self.assertEqual(caught.exception.status_code, 504)
+        self.assertIn("Docker didn't finish starting the server within 0.5 seconds", caught.exception.detail)
+        self.assert_ended(self.wait_for_child())
+        # And the server can be started again
+        os.remove(os.path.join(self.path, "slow"))
+        self.assertEqual(asyncio.run(main.start_instance("one")), {"message": "Started"})
+
+    def test_stop_kill_and_delete_call_off_a_start(self):
+        for action, answer in ((main.stop_instance, "Stopped"), (main.kill_instance, "Killed"),
+                               (main.delete_instance, "Instance deleted")):
+            with self.subTest(action=action.__name__):
+                self.mark("slow")
+                start = self.start_in_background()
+                child = self.wait_for_child()
+                began = time.monotonic()
+                self.assertEqual(action("one")["message"], answer)
+                self.assertLess(time.monotonic() - began, 5)
+                error = start.exception(5)
+                self.assertEqual(error.status_code, 409)
+                self.assertEqual(error.headers, {server_operations.INTERRUPTED_HEADER: "start"})
+                self.assert_ended(child)
+                if os.path.exists(self.path):
+                    os.remove(os.path.join(self.path, "child"))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_kill_calls_off_a_stop_that_hangs(self):
+        self.mark("slow-stop")
+        with ThreadPoolExecutor(1) as pool:
+            stop = pool.submit(main.stop_instance, "one")
+            child = self.wait_for_child()
+            self.assertEqual(main.kill_instance("one"), {"message": "Killed"})
+            self.assertEqual(stop.exception(5).headers, {server_operations.INTERRUPTED_HEADER: "stop"})
+        self.assert_ended(child)
+
+    def test_force_kill_reports_a_docker_failure(self):
+        self.mark("no-kill")
+        # A start called off before it made a container leaves nothing to kill
+        for slow, container, action, fails in (("slow", False, main.start_instance, False),
+                                               ("slow", True, main.start_instance, True),
+                                               ("slow-stop", False, main.stop_instance, True)):
+            with self.subTest(slow=slow, container=container), ThreadPoolExecutor(1) as pool:
+                self.mark(slow)
+                if container:
+                    self.mark("has-container")
+                other = pool.submit(lambda: asyncio.run(action("one")) if slow == "slow" else action("one"))
+                self.wait_for_child()
+                if fails:
+                    with self.assertRaises(HTTPException) as caught:
+                        main.kill_instance("one")
+                    self.assertIn("daemon unavailable", caught.exception.detail)
+                else:
+                    self.assertEqual(main.kill_instance("one"), {"message": "Killed"})
+                self.assertEqual(other.exception(5).status_code, 409)
+            for name in (slow, "child", "has-container"):
+                if os.path.exists(os.path.join(self.path, name)):
+                    os.remove(os.path.join(self.path, name))
+
+    def test_a_child_that_ignores_the_polite_signal_is_ended_too(self):
+        self.mark("stubborn")
+        with mock.patch.object(server_operations, "START_TIMEOUT", 1):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(main.start_instance("one"))
+        self.assertEqual(caught.exception.status_code, 504)
+        self.assert_ended(self.wait_for_child())
+
+    def test_a_stopped_server_folder_is_kept_when_docker_hangs_on_delete(self):
+        self.mark("slow-stop")
+        with mock.patch.object(server_operations, "STOP_TIMEOUT", 0.3):
+            with self.assertRaises(HTTPException) as caught:
+                main.delete_instance("one")
+        self.assertEqual(caught.exception.status_code, 504)
+        self.assertTrue(os.path.exists(os.path.join(self.path, "docker-compose.yml")))
+
+    def test_settings_reach_docker_and_large_output_does_not_block(self):
+        op = server_operations.Operation("start")
+        done = server_operations.run(["sh", "-c", "cat; head -c 500000 /dev/zero | tr '\\0' x >&2; exit 3"],
+                                     cwd=self.path, timeout=20, op=op, doing="testing", input="hello")
+        self.assertEqual((done.returncode, done.stdout, len(done.stderr)), (3, "hello", 500000))
+
+
+if __name__ == "__main__":
+    unittest.main()

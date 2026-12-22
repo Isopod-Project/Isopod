@@ -161,7 +161,7 @@ class RepairTests(unittest.TestCase):
                     seen["image"] = read(self.compose)["services"]["mc"].get("image")
                     return MagicMock(returncode=0, stderr="")
 
-                with patch.object(main.subprocess, "run", side_effect=run), \
+                with patch.object(main.server_operations, "run", side_effect=run), \
                      patch.object(main.autopause, "wake"):
                     endpoint("create-plus")
                 self.assertEqual(seen["image"], main.server_hardening.java_image("java21"))

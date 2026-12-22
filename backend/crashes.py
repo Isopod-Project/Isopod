@@ -40,7 +40,8 @@ class CrashWatchdog:
         resolve_instance: Callable[[str], Optional[str]],
         save_meta: Callable[[str, dict], None],
         get_policy: Callable[[str], str],
-        halt: Callable[[str], None],
+        # Gets the folder, when the crash happened, and the metadata to save if it does stop the server
+        halt: Callable[[str, float, dict], None],
         container_log: Optional[Callable[[str], str]] = None,
     ):
         self.resolve_instance = resolve_instance
@@ -99,8 +100,8 @@ class CrashWatchdog:
             self._crashes[path] = []
             print(f"[watchdog] {name} crashed {len(history)} times within {CRASH_LOOP_WINDOW} seconds; "
                   "stopping it instead of restarting it again.")
-            self.save_meta(path, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
-            self.halt(path)
+            crashed_at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
+            self.halt(path, crashed_at, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
         else:
             self.save_meta(path, {"last_crash": crash})
         return crash

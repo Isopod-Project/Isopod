@@ -145,7 +145,7 @@ class CurseForgeInstallTests(unittest.TestCase):
                  patch.object(main, "get_settings", return_value={}), \
                  patch.object(main.instance_compose, "uses_host_docker", return_value=False), \
                  patch.object(main.server_hardening, "prepare_data_dir"), \
-                 patch.object(main.subprocess, "run", return_value=result):
+                 patch.object(main.server_operations, "run", return_value=result):
                 asyncio.run(main.start_instance("legacy"))
             env = yaml.safe_load(path.read_text())["services"]["mc"]["environment"]
             self.assertIn("CF_EXCLUDE_MODS=394468", env)

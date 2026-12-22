@@ -187,6 +187,9 @@ export default function App() {
    };
 
    // Error for a failed response, carrying the backend's `detail` when it sent one
+   // A newer request called this one off, like Stop during a long start. The newer one reports what happened.
+   const wasInterrupted = (res: Response) => res.headers.has("X-Isopod-Interrupted");
+
    const responseError = async (res: Response, fallback: string) => {
       const data = await res.json().catch(() => null);
       return new Error(typeof data?.detail === "string" && data.detail ? data.detail : fallback);
@@ -602,6 +605,8 @@ export default function App() {
    const fetchStatus = async (id: string) => {
       try {
          const res = await fetch(`/api/instances/${id}/status`);
+         // Keep the last known status when Docker is too busy to answer
+         if (!res.ok) return;
          const data = await res.json();
          setStatuses((prev: Record<string, InstanceStatus>) => ({ ...prev, [id]: data }));
          // Piggyback on status polling so players are only asked for while the server is Online.
@@ -659,6 +664,7 @@ export default function App() {
             [id]: { ...prev[id], is_running: true, is_ready: false, startup_status: "Starting...", startup_percent: 0 } // Optimistic update
          }));
          const res = await fetch(`/api/instances/${id}/start`, { method: "POST" });
+         if (wasInterrupted(res)) return;
          if (!res.ok) {
             const data = await res.json();
             throw new Error(data.detail || "Failed to start container");
@@ -679,6 +685,7 @@ export default function App() {
             [id]: { ...prev[id], is_running: false, is_ready: false, startup_status: "Stopping...", startup_percent: 0 } // Optimistic update
          }));
          const res = await fetch(`/api/instances/${id}/stop`, { method: "POST" });
+         if (wasInterrupted(res)) return;
          if (!res.ok) {
             const data = await res.json();
             throw new Error(data.detail || "Failed to stop container");
@@ -701,6 +708,7 @@ export default function App() {
             [id]: { ...prev[id], is_running: false, is_ready: false, startup_status: "Stopping...", startup_percent: 0 } // Optimistic update
          }));
          const res = await fetch(`/api/instances/${id}/kill`, { method: "POST" });
+         if (wasInterrupted(res)) return;
          if (!res.ok) {
             const data = await res.json();
             throw new Error(data.detail || "Failed to kill container");
@@ -1536,12 +1544,14 @@ export default function App() {
          }));
          // We use stop then start for a clean reload of compose
          const stopRes = await fetch(`/api/instances/${id}/stop`, { method: "POST" });
+         if (wasInterrupted(stopRes)) return;
          if (!stopRes.ok) throw await responseError(stopRes, "Failed to stop container");
          setStatuses((prev: Record<string, InstanceStatus>) => ({
             ...prev,
             [id]: { ...prev[id], is_running: true, is_ready: false, startup_status: "Starting...", startup_percent: 0 }
          }));
          const startRes = await fetch(`/api/instances/${id}/start`, { method: "POST" });
+         if (wasInterrupted(startRes)) return;
          if (!startRes.ok) {
             const err = await responseError(startRes, "Failed to start container");
             throw new Error(`The server stopped but did not start again. ${err.message}`);
