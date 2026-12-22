@@ -140,6 +140,12 @@ class ResponsiveTests(ServerCase):
             try:
                 with self.assertRaises(HTTPException) as caught:
                     await main.get_instance_status("one")
+                # Later requests don't wait again, which would use up the browser's connections
+                began = time.monotonic()
+                for _ in range(5):
+                    with self.assertRaises(HTTPException):
+                        await main.get_instance_status("one")
+                self.assertLess(time.monotonic() - began, 0.15)
                 return caught.exception
             finally:
                 release.set()

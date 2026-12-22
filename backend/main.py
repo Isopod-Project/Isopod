@@ -403,8 +403,11 @@ def get_instance_memory_setting(instance_path: str) -> Optional[str]:
         return None
 
 @app.get("/api/resources")
-def get_resource_usage():
+async def get_resource_usage():
     """Live CPU and RAM usage per running instance, plus totals across all instances."""
+    return await shared_docker_check(read_resource_usage)
+
+def read_resource_usage() -> dict:
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
@@ -530,35 +533,40 @@ def rename_group(group_name: str, req: RenameGroupRequest):
 @app.get("/api/instances/{instance_id}/status")
 async def get_instance_status(instance_id: str):
     """Pull real running status of the Docker containers for an instance."""
-    status = dict(await shared_status_check(instance_id))
+    status = dict(await shared_docker_check(read_instance_status, instance_id))
     status["public_ip"] = await get_public_ip()
     # The address Bedrock players join on: the Bedrock Address setting, else the public IP
     status["bedrock_address"] = (await bedrock_advertise_address() or status["public_ip"]) if status["bedrock_port"] else None
     return status
 
-# The dashboard asks for every server's status every few seconds. The checks have their own few
-# threads, so a Docker that stops answering can't use up the ones other requests need (#317).
-STATUS_TIMEOUT = 20
+# The dashboard asks for every server's status and resources every few seconds. The checks have
+# their own few threads, so a Docker that stops answering can't use up the ones other requests need (#317).
+STATUS_TIMEOUT = 10
 _status_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="server-status")
-_status_checks: Dict[str, asyncio.Future] = {}
+_docker_checks: Dict[tuple, Tuple[asyncio.Future, float]] = {}
 
-async def shared_status_check(instance_id: str) -> dict:
-    """read_instance_status in a thread. Requests that arrive during a check share its answer."""
+async def shared_docker_check(func, *args):
+    """Run a check in a thread. Requests that arrive during the same check share its answer.
+
+    They also share its deadline. Browsers open only 6 connections, so if each new request waited
+    the full time on a stuck Docker, they'd leave none for the rest of the dashboard.
+    """
     loop = asyncio.get_running_loop()
-    check = _status_checks.get(instance_id)
+    key = (func.__name__, *args)
+    check, deadline = _docker_checks.get(key, (None, 0))
     if check is None or check.get_loop() is not loop:
-        check = loop.run_in_executor(_status_threads, read_instance_status, instance_id)
-        _status_checks[instance_id] = check
+        check, deadline = loop.run_in_executor(_status_threads, func, *args), loop.time() + STATUS_TIMEOUT
+        _docker_checks[key] = check, deadline
 
         def forget(done: asyncio.Future):
-            if _status_checks.get(instance_id) is done:
-                del _status_checks[instance_id]
+            if _docker_checks.get(key, (None,))[0] is done:
+                del _docker_checks[key]
             # Marks an error as seen when every request gave up waiting
             if not done.cancelled():
                 done.exception()
         check.add_done_callback(forget)
     try:
-        return await asyncio.wait_for(asyncio.shield(check), STATUS_TIMEOUT)
+        return await asyncio.wait_for(asyncio.shield(check), max(deadline - loop.time(), 0))
     except TimeoutError as e:
         raise HTTPException(status_code=504, detail="Docker didn't answer in time while checking server status.") from e
 

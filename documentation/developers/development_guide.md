@@ -307,7 +307,7 @@ All of Isopod's requests share one event loop, so a blocking call inside an `asy
 - `run(...)` runs the command with a timeout and ends its child processes too, because `docker compose` does its work in a separate process. A start gets 5 minutes, or 60 when the image has to be downloaded.
 - Starts have their own threads, so downloads can't use up the ones other requests need.
 
-Status checks run in `read_instance_status`, on their own threads. Requests that arrive during a check of the same server share its answer, and the dashboard gets a 504 after 20 seconds.
+Status and resource checks go through `shared_docker_check`, which has its own threads. Requests that arrive during the same check share its answer and its deadline: 10 seconds, then a 504. A stuck Docker can't tie up all of the browser's connections that way.
 
 ## 🔗 Files in a server's data folder
 
