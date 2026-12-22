@@ -80,6 +80,8 @@ class Operation:
 
 _active: Dict[str, Operation] = {}
 _ended: Dict[str, float] = {}
+# How many times each server was asked to stop, counted when the request arrives
+_stop_requests: Dict[str, int] = {}
 _changed = threading.Condition()
 
 
@@ -105,17 +107,37 @@ def ended_since(instance_path: str, moment: float) -> bool:
         return _ended.get(_key(instance_path), 0) >= moment
 
 
+def stop_requests(instance_path: str) -> Optional[int]:
+    """How many times this server was asked to stop, or None while a request to stop it is going on."""
+    key = _key(instance_path)
+    with _changed:
+        op = _active.get(key)
+        # Only a request to stop or delete the server calls off another operation
+        if op and (op.cancelled or op.kind in ("stop", "kill", "delete")):
+            return None
+        return _stop_requests.get(key, 0)
+
+
 @contextlib.contextmanager
-def operation(instance_path: str, kind: str, interrupts: Iterable[str] = ()) -> Iterator[Operation]:
+def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (),
+              expected_stops: Optional[int] = None) -> Iterator[Operation]:
     """Claim the server for one operation, or raise a 409 if another one has it.
 
     Operations named in `interrupts` are called off instead. That waits for them to end, so
     don't use it on the event loop.
+
+    With `expected_stops`, a 409 as for an interrupted operation if stop_requests isn't that number
+    any more. A restart uses it so that it never brings back a server someone stopped meanwhile.
     """
     key = _key(instance_path)
     op = Operation(kind)
     deadline = time.monotonic() + INTERRUPT_TIMEOUT
     with _changed:
+        if expected_stops is not None and _stop_requests.get(key, 0) != expected_stops:
+            op.cancel()
+            op.raise_if_cancelled()
+        if kind in ("stop", "kill"):
+            _stop_requests[key] = _stop_requests.get(key, 0) + 1
         while (other := _active.get(key)) is not None:
             left = deadline - time.monotonic()
             if other.kind not in interrupts or left <= 0:

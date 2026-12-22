@@ -148,7 +148,7 @@ class ModpackEndpointTests(unittest.TestCase):
         with open(os.path.join(self.path, "docker-compose.yml")) as f:
             return yaml.safe_load(f)["services"]["mc"]
 
-    def post_update(self, body=None, running=False, restart_error=None):
+    def post_update(self, body=None, running=False, restart_error=None, stop=None, start=None):
         index = {
             "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.16"},
             "files": [cdn_file("foo", "v2", "foo-2.jar"), cdn_file("hud", "v2", "hud-${PACK_FILE}.jar", server="unsupported")],
@@ -161,16 +161,16 @@ class ModpackEndpointTests(unittest.TestCase):
                 raise modpacks.ModpackError("That version isn't part of this modpack.", 404)
             return {"version": found, "index_data": index, "mods": new_mods, "minecraft_version": "1.21.1"}
 
-        async def start(instance_id):
+        async def fake_start(instance_id, expected_stops=None):
             if restart_error:
                 raise main.HTTPException(status_code=400, detail=restart_error)
             self.started.append(instance_id)
 
         self.started = []
         with mock.patch.object(modpacks, "load_target", side_effect=load_target), \
-                mock.patch.object(main, "is_instance_up", return_value=running), \
-                mock.patch.object(main, "stop_instance") as self.stop, \
-                mock.patch.object(main, "start_instance", side_effect=start), \
+                mock.patch.object(main, "is_instance_up", side_effect=running if callable(running) else lambda path: running), \
+                mock.patch.object(main, "stop_server", side_effect=stop) as self.stop, \
+                mock.patch.object(main, "start_server", side_effect=start or fake_start), \
                 mock.patch.object(main.backups, "create_snapshot", return_value={"name": "snapshot-20260101-000000.zip", "reason": "r"}) as self.snapshot, \
                 mock.patch.object(main.backups, "prune_snapshots") as self.prune:
             return self.client.post("/api/instances/packy/modpack/update", json=body or {"version_id": "new22222"})
@@ -248,6 +248,83 @@ class ModpackEndpointTests(unittest.TestCase):
         self.assertEqual(res.json()["image"], service["image"])
         self.assertEqual(res.json()["environment"]["MODRINTH_VERSION"], "new22222")
 
+    def test_running_check_uses_the_servers_own_project(self):
+        answer = mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+        rest = ["-f", "docker-compose.yml", "ps", "-q", "--status", "running", "--status", "restarting"]
+        for host, project in ((True, ["--project-name", "isopod-instance-packy"]), (False, [])):
+            with self.subTest(host=host), mock.patch.object(main.instance_compose, "uses_host_docker", return_value=host), \
+                    mock.patch.object(main.subprocess, "run", return_value=answer) as run:
+                self.assertTrue(main.is_instance_up(self.path))
+                self.assertEqual(run.call_args.args[0], ["docker", "compose", *project, *rest])
+        answer.stdout = ""
+        with mock.patch.object(main.subprocess, "run", return_value=answer):
+            self.assertFalse(main.is_instance_up(self.path))
+
+    def test_a_server_that_is_still_starting_counts_as_running(self):
+        with main.server_operations.operation(self.path, "start"), mock.patch.object(main.subprocess, "run") as run:
+            self.assertTrue(main.is_instance_up(self.path))
+            run.assert_not_called()
+
+    def test_a_stop_during_the_update_wins(self):
+        operations = main.server_operations
+        # The start was called off, and its Stop is waiting for it to end
+        with operations.operation(self.path, "start") as start, \
+                mock.patch.object(main.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")):
+            start.cancel()
+            self.assertFalse(main.is_instance_up(self.path))
+
+        # A Stop that came before the update's check and ends after it
+        running = mock.Mock(side_effect=lambda path: True)
+        for kind in ("stop", "kill", "delete"):
+            with self.subTest(pending=kind), operations.operation(self.path, kind):
+                result = self.post_update(running=running).json()
+                self.assertEqual((result["restarted"], result["restart_error"], self.started), (False, None, []))
+        with operations.operation(self.path, "start") as start:
+            start.cancel()
+            self.assertFalse(self.post_update(running=running).json()["restarted"])
+
+        # A Stop or Force Kill at any other moment of the update, from the check to the start
+        done = mock.Mock(returncode=0, stdout="abc123", stderr="")
+        real_stop, real_start = main.stop_server, main.start_server
+        for action in (main.stop_instance, main.kill_instance, None):
+            for moment in ("during the check", "before its stop", "before its start"):
+                def at(now):
+                    if action and now == moment:
+                        action("packy")
+
+                def running(path):
+                    at("during the check")
+                    return True
+
+                def stop(instance_id, expected_stops=None):
+                    if expected_stops is not None:
+                        at("before its stop")
+                    return real_stop(instance_id, expected_stops)
+
+                async def start(instance_id, expected_stops=None):
+                    at("before its start")
+                    return await real_start(instance_id, expected_stops)
+
+                with self.subTest(action=action, moment=moment), \
+                        mock.patch.object(operations, "run", return_value=done) as run, \
+                        mock.patch.object(main, "bedrock_advertise_address", mock.AsyncMock(return_value=None)), \
+                        mock.patch.object(main, "validate_start_compose"), \
+                        mock.patch.object(main, "_compose_up", return_value=done) as up:
+                    result = self.post_update(running=running, stop=stop, start=start).json()
+                    self.assertEqual((result["restarted"], result["restart_error"]), (action is None, None))
+                    self.assertEqual(up.called, action is None)
+                    self.assertTrue(run.called)
+
+    def test_update_says_so_when_docker_cannot_tell_if_it_runs(self):
+        real_check = main.is_instance_up
+        for problem in ({"side_effect": main.subprocess.TimeoutExpired("docker", 30)},
+                        {"return_value": mock.Mock(returncode=1, stdout="", stderr="no daemon")}):
+            with self.subTest(problem=problem), mock.patch.object(main.subprocess, "run", **problem):
+                result = self.post_update(running=real_check).json()
+                self.assertFalse(result["restarted"])
+                self.assertIn("Couldn't check via Docker", result["restart_error"])
+                self.assertEqual(self.started, [])
+
     def test_update_saves_the_new_mod_list(self):
         self.post_update()
         self.assertEqual(modpacks.load_saved(self.path, "new22222")["mods"][0]["filename"], "foo-2.jar")
@@ -296,7 +373,7 @@ class ModpackEndpointTests(unittest.TestCase):
     def test_running_server_restarts_when_asked(self):
         res = self.post_update(running=True)
         self.assertTrue(res.json()["restarted"])
-        self.stop.assert_called_once_with("packy")
+        self.stop.assert_called_once_with("packy", expected_stops=mock.ANY)
         self.assertEqual(self.started, ["packy"])
 
     def test_running_server_is_left_alone_when_restart_is_off(self):

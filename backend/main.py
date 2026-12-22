@@ -887,8 +887,11 @@ def validate_start_compose(config, path: str) -> None:
 
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
+    return await start_server(instance_id)
+
+async def start_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "start") as operation:
+    with server_operations.operation(path, "start", expected_stops=expected_stops) as operation:
         return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
 
 def _compose_up(path: str, config: dict, operation: server_operations.Operation) -> subprocess.CompletedProcess:
@@ -1063,8 +1066,11 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
 
 @app.post("/api/instances/{instance_id}/stop")
 def stop_instance(instance_id: str):
+    return stop_server(instance_id)
+
+def stop_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "stop", interrupts=("start",)) as operation:
+    with server_operations.operation(path, "stop", interrupts=("start",), expected_stops=expected_stops) as operation:
         # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
         autopause.wake(path)
         repair_compose_service(path)
@@ -4573,14 +4579,22 @@ def compose_image(instance_path: str) -> str:
     return (services.get("mc") or list(services.values())[0]).get("image", "") if services else ""
 
 def is_instance_up(instance_path: str) -> bool:
+    """Whether the server is running, starting, or between two attempts of a crash loop."""
+    operation = server_operations.current(instance_path)
+    if operation and operation.kind == "start" and not operation.cancelled:
+        # There's no container yet while its image downloads
+        return True
     try:
         result = subprocess.run(
-            ["docker", "compose", "ps", "-q", "--status", "running", "--status", "restarting"],
+            instance_compose.command(instance_path, "ps", "-q", "--status", "running", "--status", "restarting"),
             cwd=instance_path, capture_output=True, text=True, timeout=30,
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0 and bool(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError) as e:
+        raise DockerStatusError("Couldn't check via Docker whether it's running.") from e
+    if result.returncode != 0:
+        print(f"Couldn't check whether {os.path.basename(instance_path)} is running: {result.stderr.strip()}")
+        raise DockerStatusError("Couldn't check via Docker whether it's running.")
+    return bool(result.stdout.strip())
 
 class ModpackUpdateRequest(BaseModel):
     version_id: str
@@ -4644,14 +4658,20 @@ async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
 
     restarted = False
     restart_error = None
-    if req.restart and await asyncio.to_thread(is_instance_up, path):
-        # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
+    if req.restart:
         try:
-            await asyncio.to_thread(stop_instance, instance_id)
-            await start_instance(instance_id)
-            restarted = True
+            stops = server_operations.stop_requests(path)
+            if stops is not None and await asyncio.to_thread(is_instance_up, path):
+                # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
+                await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
+                await start_server(instance_id, expected_stops=stops + 1)
+                restarted = True
         except HTTPException as e:
-            restart_error = e.detail
+            # Someone who stops the server meanwhile wants it to stay stopped, which is no failure
+            if server_operations.INTERRUPTED_HEADER not in (e.headers or {}):
+                restart_error = e.detail
+        except DockerStatusError as e:
+            restart_error = str(e)
 
     return {
         "version_number": version.get("version_number"),
