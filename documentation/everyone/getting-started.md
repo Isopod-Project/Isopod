@@ -275,6 +275,7 @@ Before you change a server's Minecraft version, server type, loader version, mod
 - **Changed your mind?** A deleted server is kept for 7 days with its worlds and backups. Click **Restore** under **Settings → Deleted Servers**. If another server uses its name or port by then, the restored one gets a new one.
 - **Need the space?** Deleted servers still take up disk space. Click **Remove** in the same place, or tick **Delete permanently now** when you delete a server.
 - If some files can't be removed, Isopod says which ones and why, and you can try again from the same list.
+- If you set a global backup folder and it can't be found, for example because its drive isn't connected, Isopod doesn't delete servers until it's back.
 
 ## 💥 Crashes and Auto-Restart
 Isopod watches for servers that stop on their own. Stopping or killing a server from the dashboard never counts as a crash, and neither does a clean `/stop` from inside the game.
