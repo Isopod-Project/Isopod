@@ -7,6 +7,7 @@ import zipfile
 import tempfile
 import asyncio
 import contextlib
+import functools
 import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +19,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import Callable, Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -50,6 +51,7 @@ from . import banner
 from . import self_update
 from . import server_properties
 from . import safe_files
+from . import state_files
 from . import server_operations
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -187,19 +189,16 @@ except docker.errors.DockerException:
     print("Warning: Could not connect to Docker daemon.")
     docker_client = None
 
+def get_settings_path() -> str:
+    return os.path.join(SERVERS_DIR, "isopod_settings.json")
+
 def get_docker_client():
     global docker_client
     if docker_client is None:
         try:
-            settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
             socket_path = None
-            if not instance_compose.uses_host_docker() and os.path.exists(settings_path):
-                try:
-                    with open(settings_path, "r") as f:
-                        cfg = json.load(f)
-                        socket_path = cfg.get("dockerSocket")
-                except Exception:
-                    pass
+            if not instance_compose.uses_host_docker():
+                socket_path = (state_files.read(get_settings_path()) or {}).get("dockerSocket")
             if socket_path and os.path.exists(socket_path):
                 docker_client = docker.DockerClient(base_url=f"unix://{socket_path}")
             else:
@@ -327,39 +326,60 @@ def get_instance_path(instance_id: str) -> str:
         raise HTTPException(status_code=404, detail="Instance not found")
     return path
 
+DEFAULT_INSTANCE_META = {"group": "No group"}
+
+def instance_meta_path(instance_path: str) -> str:
+    return os.path.join(instance_path, "isopod-meta.json")
+
 def get_instance_meta(instance_path: str) -> dict:
-    meta_path = os.path.join(instance_path, "isopod-meta.json")
-    if os.path.exists(meta_path):
+    meta = state_files.read(instance_meta_path(instance_path))
+    return dict(DEFAULT_INSTANCE_META) if meta is None else meta
+
+def change_instance_meta(instance_path: str, change: Callable[[dict], Optional[dict]]) -> bool:
+    """Merge what `change` makes of the instance's current metadata into it. Requests do this from
+    several threads, so one waits for the other. Nothing is saved if `change` returns None."""
+    def merge(current: Optional[dict]) -> Optional[dict]:
+        meta = dict(DEFAULT_INSTANCE_META) if current is None else current
+        changes = change(meta)
+        return None if changes is None else {**meta, **changes}
+    return state_files.update(instance_meta_path(instance_path), merge)
+
+def save_instance_meta(instance_path: str, meta: dict, only_if: Optional[dict] = None) -> bool:
+    """Merge into the instance's metadata. With only_if, nothing is saved unless the metadata
+    still has those values."""
+    def change(current: dict) -> Optional[dict]:
+        if only_if and any(current.get(k) != v for k, v in only_if.items()):
+            return None
+        return meta
+    return change_instance_meta(instance_path, change)
+
+def try_save_instance_meta(instance_path: str, meta: dict) -> None:
+    """For when stopping a server or recording its crash matters more than the metadata."""
+    try:
+        save_instance_meta(instance_path, meta)
+    except OSError as e:
+        print(f"Couldn't save the metadata of {os.path.basename(instance_path)}: {e}")
+
+_player_change_locks: Dict[str, threading.RLock] = {}
+_player_change_locks_guard = threading.Lock()
+# Longer than a change that has to wait for a few console commands to time out
+PLAYER_CHANGE_WAIT = 60
+
+def one_player_change_at_a_time(handler):
+    """Saving players reads the pending live changes, runs console commands and saves what is still
+    pending. Two of those at once on one server could lose a change, so the second waits (#320)."""
+    @functools.wraps(handler)
+    def wrapper(instance_id: str, *args, **kwargs):
+        path = get_instance_path(instance_id)
+        with _player_change_locks_guard:
+            lock = _player_change_locks.setdefault(path, threading.RLock())
+        if not lock.acquire(timeout=PLAYER_CHANGE_WAIT):
+            raise HTTPException(status_code=409, detail="Another player change on this server is still being applied. Try again in a moment.")
         try:
-            with open(meta_path, 'r') as f:
-                return json.load(f)
-        except: pass
-    return {"group": "No group"}
-
-_instance_meta_lock = threading.Lock()
-
-def save_instance_meta(instance_path: str, meta: dict, only_if: Optional[dict] = None):
-    """Merge into the instance's metadata. Requests do this from several threads, so one waits for
-    the other, and the file is replaced in one step so a reader never gets half of it.
-
-    With only_if, nothing is saved unless the metadata still has those values."""
-    meta_path = os.path.join(instance_path, "isopod-meta.json")
-    with _instance_meta_lock:
-        existing = get_instance_meta(instance_path)
-        if only_if and any(existing.get(k) != v for k, v in only_if.items()):
-            return
-        existing.update(meta)
-        fd, tmp = tempfile.mkstemp(prefix=".isopod-meta.", suffix=".tmp", dir=instance_path)
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(existing, f, indent=2)
-            if os.path.exists(meta_path):
-                shutil.copymode(meta_path, tmp)
-            os.replace(tmp, meta_path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.remove(tmp)
-            raise
+            return handler(instance_id, *args, **kwargs)
+        finally:
+            lock.release()
+    return wrapper
 
 @app.get("/api/instances", response_model=List[Instance])
 def list_instances():
@@ -487,9 +507,7 @@ class RenameGroupRequest(BaseModel):
 @app.post("/api/instances/{instance_id}/group")
 def set_instance_group(instance_id: str, req: SetGroupRequest):
     path = get_instance_path(instance_id)
-    meta = get_instance_meta(path)
-    meta["group"] = req.group
-    save_instance_meta(path, meta)
+    save_instance_meta(path, {"group": req.group})
     return {"id": instance_id, "group": req.group}
 
 @app.delete("/api/groups/{group_name}")
@@ -504,10 +522,8 @@ def delete_group(group_name: str):
 
     for entry in os.scandir(SERVERS_DIR):
         if entry.is_dir():
-            meta = get_instance_meta(entry.path)
-            if meta.get("group") == group_name:
-                meta["group"] = "No group"
-                save_instance_meta(entry.path, meta)
+            if (get_instance_meta(entry.path).get("group") == group_name
+                    and save_instance_meta(entry.path, {"group": "No group"}, only_if={"group": group_name})):
                 count += 1
     return {"message": f"Group dissolved. {count} instances moved to 'No group'.", "count": count}
 
@@ -523,10 +539,8 @@ def rename_group(group_name: str, req: RenameGroupRequest):
 
     for entry in os.scandir(SERVERS_DIR):
         if entry.is_dir():
-            meta = get_instance_meta(entry.path)
-            if meta.get("group") == group_name:
-                meta["group"] = req.new_name
-                save_instance_meta(entry.path, meta)
+            if (get_instance_meta(entry.path).get("group") == group_name
+                    and save_instance_meta(entry.path, {"group": req.new_name}, only_if={"group": group_name})):
                 count += 1
     return {"message": f"Group renamed. {count} instances updated.", "count": count}
 
@@ -1087,7 +1101,7 @@ def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
     with server_operations.operation(path, "kill", interrupts=("start", "stop")) as operation:
         # A killed container exits non-zero; this keeps it from showing as crashed
-        save_instance_meta(path, {"manual_stop_at": time.time()})
+        try_save_instance_meta(path, {"manual_stop_at": time.time()})
         repair_compose_service(path)
         result = server_operations.run(instance_compose.command(path, "kill"), cwd=path, op=operation,
                                        timeout=server_operations.KILL_TIMEOUT, doing="killing the server")
@@ -1740,6 +1754,7 @@ def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> No
 
 
 @app.put("/api/instances/{instance_id}/users")
+@one_player_change_at_a_time
 def update_instance_users(
     instance_id: str,
     payload: Union[UpdateUsersPayload, List[WhitelistUser]] = Body(...),
@@ -2079,6 +2094,7 @@ def get_instance_users_sync(instance_id: str):
 
 
 @app.post("/api/instances/{instance_id}/users/sync")
+@one_player_change_at_a_time
 def reconcile_instance_users_sync(instance_id: str):
     """Safely retry live permission synchronization and reconcile access files from users.json (#224)."""
     path = get_instance_path(instance_id)
@@ -2202,6 +2218,7 @@ def get_legacy_whitelist(instance_id: str, response: Response):
 
 @app.put("/api/instances/{instance_id}/whitelist")
 @app.post("/api/instances/{instance_id}/whitelist")
+@one_player_change_at_a_time
 def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict]], response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
@@ -2236,6 +2253,7 @@ def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict
 
 
 @app.delete("/api/instances/{instance_id}/whitelist/{user_name}")
+@one_player_change_at_a_time
 def delete_legacy_whitelist_user(instance_id: str, user_name: str, response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
@@ -2420,15 +2438,7 @@ def health():
 
 @app.get("/api/settings")
 def get_settings():
-    settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
-    if os.path.exists(settings_path):
-        try:
-            with open(settings_path, "r") as f:
-                saved = json.load(f)
-                return {**DEFAULT_SETTINGS, **saved}
-        except Exception:
-            return DEFAULT_SETTINGS.copy()
-    return DEFAULT_SETTINGS.copy()
+    return {**DEFAULT_SETTINGS, **(state_files.read(get_settings_path()) or {})}
 
 @app.put("/api/settings")
 def update_settings(new_settings: Dict[str, Any]):
@@ -2442,10 +2452,8 @@ def update_settings(new_settings: Dict[str, Any]):
         raise HTTPException(status_code=400, detail="Layout must be instance or console.")
     if "bedrockAddress" in new_settings:
         new_settings["bedrockAddress"] = bedrock_address
-    settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
     os.makedirs(SERVERS_DIR, exist_ok=True)
-    with open(settings_path, "w") as f:
-        json.dump(new_settings, f, indent=4)
+    state_files.update(get_settings_path(), lambda _: new_settings, indent=4)
     return {"message": "Settings updated"}
 
 class CurseForgeKeyRequest(BaseModel):
@@ -3656,8 +3664,8 @@ def export_instance(
                         # Stored backups would bloat the export; they stay with the original instance.
                         include = False
                     elif len(parts) == 1:
-                        # Root files like docker-compose.yml, icon.png, metadata.json
-                        if configs:
+                        # Root files like docker-compose.yml, icon.png, isopod-meta.json
+                        if configs and not state_files.is_leftover(file):
                             include = True
                     elif parts[0] == "data":
                         if len(parts) == 2:
@@ -4017,6 +4025,7 @@ def get_banned_players(instance_id: str):
     return players.read_bans(os.path.join(get_instance_path(instance_id), "data"))
 
 @app.post("/api/instances/{instance_id}/players/{name}/action")
+@one_player_change_at_a_time
 def player_action(instance_id: str, name: str, req: PlayerActionRequest):
     """Kick, ban, unban, op/deop, whitelist, message or teleport one player.
 
@@ -4256,10 +4265,14 @@ def take_pre_update_snapshot(path: str, reason: str, fresh: bool = False, reques
     }})
     return snapshot
 
+def discard_pending_snapshot(path: str, pending: dict) -> None:
+    """Stop offering this snapshot, unless a newer change has been recorded since it was read."""
+    save_instance_meta(path, {"pending_snapshot": None}, only_if={"pending_snapshot": pending})
+
 def clear_pending_snapshot(path: str, name: Optional[str] = None) -> None:
     pending = get_instance_meta(path).get("pending_snapshot")
     if pending and (name is None or pending.get("name") == name):
-        save_instance_meta(path, {"pending_snapshot": None})
+        discard_pending_snapshot(path, pending)
 
 def _container_started_at(container) -> float:
     return _docker_time((container.attrs.get("State") or {}).get("StartedAt"))
@@ -4272,10 +4285,10 @@ def current_pending_snapshot(path: str, containers, is_ready: bool) -> Optional[
     try:
         backups.backup_file_path(path, pending.get("name", ""))
     except (ValueError, FileNotFoundError):
-        clear_pending_snapshot(path)
+        discard_pending_snapshot(path, pending)
         return None
     if is_ready and any(_container_started_at(c) > pending.get("changed", 0) for c in containers):
-        clear_pending_snapshot(path)
+        discard_pending_snapshot(path, pending)
         return None
     return pending
 
@@ -4501,7 +4514,7 @@ def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
         with server_operations.operation(path, "stop") as operation:
             if server_operations.ended_since(path, crashed_at):
                 return
-            save_instance_meta(path, meta)
+            try_save_instance_meta(path, meta)
             result = server_operations.run(instance_compose.command(path, "stop"), cwd=path, op=operation,
                                            timeout=120, doing="stopping the server")
     except HTTPException as e:
@@ -4518,7 +4531,7 @@ def _container_log_tail(container_id: str) -> str:
 
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
-    save_meta=save_instance_meta,
+    save_meta=try_save_instance_meta,
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
     container_log=_container_log_tail,
@@ -5170,6 +5183,18 @@ def cf_installed_files(instance_path: str) -> Dict[str, dict]:
     """CurseForge mods Isopod downloaded: project ID -> {slug, name, file, mod_id}."""
     return dict(get_instance_meta(instance_path).get("curseforge_files") or {})
 
+def record_cf_file(instance_path: str, project_id: str, record: Optional[dict]) -> None:
+    """Add or replace one project's record, or remove it with None, leaving the others as they are now."""
+    def change(meta: dict) -> Optional[dict]:
+        records = dict(meta.get("curseforge_files") or {})
+        if record is None and project_id not in records:
+            return None
+        records.pop(project_id, None)
+        if record is not None:
+            records[project_id] = record
+        return {"curseforge_files": records}
+    change_instance_meta(instance_path, change)
+
 def cf_project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
     """The CurseForge project ID a mod file came from, or None. Matching the jar's mod ID too
     keeps the link after the server swaps the file for a newer version."""
@@ -5724,9 +5749,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
             deleted = True
 
-            cf_records = cf_installed_files(base_path)
-            if cf_records.pop(target, None) is not None:
-                save_instance_meta(base_path, {"curseforge_files": cf_records})
+            record_cf_file(base_path, target, None)
     except Exception as e:
         print(f"Error removing mod from compose: {e}")
 
@@ -6085,7 +6108,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     timeout=content_limits.DEFAULT_METADATA_DEADLINE,
                 )).get("id")
                 cf_records[cid] = {"slug": project["slug"], "name": project["name"], "file": file["fileName"], "mod_id": jar_id}
-                save_instance_meta(path, {"curseforge_files": cf_records})
+                record_cf_file(path, cid, cf_records[cid])
                 existing_stems.add(file["fileName"].lower().replace(".jar", ""))
                 if jar_id:
                     existing_ids.add(jar_id.lower())

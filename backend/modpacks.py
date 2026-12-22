@@ -18,7 +18,7 @@ from typing import Dict, List, Optional
 
 import httpx
 
-from . import content_limits, safe_files
+from . import content_limits, safe_files, state_files
 
 MODRINTH_API = "https://api.modrinth.com/v2"
 
@@ -223,8 +223,7 @@ def save(instance_path: str, modpack: str, version_id: str, mods: List[dict]) ->
 
 
 def _write(instance_path: str, saved: dict) -> None:
-    with open(_index_path(instance_path), "w") as f:
-        json.dump(saved, f, indent=2)
+    state_files.write(_index_path(instance_path), saved)
 
 
 async def save_from_index(client: httpx.AsyncClient, instance_path: str, modpack: str, version_id: str, index_data: dict) -> None:
