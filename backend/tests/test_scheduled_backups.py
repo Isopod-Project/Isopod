@@ -51,15 +51,14 @@ class ScheduleCase(unittest.TestCase):
         self.write(os.path.join(self.server, "data", "world", "region", "r.0.0.mca"), text)
 
     def run_due(self, hours=0):
-        """Let time pass and run the schedule. Backups on disk get older along with it."""
+        """Let time pass and run the schedule. A new backup gets the pretend time, not the real one."""
         self.now += hours * HOUR
-        for name in os.listdir(self.servers):
-            path = os.path.join(self.servers, name)
-            for item in backups.list_backups(path):
-                file = os.path.join(backups.backups_dir(path), item["name"])
-                if item["created"] > self.now - hours * HOUR - 60:
-                    os.utime(file, (self.now - hours * HOUR,) * 2)
+        paths = [os.path.join(self.servers, name) for name in os.listdir(self.servers)]
+        before = {path: self.names(path) for path in paths}
         backups.run_due_backups(self.servers, main.get_instance_meta, main.try_save_instance_meta, lambda _: self.idle)
+        for path in paths:
+            for name in set(self.names(path)) - set(before[path]):
+                os.utime(os.path.join(backups.backups_dir(path), name), (self.now, self.now))
 
     def names(self, path=None):
         return [b["name"] for b in backups.list_backups(path or self.server)]
@@ -157,6 +156,7 @@ class UnchangedWorldTests(ScheduleCase):
         self.run_due()
         with open(os.path.join(self.server, "backups", self.names()[0]), "wb") as f:
             f.write(b"not a zip")
+        os.utime(f.name, (self.now, self.now))
         self.run_due(2)
         self.assertEqual(self.last()["result"], "created")
         self.assertEqual(len(self.names()), 2)
