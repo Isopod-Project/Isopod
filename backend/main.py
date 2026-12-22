@@ -3559,15 +3559,17 @@ def sync_bedrock_port_env(service: dict) -> None:
     elif bedrock.BEDROCK_PORT_ENV in env:
         env[bedrock.BEDROCK_PORT_ENV] = str(port)
 
-# Duplicates are made in here and moved out when they're complete. Nothing in it counts as a server,
-# since a server's docker-compose.yml is directly in a folder of SERVERS_DIR.
-UNFINISHED_COPIES_DIR = ".isopod-copies"
+# Each duplicate is made inside its own folder with this prefix and moved out when it's complete. It
+# doesn't count as a server there: a server's docker-compose.yml is directly in a folder of SERVERS_DIR.
+UNFINISHED_COPY_PREFIX = ".isopod-copy-"
 # One duplicate at a time picks its name and ports, so that no two pick the same
 _publishing = threading.Lock()
 
 def remove_unfinished_copies() -> None:
     """Remove what's left of duplicates that Isopod was stopped in the middle of."""
-    shutil.rmtree(os.path.join(SERVERS_DIR, UNFINISHED_COPIES_DIR), ignore_errors=True)
+    for entry in list(os.scandir(SERVERS_DIR)):
+        if entry.name.startswith(UNFINISHED_COPY_PREFIX) and entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path, ignore_errors=True)
 
 @app.post("/api/instances/{instance_id}/duplicate")
 def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
@@ -3579,8 +3581,8 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     # Refuses a bad name before the work starts
     new_instance_dir(new_display_name)
 
-    unfinished = os.path.join(SERVERS_DIR, UNFINISHED_COPIES_DIR)
-    copy_path = os.path.join(unfinished, secrets.token_hex(8))
+    unfinished = os.path.join(SERVERS_DIR, UNFINISHED_COPY_PREFIX + secrets.token_hex(8))
+    copy_path = os.path.join(unfinished, "server")
     try:
         _copy_instance(old_path, copy_path)
         with _publishing:
@@ -3592,10 +3594,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
                 print(f"Failed to set up the copy of {instance_id}: {e}")
                 raise HTTPException(status_code=500, detail="Couldn't set up the copy, so the server wasn't duplicated.")
     finally:
-        shutil.rmtree(copy_path, ignore_errors=True)
-        # Unless another copy is being made
-        with contextlib.suppress(OSError):
-            os.rmdir(unfinished)
+        shutil.rmtree(unfinished, ignore_errors=True)
     return {"id": new_slug, "message": "Instance duplicated"}
 
 def _copy_instance(old_path: str, copy_path: str) -> None:
@@ -6712,8 +6711,11 @@ async def update_check_loop():
 
 @app.on_event("startup")
 async def startup_event():
-    # Can be many gigabytes. Nothing waits for it.
-    threading.Thread(target=remove_unfinished_copies, daemon=True).start()
+    # Before a new duplicate can be started
+    try:
+        await asyncio.to_thread(remove_unfinished_copies)
+    except OSError as exc:
+        print(f"Warning: could not remove unfinished duplicates: {exc}")
     banner.print_banner(ISOPOD_VERSION)
     # Until the admin exists, put the one-time setup code in the container log (#228)
     auth_store.announce_setup_code()

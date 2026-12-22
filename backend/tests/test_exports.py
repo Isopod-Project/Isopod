@@ -308,6 +308,13 @@ class LifecycleTests(ExportCase):
         self.assertIn("isopod_copy", text)
         self.assertNotIn("25565:25565", text)
 
+    def test_a_restart_removes_unfinished_duplicates_only(self):
+        self.go_on.set()
+        os.makedirs(os.path.join(self.servers, main.UNFINISHED_COPY_PREFIX + "ab12", "server", "data"))
+        main.remove_unfinished_copies()
+        self.assertEqual(os.listdir(self.servers), ["one"])
+        self.assertTrue(os.path.exists(os.path.join(self.path, "docker-compose.yml")))
+
     def test_a_duplicate_that_cannot_be_set_up_leaves_nothing(self):
         self.go_on.set()
         with mock.patch.object(main, "_set_up_copy", side_effect=ValueError("broken")), self.assertRaises(HTTPException):
