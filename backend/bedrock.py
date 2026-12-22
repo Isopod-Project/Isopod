@@ -14,6 +14,7 @@ publishes a UDP port (ISOPOD_BEDROCK_PORT) for Geyser's Bedrock listener.
 """
 import os
 import re
+import stat
 import subprocess
 import time
 import ipaddress
@@ -353,12 +354,22 @@ def remove_crossplay_jars(data_dir: str) -> List[str]:
     return removed
 
 
+def _has_level(world: str, dir_fd: Optional[int]) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(os.path.join(world, "level.dat"), dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
 def find_world_dirs(data_dir: str) -> List[str]:
     """["worlds"] when data/worlds/ holds a Bedrock world, else []."""
     worlds = os.path.join(data_dir, "worlds")
-    if not os.path.isdir(worlds):
+    try:
+        with safe_files.open_folder(data_dir, worlds) as at:
+            has_world = any(e.is_dir(follow_symlinks=False) and _has_level(e.path, at)
+                            for e in os.scandir(worlds if at is None else at))
+    except (FileNotFoundError, safe_files.UnsafePathError):
         return []
-    has_world = any(e.is_dir() and os.path.isfile(os.path.join(e.path, "level.dat")) for e in os.scandir(worlds))
     return ["worlds"] if has_world else []
 
 

@@ -4814,7 +4814,7 @@ def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.Arc
         label=os.path.basename(jar_path),
     )
     try:
-        with safe_files.open_file(jar_path) as jar, zipfile.ZipFile(jar) as z:
+        with safe_files.open_mod(jar_path) as jar, zipfile.ZipFile(jar) as z:
             infos = z.infolist()
             info_map = {}
             for info in infos:

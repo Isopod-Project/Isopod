@@ -207,7 +207,7 @@ def _entry(key: tuple, read, filename: str) -> dict:
 
 
 def _read_file(path: str) -> bytes:
-    with safe_files.open_file(path) as f:
+    with safe_files.open_mod(path) as f:
         return f.read()
 
 

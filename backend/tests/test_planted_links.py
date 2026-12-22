@@ -138,15 +138,18 @@ class ReadTests(PlantedLinksTestCase):
             new = main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))["id"]
         self.assertFalse(os.path.lexists(os.path.join(self.servers, new, "data", "world", "sock")))
 
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "needs dir_fd")
     def test_unreadable_folder_fails_instead_of_leaving_it_out(self):
         real = os.scandir
+        world = os.stat(os.path.join(self.data, "world")).st_ino
 
         def scandir(path="."):
-            if str(path).endswith("world"):
+            if os.stat(path).st_ino == world:
                 raise OSError(errno.EIO, "I/O error")
             return real(path)
 
-        with mock.patch.object(os, "scandir", side_effect=scandir):
+        with mock.patch.object(os, "scandir", side_effect=scandir), \
+                mock.patch.object(backups, "find_world_dirs", return_value=["world"]):
             with self.assertRaises(HTTPException):
                 main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))
             with self.assertRaises(OSError):
@@ -156,40 +159,45 @@ class ReadTests(PlantedLinksTestCase):
         self.assertEqual(sorted(os.listdir(self.servers)), [".secret.json", "inst", "victim"])
         self.assertEqual(os.listdir(os.path.join(self.inst, "backups")), [])
 
-    def test_file_deleted_while_copying_is_left_out(self):
-        gone = os.path.join(self.data, "world", "temp.dat")
+    def during_copy(self, change):
+        """Run a backup and a duplicate, calling change() once each after a folder is listed and before its files are opened."""
+        real = safe_files._open_entry
         for run in (lambda: backups.create_backup(self.inst),
                     lambda: main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))):
-            self.write(gone, "x")
-            real = safe_files._open_beneath
+            undo = []
 
-            def beneath(root, rel):
-                if rel.endswith("level.dat") and os.path.exists(gone):
-                    os.remove(gone)
-                return real(root, rel)
+            def opened(entry, dir_fd):
+                if not undo and os.path.basename(entry) in ("level.dat", "temp.dat"):
+                    undo.append(change())
+                return real(entry, dir_fd)
 
-            # level.dat is listed with temp.dat, so whichever comes first, nothing may fail
-            with mock.patch.object(safe_files, "_open_beneath", side_effect=beneath):
+            with mock.patch.object(safe_files, "_open_entry", side_effect=opened):
                 run()
+            self.assertTrue(undo)
+            undo[0]()
 
+    def test_file_deleted_while_copying_is_left_out(self):
+        paths = [os.path.join(self.data, "world", n) for n in ("level.dat", "temp.dat")]
+
+        def change():
+            for path in paths:
+                os.remove(path)
+            return lambda: [self.write(p, "x") for p in paths]
+
+        self.write(paths[1], "x")
+        self.during_copy(change)
+
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "needs dir_fd")
     def test_folder_swapped_for_a_link_while_copying(self):
-        """The server swaps a folder for a link after it was listed and before its files are opened."""
-        for run in (lambda: zipfile.ZipFile(os.path.join(self.inst, "backups", backups.create_backup(self.inst)["name"])).close(),
-                    lambda: main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))):
-            world, aside = os.path.join(self.data, "world"), os.path.join(self.data, "aside")
-            real = safe_files._open_beneath
+        world, aside = os.path.join(self.data, "world"), os.path.join(self.data, "aside")
 
-            def beneath(root, rel):
-                if not os.path.exists(aside):
-                    os.rename(world, aside)
-                    os.symlink(os.path.join(self.victim, "world"), world)
-                return real(root, rel)
+        def change():
+            os.rename(world, aside)
+            os.symlink(os.path.join(self.victim, "world"), world)
+            return lambda: (os.remove(world), os.rename(aside, world))
 
-            os.remove(os.path.join(self.data, "server.properties")) if os.path.lexists(os.path.join(self.data, "server.properties")) else None
-            with mock.patch.object(safe_files, "_open_beneath", side_effect=beneath):
-                run()
-            os.remove(world)
-            os.rename(aside, world)
+        os.remove(os.path.join(self.data, "server.properties"))
+        self.during_copy(change)
         for root, _dirs, files in os.walk(self.servers):
             for name in files:
                 path = os.path.join(root, name)
@@ -199,6 +207,50 @@ class ReadTests(PlantedLinksTestCase):
                     self.assert_no_secret_in(path)
                 else:
                     self.assertNotIn("SECRET", self.read(path), path)
+
+    def test_link_swapped_for_a_folder_while_copying(self):
+        """Once copied as a link, it's never written through, even if the source becomes a real folder."""
+        planted = os.path.join(self.data, "world2")
+        os.chmod(self.victim, 0o700)
+        os.remove(planted)
+        os.symlink(self.victim, planted)
+        real = os.symlink
+
+        def symlink(target, path, **kwargs):
+            real(target, path, **kwargs)
+            if target == self.victim:
+                os.remove(planted)
+                os.makedirs(planted)
+                self.write(os.path.join(planted, "marker"), "x")
+
+        with mock.patch.object(os, "symlink", side_effect=symlink):
+            main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))
+        self.assertFalse(os.path.islink(planted))
+        self.assertEqual(os.listdir(self.victim), ["world"])
+        if os.name != "nt":
+            self.assertEqual(os.stat(self.victim).st_mode & 0o777, 0o700)
+
+    def test_mods_folder_swapped_after_it_was_checked(self):
+        jar = os.path.join(self.victim, "x.jar")
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("fabric.mod.json", '{"id": "outside_id"}')
+        self.link(self.victim, "mods")
+        mods = os.path.join(self.data, "mods")
+        self.assertNotEqual(main.parse_mod_jar_metadata(os.path.join(mods, "x.jar"))["id"], "outside_id")
+        with self.assertRaises(safe_files.UnsafePathError):
+            rollback._read_file(os.path.join(mods, "x.jar"))
+
+    def test_linked_folders_are_not_listed(self):
+        os.makedirs(os.path.join(self.victim, "W"))
+        for name in ("W/level.dat", "crash.txt"):
+            self.write(os.path.join(self.victim, *name.split("/")), "x")
+        for folder in ("worlds", "crash-reports"):
+            self.link(self.victim, folder)
+        real, listed = os.scandir, []
+        with mock.patch.object(os, "scandir", side_effect=lambda p=".": listed.append(os.stat(p).st_ino) or real(p)):
+            self.assertEqual(bedrock.find_world_dirs(self.data), [])
+            self.assertIsNone(crashes.latest_crash_report(self.inst))
+        self.assertNotIn(os.stat(self.victim).st_ino, listed)
 
     def test_no_descriptors_leak(self):
         if not os.path.isdir("/proc/self/fd"):

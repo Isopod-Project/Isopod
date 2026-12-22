@@ -175,18 +175,19 @@ JAR_RE = re.compile(r"[\w.+\-]+\.jar")
 def latest_crash_report(instance_path: str, mod_files: List[str] = ()) -> Optional[dict]:
     """The newest report in data/crash-reports, with what analyze_report finds in it."""
     report_dir = os.path.join(instance_path, "data", "crash-reports")
-    if not os.path.isdir(report_dir):
-        return None
-    reports = [e for e in os.scandir(report_dir) if e.is_file() and e.name.endswith(".txt")]
-    if not reports:
-        return None
-    newest = max(reports, key=lambda e: e.stat().st_mtime)
+    data_dir = os.path.join(instance_path, "data")
     try:
-        with safe_files.open_text(newest.path, os.path.join(instance_path, "data")) as f:
+        with safe_files.open_folder(data_dir, report_dir) as at:
+            reports = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(report_dir if at is None else at)
+                       if e.is_file(follow_symlinks=False) and e.name.endswith(".txt")]
+        if not reports:
+            return None
+        created, name = max(reports)
+        with safe_files.open_text(os.path.join(report_dir, name), data_dir) as f:
             text = f.read(MAX_REPORT_CHARS)
-    except safe_files.UnsafePathError:
+    except (FileNotFoundError, safe_files.UnsafePathError):
         return None
-    return {"name": newest.name, "created": newest.stat().st_mtime, "text": text, **analyze_report(text, mod_files)}
+    return {"name": name, "created": created, "text": text, **analyze_report(text, mod_files)}
 
 
 def _suspected_mods(lines: List[str]) -> List[str]:

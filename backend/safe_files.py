@@ -17,7 +17,7 @@ import stat
 import time
 import zipfile
 from contextlib import contextmanager
-from typing import Any, BinaryIO, Iterable, Iterator, List, Optional, TextIO
+from typing import Any, BinaryIO, Callable, Iterable, Iterator, List, Optional, TextIO, Tuple
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
@@ -156,6 +156,12 @@ def open_file(path: str) -> BinaryIO:
     return _open_beneath(os.path.dirname(os.path.abspath(path)), os.path.basename(path))
 
 
+def open_mod(path: str) -> BinaryIO:
+    """Open a file directly in a mods or plugins folder. The server can swap that folder for a
+    link, but not the one it's in (data/, or the instance's own folder)."""
+    return open_inside(os.path.dirname(os.path.dirname(os.path.abspath(path))), path)
+
+
 def open_text(path: str, root: Optional[str] = None, encoding: str = "utf-8") -> TextIO:
     """Open a text file for reading. Pass root when path is deeper than a folder the server can't swap."""
     return io.TextIOWrapper(open_inside(root, path) if root else open_file(path), encoding=encoding, errors="replace")
@@ -228,22 +234,44 @@ def walk_error(e: OSError) -> None:
         raise e
 
 
-def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str) -> bool:
-    """Add a file to zipf. Returns False, adding nothing, for a link out of root, a special file,
-    or one that's gone: a running server deletes temporary files while they're being archived."""
+def walk(root: str, folder: str) -> Iterator[Tuple[str, List[str], List[str], Callable[[str], str], Optional[int]]]:
+    """Like os.walk for a folder inside root, but holding each folder open while it's listed.
+
+    Yields (path from folder, folder names, file names, entry, dir_fd). Reach an entry with
+    entry(name) and that dir_fd: whatever the server swaps meanwhile, it's still the folder that
+    was listed. Links to folders are listed as folders but never entered.
+    """
+    with open_folder(root, folder) as at:
+        if at is None:
+            top = os.path.realpath(folder)
+            for current, dirs, files in os.walk(top, onerror=walk_error):
+                yield os.path.relpath(current, top), dirs, files, lambda n, c=current: os.path.join(c, n), None
+        else:
+            for current, dirs, files, fd in os.fwalk(".", onerror=walk_error, dir_fd=at):
+                yield os.path.normpath(current), dirs, files, lambda n: n, fd
+
+
+def _open_entry(entry: str, dir_fd: Optional[int]) -> BinaryIO:
+    """Open a file listed by walk(), refusing links and special files."""
     try:
-        src = open_inside(root, path)
-    except UnsafePathError as e:
+        return _regular(os.open(entry, _READ, dir_fd=dir_fd), os.path.basename(entry))
+    except UnsafePathError:
+        raise
+    except OSError as e:
+        raise _unsafe(e, os.path.basename(entry)) from e
+
+
+def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: str) -> bool:
+    try:
+        try:
+            src = open_source()
+        except FileNotFoundError:
+            # Files saved by renaming can be missing for a moment
+            time.sleep(0.05)
+            src = open_source()
+    except (UnsafePathError, FileNotFoundError) as e:
         print(f"Left {arcname} out of the archive: {e}")
         return False
-    except FileNotFoundError:
-        # Files saved by renaming can be missing for a moment
-        time.sleep(0.05)
-        try:
-            src = open_inside(root, path)
-        except (UnsafePathError, FileNotFoundError):
-            print(f"Left {arcname} out of the archive: it's gone.")
-            return False
     with src:
         st = os.fstat(src.fileno())
         # Zip can't store dates before 1980
@@ -256,18 +284,31 @@ def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str) -> bool:
     return True
 
 
+def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str) -> bool:
+    """Add a file to zipf. Returns False, adding nothing, for a link out of root, a special file,
+    or one that's gone: a running server deletes temporary files while they're being archived."""
+    return _zip(zipf, lambda: open_inside(root, path), arcname)
+
+
 def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip: Iterable[str] = ()) -> None:
     """Add folder's files to zipf under their path from arc_root, leaving out links that lead outside root."""
-    if not is_inside(root, folder):
-        print(f"Left {os.path.basename(folder)} out of the archive: it's a link to somewhere outside this server's folder.")
-        return
-    top = os.path.realpath(folder)
     prefix = os.path.relpath(folder, arc_root)
-    for current, _dirs, files in os.walk(top, onerror=walk_error):
-        for name in files:
-            if name not in skip:
-                full = os.path.join(current, name)
-                zip_file(zipf, root, full, os.path.normpath(os.path.join(prefix, os.path.relpath(full, top))))
+    try:
+        for rel, _dirs, files, entry, at in walk(root, folder):
+            for name in files:
+                if name in skip:
+                    continue
+
+                def source() -> BinaryIO:
+                    try:
+                        return _open_entry(entry(name), at)
+                    except UnsafePathError:
+                        # A link to one of the server's own files is fine
+                        return open_inside(root, os.path.join(folder, rel, name))
+
+                _zip(zipf, source, os.path.normpath(os.path.join(prefix, rel, name)))
+    except UnsafePathError as e:
+        print(f"Left {os.path.basename(folder)} out of the archive: {e}")
 
 
 def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:
@@ -278,39 +319,42 @@ def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:
     """
     os.makedirs(dst)
     try:
-        _copy_into(os.path.realpath(src), dst, set(skip))
+        _copy_into(src, dst, set(skip))
     except BaseException:
         shutil.rmtree(dst, ignore_errors=True)
         raise
 
 
-def _copy_into(base: str, dst: str, skip: set) -> None:
+def _copy_into(src: str, dst: str, skip: set) -> None:
     folders = []
-    for current, dirs, files in os.walk(base, onerror=walk_error):
-        rel = os.path.relpath(current, base)
+    for rel, dirs, files, entry, at in walk(src, src):
         target = os.path.normpath(os.path.join(dst, rel))
-        os.makedirs(target, exist_ok=True)
-        try:
-            folders.append((target, os.lstat(current)))
-        except FileNotFoundError:
-            pass
-        dirs[:] = [d for d in dirs if d not in skip]
-        for name in dirs + [f for f in files if f not in skip]:
-            path = os.path.join(current, name)
+        if rel != ".":
+            os.mkdir(target)
+        folders.append((target, os.stat(entry("."), dir_fd=at)))
+        names = [n for n in dirs + files if n not in skip]
+        enter = []
+        for name in names:
             copied = os.path.join(target, name)
             try:
-                if os.path.islink(path):
-                    os.symlink(os.readlink(path), copied)
-                elif name in files:
-                    with _open_beneath(base, os.path.normpath(os.path.join(rel, name))) as source, open_new(copied) as out:
+                st = os.stat(entry(name), dir_fd=at, follow_symlinks=False)
+                if stat.S_ISLNK(st.st_mode):
+                    os.symlink(os.readlink(entry(name), dir_fd=at), copied)
+                elif stat.S_ISDIR(st.st_mode):
+                    if name in dirs:
+                        enter.append(name)
+                else:
+                    with _open_entry(entry(name), at) as source, open_new(copied) as out:
                         shutil.copyfileobj(source, out, 1 << 20)
                         st = os.fstat(source.fileno())
                     os.chmod(copied, stat.S_IMODE(st.st_mode))
                     os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))
             except (UnsafePathError, FileNotFoundError) as e:
                 print(f"Not copied: {os.path.join(rel, name)}: {e}")
+        # Never a name copied as a link: if the server puts a real folder there now, what's in
+        # it would be written through the copied link
+        dirs[:] = enter
     # Last and deepest first, since adding files changes a folder's time
     for target, st in reversed(folders):
-        if stat.S_ISDIR(st.st_mode):
-            os.chmod(target, stat.S_IMODE(st.st_mode))
-            os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.chmod(target, stat.S_IMODE(st.st_mode))
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
