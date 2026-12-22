@@ -901,6 +901,10 @@ def _images_present(config: dict) -> bool:
 
 async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
+    # Everything that waits comes before the Compose file is read. From there to the last repair
+    # no other async handler can run, so a config save that arrives meanwhile is never overwritten.
+    advertise_address = await bedrock_advertise_address()
+    await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     repair_compose_service(path)
 
     try:
@@ -917,14 +921,16 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
         instance_compose.write_yaml(compose_path, config)
     # Bedrock servers and cross-play move to NetherNet and learn the address players use (#176)
     mc_service = (config.get("services") or {}).get("mc")
-    if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, await bedrock_advertise_address())
+    if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, advertise_address)
                                          | bedrock.repair_allow_list(mc_service)):
         instance_compose.write_yaml(compose_path, config)
-    await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     
     services = config.get("services", {})
     if not services:
         raise HTTPException(status_code=400, detail="No services found in compose file")
+    # Saving other ports while it starts doesn't free the ones this start is about to use
+    operation.ports = {port for service in services.values() for mapping in service.get("ports") or []
+                       if (port := bedrock.host_port(mapping)) is not None}
         
     first_service = list(services.keys())[0]
     raw_env = services[first_service].get("environment", {})
@@ -1006,11 +1012,13 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
                             env["RESOURCE_PACK"] = public_url
                             env["RESOURCE_PACK_SHA1"] = sha1
                             env["RESOURCE_PACK_ID"] = "" # Clear legacy
-                            # Save back to compose so it persists
                             config['services'][first_service]['environment'] = env
-                            instance_compose.write_yaml(compose_path, config)
-                            # Update cache key
-                            with open(hash_file, "w") as f: f.write(pack_list_key)
+                            # Save back to compose so it persists, unless other packs were saved meanwhile
+                            saved = read_compose_env(path)
+                            if f"{saved.get('RESOURCE_PACKS_MODRINTH', '')}|{saved.get('VERSION', '1.20.4')}" == pack_list_key:
+                                set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
+                                # Update cache key
+                                with open(hash_file, "w") as f: f.write(pack_list_key)
             except content_limits.ContentLimitError as e:
                 raise HTTPException(status_code=e.status_code, detail=f"Resource pack bundling failed: {e}")
             except Exception as e:
@@ -1024,9 +1032,6 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
 
-    # Saving other ports while it starts doesn't free the ones this start is about to use
-    operation.ports = {port for service in services.values() for mapping in service.get("ports") or []
-                       if (port := bedrock.host_port(mapping)) is not None}
     result = await server_operations.run_start(operation, _compose_up, path, config, operation)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
@@ -4399,10 +4404,16 @@ async def _rollback_crash_mod(instance_id: str, path: str, req: ModRollbackReque
     new_env = await modrinth_pins(members, snap["mods"], env)
     # A fresh snapshot of the crashing setup, so the rollback itself can be undone
     await asyncio.to_thread(take_pre_update_snapshot, path, f"{ROLLBACK_SNAPSHOT_REASON} {suggestion['name']}", True)
-    written = await server_operations.in_thread(rollback.swap_jars, mods_dir, members, current, jars)
     changed_env = {k: v for k, v in new_env.items() if env.get(k) != v}
-    if changed_env:
-        set_compose_env(path, changed_env)
+
+    def swap():
+        # Together, so a cancelled request can't leave old jars that the next start updates again
+        written = rollback.swap_jars(mods_dir, members, current, jars)
+        if changed_env:
+            set_compose_env(path, changed_env)
+        return written
+
+    written = await server_operations.in_thread(swap)
     return {
         "restored": [{"name": m["name"], "version": m["previous"]} for m in members],
         "files": written,

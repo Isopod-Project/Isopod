@@ -259,6 +259,50 @@ class OneOperationTests(ServerCase):
             self.assertEqual(main.stop_instance("one"), {"message": "Stopped"})
             self.assertEqual(start.exception(5).status_code, 409)
 
+    def test_a_save_while_a_start_prepares_is_kept(self):
+        compose_path = os.path.join(self.path, "docker-compose.yml")
+
+        def save(port, **env):
+            service = {**SERVICE, "ports": [f"{port}:25565"],
+                       "environment": {"TYPE": "PAPER", "VERSION": "1.21.1", **env}}
+            main.instance_compose.write_yaml(compose_path, {"services": {"mc": service}})
+
+        def saved():
+            with open(compose_path) as f:
+                return main.instance_compose.read_yaml(f)["services"]["mc"]
+
+        async def address():
+            save(25566)
+            return None
+
+        async def upload(bundle):
+            save(25567, RESOURCE_PACKS_MODRINTH="pack", MOTD="New")
+            # The start already read 25566, so that port is taken too
+            self.assertEqual(server_operations.reserved_ports(), {25566})
+            return "https://example.test/pack.zip", "abc"
+
+        # No EULA key, which the start adds to the file (#217)
+        save(25565)
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(main, "bedrock_advertise_address", new=address), \
+                mock.patch.object(server_operations, "run", return_value=done) as run:
+            asyncio.run(main.start_instance("one"))
+        self.assertEqual(saved()["ports"], ["25566:25565"])
+        self.assertIn("25566:25565", run.call_args.kwargs["input"])
+
+        save(25566, RESOURCE_PACKS_MODRINTH="pack")
+        with mock.patch.object(main.rp, "get_latest_version_url", new=mock.AsyncMock(return_value="https://example.test/p.zip")), \
+                mock.patch.object(main.rp, "download_file", new=mock.AsyncMock(return_value=True)), \
+                mock.patch.object(main.rp, "merge_resource_packs"), \
+                mock.patch.object(main.rp, "upload_to_mcpacks", new=upload), \
+                mock.patch.object(server_operations, "run", return_value=done) as run:
+            asyncio.run(main.start_instance("one"))
+        env = main.env_as_dict(saved()["environment"])
+        self.assertEqual((saved()["ports"], env["MOTD"], env["RESOURCE_PACK"]),
+                         (["25567:25565"], "New", "https://example.test/pack.zip"))
+        self.assertIn("25566:25565", run.call_args.kwargs["input"])
+        self.assertIn("https://example.test/pack.zip", run.call_args.kwargs["input"])
+
     def test_crash_loop_is_left_alone_after_a_newer_start(self):
         crashed_at, meta = time.time(), {"crash_loop_halted": {"count": 3}}
         with mock.patch.object(server_operations, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run:
