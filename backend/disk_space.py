@@ -73,28 +73,28 @@ def guard(folder: str, what: str) -> Iterator[Callable[[], None]]:
         raise
 
 
-class UploadSpaceMiddleware:
-    """Refuse a file upload that doesn't fit in the temporary folder. FastAPI saves uploads there
+class ImportSpaceMiddleware:
+    """Refuse an import that doesn't fit in the temporary folder. FastAPI saves the upload there
     before the endpoint runs, so the endpoint itself would be too late."""
-    IN_MEMORY = 1024 ** 2  # Smaller files aren't written to the disk
+    PATH = "/api/instances/import"
+    IN_MEMORY = 1024 ** 2  # A smaller file isn't written to the disk
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        headers = dict(scope.get("headers") or [])
-        if scope["type"] != "http" or not headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data"):
+        if scope["type"] != "http" or scope["path"] != self.PATH:
             await self.app(scope, receive, send)
             return
         folder = tempfile.gettempdir()
-        length = headers.get(b"content-length", b"")
+        length = dict(scope["headers"]).get(b"content-length", b"")
         received = 0
-        with guard(folder, "the upload") as check:
+        with guard(folder, "this import") as check:
             async def checked_receive():
                 nonlocal received
                 try:
                     if not received and length.isdigit() and int(length) > self.IN_MEMORY:
-                        require(folder, int(length), "the upload")
+                        require(folder, int(length), "this import")
                     message = await receive()
                     received += len(message.get("body", b""))
                     if received > self.IN_MEMORY:

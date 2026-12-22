@@ -146,7 +146,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         return response
 
 # Added first so it runs last, only for requests that are allowed
-app.add_middleware(disk_space.UploadSpaceMiddleware)
+app.add_middleware(disk_space.ImportSpaceMiddleware)
 app.add_middleware(AuthorizationMiddleware)
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")

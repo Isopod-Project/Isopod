@@ -307,14 +307,24 @@ class UploadTests(DiskCase):
         self.free = disk_space.RESERVE_BYTES + 2 * MB
         response = self.upload(3 * MB, **{"content-length": str(3 * MB)})
         self.assertEqual((response.status_code, self.sent), (507, 0))
-        self.assertIn("isn't enough disk space for the upload", response.json()["detail"])
+        self.assertIn("isn't enough disk space for this import", response.json()["detail"])
 
     def test_an_upload_of_an_unknown_size_stops_before_the_disk_is_full(self):
         self.free = disk_space.RESERVE_BYTES + 2 * MB
         response = self.upload(8 * MB)
         self.assertEqual(response.status_code, 507, response.text)
-        self.assertIn("the upload was stopped", response.json()["detail"])
+        self.assertIn("this import was stopped", response.json()["detail"])
         self.assertLess(self.sent, 3 * MB)
+
+    def test_several_small_files_in_the_file_manager_arent_refused(self):
+        self.free = disk_space.RESERVE_BYTES - 1
+
+        async def send():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+                files = [("files", (name, b"0" * 600 * 1024)) for name in ("a.txt", "b.txt")]
+                return await client.post("/api/instances/one/files/upload", files=files)
+        response = asyncio.run(send())
+        self.assertEqual(response.status_code, 200, response.text)
 
     def test_uploads_that_fit_and_small_ones_reach_the_endpoint(self):
         for size, free in ((3 * MB, 100 * GB), (65536, 10 * MB)):
