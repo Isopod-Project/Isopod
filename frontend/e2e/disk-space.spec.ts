@@ -55,6 +55,21 @@ test.describe("Disk space", () => {
     await expect(page.getByTestId("instance-disk")).toContainText("Server filesUnknown")
   })
 
+  test("old numbers go when new ones can't be read", async ({ page, errors }) => {
+    errors.expect(/500/)
+    await page.clock.install()
+    await page.route("**/api/settings", route => route.fulfill({ json: { autoRefresh: true, defaultWhitelistUsers: [] } }))
+    await page.goto("/")
+    const panel = page.getByTestId("instance-disk")
+    await expect(panel).toContainText("Server files2.0 GB")
+    await expect(panel).toContainText("Free space200.0 GB")
+    await page.route("**/api/instances/*/disk", route => route.fulfill({ status: 500, json: { detail: "no" } }))
+    await page.route("**/api/system/disk", route => route.fulfill({ status: 500, json: { detail: "no" } }))
+    await page.clock.runFor(61_000)
+    await expect(panel).toContainText("Server filesUnknown")
+    await expect(panel).not.toContainText("Free space")
+  })
+
   test("a file that is too big isn't uploaded", async ({ page }) => {
     await page.route("**/api/system/disk", route => route.fulfill({ json: { ...MOCK_DISK, max_upload: 10 } }))
     let uploads = 0

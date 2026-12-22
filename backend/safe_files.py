@@ -343,14 +343,16 @@ def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip:
         print(f"Left {os.path.basename(folder)} out of the archive: {e}")
 
 
-def tree_size(root: str, folder: str, skip: Iterable[str] = ()) -> int:
-    """The size of folder's files together. Names in skip are left out at every level, and links count for nothing."""
+def tree_size(root: str, folder: str, skip: Iterable[str] = (), check: Callable[[], None] = lambda: None) -> int:
+    """The size of folder's files together. Names in skip are left out at every level, and links count for nothing.
+    `check` is called all the time and can raise an error to stop."""
     skip = set(skip)
     total = 0
     try:
         for _rel, dirs, files, entry, at in walk(root, folder):
             dirs[:] = [name for name in dirs if name not in skip]
             for name in files:
+                check()
                 if name in skip:
                     continue
                 try:

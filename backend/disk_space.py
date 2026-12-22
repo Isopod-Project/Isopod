@@ -1,14 +1,13 @@
 """Free disk space, what each server uses, and stopping work that would fill a disk (#325).
 
-A full disk can damage the worlds of running servers. Backups and duplicates check for room
-before they start and stop before the disk is full. Imports know their size, so they only check.
+A full disk can damage the worlds of running servers. Backups, duplicates and imports
+check for room before they start and stop before the disk is full.
 """
 import contextlib
 import errno
 import os
 import shutil
 import tempfile
-import threading
 import time
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
@@ -87,29 +86,27 @@ def overview(servers_dir: str, backup_root: Optional[str]) -> dict:
     if backup_root and os.path.isdir(backup_root) and os.stat(backup_root).st_dev != os.stat(servers_dir).st_dev:
         disks.append(_disk("backups", backup_root, "your backups", "New backups may fail until you delete old ones."))
     # An upload is in the temporary folder twice for a moment, then it's unpacked next to the servers
-    room = min(_usage(tempfile.gettempdir()).free // 2, disks[0]["free"])
-    return {"disks": disks, "max_upload": max(0, room - RESERVE_BYTES)}
+    room = min((_usage(tempfile.gettempdir()).free - RESERVE_BYTES) // 2, disks[0]["free"] - RESERVE_BYTES)
+    return {"disks": disks, "max_upload": max(0, room)}
 
 
 _sizes: Dict[Tuple[str, Tuple[str, ...]], Tuple[float, int]] = {}
-_measuring = threading.Lock()
 
 
 def folder_size(folder: str, skip: Iterable[str] = ()) -> int:
     """How big a server's folder is, without the names in skip. Up to SIZE_SECONDS old."""
     key = (folder, tuple(skip))
-    # One at a time, so clicking through the servers doesn't keep the disk busy
-    with _measuring:
-        measured, size = _sizes.get(key, (None, 0))
-        if measured is None or time.monotonic() - measured > SIZE_SECONDS:
-            size = safe_files.tree_size(folder, folder, skip)
-            _sizes[key] = time.monotonic(), size
-        return size
+    measured, size = _sizes.get(key, (None, 0))
+    if measured is None or time.monotonic() - measured > SIZE_SECONDS:
+        size = safe_files.tree_size(folder, folder, skip)
+        _sizes[key] = time.monotonic(), size
+    return size
 
 
-def files_size(folder: str, names: List[str]) -> int:
+def files_size(folder: str, names: Iterable[str]) -> int:
+    """The size of these files together. Ones that are gone, and links, count for next to nothing."""
     total = 0
     for name in names:
         with contextlib.suppress(FileNotFoundError):
-            total += os.path.getsize(os.path.join(folder, name))
+            total += os.lstat(os.path.join(folder, name)).st_size
     return total

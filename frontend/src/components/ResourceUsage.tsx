@@ -79,7 +79,7 @@ export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; d
             <UsageBar percent={memPct} color="bg-emerald-500" warn />
          </div>
          {/* The side panel shows it on narrower screens */}
-         {disk && (
+         {disk && disk.total > 0 && (
             <div className="hidden min-[1500px]:flex flex-col items-end w-16 whitespace-nowrap" data-testid="disk-total" title={`${formatBytes(disk.free)} of ${formatBytes(disk.total)} free on the disk with your servers`}>
                <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                   <HardDrive className="w-2.5 h-2.5" /> Disk free
@@ -141,11 +141,13 @@ export function InstanceDisk({ instanceId, disks }: { instanceId: string; disks:
             const data = res.ok ? await res.json() : null;
             if (!current) return;
             const measured = typeof data?.server === "number";
-            if (measured) setUse(data);
+            setUse(measured ? data : null);
             setFailed(!measured);
          } catch (e) {
             console.error(e);
-            if (current) setFailed(true);
+            if (!current) return;
+            setUse(null);
+            setFailed(true);
          }
       };
       void load();

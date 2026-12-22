@@ -668,11 +668,13 @@ export default function App() {
       try {
          const res = await fetch("/api/system/disk");
          const data = res.ok ? await res.json() : null;
-         if (!Array.isArray(data?.disks)) return null;
-         setDiskSpace(data);
-         return data;
+         // Old numbers would be misleading, so they go when new ones can't be read
+         const space = Array.isArray(data?.disks) ? data as DiskSpace : null;
+         setDiskSpace(space);
+         return space;
       } catch (e) {
          console.error(e);
+         setDiskSpace(null);
          return null;
       }
    };

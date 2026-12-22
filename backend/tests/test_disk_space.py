@@ -7,6 +7,7 @@ import errno
 import io
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from collections import namedtuple
@@ -14,7 +15,7 @@ from unittest import mock
 
 import yaml
 
-from backend import backups, disk_space, main, safe_files
+from backend import backups, content_limits, disk_space, main, safe_files
 
 Usage = namedtuple("Usage", "total used free")
 GB = 1024 ** 3
@@ -78,25 +79,41 @@ class OverviewTests(DiskCase):
         with mock.patch.object(main, "get_docker_client", return_value=None):
             data = asyncio.run(main.get_disk_space())
         self.assertEqual(data["disks"][0]["free"], 100 * GB)
-        self.assertEqual(data["max_upload"], 50 * GB - disk_space.RESERVE_BYTES)
+        self.assertEqual(data["max_upload"], (100 * GB - disk_space.RESERVE_BYTES) // 2)
 
 
 class ServerSizeTests(DiskCase):
     def test_a_servers_files_and_backups_are_counted_apart(self):
         backups.create_backup(self.path)
         size = os.path.getsize(os.path.join(backups.backups_dir(self.path), self.archives()[0]))
-        use = main.get_instance_disk_use("one")
+        use = asyncio.run(main.get_instance_disk_use("one"))
         self.assertEqual(use["backups"], size)
         self.assertEqual(use["server"], 1000 + 3 * MB + 500 + os.path.getsize(os.path.join(self.path, "docker-compose.yml")))
 
     def test_the_folder_is_measured_once_in_a_while(self):
         with mock.patch.object(safe_files, "tree_size", return_value=5) as measure:
             for _ in range(3):
-                self.assertEqual(main.get_instance_disk_use("one")["server"], 5)
+                self.assertEqual(asyncio.run(main.get_instance_disk_use("one"))["server"], 5)
             self.assertEqual(measure.call_count, 1)
             with mock.patch.object(disk_space, "SIZE_SECONDS", -1):
-                main.get_instance_disk_use("one")
+                asyncio.run(main.get_instance_disk_use("one"))
             self.assertEqual(measure.call_count, 2)
+
+    def test_a_disk_that_hangs_times_out_without_using_up_the_status_threads(self):
+        released = threading.Event()
+        self.addCleanup(released.set)
+
+        async def ask():
+            started = [main.get_instance_disk_use("one") for _ in range(10)]
+            answers = await asyncio.gather(*started, return_exceptions=True)
+            released.set()
+            return answers
+        with mock.patch.object(main, "STATUS_TIMEOUT", 0.2), \
+                mock.patch.object(safe_files, "tree_size", side_effect=lambda *a: released.wait(10) and 5) as measure, \
+                mock.patch.object(main._status_threads, "submit", side_effect=AssertionError("wrong threads")):
+            answers = asyncio.run(ask())
+        self.assertEqual([a.status_code for a in answers], [504] * 10)
+        self.assertEqual(measure.call_count, 1)
 
     def test_links_count_for_nothing(self):
         before = safe_files.tree_size(self.path, self.path)
@@ -175,6 +192,74 @@ class NoRoomTests(DiskCase):
         self.assertEqual(refused.exception.status_code, 507)
         self.assertIn("isn't enough disk space for this import", refused.exception.detail)
         self.assertEqual(os.listdir(self.folder), ["one"])
+
+    def test_an_upload_that_doesnt_fit_in_the_temporary_folder_is_refused(self):
+        self.free = disk_space.RESERVE_BYTES + 1 * MB
+        for size in (2 * MB, None):
+            with self.subTest(size=size), mock.patch.object(disk_space, "CHECK_SECONDS", 0):
+                if size is None:  # Not known before, so it's stopped while it's written
+                    self.free = disk_space.RESERVE_BYTES - 1
+                upload = main.UploadFile(file=io.BytesIO(b"0" * 2 * MB), filename="world.zip", size=size)
+                with mock.patch.object(disk_space, "require", side_effect=disk_space.require if size else lambda *a: None), \
+                        self.assertRaises(main.HTTPException) as refused:
+                    asyncio.run(main.import_instance(file=upload, name="World", eula_accepted="true"))
+                self.assertEqual(refused.exception.status_code, 507)
+                self.assertIn("this import archive", refused.exception.detail)
+                self.assertEqual(os.listdir(self.folder), ["one"])
+
+    def test_unpacking_many_small_files_stops_before_the_disk_is_full(self):
+        archive = os.path.join(self.folder, "many.zip")
+        with zipfile.ZipFile(archive, "w") as z:
+            for i in range(300):
+                z.writestr(f"{i}.txt", "x")
+        # Each file takes a whole block, which the sizes in the archive don't show
+        free = iter(range(disk_space.RESERVE_BYTES + 1 * MB, 0, -4096))
+        budget = content_limits.ArchiveBudget(max_members=1000, max_member_bytes=MB, max_total_bytes=MB, label="Import archive")
+        target = os.path.join(self.folder, "out")
+        os.makedirs(target)
+        with mock.patch.multiple(disk_space, CHECK_SECONDS=0, _usage=lambda p: Usage(200 * GB, 0, next(free))), \
+                self.assertRaises(content_limits.ContentLimitError) as stopped:
+            content_limits.extract_zip_archive(archive, target, budget)
+        self.assertEqual(stopped.exception.status_code, 507)
+        self.assertLess(len(os.listdir(target)), 300)
+
+    def test_a_server_is_measured_before_its_saving_is_paused(self):
+        paused, measured = [], []
+        real_pause, real_size = backups.saving_paused, safe_files.tree_size
+
+        def pause(*args, **kwargs):
+            paused.append(1)
+            return real_pause(*args, **kwargs)
+
+        def size(*args, **kwargs):
+            measured.append(len(paused))
+            return real_size(*args, **kwargs)
+        for make in (lambda: backups.create_backup(self.path), lambda: backups.create_snapshot(self.path, "test"),
+                     lambda: main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))):
+            paused.clear()
+            measured.clear()
+            with mock.patch.object(backups, "saving_paused", pause), mock.patch.object(safe_files, "tree_size", size):
+                make()
+            self.assertTrue(measured)
+            self.assertEqual((set(measured), len(paused)), ({0}, 1))
+
+    def test_measuring_can_be_stopped(self):
+        with self.assertRaises(InterruptedError):
+            safe_files.tree_size(self.path, self.path, check=mock.Mock(side_effect=InterruptedError))
+
+    def test_a_snapshots_other_files_count(self):
+        write(os.path.join(self.path, "data", "server.properties"), 8 * MB)
+        self.free = disk_space.RESERVE_BYTES + 3 * MB
+        with self.assertRaises(disk_space.NotEnoughSpace):
+            backups.create_snapshot(self.path, "test")
+
+    def test_a_change_is_called_off_when_its_snapshot_doesnt_fit(self):
+        self.free = disk_space.RESERVE_BYTES
+        with self.assertRaises(main.HTTPException) as refused:
+            main.take_pre_update_snapshot(self.path, "Before changing mods")
+        self.assertEqual(refused.exception.status_code, 507)
+        self.assertIn("nothing was changed: There isn't enough disk space", refused.exception.detail)
+        self.assertNotIn("..", refused.exception.detail)
 
 
 if __name__ == "__main__":

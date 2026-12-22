@@ -163,7 +163,8 @@ class ReadTests(PlantedLinksTestCase):
             with self.assertRaises(OSError):
                 exports.create(self.inst, exports.Parts(), threading.Event(), lambda _: True)
         self.assertEqual(sorted(os.listdir(self.servers)), [".canary.json", "inst", "victim"])
-        self.assertEqual(os.listdir(os.path.join(self.inst, "backups")), [])
+        backup_folder = os.path.join(self.inst, "backups")
+        self.assertEqual(os.listdir(backup_folder) if os.path.exists(backup_folder) else [], [])
 
     def during_copy(self, change):
         """Run a backup and a duplicate, calling change() once each after a folder is listed and before its files are opened."""
