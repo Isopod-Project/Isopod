@@ -1204,8 +1204,14 @@ export default function App() {
       } catch (err) {
          console.error(err);
          const reason = errorMessage(err);
+         const gone = reason.startsWith("The server is deleted");
          setDeleteTarget(null);
-         await showAlert(reason.startsWith("The server is deleted") ? reason : `The instance was not deleted: ${reason}`, "Delete Error");
+         if (gone) {
+            // Not after the message is closed: it would still be there behind it
+            setSelectedId(null);
+            fetchInstances();
+         }
+         await showAlert(gone ? reason : `The instance was not deleted: ${reason}`, "Delete Error");
       } finally {
          deletingServer.current = false;
          setDeleteTarget(null);

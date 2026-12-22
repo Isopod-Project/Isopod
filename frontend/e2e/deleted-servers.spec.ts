@@ -68,6 +68,14 @@ test.describe("Delete dialog", () => {
     expect(asked).toEqual(["", "?permanent=true"])
   })
 
+  test("can be read in the light theme", async ({ page }) => {
+    await askToDelete(page)
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"))
+    await dialog(page).getByRole("checkbox").check()
+    await expect(dialog(page).getByRole("button", { name: "Delete permanently" })).toHaveCSS("color", "rgb(255, 255, 255)")
+    await expect(dialog(page).getByText("It can't be undone.")).toHaveCSS("color", "rgb(220, 38, 38)")
+  })
+
   test("Escape closes it without deleting", async ({ page }) => {
     const asked = await answerDelete(page, { json: {} })
     await askToDelete(page)
@@ -81,8 +89,11 @@ test.describe("Delete dialog", () => {
     await answerDelete(page, { status: 500, json: { detail: "The server is deleted, but some of its files are left. Couldn't remove level.dat (Operation not permitted)." } })
     await askToDelete(page)
     await dialog(page).getByRole("checkbox").check()
+    await page.route("**/api/instances", (route) => route.fulfill({ json: [] }))
     await dialog(page).getByRole("button", { name: "Delete permanently" }).click()
     await expect(page.getByText(/^The server is deleted, but some of its files are left.*level.dat/)).toBeVisible()
+    // The server is gone from the list behind the message
+    await expect(page.getByText("Alpha Server")).toHaveCount(0)
   })
 })
 
@@ -133,6 +144,16 @@ test.describe("Deleted Servers", () => {
     await page.getByRole("button", { name: "Remove", exact: true }).last().click()
     await expect(page.getByText("No deleted servers.")).toBeVisible()
     expect(removed).toEqual(["a", "b"])
+  })
+
+  test("keeps the name readable in a narrow window", async ({ page }) => {
+    servers = [server("a".repeat(16), "old-server")]
+    await open(page)
+    await page.setViewportSize({ width: 640, height: 800 })
+    const name = await page.getByText("Old Server", { exact: true }).boundingBox()
+    const restore = await page.getByRole("button", { name: "Restore Old Server" }).boundingBox()
+    expect(name!.width).toBeGreaterThan(80)
+    expect(restore!.y).toBeGreaterThan(name!.y + name!.height)
   })
 
   test("one that couldn't be removed says why and only offers to try again", async ({ page }) => {

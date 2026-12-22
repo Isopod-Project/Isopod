@@ -112,23 +112,23 @@ export function DeletedServers({ onRestored, confirm }: Props) {
             )}
          </div>
 
-         {message && <p role="alert" className={`text-sm break-words ${message.ok ? "text-green-400" : "text-red-400"}`}>{message.text}</p>}
+         {message && <p role="alert" className={`text-sm break-words ${message.ok ? "text-green-400 message-ok" : "text-red-400 message-error"}`}>{message.text}</p>}
          {!servers && !message && <p className="text-sm text-neutral-500">Loading…</p>}
          {servers?.length === 0 && <p className="text-sm text-neutral-500">No deleted servers.</p>}
 
          <ul className="space-y-3">
             {servers?.map(server => (
-               <li key={server.token} className="flex items-center justify-between gap-4 p-4 bg-[#242424] rounded-lg border border-[#333]">
-                  <div className="min-w-0">
+               <li key={server.token} className="flex flex-wrap items-center justify-between gap-4 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                  <div className="min-w-0 grow basis-60">
                      <div className="font-bold text-sm truncate">{nameOf(server.id)}</div>
                      <div className="text-xs text-neutral-500">
                         Deleted {new Date(server.deleted_at * 1000).toLocaleString()} · {formatBytes(server.size)} · {server.backups} backup{server.backups === 1 ? "" : "s"}
                      </div>
                      {server.error
-                        ? <div className="text-xs text-red-400 break-words">{server.error}</div>
+                        ? <div className="text-xs text-red-400 message-error break-words">{server.error}</div>
                         : <div className="text-xs text-neutral-500">{timeLeft(server.removed_at)}</div>}
                   </div>
-                  <div className="flex gap-2 shrink-0">
+                  <div className="flex flex-wrap gap-2">
                      {server.restorable && (
                         <button type="button" className={button} disabled={busy !== null} onClick={() => restore(server)} aria-label={`Restore ${nameOf(server.id)}`}>
                            {busy === server.token ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} Restore

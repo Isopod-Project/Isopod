@@ -53,7 +53,7 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
             <div className="p-6 space-y-4 text-sm text-neutral-300">
                <p>
                   {permanent
-                     ? <>This removes {what}. <strong className="text-red-400">It can't be undone.</strong></>
+                     ? <>This removes {what}. <strong className="text-red-400 message-error">It can't be undone.</strong></>
                      : <>This stops the server and removes {what}. You can restore it for 7 days under Settings &gt; Deleted Servers.</>}
                </p>
                <label className="flex items-start gap-3 cursor-pointer">
@@ -61,7 +61,7 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
                   <span>Delete permanently now, to free up the space</span>
                </label>
                {permanent && countFailed && (
-                  <p role="alert" className="text-red-400">
+                  <p role="alert" className="text-red-400 message-error">
                      Couldn't count its backups. Check that the backup folder is connected.{" "}
                      <button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)}>Try again</button>
                   </p>
@@ -71,7 +71,7 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
                <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-neutral-400 hover:text-white disabled:opacity-50">
                   Cancel
                </button>
-               <button type="button" onClick={submit} disabled={deleting || (permanent && backups === null)} className="flex items-center gap-2 px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white text-sm font-bold disabled:opacity-50">
+               <button type="button" onClick={submit} disabled={deleting || (permanent && backups === null)} className="flex items-center gap-2 px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-[#fff] text-sm font-bold disabled:opacity-50">
                   {deleting && <RefreshCw className="w-4 h-4 animate-spin" />}
                   {deleting ? "Deleting…" : permanent ? "Delete permanently" : "Delete"}
                </button>
