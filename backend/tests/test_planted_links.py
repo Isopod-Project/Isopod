@@ -2,9 +2,11 @@
 
 Run from the repo root: python -m unittest discover backend/tests
 """
+import errno
 import io
 import json
 import os
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +15,7 @@ from unittest import mock
 
 from fastapi import HTTPException
 
-from backend import backups, bedrock, bedrock_addons, bedrock_users, instance_compose, main, players, rollback
+from backend import backups, bedrock, bedrock_addons, bedrock_users, instance_compose, main, players, rollback, safe_files
 
 SECRET = '[{"name": "SECRET"}]'
 
@@ -95,10 +97,11 @@ class ReadTests(PlantedLinksTestCase):
         os.utime(script, (1_000_000_000, 1_000_000_000))
         os.makedirs(os.path.join(self.inst, "backups"))
         os.makedirs(os.path.join(self.data, "empty"))
+        os.chmod(os.path.join(self.data, "empty"), 0o2750)
         new = os.path.join(self.servers, main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))["id"])
         copied = os.stat(os.path.join(new, "data", "run.sh"))
         self.assertEqual((copied.st_mode & 0o777, copied.st_mtime), (0o755, 1_000_000_000))
-        self.assertTrue(os.path.isdir(os.path.join(new, "data", "empty")))
+        self.assertEqual(os.stat(os.path.join(new, "data", "empty")).st_mode & 0o7777, 0o2750)
         self.assertFalse(os.path.exists(os.path.join(new, "backups")))
 
     def test_export_leaves_out_what_links_lead_to(self):
@@ -127,6 +130,87 @@ class ReadTests(PlantedLinksTestCase):
         backups.create_backup(self.inst)
         main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "needs Unix sockets")
+    def test_socket_is_left_out(self):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(os.path.join(self.data, "world", "sock"))
+            backups.create_backup(self.inst)
+            new = main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))["id"]
+        self.assertFalse(os.path.lexists(os.path.join(self.servers, new, "data", "world", "sock")))
+
+    def test_unreadable_folder_fails_instead_of_leaving_it_out(self):
+        real = os.scandir
+
+        def scandir(path="."):
+            if str(path).endswith("world"):
+                raise OSError(errno.EIO, "I/O error")
+            return real(path)
+
+        with mock.patch.object(os, "scandir", side_effect=scandir):
+            with self.assertRaises(HTTPException):
+                main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))
+            with self.assertRaises(OSError):
+                backups.create_backup(self.inst)
+            with self.assertRaises(HTTPException):
+                main.export_instance("inst")
+        self.assertEqual(sorted(os.listdir(self.servers)), [".secret.json", "inst", "victim"])
+        self.assertEqual(os.listdir(os.path.join(self.inst, "backups")), [])
+
+    def test_file_deleted_while_copying_is_left_out(self):
+        gone = os.path.join(self.data, "world", "temp.dat")
+        for run in (lambda: backups.create_backup(self.inst),
+                    lambda: main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))):
+            self.write(gone, "x")
+            real = safe_files._open_beneath
+
+            def beneath(root, rel):
+                if rel.endswith("level.dat") and os.path.exists(gone):
+                    os.remove(gone)
+                return real(root, rel)
+
+            # level.dat is listed with temp.dat, so whichever comes first, nothing may fail
+            with mock.patch.object(safe_files, "_open_beneath", side_effect=beneath):
+                run()
+
+    def test_folder_swapped_for_a_link_while_copying(self):
+        """The server swaps a folder for a link after it was listed and before its files are opened."""
+        for run in (lambda: zipfile.ZipFile(os.path.join(self.inst, "backups", backups.create_backup(self.inst)["name"])).close(),
+                    lambda: main.duplicate_instance("inst", main.DuplicateInstanceRequest(name="copy"))):
+            world, aside = os.path.join(self.data, "world"), os.path.join(self.data, "aside")
+            real = safe_files._open_beneath
+
+            def beneath(root, rel):
+                if not os.path.exists(aside):
+                    os.rename(world, aside)
+                    os.symlink(os.path.join(self.victim, "world"), world)
+                return real(root, rel)
+
+            os.remove(os.path.join(self.data, "server.properties")) if os.path.lexists(os.path.join(self.data, "server.properties")) else None
+            with mock.patch.object(safe_files, "_open_beneath", side_effect=beneath):
+                run()
+            os.remove(world)
+            os.rename(aside, world)
+        for root, _dirs, files in os.walk(self.servers):
+            for name in files:
+                path = os.path.join(root, name)
+                if path.startswith(self.victim) or path == self.secret or os.path.islink(path):
+                    continue
+                if name.endswith(".zip"):
+                    self.assert_no_secret_in(path)
+                else:
+                    self.assertNotIn("SECRET", self.read(path), path)
+
+    def test_no_descriptors_leak(self):
+        if not os.path.isdir("/proc/self/fd"):
+            self.skipTest("needs /proc")
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(50):
+            backups.create_backup(self.inst)
+            safe_files.write_json(os.path.join(self.data, "a", "b", "c.json"), {}, root=self.data)
+            with self.assertRaises(OSError):
+                safe_files.open_file(os.path.join(self.data, "server.properties"))
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
     def test_backup_restores_a_large_tree_unchanged(self):
         blob = os.urandom(3_000_000)
         with open(os.path.join(self.data, "world", "r.0.0.mca"), "wb") as f:
@@ -139,6 +223,30 @@ class ReadTests(PlantedLinksTestCase):
 
 
 class WriteTests(PlantedLinksTestCase):
+    @unittest.skipUnless(os.open in os.supports_dir_fd, "needs dir_fd")
+    def test_folder_swapped_for_a_link_while_writing(self):
+        """The server swaps the world folder right before the new file takes its place."""
+        level = os.path.join(self.data, "worlds", "W")
+        os.makedirs(level)
+        real = os.replace
+
+        def swap(*args, **kwargs):
+            os.rename(level, level + "-aside")
+            os.symlink(self.victim, level)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(os, "replace", side_effect=swap):
+            bedrock_addons.write_world_packs(self.data, "W", "behavior", [{"pack_id": "x"}])
+        self.assertEqual(os.listdir(self.victim), ["world"])
+        self.assertEqual(os.listdir(level + "-aside"), ["world_behavior_packs.json"])
+
+    def test_linked_world_packs_file_is_an_addon_error(self):
+        level = os.path.join(self.data, "worlds", "W")
+        os.makedirs(level)
+        os.symlink(self.secret, os.path.join(level, "world_behavior_packs.json"))
+        with self.assertRaises(bedrock_addons.AddonError):
+            bedrock_addons.read_world_packs(self.data, "W", "behavior")
+
     def test_saving_java_players_replaces_the_links(self):
         paths = [self.link(self.secret, n) for n in ("users.json", "whitelist.json", "ops.json")]
         main.update_instance_users("inst", [main.WhitelistUser(name="Steve", is_op=True, level=4)])
@@ -216,6 +324,9 @@ class WriteTests(PlantedLinksTestCase):
             main.update_instance_users("inst", [main.WhitelistUser(name="Steve")])
             st = os.stat(os.path.join(self.data, "whitelist.json"))
             self.assertEqual((st.st_uid, st.st_gid, st.st_mode & 0o777), (1000, 1000, 0o644))
+        bedrock_addons.write_world_packs(self.data, "W", "behavior", [])
+        for parts in (("worlds",), ("worlds", "W"), ("worlds", "W", "world_behavior_packs.json")):
+            self.assertEqual(os.stat(os.path.join(self.data, *parts)).st_uid, 1000)
 
 
 if __name__ == "__main__":

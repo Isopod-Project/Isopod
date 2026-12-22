@@ -344,11 +344,12 @@ def remove_crossplay_jars(data_dir: str) -> List[str]:
         path = os.path.join(data_dir, folder)
         if not os.path.isdir(path) or not safe_files.is_inside(data_dir, path):
             continue
-        for entry in os.scandir(path):
-            name = entry.name.lower()
-            if entry.is_file() and name.endswith((".jar", ".jar.disabled")) and name.startswith(("geyser", "floodgate")):
-                os.remove(entry.path)
-                removed.append(entry.name)
+        with safe_files.open_folder(data_dir, path) as at:
+            for entry in os.scandir(path if at is None else at):
+                name = entry.name.lower()
+                if entry.is_file() and name.endswith((".jar", ".jar.disabled")) and name.startswith(("geyser", "floodgate")):
+                    os.remove(entry.path, dir_fd=at)
+                    removed.append(entry.name)
     return removed
 
 

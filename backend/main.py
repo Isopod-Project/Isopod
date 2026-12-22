@@ -3471,7 +3471,7 @@ def export_instance(
     
     try:
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(path):
+            for root, dirs, files in os.walk(path, onerror=safe_files.walk_error):
                 for file in files:
                     file_path = os.path.join(root, file)
                     rel_path = os.path.relpath(file_path, path)
@@ -6018,7 +6018,7 @@ def save_file_content(instance_id: str, req: FileWriteRequest):
     if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
         raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
 
-    safe_files.write_text(target, req.content)
+    safe_files.write_text(target, req.content, root=base_path)
 
     synced = []
     if target == os.path.join(base_path, "data", "server.properties"):

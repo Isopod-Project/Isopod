@@ -408,6 +408,10 @@ def read_world_packs(data_dir: str, level: str, kind: str) -> List[dict]:
         with safe_files.open_inside(data_dir, path) as f:
             raw = f.read()
         data = load_bedrock_json(raw) if raw.strip() else []
+    except safe_files.UnsafePathError as e:
+        raise AddonError(f"{e} Delete it in the Files tab.") from e
+    except OSError as e:
+        raise AddonError(f"{os.path.basename(path)} in the world folder couldn't be read: {e.strerror}") from e
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise AddonError(f"{os.path.basename(path)} in the world folder isn't valid JSON. Fix or delete it in the Files tab.")
     if not isinstance(data, list):
@@ -419,8 +423,7 @@ def write_world_packs(data_dir: str, level: str, kind: str, packs: List[dict]) -
     path = _world_file(data_dir, level, kind)
     _check_inside(data_dir, os.path.dirname(path))
     # BDS creates the world in this folder on its first start if it doesn't exist yet
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    safe_files.write_json(path, packs)
+    safe_files.write_json(path, packs, root=data_dir)
 
 
 def _same_pack(entry: dict, pack_id: str) -> bool:
@@ -533,14 +536,12 @@ def install_addon(
             shared_budget.begin_commit()
         for pack in packs:
             base = os.path.join(data_dir, PACK_DIRS[pack["kind"]][0])
-            os.makedirs(base, exist_ok=True)
-            for old in existing:
-                if old.get("uuid") == pack["uuid"] and old["kind"] == pack["kind"]:
-                    shutil.rmtree(old["path"])
             dest = os.path.join(base, _folder_name(pack["name"], pack["uuid"]))
-            if os.path.exists(dest):
-                shutil.rmtree(dest)
-            shutil.move(pack["path"], dest)
+            replaced = {old["folder"] for old in existing if old.get("uuid") == pack["uuid"] and old["kind"] == pack["kind"]}
+            with safe_files.open_folder(data_dir, base, create=True) as at:
+                for folder in replaced | {os.path.basename(dest)}:
+                    _remove_pack(base, folder, at)
+                os.rename(pack["path"], os.path.basename(dest) if at is not None else dest, dst_dir_fd=at)
             set_pack_enabled(data_dir, level, pack["kind"], pack["uuid"], pack["version"], True)
             installed.append({
                 "uuid": pack["uuid"],
@@ -553,6 +554,18 @@ def install_addon(
         if shared_budget is not None:
             shared_budget.mark_committed()
     return installed
+
+
+def _remove_pack(base: str, folder: str, at: Optional[int]) -> None:
+    """Delete a pack's folder from the packs folder open at descriptor at. A link is removed itself."""
+    entry = folder if at is not None else os.path.join(base, folder)
+    try:
+        if stat.S_ISDIR(os.stat(entry, dir_fd=at, follow_symlinks=False).st_mode):
+            shutil.rmtree(entry, dir_fd=at)
+        else:
+            os.remove(entry, dir_fd=at)
+    except FileNotFoundError:
+        pass
 
 
 def _find_pack(data_dir: str, pack_id: str) -> dict:
@@ -577,5 +590,6 @@ def remove_addon(data_dir: str, pack_id: str, env: Optional[dict] = None) -> dic
     path = os.path.realpath(pack["path"])
     if os.path.dirname(path) != base:
         raise AddonError("That add-on's folder is outside the packs folder, so it wasn't removed.")
-    shutil.rmtree(path)
+    with safe_files.open_folder(data_dir, base) as at:
+        _remove_pack(base, os.path.basename(path), at)
     return pack

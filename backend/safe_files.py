@@ -7,14 +7,16 @@ running server can swap a file or folder for a link between the check and the op
 here open each part of the path without following links; writes go to a new file that then
 takes the target's place.
 """
+import errno
 import json
 import os
+import secrets
 import shutil
 import stat
-import tempfile
 import time
 import zipfile
-from typing import Any, BinaryIO, Iterable
+from contextlib import contextmanager
+from typing import Any, BinaryIO, Iterable, Iterator, Optional
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BINARY = getattr(os, "O_BINARY", 0)
@@ -52,20 +54,71 @@ def _regular(fd: int, name: str) -> BinaryIO:
         raise
 
 
-def _open_beneath(root: str, rel: str) -> BinaryIO:
-    """Open root/rel for reading without following a link in any part of rel."""
+def _unsafe(e: OSError, name: str) -> OSError:
+    """e, or an UnsafePathError if it means a link, a socket or a non-folder is in the way."""
+    if e.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENXIO):
+        return UnsafePathError(f"{name} is a link or a special file.")
+    return e
+
+
+@contextmanager
+def open_folder(root: str, path: str, create: bool = False) -> Iterator[Optional[int]]:
+    """A descriptor for folder path, reached from root without following a link that leaves it.
+
+    Use it as dir_fd, so a server swapping the folder for a link can't redirect what follows.
+    With create, missing folders are made and given root's owner, so the server can write to
+    them (#202). The descriptor is None on Windows, which has no dir_fd (development only).
+    """
+    base = os.path.realpath(root)
+    real = os.path.realpath(require_inside(base, path))
     if not _HAS_DIR_FD:
-        return _regular(os.open(os.path.join(root, rel), _READ), rel)
-    parts = rel.split(os.sep)
-    folder = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        if create:
+            os.makedirs(real, exist_ok=True)
+        yield None
+        return
+    folder = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for part in parts[:-1]:
-            child = os.open(part, _DIR, dir_fd=folder)
+        owner = os.fstat(folder)
+        for part in [] if real == base else os.path.relpath(real, base).split(os.sep):
+            made = False
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=folder)
+                    made = True
+                except FileExistsError:
+                    pass
+            try:
+                child = os.open(part, _DIR, dir_fd=folder)
+            except OSError as e:
+                raise _unsafe(e, part) from e
             os.close(folder)
             folder = child
-        return _regular(os.open(parts[-1], _READ, dir_fd=folder), rel)
+            if made:
+                os.fchown(folder, owner.st_uid, owner.st_gid)
+        yield folder
     finally:
         os.close(folder)
+
+
+def _open_beneath(root: str, rel: str) -> BinaryIO:
+    """Open root/rel for reading without following a link in any part of rel."""
+    name = os.path.basename(rel)
+    try:
+        if not _HAS_DIR_FD:
+            return _regular(os.open(os.path.join(root, rel), _READ), name)
+        folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in rel.split(os.sep)[:-1]:
+                child = os.open(part, _DIR, dir_fd=folder)
+                os.close(folder)
+                folder = child
+            return _regular(os.open(name, _READ, dir_fd=folder), name)
+        finally:
+            os.close(folder)
+    except UnsafePathError:
+        raise
+    except OSError as e:
+        raise _unsafe(e, name) from e
 
 
 def open_inside(root: str, path: str) -> BinaryIO:
@@ -94,56 +147,77 @@ def open_new(path: str) -> BinaryIO:
     return os.fdopen(fd, "wb")
 
 
-def write_text(path: str, text: str) -> None:
+def write_text(path: str, text: str, root: Optional[str] = None) -> None:
     """Replace path in one step. A link there is replaced itself, never written through.
 
-    The file keeps its mode and owner, and a new one gets its folder's owner: the server runs
-    as the image's UID and must still be able to rewrite it (#202).
+    Pass root when path is deeper than a folder the server can't swap: missing folders are
+    made, and none of them may lead outside root. The file keeps its mode and owner, and a new
+    one gets its folder's owner: the server runs as the image's UID and must still be able to
+    rewrite it (#202).
     """
-    folder = os.path.dirname(os.path.abspath(path))
-    try:
-        st = os.lstat(path)
-        mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else 0o644
-    except FileNotFoundError:
-        st, mode = None, 0o644
-    owner = st if st is not None and stat.S_ISREG(st.st_mode) else os.stat(folder)
-    fd, tmp = tempfile.mkstemp(prefix=".isopod-edit.", dir=folder)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-            # On the open file, so a link swapped in at tmp's name isn't touched
-            if hasattr(os, "fchown"):
-                try:
-                    os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
-                except OSError:
-                    pass
-                os.fchmod(f.fileno(), mode)
-        os.replace(tmp, path)
-    except BaseException:
+    folder, name = os.path.split(os.path.abspath(path))
+    tmp = f".isopod-edit.{secrets.token_hex(8)}"
+    with open_folder(root or folder, folder, create=root is not None) as at:
+        def entry(n: str) -> str:
+            return n if at is not None else os.path.join(folder, n)
+
         try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+            old = os.stat(entry(name), dir_fd=at, follow_symlinks=False)
+            if not stat.S_ISREG(old.st_mode):
+                old = None
+        except FileNotFoundError:
+            old = None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
+        fd = os.open(entry(tmp), flags, 0o600, dir_fd=at)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+                # On the open file, so a link swapped in at tmp's name isn't touched
+                if at is not None:
+                    owner = old or os.fstat(at)
+                    try:
+                        os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
+                    except OSError:
+                        pass
+                    os.fchmod(f.fileno(), stat.S_IMODE(old.st_mode) if old else 0o644)
+            os.replace(entry(tmp), entry(name), src_dir_fd=at, dst_dir_fd=at)
+        except BaseException:
+            try:
+                os.remove(entry(tmp), dir_fd=at)
+            except OSError:
+                pass
+            raise
 
 
-def write_json(path: str, data: Any) -> None:
-    write_text(path, json.dumps(data, indent=2))
+def write_json(path: str, data: Any, root: Optional[str] = None) -> None:
+    write_text(path, json.dumps(data, indent=2), root)
+
+
+def walk_error(e: OSError) -> None:
+    """For os.walk, which otherwise skips a folder it can't read without a word. A folder the
+    server just deleted is fine; anything else would leave a copy or backup incomplete."""
+    if not isinstance(e, FileNotFoundError):
+        raise e
 
 
 def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str) -> bool:
-    """Add a file to zipf. Returns False, adding nothing, for a link out of root, a broken link or a special file."""
+    """Add a file to zipf. Returns False, adding nothing, for a link out of root, a special file,
+    or one that's gone: a running server deletes temporary files while they're being archived."""
     try:
         src = open_inside(root, path)
     except UnsafePathError as e:
         print(f"Left {arcname} out of the archive: {e}")
         return False
     except FileNotFoundError:
-        if os.path.islink(path):
+        # Files saved by renaming can be missing for a moment
+        time.sleep(0.05)
+        try:
+            src = open_inside(root, path)
+        except (UnsafePathError, FileNotFoundError):
+            print(f"Left {arcname} out of the archive: it's gone.")
             return False
-        raise
     with src:
         st = os.fstat(src.fileno())
         # Zip can't store dates before 1980
@@ -163,7 +237,7 @@ def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip:
         return
     top = os.path.realpath(folder)
     prefix = os.path.relpath(folder, arc_root)
-    for current, _dirs, files in os.walk(top):
+    for current, _dirs, files in os.walk(top, onerror=walk_error):
         for name in files:
             if name not in skip:
                 full = os.path.join(current, name)
@@ -174,28 +248,43 @@ def copy_tree(src: str, dst: str, skip: Iterable[str] = ()) -> None:
     """Copy folder src to the new folder dst. Links are copied as links, never as what they point to.
 
     Names in skip are left out at every level, and so are special files such as named pipes.
+    If something can't be read, dst is removed again and the error raised.
     """
-    base = os.path.realpath(src)
-    for current, dirs, files in os.walk(base):
+    os.makedirs(dst)
+    try:
+        _copy_into(os.path.realpath(src), dst, set(skip))
+    except BaseException:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
+
+
+def _copy_into(base: str, dst: str, skip: set) -> None:
+    folders = []
+    for current, dirs, files in os.walk(base, onerror=walk_error):
         rel = os.path.relpath(current, base)
         target = os.path.normpath(os.path.join(dst, rel))
-        os.makedirs(target, exist_ok=current != base)
+        os.makedirs(target, exist_ok=True)
+        try:
+            folders.append((target, os.lstat(current)))
+        except FileNotFoundError:
+            pass
         dirs[:] = [d for d in dirs if d not in skip]
-        for name in dirs + files:
+        for name in dirs + [f for f in files if f not in skip]:
             path = os.path.join(current, name)
-            if name in skip:
-                continue
-            if os.path.islink(path):
-                os.symlink(os.readlink(path), os.path.join(target, name))
-            elif name in files:
-                try:
-                    source = _open_beneath(base, os.path.normpath(os.path.join(rel, name)))
-                except UnsafePathError as e:
-                    print(f"Not copied: {e}")
-                    continue
-                with source, open_new(os.path.join(target, name)) as out:
-                    shutil.copyfileobj(source, out, 1 << 20)
-                    st = os.fstat(source.fileno())
-                copied = os.path.join(target, name)
-                os.chmod(copied, stat.S_IMODE(st.st_mode))
-                os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))
+            copied = os.path.join(target, name)
+            try:
+                if os.path.islink(path):
+                    os.symlink(os.readlink(path), copied)
+                elif name in files:
+                    with _open_beneath(base, os.path.normpath(os.path.join(rel, name))) as source, open_new(copied) as out:
+                        shutil.copyfileobj(source, out, 1 << 20)
+                        st = os.fstat(source.fileno())
+                    os.chmod(copied, stat.S_IMODE(st.st_mode))
+                    os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))
+            except (UnsafePathError, FileNotFoundError) as e:
+                print(f"Not copied: {os.path.join(rel, name)}: {e}")
+    # Last and deepest first, since adding files changes a folder's time
+    for target, st in reversed(folders):
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(target, stat.S_IMODE(st.st_mode))
+            os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
