@@ -338,12 +338,16 @@ def get_instance_meta(instance_path: str) -> dict:
 
 _instance_meta_lock = threading.Lock()
 
-def save_instance_meta(instance_path: str, meta: dict):
+def save_instance_meta(instance_path: str, meta: dict, only_if: Optional[dict] = None):
     """Merge into the instance's metadata. Requests do this from several threads, so one waits for
-    the other, and the file is replaced in one step so a reader never gets half of it."""
+    the other, and the file is replaced in one step so a reader never gets half of it.
+
+    With only_if, nothing is saved unless the metadata still has those values."""
     meta_path = os.path.join(instance_path, "isopod-meta.json")
     with _instance_meta_lock:
         existing = get_instance_meta(instance_path)
+        if only_if and any(existing.get(k) != v for k, v in only_if.items()):
+            return
         existing.update(meta)
         fd, tmp = tempfile.mkstemp(prefix=".isopod-meta.", suffix=".tmp", dir=instance_path)
         try:
@@ -867,9 +871,10 @@ def validate_start_compose(config, path: str) -> None:
 async def start_instance(instance_id: str):
     path = get_instance_path(instance_id)
     with server_operations.operation(path, "start") as operation:
-        return await _start_instance(instance_id, path, operation)
+        return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
 
 def _compose_up(path: str, config: dict, operation: server_operations.Operation) -> subprocess.CompletedProcess:
+    operation.raise_if_cancelled()
     # The server runs as its own user and can't chown /data itself (#237)
     server_hardening.prepare_data_dir(os.path.join(path, "data"))
     timeout = server_operations.START_TIMEOUT
@@ -915,7 +920,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, await bedrock_advertise_address())
                                          | bedrock.repair_allow_list(mc_service)):
         instance_compose.write_yaml(compose_path, config)
-    curseforge_installs.clear_broken_cache(os.path.join(path, "data"))
+    await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     
     services = config.get("services", {})
     if not services:
@@ -1019,6 +1024,9 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
 
+    # Saving other ports while it starts doesn't free the ones this start is about to use
+    operation.ports = {port for service in services.values() for mapping in service.get("ports") or []
+                       if (port := bedrock.host_port(mapping)) is not None}
     result = await server_operations.run_start(operation, _compose_up, path, config, operation)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
@@ -1027,8 +1035,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
     # The fresh container boots from the reconciled files and environment, clearing pending live sync.
     # A change saved while it was starting came too late for that, so it stays pending.
-    if get_instance_meta(path).get(user_sync.META_KEY) == pending_users:
-        save_instance_meta(path, {user_sync.META_KEY: None})
+    save_instance_meta(path, {user_sync.META_KEY: None}, only_if={user_sync.META_KEY: pending_users})
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
@@ -1055,8 +1062,13 @@ def kill_instance(instance_id: str):
         repair_compose_service(path)
         result = server_operations.run(instance_compose.command(path, "kill"), cwd=path, op=operation,
                                        timeout=server_operations.KILL_TIMEOUT, doing="killing the server")
-    # After calling off a start there may be no container to kill, which Compose reports as an error
-    if result.returncode != 0 and not operation.interrupted_another:
+        # A start that was called off may not have made a container yet, and Compose can't kill nothing
+        if result.returncode != 0 and "start" in operation.interrupted:
+            left = server_operations.run(instance_compose.command(path, "ps", "--all", "--quiet"), cwd=path, op=operation,
+                                         timeout=server_operations.KILL_TIMEOUT, doing="checking the server")
+            if left.returncode == 0 and not left.stdout.strip():
+                return {"message": "Killed"}
+    if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
     return {"message": "Killed"}
@@ -1100,7 +1112,7 @@ pending_game_ports = set()
 
 
 def used_host_ports(exclude=None):
-    ports = pending_game_ports.copy()
+    ports = pending_game_ports | server_operations.reserved_ports(exclude)
     if not os.path.isdir(SERVERS_DIR):
         return ports
     for entry in os.scandir(SERVERS_DIR):
@@ -4102,7 +4114,7 @@ async def restore_backup(instance_id: str, name: str):
         if await asyncio.to_thread(is_instance_running, path):
             raise HTTPException(status_code=409, detail="Stop the server before restoring a backup.")
         try:
-            worlds = await asyncio.to_thread(backups.restore_backup, path, name)
+            worlds = await server_operations.in_thread(backups.restore_backup, path, name)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Backup not found")
         except ValueError as e:
@@ -4387,7 +4399,7 @@ async def _rollback_crash_mod(instance_id: str, path: str, req: ModRollbackReque
     new_env = await modrinth_pins(members, snap["mods"], env)
     # A fresh snapshot of the crashing setup, so the rollback itself can be undone
     await asyncio.to_thread(take_pre_update_snapshot, path, f"{ROLLBACK_SNAPSHOT_REASON} {suggestion['name']}", True)
-    written = await asyncio.to_thread(rollback.swap_jars, mods_dir, members, current, jars)
+    written = await server_operations.in_thread(rollback.swap_jars, mods_dir, members, current, jars)
     changed_env = {k: v for k, v in new_env.items() if env.get(k) != v}
     if changed_env:
         set_compose_env(path, changed_env)
@@ -4417,8 +4429,18 @@ def _instance_restart_policy(path: str) -> str:
     except Exception:
         return crashes.DEFAULT_RESTART_POLICY
 
-def _halt_crash_loop(path: str) -> None:
-    result = subprocess.run(instance_compose.command(path, "stop"), cwd=path, capture_output=True, text=True, timeout=120)
+def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
+    """Stop a crash loop and record it, unless someone started or stopped the server since the crash."""
+    try:
+        with server_operations.operation(path, "stop") as operation:
+            if server_operations.ended_since(path, crashed_at):
+                return
+            save_instance_meta(path, meta)
+            result = server_operations.run(instance_compose.command(path, "stop"), cwd=path, op=operation,
+                                           timeout=120, doing="stopping the server")
+    except HTTPException as e:
+        print(f"[watchdog] Didn't stop {os.path.basename(path)}: {e.detail}")
+        return
     if result.returncode != 0:
         print(f"[watchdog] Failed to stop {os.path.basename(path)}: {result.stderr.strip()}")
 

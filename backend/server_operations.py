@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Iterable, Iterator, List, Optional
+from typing import Awaitable, Callable, Dict, Iterable, Iterator, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -51,12 +51,19 @@ class Operation:
         self.kind = kind
         # What the dashboard shows meanwhile, when there's more to say than the kind
         self.detail: Optional[str] = None
-        # Whether this operation called off another one to run
-        self.interrupted_another = False
+        # Kinds of operation this one called off to run
+        self.interrupted: Set[str] = set()
+        # Host ports the server is starting with. Its settings may be saved with others meanwhile.
+        self.ports: Set[int] = set()
         self._cancelled = threading.Event()
+        self._on_cancel: Optional[Callable[[], None]] = None
 
     def cancel(self) -> None:
+        if self.cancelled:
+            return
         self._cancelled.set()
+        if self._on_cancel:
+            self._on_cancel()
 
     @property
     def cancelled(self) -> bool:
@@ -72,6 +79,7 @@ class Operation:
 
 
 _active: Dict[str, Operation] = {}
+_ended: Dict[str, float] = {}
 _changed = threading.Condition()
 
 
@@ -82,6 +90,19 @@ def _key(instance_path: str) -> str:
 def current(instance_path: str) -> Optional[Operation]:
     with _changed:
         return _active.get(_key(instance_path))
+
+
+def reserved_ports(exclude: Optional[str] = None) -> Set[int]:
+    """Host ports of servers that are starting now, except the one in the folder named `exclude`."""
+    with _changed:
+        return {port for key, op in _active.items() for port in op.ports
+                if exclude is None or os.path.basename(key) != os.path.normcase(exclude)}
+
+
+def ended_since(instance_path: str, moment: float) -> bool:
+    """Whether an operation on this server ended after `moment` (seconds since the epoch)."""
+    with _changed:
+        return _ended.get(_key(instance_path), 0) >= moment
 
 
 @contextlib.contextmanager
@@ -100,7 +121,7 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = ()) -> 
             if other.kind not in interrupts or left <= 0:
                 raise HTTPException(status_code=409, detail=_BUSY[other.kind])
             other.cancel()
-            op.interrupted_another = True
+            op.interrupted.add(other.kind)
             _changed.wait(left)
         _active[key] = op
     try:
@@ -108,19 +129,56 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = ()) -> 
     finally:
         with _changed:
             del _active[key]
+            _ended[key] = time.time()
             _changed.notify_all()
 
 
-async def run_start(op: Operation, func, *args):
-    """Run the slow part of a start in a thread, and call it off if the request itself is cancelled."""
-    task = asyncio.get_running_loop().run_in_executor(_start_threads, func, *args)
+async def _finish(task: asyncio.Future, on_cancel: Optional[Callable[[], object]] = None):
+    """Await work in a thread. Python can't stop a thread, so if the request is cancelled this still
+    waits for the work to end: the server has to stay claimed until then."""
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        op.cancel()
-        # The server stays claimed until the command has really ended
-        await asyncio.wait([task])
+        if on_cancel:
+            on_cancel()
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([task])
+        if not task.cancelled():
+            task.exception()
         raise
+
+
+async def in_thread(func, *args, **kwargs):
+    """asyncio.to_thread for work that changes a claimed server."""
+    return await _finish(asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs)))
+
+
+async def run_start(op: Operation, func, *args):
+    """Run the slow part of a start in one of the start threads."""
+    queued = _start_threads.submit(func, *args)
+
+    def call_off():
+        op.cancel()
+        # Only works while it's still waiting for a thread. Otherwise `run` ends the command.
+        queued.cancel()
+    return await _finish(asyncio.wrap_future(queued), call_off)
+
+
+async def interruptible(op: Operation, work: Awaitable):
+    """Await `work`, and cancel it when a newer request calls the operation off."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.ensure_future(work)
+    op._on_cancel = lambda: loop.call_soon_threadsafe(task.cancel)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        # The request itself being cancelled goes on as usual
+        if not asyncio.current_task().cancelling():
+            op.raise_if_cancelled()
+        raise
+    finally:
+        op._on_cancel = None
 
 
 def _signal(process: subprocess.Popen, force: bool) -> None:
@@ -136,14 +194,31 @@ def _signal(process: subprocess.Popen, force: bool) -> None:
         pass
 
 
+def _group_alive(process: subprocess.Popen) -> bool:
+    if not hasattr(os, "killpg"):
+        return False
+    try:
+        os.killpg(process.pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def _end(process: subprocess.Popen) -> None:
-    for force, wait in ((False, 10), (True, 5)):
-        _signal(process, force)
-        try:
-            process.communicate(timeout=wait)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+    """End the command and all its children, politely first."""
+    _signal(process, force=False)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.communicate(timeout=10)
+        # A child can outlive the command. Give it a moment to finish too.
+        deadline = time.monotonic() + 0.5
+        while _group_alive(process) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    if process.returncode is None or _group_alive(process):
+        _signal(process, force=True)
+        with contextlib.suppress(subprocess.TimeoutExpired, ValueError):
+            process.communicate(timeout=5)
 
 
 def _duration(seconds: float) -> str:
