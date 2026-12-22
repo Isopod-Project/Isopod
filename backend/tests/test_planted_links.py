@@ -9,13 +9,14 @@ import os
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 import zipfile
 from unittest import mock
 
 from fastapi import HTTPException
 
-from backend import backups, bedrock, bedrock_addons, bedrock_users, crashes, instance_compose, main, players, rollback, safe_files
+from backend import backups, bedrock, bedrock_addons, bedrock_users, crashes, exports, instance_compose, main, players, rollback, safe_files
 
 CANARY = '[{"name": "CANARY"}]'
 
@@ -110,9 +111,8 @@ class ReadTests(PlantedLinksTestCase):
         self.assertFalse(os.path.exists(os.path.join(new, "backups")))
 
     def test_export_leaves_out_what_links_lead_to(self):
-        response = main.export_instance("inst")
-        self.addCleanup(os.remove, response.path)
-        names = self.assert_no_canary_in(response.path)
+        with exports.create(self.inst, exports.Parts(), threading.Event()) as export:
+            names = self.assert_no_canary_in(export)
         self.assertIn("data/world/level.dat", names)
         self.assertIn("data/world/own-link.dat", names)
         self.assertNotIn("data/world/compose.dat", names)
@@ -159,8 +159,8 @@ class ReadTests(PlantedLinksTestCase):
                 self.duplicate()
             with self.assertRaises(OSError):
                 backups.create_backup(self.inst)
-            with self.assertRaises(HTTPException):
-                main.export_instance("inst")
+            with self.assertRaises(OSError):
+                exports.create(self.inst, exports.Parts(), threading.Event())
         self.assertEqual(sorted(os.listdir(self.servers)), [".canary.json", "inst", "victim"])
         self.assertEqual(os.listdir(os.path.join(self.inst, "backups")), [])
 

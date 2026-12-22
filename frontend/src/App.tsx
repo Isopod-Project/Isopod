@@ -314,6 +314,9 @@ export default function App() {
 
    // Export Modal states
    const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+   // Set while the server prepares the export
+   const exportRequest = useRef<AbortController | null>(null);
+   const [isExporting, setIsExporting] = useState(false);
    const [exportInstanceId, setExportInstanceId] = useState<string | null>(null);
    const [exportWorld, setExportWorld] = useState(true);
    const [exportConfigs, setExportConfigs] = useState(true);
@@ -1119,8 +1122,16 @@ export default function App() {
       setIsExportModalOpen(true);
    };
 
-   const handleExportSubmit = () => {
+   const closeExport = () => {
+      exportRequest.current?.abort();
+      setIsExportModalOpen(false);
+   };
+
+   const handleExportSubmit = async () => {
       if (!exportInstanceId) return;
+      const request = new AbortController();
+      exportRequest.current = request;
+      setIsExporting(true);
       const params = new URLSearchParams({
          world: exportWorld.toString(),
          mods: exportMods.toString(),
@@ -1128,8 +1139,25 @@ export default function App() {
          plugins: exportPlugins.toString(),
          logs: exportLogs.toString()
       });
-      window.location.href = `/api/instances/${exportInstanceId}/export?${params.toString()}`;
-      setIsExportModalOpen(false);
+      try {
+         const res = await fetch(`/api/instances/${exportInstanceId}/export?${params.toString()}`, { method: "POST", signal: request.signal });
+         const data = await res.json().catch(() => ({}));
+         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't export the server.");
+         const link = document.createElement("a");
+         link.href = data.download;
+         link.download = `${exportInstanceId}.zip`;
+         document.body.appendChild(link);
+         link.click();
+         link.remove();
+         setIsExportModalOpen(false);
+      } catch (e) {
+         if (!request.signal.aborted) await showAlert(errorMessage(e), "Export Failed");
+      } finally {
+         if (exportRequest.current === request) {
+            exportRequest.current = null;
+            setIsExporting(false);
+         }
+      }
    };
 
    const handleRenameGroup = async (groupName: string) => {
@@ -2740,7 +2768,7 @@ export default function App() {
          if (fileConflictModal || updateProgressState) return;
          if (contextMenu) { setContextMenu(null); return; }
          if (modContextMenu) { setModContextMenu(null); return; }
-         if (isExportModalOpen) { setIsExportModalOpen(false); return; }
+         if (isExportModalOpen) { if (!isExporting) closeExport(); return; }
          if (isSettingsModalOpen) { closeSettings(); return; }
          if (isVersionModalOpen) { setIsVersionModalOpen(false); return; }
          if (isEditModalOpen) {
@@ -3323,7 +3351,7 @@ export default function App() {
             setModContextMenu(null);
             if (isSettingsModalOpen) closeSettings();
             if (isAddModalOpen) setIsAddModalOpen(false);
-            if (isExportModalOpen) setIsExportModalOpen(false);
+            if (isExportModalOpen) closeExport();
             if (isVersionModalOpen) setIsVersionModalOpen(false);
             if (isEditModalOpen) closeEditModal();
          },
@@ -8868,7 +8896,7 @@ export default function App() {
             </div>
          )}
          {isExportModalOpen && (
-            <div onMouseDown={onBackdrop(() => setIsExportModalOpen(false))} className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200">
+            <div onMouseDown={onBackdrop(() => { if (!isExporting) closeExport(); })} className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200">
                <div className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-200">
                   <div className="px-6 py-4 border-b border-[#323232] bg-[#242424] flex items-center justify-between">
                      <div className="flex items-center gap-2">
@@ -8876,7 +8904,7 @@ export default function App() {
                         <h3 className="font-bold text-white tracking-wide uppercase text-[10px] tracking-widest">Export Instance</h3>
                      </div>
                      <button
-                        onClick={() => setIsExportModalOpen(false)}
+                        onClick={closeExport}
                         className="p-1 hover:bg-[#323232] rounded-full text-neutral-400 hover:text-white transition"
                      >
                         <X className="w-4 h-4" />
@@ -8892,6 +8920,7 @@ export default function App() {
                            <input
                               type="checkbox"
                               checked={exportWorld}
+                              disabled={isExporting}
                               onChange={(e) => setExportWorld(e.target.checked)}
                               className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
                            />
@@ -8905,6 +8934,7 @@ export default function App() {
                            <input
                               type="checkbox"
                               checked={exportConfigs}
+                              disabled={isExporting}
                               onChange={(e) => setExportConfigs(e.target.checked)}
                               className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
                            />
@@ -8918,6 +8948,7 @@ export default function App() {
                            <input
                               type="checkbox"
                               checked={exportMods}
+                              disabled={isExporting}
                               onChange={(e) => setExportMods(e.target.checked)}
                               className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
                            />
@@ -8931,6 +8962,7 @@ export default function App() {
                            <input
                               type="checkbox"
                               checked={exportPlugins}
+                              disabled={isExporting}
                               onChange={(e) => setExportPlugins(e.target.checked)}
                               className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
                            />
@@ -8944,6 +8976,7 @@ export default function App() {
                            <input
                               type="checkbox"
                               checked={exportLogs}
+                              disabled={isExporting}
                               onChange={(e) => setExportLogs(e.target.checked)}
                               className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
                            />
@@ -8953,19 +8986,25 @@ export default function App() {
                            </div>
                         </label>
                      </div>
+                     {isExporting && (
+                        <p role="status" className="text-xs text-neutral-400">
+                           Preparing the export. A large world can take several minutes. The download starts when it's ready.
+                        </p>
+                     )}
                   </div>
                   <div className="px-6 py-4 bg-[#242424] border-t border-[#323232] flex justify-end gap-3">
                      <button
-                        onClick={() => setIsExportModalOpen(false)}
+                        onClick={closeExport}
                         className="px-4 py-2 text-[10px] font-bold text-neutral-400 hover:text-white transition-colors uppercase tracking-widest"
                      >
                         Cancel
                      </button>
                      <button
                         onClick={handleExportSubmit}
-                        className="px-6 py-2 bg-sky-500 hover:bg-sky-600 text-white font-bold rounded text-[10px] transition-all shadow-lg shadow-sky-500/15 uppercase tracking-widest flex items-center gap-2"
+                        disabled={isExporting}
+                        className="px-6 py-2 bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-60 disabled:cursor-wait font-bold rounded text-[10px] transition-all shadow-lg shadow-sky-500/15 uppercase tracking-widest flex items-center gap-2"
                      >
-                        <Share className="w-3.5 h-3.5" /> Export
+                        {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Share className="w-3.5 h-3.5" />} {isExporting ? "Preparing…" : "Export"}
                      </button>
                   </div>
                </div>

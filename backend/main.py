@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import functools
 import urllib.parse
-from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
+from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import Callable, Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import BinaryIO, Callable, Iterable, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -29,6 +29,7 @@ from . import backups
 from . import instance_compose
 from . import server_hardening
 from . import exported_compose
+from . import exports
 from . import resource_usage, server_memory
 from . import players
 from . import modpacks
@@ -3567,9 +3568,10 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     
     new_slug, new_path = new_instance_dir(new_display_name)
     
-    # Clone the entire directory
+    # Clone the entire directory. A running server's world is copied as it was at one moment.
     try:
-        safe_files.copy_tree(old_path, new_path, skip=(backups.BACKUPS_DIR_NAME,))
+        with backups.saving_paused(old_path):
+            safe_files.copy_tree(old_path, new_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER))
     except Exception as e:
         print(f"Failed to copy instance folder: {e}")
         raise HTTPException(status_code=500, detail="Couldn't copy the instance folder.")
@@ -3619,119 +3621,59 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
             
     return {"id": new_slug, "message": "Instance duplicated"}
 
-# Files itzg writes into /data with the RCON password in them, for rcon-cli
-RCON_SECRET_FILES = {os.path.join("data", ".rcon-cli.env"), os.path.join("data", ".rcon-cli.yaml")}
+async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
+    """Write the export in a thread, and stop if the client goes away."""
+    cancelled = threading.Event()
+    work = asyncio.ensure_future(asyncio.to_thread(exports.create, path, parts, cancelled))
 
+    def drop(done: asyncio.Future) -> None:
+        if not done.cancelled() and not done.exception():
+            done.result().close()
+    try:
+        while not (await asyncio.wait({work}, timeout=1))[0]:
+            if await request.is_disconnected():
+                cancelled.set()
+        if cancelled.is_set():
+            drop(work)
+            raise exports.ExportCancelled()
+        return work.result()
+    except asyncio.CancelledError:
+        cancelled.set()
+        work.add_done_callback(drop)
+        raise
+    except exports.ExportCancelled:
+        # Nobody is there to read this
+        raise HTTPException(status_code=499, detail="The export was cancelled.")
+    except Exception as e:
+        print(f"Export of {os.path.basename(path)} failed: {e}")
+        reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+        raise HTTPException(status_code=500, detail=f"Couldn't export the server: {reason}")
 
-def exported_compose_text(compose_path: str) -> str:
-    """The instance's docker-compose.yml without its RCON password. An import makes a new one."""
-    with open(compose_path, "r") as f:
-        config = instance_compose.read_yaml(f) or {}
-    for service in (config.get("services") or {}).values():
-        if isinstance(service, dict):
-            server_hardening.forget_rcon_password(service)
-    return yaml.dump(instance_compose.environment_values(config, encode=True), default_flow_style=False)
+prepared_exports = exports.PreparedExports()
 
+def export_parts(world: bool = True, mods: bool = True, configs: bool = True, plugins: bool = True, logs: bool = True) -> exports.Parts:
+    return exports.Parts(world, mods, configs, plugins, logs)
 
-def exported_properties_text(properties_path: str) -> str:
-    """server.properties with rcon.password blanked. The server writes its own back on start."""
-    with safe_files.open_text(properties_path) as f:
-        lines = f.read().splitlines(keepends=True)
-    return "".join("rcon.password=\n" if line.split("=", 1)[0].strip() == "rcon.password" else line
-                   for line in lines)
+@app.post("/api/instances/{instance_id}/export")
+async def start_export(instance_id: str, request: Request, parts: exports.Parts = Depends(export_parts)):
+    """Prepare an export. The answer comes when it's ready and says where to download it, once."""
+    path = get_instance_path(instance_id)
+    name = os.path.basename(path)
+    file = await prepare_export(request, path, parts)
+    return {"download": f"/api/instances/{name}/export/{prepared_exports.add(name, file)}"}
 
+@app.get("/api/instances/{instance_id}/export/{token}")
+async def download_export(instance_id: str, token: str):
+    file = prepared_exports.take(instance_id, token)
+    if file is None:
+        raise HTTPException(status_code=404, detail="This export was already downloaded or has expired. Export the server again.")
+    return exports.ExportDownload(file, f"{instance_id}.zip")
 
 @app.get("/api/instances/{instance_id}/export")
-def export_instance(
-    instance_id: str,
-    world: bool = True,
-    mods: bool = True,
-    configs: bool = True,
-    plugins: bool = True,
-    logs: bool = True
-):
+async def export_instance(instance_id: str, request: Request, parts: exports.Parts = Depends(export_parts)):
+    """Prepare and download an export in one request, for scripts."""
     path = get_instance_path(instance_id)
-    
-    # Create a temporary zip file
-    tmp_dir = tempfile.gettempdir()
-    zip_filename = f"{instance_id}.zip"
-    zip_path = os.path.join(tmp_dir, zip_filename)
-    
-    try:
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(path, onerror=safe_files.walk_error):
-                for file in files:
-                    file_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(file_path, path)
-                    
-                    # Classification logic
-                    parts = rel_path.split(os.sep)
-                    include = False
-                    
-                    if parts[0] == backups.BACKUPS_DIR_NAME:
-                        # Stored backups would bloat the export; they stay with the original instance.
-                        include = False
-                    elif len(parts) == 1:
-                        # Root files like docker-compose.yml, icon.png, isopod-meta.json
-                        if configs and not state_files.is_leftover(file):
-                            include = True
-                    elif parts[0] == "data":
-                        if len(parts) == 2:
-                            # Files directly under data/, e.g. server.properties, ops.json
-                            if configs:
-                                include = True
-                        else:
-                            # Subfolders inside data/
-                            subfolder = parts[1]
-                            if subfolder.startswith("world"):
-                                if world:
-                                    include = True
-                            elif subfolder == "mods":
-                                if mods:
-                                    include = True
-                            elif subfolder == "config":
-                                if configs:
-                                    include = True
-                            elif subfolder == "plugins":
-                                if plugins:
-                                    include = True
-                            elif subfolder == "logs":
-                                if logs:
-                                    include = True
-                            else:
-                                # Other custom directories (e.g. mod-specific storage)
-                                if configs:
-                                    include = True
-                    else:
-                        # Other root folders
-                        if configs:
-                            include = True
-                            
-                    if not include or rel_path in RCON_SECRET_FILES:
-                        continue
-                    # Exports are shared; the server's RCON password stays with it (#237)
-                    if rel_path == "docker-compose.yml":
-                        try:
-                            zipf.writestr(rel_path, exported_compose_text(file_path))
-                        except yaml.YAMLError as e:
-                            print(f"Left docker-compose.yml out of the {instance_id} export: {e}")
-                    elif rel_path == os.path.join("data", "server.properties"):
-                        try:
-                            zipf.writestr(rel_path, exported_properties_text(file_path))
-                        except OSError as e:
-                            print(f"Left server.properties out of the {instance_id} export: {e}")
-                    else:
-                        # Links in data/ may only point to the server's own files
-                        root_dir = os.path.join(path, "data") if parts[0] == "data" else path
-                        safe_files.zip_file(zipf, root_dir, file_path, rel_path)
-        
-        return FileResponse(
-            zip_path, 
-            media_type='application/zip', 
-            filename=zip_filename
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return exports.ExportDownload(await prepare_export(request, path, parts), f"{os.path.basename(path)}.zip")
 
 def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
     low, high = port_limits(bedrock_server)
