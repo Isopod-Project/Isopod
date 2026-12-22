@@ -15,7 +15,6 @@ import http.cookiejar
 import io
 import json
 import re
-import secrets
 import socket
 import subprocess
 import sys
@@ -28,7 +27,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LABEL = "isopod.walkthrough"
-LOGIN_FILE = "/root/walkthrough.json"
+# Only this computer can reach it, and it only holds test servers
+LOGIN = {"username": "tester", "password": "walkthrough-only"}
 SERVERS = {"java": ("paper", 25565), "bedrock": ("bedrock", 19132)}
 # The permissions Docker-in-Docker needs, as in isopod-compose.yml
 RUN_ARGS = ["--cap-add", "SYS_ADMIN", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_PTRACE",
@@ -63,10 +63,9 @@ class Isopod:
 
     def __init__(self, name: str = "main"):
         self.container = f"isopod-walk-{name}"
-        login = json.loads(docker("exec", self.container, "cat", LOGIN_FILE).stdout)
-        self.url = login.pop("url")
+        self.url = f"http://{docker('port', self.container, '8000/tcp').stdout.split()[0]}"
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        self.call("POST", "/api/auth/login", login)
+        self.call("POST", "/api/auth/login", LOGIN)
 
     def request(self, method: str, path: str, body=None) -> tuple:
         """(status, answer). The answer is parsed if it's JSON, and bytes otherwise."""
@@ -144,7 +143,6 @@ def up(name: str, port: int | None, with_servers: bool) -> None:
            "-p", f"127.0.0.1:{port}:8000", "-v", f"{servers}:/servers", "-v", f"{images}:/var/lib/docker",
            "-e", "SERVERS_DIR=/servers", image)
     url = f"http://localhost:{port}"
-    login = {"username": "tester", "password": secrets.token_urlsafe(12)}
     opener = urllib.request.build_opener()
 
     def answers() -> bool:
@@ -154,11 +152,10 @@ def up(name: str, port: int | None, with_servers: bool) -> None:
             return False
     wait_for("Isopod's start", answers, 60)
     code = docker("exec", container, "cat", "/servers/.isopod_setup_code").stdout.strip()
-    status, answer = _request(opener, url, "POST", "/api/auth/setup", {**login, "setup_code": code})
+    status, answer = _request(opener, url, "POST", "/api/auth/setup", {**LOGIN, "setup_code": code})
     if status >= 400:
         raise SystemExit(f"Couldn't make the account: {answer}")
-    docker("exec", "-i", container, "sh", "-c", f"umask 077; cat > {LOGIN_FILE}", input=json.dumps({"url": url, **login}))
-    print(f"{url}   user {login['username']}   password {login['password']}   container {container}", flush=True)
+    print(f"{url}   container {container}   user tester, password walkthrough-only", flush=True)
     if with_servers:
         print("Starting a Java and a Bedrock server...", flush=True)
         _seed_images(container)

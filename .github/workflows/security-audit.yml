@@ -148,7 +148,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build image
-        uses: ./.github/actions/build-image
+        uses: $/.github/actions/build-image
         with:
           tag: isopod:audit
       - name: Scan for fixable high and critical vulnerabilities

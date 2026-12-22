@@ -40,7 +40,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build production image
-        uses: ./.github/actions/build-image
+        uses: $/.github/actions/build-image
         with:
           tag: isopod:backend-test
       - name: Verify Docker Compose plugin
