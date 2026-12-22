@@ -160,7 +160,7 @@ class EndpointTests(unittest.TestCase):
         main.instance_compose.write_yaml(path, config)
 
         done = SimpleNamespace(returncode=0, stdout="", stderr="")
-        with patch.object(main.subprocess, "run", return_value=done), \
+        with patch.object(main.server_operations, "run", return_value=done), \
                 patch.object(main.server_hardening, "prepare_data_dir"):
             asyncio.run(main.start_instance("old"))
         service = self.compose("old")

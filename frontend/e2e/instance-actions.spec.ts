@@ -42,6 +42,22 @@ test.describe("Sidebar actions on a stopped server", () => {
     await page.getByRole("button", { name: "OK" }).click()
   })
 
+  test("Stop during a long start calls it off without an error", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    let starting: Route | undefined
+    await page.route("**/api/instances/alpha/start", (route) => { starting = route })
+    await page.route("**/api/instances/alpha/stop", async (route) => {
+      await starting?.fulfill({ status: 409, headers: { "X-Isopod-Interrupted": "start" }, json: { detail: "The start was called off by a newer request." } })
+      return route.fulfill({ json: { message: "Stopped" } })
+    })
+    await sidebar(page).getByRole("button", { name: "Start" }).click()
+    await sidebar(page).getByRole("button", { name: "Stop" }).click()
+    await expect(sidebar(page).getByRole("button", { name: "Start" })).toBeVisible()
+    // The status refresh after a stop
+    await expect(sidebar(page).getByText("Stopping...")).toHaveCount(0)
+    await expect(page.getByText("Start Error")).toHaveCount(0)
+  })
+
   test("Edit opens the Edit window on the Console tab", async ({ page }) => {
     await sidebar(page).getByRole("button", { name: "Edit" }).click()
     await expect(page.getByRole("heading", { name: "Editing: Alpha Server" })).toBeVisible()
@@ -170,6 +186,19 @@ test.describe("Sidebar actions on a running server", () => {
       await expect(sidebar(page).getByText(/\d+%$/)).toHaveCount(0)
     })
   }
+
+  test("a status check Docker can't answer keeps the last known status", async ({ page, errors }) => {
+    errors.expect(/Failed to load resource/)
+    await expect(sidebar(page).getByText("Online").first()).toBeVisible()
+    let refused = 0
+    await page.route("**/api/instances/*/status", (route) => {
+      refused++
+      return route.fulfill({ status: 504, json: { detail: "Docker didn't answer in time while checking server status." } })
+    })
+    await sidebar(page).getByRole("button", { name: "Edit" }).click()
+    await expect.poll(() => refused).toBeGreaterThan(0)
+    await expect(sidebar(page).getByText("Online").first()).toBeAttached()
+  })
 
   test("a percentage reported by the server is shown", async ({ page }) => {
     await page.route("**/api/instances/*/status", (route) =>

@@ -297,6 +297,18 @@ ISOPOD_CORS_ORIGINS=http://localhost:5173,https://isopod.example.com
 
 ---
 
+## ⏳ Docker Commands and the Event Loop
+
+All of Isopod's requests share one event loop, so a blocking call inside an `async def` handler freezes the whole dashboard until it ends. Put such work in `asyncio.to_thread`, or make the handler a plain `def`.
+
+`backend/server_operations.py` runs the Docker commands that change a server (#317):
+
+- `with operation(path, "start")` claims a server. Each server has one operation at a time, and a second one gets a 409. Stop, Force Kill and Delete name the operations they may interrupt instead, so a long image download can be called off. The interrupted request gets a 409 with an `X-Isopod-Interrupted` header, which the dashboard doesn't show as an error.
+- `run(...)` runs the command with a timeout and ends its child processes too, because `docker compose` does its work in a separate process. A start gets 5 minutes, or 60 when the image has to be downloaded.
+- Starts have their own threads, so downloads can't use up the ones other requests need.
+
+Status checks run in `read_instance_status`, on their own threads. Requests that arrive during a check of the same server share its answer, and the dashboard gets a 504 after 20 seconds.
+
 ## 🔗 Files in a server's data folder
 
 A server's mods and plugins can put anything in its `data/` folder, including links to Isopod's own files or to other servers. Isopod runs as root, so it must not follow them. Use `backend/safe_files.py` instead of plain `open`, `shutil` or `zipf.write` for anything in `data/`:
