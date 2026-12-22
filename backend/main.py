@@ -570,20 +570,30 @@ async def shared_docker_check(func, *args):
     except TimeoutError as e:
         raise HTTPException(status_code=504, detail="Docker didn't answer in time while checking server status.") from e
 
-def read_instance_status(instance_id: str) -> dict:
+def instance_containers(instance_id: str, every_project: bool = False) -> list:
+    """A server's containers, running or not, from the first of its possible projects that has any.
+
+    With every_project, from all of them: a project from before names were lowercased can exist
+    next to the current one.
+    """
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
 
+    containers = []
     try:
         for project in instance_compose.project_names(instance_id):
             filters = {"label": f"com.docker.compose.project={project}"}
-            containers = client.containers.list(all=True, filters=filters)
-            if containers:
+            containers += client.containers.list(all=True, filters=filters)
+            if containers and not every_project:
                 break
     except (docker.errors.DockerException, OSError) as e:
         print(f"Couldn't list containers for {instance_id}: {e}")
         raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
+    return containers
+
+def read_instance_status(instance_id: str) -> dict:
+    containers = instance_containers(instance_id)
 
     is_running = any(c.status == "running" for c in containers)
     
@@ -3427,6 +3437,36 @@ def rename_instance(instance_id: str, req: RenameInstanceRequest):
     with server_operations.operation(old_path, "rename"):
         return _rename_instance(old_path, req)
 
+def remove_stopped_containers(path: str) -> None:
+    """Remove a stopped server's container and network. A 409 if the server isn't stopped.
+
+    Compose finds them by a project name made from the folder's name, so they have to go before
+    the folder is renamed. Otherwise the container stays behind, holding its port (#318).
+
+    `docker compose down` isn't used: it also removes the containers of someone else's project
+    with the same name.
+    """
+    containers = instance_containers(os.path.basename(path), every_project=True)
+    # "restarting" is a crash loop between two attempts
+    if any(c.status in ("running", "restarting", "paused") for c in containers):
+        raise HTTPException(status_code=409, detail="Stop the server before renaming it.")
+    ours = [c for c in containers if c.labels.get("com.docker.compose.project.working_dir") == path]
+    try:
+        for container in ours:
+            # Without force, Docker refuses if it has started again since
+            with contextlib.suppress(docker.errors.NotFound):
+                container.remove()
+    except (docker.errors.DockerException, OSError) as e:
+        print(f"Couldn't remove the old container of {path}: {e}")
+        raise HTTPException(status_code=503, detail="Couldn't remove the server's old container, so it wasn't renamed. Try again.") from e
+    if len(ours) != len(containers):
+        return
+    # Only the networks Compose made for these containers. An unused one does no harm if it stays.
+    networks = {f"{c.labels.get('com.docker.compose.project')}_default" for c in ours}
+    for name in networks & {n for c in ours for n in c.attrs.get("NetworkSettings", {}).get("Networks") or {}}:
+        with contextlib.suppress(docker.errors.DockerException, OSError):
+            get_docker_client().networks.get(name).remove()
+
 def _rename_instance(old_path: str, req: RenameInstanceRequest):
     new_slug = generate_slug(req.name)
     new_path = instance_dir(new_slug)
@@ -3434,6 +3474,7 @@ def _rename_instance(old_path: str, req: RenameInstanceRequest):
         raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
     if os.path.exists(new_path):
         raise HTTPException(status_code=400, detail="Instance with that name already exists")
+    remove_stopped_containers(old_path)
 
     # Rename the directory
     old_backups = backups.backups_dir(old_path)
