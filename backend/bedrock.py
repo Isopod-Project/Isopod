@@ -56,6 +56,13 @@ START_MARKER = "Starting Server"
 # "Player disconnected: Tacoz YouTube, xuid: 2535400000000001, pfid: 7f3c..."
 PLAYER_EVENT = re.compile(r"Player (connected|disconnected): (.+?), xuid: ?(\d*)")
 
+# "There are 2/10 players online:", then the names on the next line: "Tacoz YouTube, Alex"
+LIST_REPLY = re.compile(r"There are (\d+)/\d+ players online:")
+
+# Docker only drops old lines once a log is full, and what's left is always much longer than
+# this, even if it's all empty lines. A server that is still starting has a far shorter log.
+ROTATED_LOG_MIN = 250_000
+
 # BDS's own default when server.properties has no max-players.
 DEFAULT_MAX_PLAYERS = 10
 
@@ -383,27 +390,51 @@ def find_world_dirs(data_dir: str) -> List[str]:
     return ["worlds"] if has_world else []
 
 
-def parse_online_players(log: str) -> Dict[str, Optional[str]]:
+def parse_online_players(log: str) -> Optional[Dict[str, Optional[str]]]:
     """Gamertag -> XUID (None if the log had none) for the players online at the end of a BDS log.
 
     Rebuilt from connect/disconnect lines, starting over at each server start, so players
     still listed when the server stopped or crashed don't carry over into the next run.
+    A reply to `list` names everyone online, so the list starts over there too.
+
+    None if the log has neither, so it can't tell who joined before its first line.
     """
     online: Dict[str, Optional[str]] = {}
+    known = False
+    xuids: Dict[str, str] = {}
+    listed: List[str] = []  # Names read so far from the `list` reply being read
+    expected = 0            # How many names that reply has; 0 when not reading one
+
+    def leave(name: str) -> None:
+        # Gamertags are case-insensitive, so a rejoin with different casing replaces the old entry
+        for same in [n for n in online if n.lower() == name.lower()]:
+            del online[same]
+
     for line in (log or "").splitlines():
         if START_MARKER in line:
-            online.clear()
+            online, known, expected = {}, True, 0
             continue
-        m = PLAYER_EVENT.search(line)
-        if not m:
+        reply = LIST_REPLY.search(line)
+        if reply:
+            listed, expected = [], int(reply.group(1))
+            if not expected:
+                online, known = {}, True
             continue
-        name = m.group(2).strip()
-        # Gamertags are case-insensitive, so a rejoin with different casing replaces the old entry
-        for known in [n for n in online if n.lower() == name.lower()]:
-            del online[known]
-        if m.group(1) == "connected" and name:
-            online[name] = m.group(3) or None
-    return online
+        event = PLAYER_EVENT.search(line)
+        if event:
+            name = event.group(2).strip()
+            leave(name)
+            if event.group(1) == "connected" and name:
+                online[name] = event.group(3) or None
+                if event.group(3):
+                    xuids[name.lower()] = event.group(3)
+            continue
+        if expected and not BDS_LINE_PREFIX.match(line):
+            listed += [name.strip() for name in line.split(",") if name.strip()]
+            if len(listed) >= expected:
+                online = {name: xuids.get(name.lower()) for name in listed}
+                known, expected = True, 0
+    return online if known else None
 
 
 def read_max_players(data_dir: str) -> int:
@@ -419,8 +450,7 @@ def read_max_players(data_dir: str) -> int:
     return DEFAULT_MAX_PLAYERS
 
 
-def online_players(instance_path: str) -> Optional[dict]:
-    """Online players of a running BDS instance, read from its container log. None if the log can't be read."""
+def _read_log(instance_path: str) -> Optional[str]:
     try:
         result = subprocess.run(
             instance_compose.command(instance_path, "logs", "--no-log-prefix", "mc"),
@@ -429,9 +459,25 @@ def online_players(instance_path: str) -> Optional[dict]:
     except Exception as e:
         print(f"Couldn't read the Bedrock server log: {e}")
         return None
-    if result.returncode != 0:
+    return result.stdout if result.returncode == 0 else None
+
+
+def online_players(instance_path: str) -> Optional[dict]:
+    """Online players of a running BDS instance, read from its container log. None if it can't tell.
+
+    Docker drops the oldest lines of a long log (server_hardening.log_limit). Once the server's
+    start is gone, `list` puts everyone's names back in the log, which lasts until they're dropped too.
+    """
+    log = _read_log(instance_path)
+    if log is None:
         return None
-    online = parse_online_players(result.stdout)
+    online = parse_online_players(log)
+    if online is None and len(log) >= ROTATED_LOG_MIN:
+        run_command(instance_path, "list")
+        online = parse_online_players(_read_log(instance_path) or "")
+        if online is None:
+            return None
+    online = online or {}
     return {
         "online": len(online),
         "max": read_max_players(os.path.join(instance_path, "data")),

@@ -47,6 +47,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(service["tmpfs"], ["/tmp:exec"])
         self.assertEqual(service["image"], f"{JAVA}:{V}-java21")
         self.assertNotIn("dns", service)
+        self.assertEqual(service["logging"], {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}})
 
     def test_is_idempotent(self):
         service = legacy_service()
@@ -191,6 +192,7 @@ class InstanceTests(unittest.TestCase):
             service = self.service(slug)
             self.assertEqual(service["cap_drop"], ["ALL"])
             self.assertEqual(service["security_opt"], ["no-new-privileges:true"])
+            self.assertEqual(service["logging"], hardening.log_limit())
             self.assertIn(hardening.JAVA_IMAGE_VERSION if slug != "bed" else hardening.BEDROCK_IMAGE_VERSION,
                           service["image"])
             self.assertNotIn("dns", service)
@@ -202,9 +204,28 @@ class InstanceTests(unittest.TestCase):
         self.assertEqual(service["cap_drop"], ["ALL"])
         self.assertNotEqual(env_of(service)["RCON_PASSWORD"], SHARED)
         self.assertEqual(service["image"], f"{JAVA}:{V}-java21")
+        # Compose gets the log limit on this very start
+        self.assertEqual(yaml.safe_load(run.call_args.kwargs["input"])["services"]["mc"]["logging"], hardening.log_limit())
         prepare.assert_called_once_with(os.path.join(self.folder, "old", "data"))
         # The data folder is handed over before Compose starts the container
         self.assertIn("up", run.call_args.args[0])
+
+    def test_other_logging_settings_are_refused(self):
+        limit = hardening.log_limit()
+        for i, logging in enumerate((
+            {"driver": "syslog", "options": {"syslog-address": "tcp://192.0.2.1:514"}},
+            {"driver": "json-file"},
+            {"options": limit["options"]},
+            {**limit, "options": {**limit["options"], "max-size": "-1"}},
+            {**limit, "options": {**limit["options"], "env": "RCON_PASSWORD"}},
+            None,
+        )):
+            with self.subTest(logging=logging):
+                self.write_legacy(f"old-{i}", logging=logging)
+                with self.assertRaises(main.HTTPException) as refused:
+                    self.start(f"old-{i}")
+                self.assertEqual(refused.exception.status_code, 400)
+                self.assertIn("logging", refused.exception.detail)
 
     def test_existing_server_is_hardened_when_its_config_is_saved(self):
         self.write_legacy("old")

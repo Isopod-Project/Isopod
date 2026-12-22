@@ -32,6 +32,11 @@ def disconnected(name, xuid):
     return f"[2026-10-28 12:30:00:000 INFO] Player disconnected: {name}, xuid: {xuid}, pfid: 7f3c0000aaaa0001\n"
 
 
+def listed(*names):
+    """What BDS logs for `list`: only the first line has the usual prefix."""
+    return f"[2026-10-28 12:40:00:000 INFO] There are {len(names)}/10 players online:\r\n{', '.join(names)}\r\n"
+
+
 class ParseOnlinePlayersTests(unittest.TestCase):
     def test_connected_players_are_online_with_their_xuids(self):
         log = START + connected("Tacoz YouTube", XUID_TACO) + spawned("Tacoz YouTube", XUID_TACO) + connected("Alex", XUID_ALEX)
@@ -61,9 +66,32 @@ class ParseOnlinePlayersTests(unittest.TestCase):
         log = (START + connected("Alex", XUID_ALEX)).replace("\n", "\r\n") + "[INFO] Running AutoCompaction...\r\n"
         self.assertEqual(bedrock.parse_online_players(log), {"Alex": XUID_ALEX})
 
-    def test_empty_log(self):
-        self.assertEqual(bedrock.parse_online_players(""), {})
-        self.assertEqual(bedrock.parse_online_players(None), {})
+    def test_a_log_without_the_servers_start_cant_tell_who_is_online(self):
+        for log in ("", None, connected("Alex", XUID_ALEX)):
+            with self.subTest(log=log):
+                self.assertIsNone(bedrock.parse_online_players(log))
+
+    def test_a_list_reply_names_everyone_who_joined_before_the_log_begins(self):
+        log = connected("Alex", XUID_ALEX) + listed("Tacoz YouTube", "Alex")
+        self.assertEqual(bedrock.parse_online_players(log), {"Tacoz YouTube": None, "Alex": XUID_ALEX})
+
+    def test_joins_and_leaves_after_a_list_reply_count(self):
+        log = listed("Tacoz YouTube", "Alex") + disconnected("Tacoz YouTube", XUID_TACO) + connected("Steve", "1")
+        self.assertEqual(bedrock.parse_online_players(log), {"Alex": None, "Steve": "1"})
+
+    def test_an_empty_list_reply_means_nobody_is_online(self):
+        log = connected("Alex", XUID_ALEX) + listed()
+        self.assertEqual(bedrock.parse_online_players(log), {})
+
+    def test_an_unfinished_list_reply_changes_nothing(self):
+        header = listed("Tacoz YouTube").splitlines(keepends=True)[0]
+        self.assertEqual(bedrock.parse_online_players(START + connected("Alex", XUID_ALEX) + header), {"Alex": XUID_ALEX})
+        self.assertIsNone(bedrock.parse_online_players(header))
+
+    def test_log_lines_inside_a_list_reply_are_not_names(self):
+        header, names = listed("Alex").splitlines(keepends=True)
+        log = header + "[2026-10-28 12:40:00:000 INFO] Running AutoCompaction...\r\n" + names
+        self.assertEqual(bedrock.parse_online_players(log), {"Alex": None})
 
 
 class MaxPlayersTests(unittest.TestCase):
@@ -110,6 +138,36 @@ class OnlinePlayersTests(unittest.TestCase):
         with self.logs("", returncode=1):
             result = players.online_players("bedrock-test", self.dir.name, is_bedrock=True)
         self.assertFalse(result["available"])
+
+    def test_a_server_that_is_still_starting_has_nobody_online(self):
+        with self.logs("Downloading Bedrock server...\n"), mock.patch.object(bedrock, "run_command") as run:
+            self.assertEqual(bedrock.online_players(self.dir.name)["players"], [])
+        run.assert_not_called()
+
+    def rotated(self, answer):
+        """A server whose log lost its start. `answer` is what `list` adds to the log."""
+        log = ["[2026-10-28 12:35:00:000 INFO] A noisy add-on\n" * 10_000]
+        sent = []
+
+        def run_command(path, command):
+            sent.append(command)
+            log.append(answer)
+            return True, ""
+        for name, stand_in in (("_read_log", lambda path: "".join(log)), ("run_command", run_command)):
+            patcher = mock.patch.object(bedrock, name, stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return sent
+
+    def test_a_rotated_log_is_filled_in_with_list_once(self):
+        sent = self.rotated(listed("Tacoz YouTube"))
+        for _ in range(3):
+            self.assertEqual(bedrock.online_players(self.dir.name)["players"], ["Tacoz YouTube"])
+        self.assertEqual(sent, ["list"])
+
+    def test_unavailable_when_the_log_rotated_and_list_isnt_answered(self):
+        self.rotated("")
+        self.assertIsNone(bedrock.online_players(self.dir.name))
 
 
 if __name__ == "__main__":

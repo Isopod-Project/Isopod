@@ -901,9 +901,13 @@ def validate_start_compose(config, path: str) -> None:
     # image or introduce other mounts when Compose loads the service.
     supported = {"image", "container_name", "ports", "environment", "volumes", "restart",
                  "dns", "stdin_open", "tty", "user", "cap_drop", "cap_add", "security_opt",
-                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit"}
+                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit", "logging"}
     if set(service) - supported:
         raise HTTPException(status_code=400, detail="The server's Compose file contains unsupported service settings.")
+    # Another driver could send the log to any address, or let it grow until the disk is full
+    if "logging" in service and service["logging"] != server_hardening.log_limit():
+        raise HTTPException(status_code=400, detail="The server's Compose file has its own logging settings, which Isopod "
+                            "doesn't support. Remove the logging section from docker-compose.yml and start the server again.")
 
 
 @app.post("/api/instances/{instance_id}/start")
