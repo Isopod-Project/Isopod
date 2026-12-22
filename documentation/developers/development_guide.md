@@ -357,6 +357,15 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 ---
 
+## 🗑️ Deleted servers
+
+- `DELETE /api/instances/{id}` moves the server to `<servers>/.isopod-trash/<token>/` (`backend/trash.py`, #323), where it stays for 7 days. With `?permanent=true` it's removed from there right away. Either way it's gone from the dashboard in one step, so a server is never half deleted.
+- Backups in the server's folder move along. In a global backup folder, they're renamed to `.isopod-trash-<token>`, so a new server with the same name doesn't get them.
+- `GET /api/trash` lists deleted servers, `POST /api/trash/{token}/restore` brings one back and `DELETE /api/trash/{token}` removes it. A restored server gets another id or port if its old one is taken.
+- What can't be removed stays listed with the reason, and isn't tried again on its own.
+
+---
+
 ## ✅ Tests
 
 | Command | What it does |

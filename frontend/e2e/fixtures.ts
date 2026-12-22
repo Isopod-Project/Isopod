@@ -28,6 +28,7 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/tours") return { seen: ["welcome"], last_version: "v0.6.0", current_version: "v0.6.0" }
   if (path === "/api/instances") return MOCK_INSTANCES
   if (path === "/api/settings") return MOCK_SETTINGS
+  if (path === "/api/trash") return { days: 7, servers: [] }
   if (path === "/api/groups") return ["No group"]
   if (path === "/api/files") return { path: ".", items: [] }
   if (path === "/api/meta/versions")

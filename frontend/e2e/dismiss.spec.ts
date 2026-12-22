@@ -111,7 +111,7 @@ test.describe("Context menu and dialog dismissal", () => {
       })
       await page.getByRole("main").getByText("Alpha Server").click()
       await page.locator("aside").getByRole("button", { name: "Delete" }).click()
-      const question = page.getByText("permanently delete this instance")
+      const question = page.getByRole("dialog", { name: "Delete Alpha Server?" })
       await expect(question).toBeVisible()
       await dismiss(page)
       await expect(question).toBeHidden()

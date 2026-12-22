@@ -59,6 +59,7 @@ const HELP_TOPICS = {
    "settings-defaults": "app-settings/defaults",
    "settings-updates": "app-settings/updates",
    "settings-curseforge": "app-settings/curseforge",
+   "settings-deleted": "app-settings/deleted-servers",
    "settings-advanced": "app-settings/advanced",
 } as const;
 

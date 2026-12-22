@@ -1,0 +1,74 @@
+import { useEffect, useState } from "react";
+import { RefreshCw, Trash2 } from "lucide-react";
+
+type Props = {
+   id: string;
+   name: string;
+   onCancel: () => void;
+   onDelete: (permanent: boolean) => Promise<void>;
+};
+
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+/** Asks before a server is deleted, and says what goes with it (#323). */
+export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
+   const [permanent, setPermanent] = useState(false);
+   const [deleting, setDeleting] = useState(false);
+   // null until it's known, or when it can't be found out
+   const [backups, setBackups] = useState<string | null>(null);
+
+   useEffect(() => {
+      let closed = false;
+      fetch(`/api/instances/${id}/backups`)
+         .then(res => res.ok ? res.json() : null)
+         .then(data => {
+            if (closed || !data) return;
+            const saved = data.backups?.length ?? 0, snapshots = data.snapshots?.length ?? 0;
+            const parts = [saved && count(saved, "backup"), snapshots && count(snapshots, "snapshot")].filter(Boolean);
+            setBackups(parts.length ? parts.join(" and ") : "");
+         })
+         .catch(() => { /* The text without a number is still right */ });
+      return () => { closed = true; };
+   }, [id]);
+
+   const what = backups === null ? "its world, files and any backups" : backups ? `its world, files and ${backups}` : "its world and files. It has no backups";
+
+   const submit = async () => {
+      setDeleting(true);
+      await onDelete(permanent);
+      setDeleting(false);
+   };
+
+   return (
+      <div
+         onMouseDown={(e) => { if (e.target === e.currentTarget && !deleting) onCancel(); }}
+         className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200"
+      >
+         <div role="dialog" aria-modal="true" aria-labelledby="delete-server-title" className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-md overflow-hidden">
+            <h3 id="delete-server-title" className="px-6 py-4 border-b border-[#323232] bg-[#242424] font-bold text-white flex items-center gap-2">
+               <Trash2 className="w-4 h-4 text-red-400 shrink-0" /> <span className="truncate">Delete {name}?</span>
+            </h3>
+            <div className="p-6 space-y-4 text-sm text-neutral-300">
+               <p>
+                  {permanent
+                     ? <>This removes {what}. <strong className="text-red-400">It can't be undone.</strong></>
+                     : <>This stops the server and removes {what}. You can restore it for 7 days under Settings &gt; Deleted Servers.</>}
+               </p>
+               <label className="flex items-start gap-3 cursor-pointer">
+                  <input type="checkbox" className="mt-0.5" checked={permanent} disabled={deleting} onChange={(e) => setPermanent(e.target.checked)} />
+                  <span>Delete permanently now, to free up the space</span>
+               </label>
+            </div>
+            <div className="px-6 py-4 border-t border-[#323232] bg-[#242424] flex justify-end gap-3">
+               <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-neutral-400 hover:text-white disabled:opacity-50">
+                  Cancel
+               </button>
+               <button type="button" onClick={submit} disabled={deleting} className="flex items-center gap-2 px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white text-sm font-bold disabled:opacity-50">
+                  {deleting && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  {deleting ? "Deleting…" : permanent ? "Delete permanently" : "Delete"}
+               </button>
+            </div>
+         </div>
+      </div>
+   );
+}

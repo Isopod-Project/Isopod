@@ -49,6 +49,7 @@ from . import security
 from . import autopause
 from . import auth
 from . import tours
+from . import trash
 from . import banner
 from . import self_update
 from . import server_properties
@@ -3406,17 +3407,37 @@ async def _create_instance(req):
         
     return {"id": slug, "message": "Instance created"}
 
+# How long Delete waits for a backup of the server that's being made
+DELETE_WAITS_FOR_BACKUP = 30
+
 @app.delete("/api/instances/{instance_id}")
-def delete_instance(instance_id: str):
+def delete_instance(instance_id: str, permanent: bool = False):
+    """Delete a server. It can be restored for trash.KEEP_DAYS days unless `permanent` is set."""
     path = get_instance_path(instance_id)
     with server_operations.operation(path, "delete", interrupts=("start", "copy")) as operation:
-        return _delete_instance(instance_id, path, operation)
+        lock = backups.archive_lock(path)
+        if not lock.acquire(timeout=DELETE_WAITS_FOR_BACKUP):
+            raise HTTPException(status_code=409, detail="A backup of this server is being made. Try again when it's done.")
+        try:
+            token = _delete_instance(instance_id, path, operation, permanent)
+        finally:
+            lock.release()
+    if permanent:
+        try:
+            trash.remove(SERVERS_DIR, token)
+        except trash.TrashError as e:
+            raise HTTPException(status_code=500, detail=f"The server is deleted, but some of its files are left. {e} "
+                                                        "Try again under Settings > Deleted Servers.")
+    return {"message": "Instance deleted", "restorable_days": 0 if permanent else trash.KEEP_DAYS}
 
-def _delete_instance(instance_id: str, path: str, operation: server_operations.Operation):
+def _delete_instance(instance_id: str, path: str, operation: server_operations.Operation, permanent: bool) -> str:
+    if not permanent:
+        # It may be restored, so it gets to save its world like with Stop
+        autopause.wake(path)
     # Safely stop and remove containers and volumes before purging
     # Use --volumes to ensure bind mounts or volumes are handled, --remove-orphans for completeness
     result = server_operations.run(
-        instance_compose.command(path, "down", "-v", "--remove-orphans", "--timeout", "5"),
+        instance_compose.command(path, "down", "-v", "--remove-orphans", *(["--timeout", "5"] if permanent else [])),
         cwd=path, timeout=server_operations.STOP_TIMEOUT, op=operation, doing="removing the server's container",
     )
     if instance_compose.uses_host_docker() and result.returncode != 0:
@@ -3435,21 +3456,76 @@ def _delete_instance(instance_id: str, path: str, operation: server_operations.O
             except: pass
         except: pass
 
-    # Try to remove the directory. On Windows, Docker might be slow to release file locks
-    # even after 'down', so we retry a few times.
-    for i in range(5):
-        try:
-            if os.path.exists(path):
-                shutil.rmtree(path)
-            break
-        except Exception as e:
-            if i == 4:
-                print(f"Failed to delete {path} after multiple attempts: {e}")
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                time.sleep(0.5)
-                
-    return {"message": "Instance deleted"}
+    if _containers_up(path):
+        raise HTTPException(status_code=500, detail="Couldn't stop the server, so it wasn't deleted. Try Force Kill first.")
+
+    try:
+        return trash.put(SERVERS_DIR, path)
+    except OSError as e:
+        print(f"Couldn't move the deleted server {instance_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Couldn't move the server's folder: {e.strerror or e}. The server is stopped, and its files are still there.")
+
+@app.get("/api/trash")
+def list_deleted_servers():
+    return {"days": trash.KEEP_DAYS, "servers": trash.entries(SERVERS_DIR)}
+
+@app.delete("/api/trash/{token}")
+def remove_deleted_server(token: str):
+    try:
+        trash.remove(SERVERS_DIR, token)
+    except trash.TrashError as e:
+        raise _trash_error(e)
+    return {"message": "Removed"}
+
+@app.post("/api/trash/{token}/restore")
+def restore_deleted_server(token: str):
+    moved_ports = []
+
+    def place(folder: str, old_id: str) -> str:
+        with _publishing:
+            slug, path = new_instance_dir(old_id)
+            moved_ports.extend(_fit_in_again(folder, slug))
+            os.rename(folder, path)
+            return path
+    try:
+        return {"id": trash.restore(SERVERS_DIR, token, place), "moved_ports": moved_ports}
+    except trash.TrashError as e:
+        raise _trash_error(e)
+    except OSError as e:
+        print(f"Couldn't restore a deleted server: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't restore the server. It's still under Deleted Servers.")
+
+def _trash_error(e: trash.TrashError) -> HTTPException:
+    status = 404 if isinstance(e, trash.NotFound) else 409 if isinstance(e, trash.Busy) else 500
+    return HTTPException(status_code=status, detail=str(e))
+
+def _fit_in_again(path: str, slug: str) -> list:
+    """Give a restored server a container name for its id, and new ports where another server uses the
+    old ones by now. Returns [old, new] for each port that changed."""
+    compose_path = os.path.join(path, "docker-compose.yml")
+    if not os.path.exists(compose_path):
+        return []
+    try:
+        with open(compose_path, "r") as f:
+            config = instance_compose.read_yaml(f)
+        services = config.get("services") or {}
+    except (yaml.YAMLError, AttributeError):
+        # It was like this before it was deleted, and the Files tab can fix it
+        return []
+    if not services:
+        return []
+    service = services.get("mc") or next(iter(services.values()))
+    service["container_name"] = f"isopod_{slug}"
+    before = [bedrock.host_port(p) for p in service.get("ports") or []]
+    bedrock.reassign_ports(service, used_host_ports(slug))
+    after = [bedrock.host_port(p) for p in service.get("ports") or []]
+    sync_bedrock_port_env(service)
+    instance_compose.write_yaml(compose_path, config)
+    changed = []
+    for pair in zip(before, after):
+        if pair[0] != pair[1] and list(pair) not in changed:
+            changed.append(list(pair))
+    return changed
 
 @app.post("/api/instances/{instance_id}/rename")
 def rename_instance(instance_id: str, req: RenameInstanceRequest):
@@ -4566,7 +4642,7 @@ def is_instance_idle(path: str) -> bool:
     return all(c.status == "running" and autopause.is_sleeping(path, at) for c, at in zip(up, started))
 
 async def backup_schedule_loop():
-    """Background task that runs due scheduled backups once a minute."""
+    """Background task that runs due scheduled backups once a minute, and removes deleted servers whose time is up."""
     while True:
         try:
             await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta,
@@ -4574,6 +4650,10 @@ async def backup_schedule_loop():
                                     lambda path: server_operations.current(path) is not None)
         except Exception as e:
             print(f"Backup scheduler error: {e}")
+        try:
+            await asyncio.to_thread(trash.remove_expired, SERVERS_DIR)
+        except Exception as e:
+            print(f"Couldn't check for expired deleted servers: {e}")
         await asyncio.sleep(60)
 
 async def modpack_update_loop():

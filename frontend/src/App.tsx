@@ -10,6 +10,8 @@ import { useTours } from "./components/useTours";
 import { WELCOME_TOUR, type TourActions } from "./lib/tours";
 import { AccountSettings } from "./components/AuthGate";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
+import { DeleteServerDialog } from "./components/DeleteServerDialog";
+import { DeletedServers } from "./components/DeletedServers";
 import { isCurseForgeKeyError } from "./lib/curseforge";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
@@ -198,6 +200,9 @@ export default function App() {
    };
 
    const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+   const deletingServer = useRef(false);
 
    const showConfirm = (message: string, title = "Confirm", labels: { confirmLabel?: string; cancelLabel?: string } = {}) => {
       return new Promise<boolean>((resolve) => {
@@ -1190,17 +1195,21 @@ export default function App() {
       }
    };
 
-   const handleDelete = async (id: string) => {
-      const confirmed = await showConfirm("Are you sure you want to permanently delete this instance and all its files?", "Delete Instance");
-      if (!confirmed) return;
+   const handleDelete = async (id: string, permanent: boolean) => {
+      deletingServer.current = true;
       try {
-         const res = await fetch(`/api/instances/${id}`, { method: "DELETE" });
+         const res = await fetch(`/api/instances/${id}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" });
          if (!res.ok) throw await responseError(res, "Failed to delete instance");
          setSelectedId(null);
-         fetchInstances();
       } catch (err) {
          console.error(err);
-         await showAlert(`The instance was not deleted: ${errorMessage(err)}`, "Delete Error");
+         const reason = errorMessage(err);
+         setDeleteTarget(null);
+         await showAlert(reason.startsWith("The server is deleted") ? reason : `The instance was not deleted: ${reason}`, "Delete Error");
+      } finally {
+         deletingServer.current = false;
+         setDeleteTarget(null);
+         fetchInstances();
       }
    };
 
@@ -2767,6 +2776,7 @@ export default function App() {
          if (tours.active) return; // The tour closes itself and leaves what's under it open
          if (dialog) { dialog.onResult(null); return; }
          if (fileConflictModal || updateProgressState) return;
+         if (deleteTarget) { if (!deletingServer.current) setDeleteTarget(null); return; }
          if (contextMenu) { setContextMenu(null); return; }
          if (modContextMenu) { setModContextMenu(null); return; }
          if (isExportModalOpen) { if (!isExporting) closeExport(); return; }
@@ -3937,7 +3947,7 @@ export default function App() {
                      </button>
                      <div className="h-px bg-[#323232] my-2"></div>
                      <button
-                        onClick={() => handleDelete(selectedInstance.id)}
+                        onClick={() => setDeleteTarget(selectedInstance.id)}
                         className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-[#3D2525] text-red-400/80 transition-colors"
                      >
                         <Trash2 className="w-4 h-4" /> Delete
@@ -8066,6 +8076,15 @@ export default function App() {
             </div>
          )}
 
+         {deleteTarget && (
+            <DeleteServerDialog
+               id={deleteTarget}
+               name={instances.find(i => i.id === deleteTarget)?.name || deleteTarget}
+               onCancel={() => setDeleteTarget(null)}
+               onDelete={(permanent) => handleDelete(deleteTarget, permanent)}
+            />
+         )}
+
          {isSettingsModalOpen && (
             <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-black/75 p-6">
                <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-[#E0E0E0]">
@@ -8117,6 +8136,7 @@ export default function App() {
                            { id: "updates", name: "Updates", icon: RefreshCw },
                            { id: "curseforge", name: "CurseForge", icon: Flame },
                            { id: "account", name: "Account", icon: Users },
+                           { id: "deleted", name: "Deleted Servers", icon: Trash2 },
                            { id: "advanced", name: "Advanced", icon: Shield }
                         ].map((tab) => (
                            <button
@@ -8470,6 +8490,7 @@ export default function App() {
 
                         {settingsTab === "account" && <AccountSettings />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
+                        {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "advanced" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
@@ -8827,7 +8848,7 @@ export default function App() {
                   <Copy className="w-4 h-4" /> Duplicate
                </button>
                <button
-                  onClick={() => { handleDelete(contextMenu.instanceId); setContextMenu(null); }}
+                  onClick={() => { setDeleteTarget(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-red-400 hover:bg-red-500 hover:text-white transition-colors text-left"
                >
                   <Trash2 className="w-4 h-4" /> Delete
