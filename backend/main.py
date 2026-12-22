@@ -3624,15 +3624,21 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
 async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
     """Write the export in a thread, and stop if the client goes away."""
     cancelled = threading.Event()
+
+    # Request.is_disconnected can't see past AuthorizationMiddleware, but waiting for the message can
+    async def watch() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        cancelled.set()
+
+    watcher = asyncio.ensure_future(watch())
     work = asyncio.ensure_future(asyncio.to_thread(exports.create, path, parts, cancelled))
 
     def drop(done: asyncio.Future) -> None:
         if not done.cancelled() and not done.exception():
             done.result().close()
     try:
-        while not (await asyncio.wait({work}, timeout=1))[0]:
-            if await request.is_disconnected():
-                cancelled.set()
+        await asyncio.wait({work})
         if cancelled.is_set():
             drop(work)
             raise exports.ExportCancelled()
@@ -3648,6 +3654,8 @@ async def prepare_export(request: Request, path: str, parts: exports.Parts) -> B
         print(f"Export of {os.path.basename(path)} failed: {e}")
         reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
         raise HTTPException(status_code=500, detail=f"Couldn't export the server: {reason}")
+    finally:
+        watcher.cancel()
 
 prepared_exports = exports.PreparedExports()
 

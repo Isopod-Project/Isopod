@@ -2,14 +2,17 @@
 import asyncio
 import io
 import os
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from types import SimpleNamespace
 from unittest import mock
 
+import uvicorn
 from fastapi import HTTPException
 
 from backend import backups, exports, main
@@ -139,8 +142,7 @@ class NoAnswerTests(unittest.TestCase):
 class RequestTests(ExportCase):
     def setUp(self):
         super().setUp()
-        self.gone = False
-        self.request = SimpleNamespace(is_disconnected=self.is_disconnected)
+        self.request = SimpleNamespace(receive=self.receive)
         self.files = []
         real = exports.create
 
@@ -151,8 +153,8 @@ class RequestTests(ExportCase):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(mock.patch.object(tempfile, "tempdir", self.temp))
 
-    async def is_disconnected(self):
-        return self.gone
+    async def receive(self):
+        await asyncio.sleep(60)
 
     async def send(self, response, fail_after=None):
         sent = []
@@ -224,20 +226,41 @@ class RequestTests(ExportCase):
         asyncio.run(flow())
 
     def test_leaving_calls_the_export_off(self):
-        self.gone = True
+        """Over a real connection: the app's middlewares sit between the export and the browser."""
         self.answers = {"save-off": True, "save-all flush": True, "save-on": True}
-        started = threading.Event()
-        real = exports._fill
+        started, cancelled_file = threading.Event(), []
+        real = exports.safe_files.zip_file
 
-        def slow_fill(zipf, path, parts, cancelled):
+        def endless(zipf, root, path, arcname):
             started.set()
-            self.assertTrue(cancelled.wait(10))
-            real(zipf, path, parts, cancelled)
-        with mock.patch.object(exports, "_fill", slow_fill), self.assertRaises(HTTPException) as error:
-            asyncio.run(self.start())
-        self.assertEqual(error.exception.status_code, 499)
-        self.assertTrue(started.is_set())
+            with zipf.open("big.bin", "w") as out:
+                for _ in range(1000):
+                    out.write(os.urandom(100_000))
+                    time.sleep(0.01)
+            cancelled_file.append("finished")
+            return real(zipf, root, path, arcname)
+
+        server = uvicorn.Server(uvicorn.Config(main.app, port=0, log_level="error", lifespan="off"))
+        with mock.patch.object(exports.safe_files, "zip_file", endless), \
+                mock.patch.object(main.auth.AuthMiddleware, "__call__", lambda self, *args: self.app(*args)):
+            thread = threading.Thread(target=server.run)
+            thread.start()
+            try:
+                while not server.started:
+                    time.sleep(0.01)
+                port = server.servers[0].sockets[0].getsockname()[1]
+                with socket.create_connection(("127.0.0.1", port)) as browser:
+                    browser.sendall(b"POST /api/instances/one/export HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")
+                    self.assertTrue(started.wait(10))
+                deadline = time.monotonic() + 5
+                while self.commands[-1] != "save-on" and time.monotonic() < deadline:
+                    time.sleep(0.02)
+            finally:
+                server.should_exit = True
+                thread.join(10)
         self.assertEqual(self.commands[-1], "save-on")
+        self.assertEqual(cancelled_file, [])
+        self.assertEqual(main.prepared_exports._waiting, {})
         self.assert_nothing_left()
 
     def test_a_failure_says_why(self):

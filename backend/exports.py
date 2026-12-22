@@ -77,18 +77,37 @@ def exported_properties_text(properties_path: str) -> str:
                    for line in lines)
 
 
+class _StoppableFile:
+    """Refuses to be written to once the export is cancelled, so even a huge file stops halfway."""
+
+    def __init__(self, file: BinaryIO, cancelled: threading.Event):
+        self._file = file
+        self._cancelled = cancelled
+
+    def write(self, data) -> int:
+        if self._cancelled.is_set():
+            raise ExportCancelled()
+        return self._file.write(data)
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+
 def create(path: str, parts: Parts, cancelled: threading.Event) -> BinaryIO:
     """The export as an open file without a name. Raises ExportCancelled soon after `cancelled` is set."""
     out = tempfile.TemporaryFile()
     try:
         # Also waits for a backup or restore of this server to end
         with backups.saving_paused(path):
-            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zipf:
+            with zipfile.ZipFile(_StoppableFile(out, cancelled), "w", zipfile.ZIP_DEFLATED) as zipf:
                 _fill(zipf, path, parts, cancelled)
         out.seek(0)
         return out
-    except BaseException:
+    except BaseException as e:
         out.close()
+        # Closing the unfinished archive raises errors of its own
+        if cancelled.is_set() and isinstance(e, Exception):
+            raise ExportCancelled() from e
         raise
 
 

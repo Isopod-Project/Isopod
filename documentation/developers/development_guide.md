@@ -344,6 +344,15 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 ---
 
+## 📤 Exports and copies of a running server
+
+- Copy a server's files inside `with backups.saving_paused(path):` (#322). It pauses a running server's saving, turns it back on whatever happens, and waits for other backups and restores of that server. If saving can't be turned back on, or Isopod stops in between, the marker file `.isopod-saving-paused` stays in the server's folder and the backup schedule tries again every minute.
+- `POST /api/instances/{id}/export` prepares an export and returns a `download` path that works once, for 5 minutes. `GET /api/instances/{id}/export` does both in one request, for scripts. Both take `world`, `mods`, `configs`, `plugins` and `logs`.
+- The export is a temporary file without a name (`backend/exports.py`), so the system removes it when the download ends or Isopod stops. Closing the connection while it's being prepared calls it off.
+- `Request.is_disconnected()` never returns true behind `AuthorizationMiddleware`. Wait for the `http.disconnect` message instead, as `prepare_export` does.
+
+---
+
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.15)
 - **Frontend**: React + Vite (TypeScript)
