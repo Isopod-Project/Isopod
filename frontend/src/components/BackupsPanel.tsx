@@ -319,7 +319,7 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
                {location && (
                   <p className="text-xs text-neutral-500 mt-2">
                      Saved to <span className="font-mono text-neutral-400 break-all">{location}</span>
-                     {disk && <span className={disk.low ? "text-amber-400" : ""}> · {formatSize(disk.free)} free on this disk</span>}
+                     {disk && <span className={disk.low ? "text-amber-400 message-warning" : ""}> · {formatSize(disk.free)} free on this disk</span>}
                   </p>
                )}
             </div>

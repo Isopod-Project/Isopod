@@ -170,6 +170,9 @@ html[data-theme="light"] [class*="text-neutral-700"] {
 html[data-theme="light"] .message-error {
     color: #dc2626;
 }
+html[data-theme="light"] .message-warning {
+    color: #92400e;
+}
 html[data-theme="light"] .message-ok {
     color: #15803d;
 }

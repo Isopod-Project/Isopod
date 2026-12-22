@@ -170,7 +170,7 @@ export function InstanceDisk({ instanceId, disks }: { instanceId: string; disks:
             {rows.map((row, i) => (
                <div key={row.label} className="flex justify-between gap-2">
                   <dt className="flex items-center gap-1">{i === 0 ? <HardDrive className="w-3 h-3" /> : <span className="w-3" />} {row.label}</dt>
-                  <dd className={"low" in row && row.low ? "text-red-400 font-bold" : ""}>{row.value}</dd>
+                  <dd className={"low" in row && row.low ? "text-red-400 message-error font-bold" : ""}>{row.value}</dd>
                </div>
             ))}
          </dl>

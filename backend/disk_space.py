@@ -46,8 +46,9 @@ def require(folder: str, needed: float, what: str) -> None:
     """Raise NotEnoughSpace if `needed` bytes clearly don't fit in folder."""
     free = _usage(folder).free
     if needed > free - RESERVE_BYTES:
-        raise NotEnoughSpace(f"There isn't enough disk space for {what}. It needs at least {readable(needed)}, "
-                             f"and {readable(free)} is free. Free up some space and try again.")
+        raise NotEnoughSpace(f"There isn't enough disk space for {what}. It needs at least {readable(needed)}, and "
+                             f"Isopod keeps {readable(RESERVE_BYTES)} free, but only {readable(free)} is left. "
+                             "Free up some space and try again.")
 
 
 @contextlib.contextmanager
@@ -71,20 +72,20 @@ def guard(folder: str, what: str) -> Iterator[Callable[[], None]]:
         raise
 
 
-def _disk(name: str, folder: str, what: str) -> dict:
+def _disk(name: str, folder: str, what: str, advice: str) -> dict:
     usage = _usage(folder)
     low = usage.free < min(LOW_BYTES, usage.total * LOW_SHARE)
-    message = (f"The disk with {what} is almost full: {readable(usage.free)} of {readable(usage.total)} is free. "
-               "Free up some space before worlds stop saving: delete old backups, or remove servers under Settings → Deleted Servers.") if low else ""
+    message = (f"The disk with {what} is almost full: {readable(usage.free)} of {readable(usage.total)} is free. {advice}") if low else ""
     return {"name": name, "total": usage.total, "free": usage.free, "low": low, "message": message}
 
 
 def overview(servers_dir: str, backup_root: Optional[str]) -> dict:
     """The disk with the servers, the one with the backups if that's another, and the largest upload that fits."""
-    disks = [_disk("servers", servers_dir, "your servers")]
+    disks = [_disk("servers", servers_dir, "your servers",
+                   "Free up some space before worlds stop saving: delete old backups, or remove servers under Settings → Deleted Servers.")]
     # A missing backup folder may be a disk that isn't connected
     if backup_root and os.path.isdir(backup_root) and os.stat(backup_root).st_dev != os.stat(servers_dir).st_dev:
-        disks.append(_disk("backups", backup_root, "your backups"))
+        disks.append(_disk("backups", backup_root, "your backups", "New backups may fail until you delete old ones."))
     # An upload is in the temporary folder twice for a moment, then it's unpacked next to the servers
     room = min(_usage(tempfile.gettempdir()).free // 2, disks[0]["free"])
     return {"disks": disks, "max_upload": max(0, room - RESERVE_BYTES)}

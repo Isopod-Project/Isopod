@@ -3545,13 +3545,13 @@ export default function App() {
             ) : (
             <main className={`flex-1 overflow-auto p-6 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
                {resourceUsage?.memory_check?.overcommitted && (
-                  <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200">{resourceUsage.memory_check.message}</div>
+                  <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200 message-warning">{resourceUsage.memory_check.message}</div>
                )}
                {diskSpace?.disks.filter(d => d.low).map(d => (
-                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200">{d.message}</div>
+                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200 message-warning">{d.message}</div>
                ))}
                {connectionLost && instances.length > 0 && (
-                  <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 text-sm">
+                  <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 message-warning text-sm">
                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
                      <span className="flex-1">Lost connection to Isopod. Server statuses are unknown until it's back. Retrying automatically…</span>
                      <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-xs">Retry</button>

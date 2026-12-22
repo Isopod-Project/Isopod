@@ -32,6 +32,22 @@ test.describe("Disk space", () => {
     await expect(panel).toContainText("Free for backups900.0 GB")
   })
 
+  test("the warning is readable in the light theme", async ({ page }) => {
+    await page.route("**/api/system/disk", route => route.fulfill({ json: { disks: [lowServers], max_upload: GB } }))
+    await page.route("**/api/settings", route => route.fulfill({ json: { theme: "Light", defaultWhitelistUsers: [] } }))
+    await page.goto("/")
+    await expect(page.getByRole("status").filter({ hasText: lowServers.message })).toHaveCSS("color", "rgb(146, 64, 14)")
+  })
+
+  test("the Backups tab shows the free space on the backup disk", async ({ page }) => {
+    await page.route("**/api/system/disk", route => route.fulfill({ json: { disks: [lowServers, backups], max_upload: GB } }))
+    await page.route("**/api/instances/alpha/backups", route => route.fulfill({ json: { backups: [], snapshots: [], worlds: ["world"], settings: {}, location: "/mnt/b/alpha" } }))
+    await page.goto("/")
+    await page.getByRole("button", { name: "Edit", exact: true }).click()
+    await page.getByRole("button", { name: "Backups", exact: true }).click()
+    await expect(page.getByText("900.00 GB free on this disk")).toBeVisible()
+  })
+
   test("sizes that can't be read say so", async ({ page, errors }) => {
     errors.expect(/500/)
     await page.route("**/api/instances/*/disk", route => route.fulfill({ status: 500, json: { detail: "no" } }))
