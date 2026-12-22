@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from . import safe_files
+
 # Gamertags are letters, digits and spaces ("Blocky Builder"); # and _ cover suffixed and
 # Geyser-style names. Commas, colons, quotes and newlines are rejected: they would break the
 # ALLOW_LIST_USERS list or the quoted console command.
@@ -55,8 +57,7 @@ def parse_allow_list_users(value: Optional[str]) -> List[Tuple[str, Optional[str
 
 def read_json_list(path: str) -> list:
     try:
-        with open(path) as f:
-            data = json.load(f)
+        data = safe_files.read_json(path)
     except (OSError, ValueError):
         return []
     return data if isinstance(data, list) else []
@@ -244,10 +245,8 @@ def write_access_files(
     permissions = [e for e in read_permissions(data_dir) if str(e["xuid"]) not in managed]
     permissions += [{"permission": "operator", "xuid": u["xuid"]} for u in operators(users) if u.get("xuid")]
 
-    with open(os.path.join(data_dir, "allowlist.json"), "w") as f:
-        json.dump(allowlist, f, indent=2)
-    with open(os.path.join(data_dir, "permissions.json"), "w") as f:
-        json.dump(permissions, f, indent=2)
+    safe_files.write_json(os.path.join(data_dir, "allowlist.json"), allowlist)
+    safe_files.write_json(os.path.join(data_dir, "permissions.json"), permissions)
 
 
 def live_commands(old_users: List[dict], old_enabled: bool, users: List[dict], enabled: bool) -> List[str]:

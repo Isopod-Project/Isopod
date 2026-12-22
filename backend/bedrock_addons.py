@@ -19,7 +19,7 @@ import uuid as uuidlib
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
-from . import content_limits
+from . import content_limits, safe_files
 
 ADDON_EXTENSIONS = (".mcpack", ".mcaddon")
 # The Resource Packs tab takes single packs only; a .mcaddon belongs in the Add-ons tab
@@ -172,11 +172,11 @@ def parse_manifest(raw: bytes) -> dict:
     }
 
 
-def _lang_value(pack_dir: str, key: str) -> Optional[str]:
+def _lang_value(pack_dir: str, key: str, root: str) -> Optional[str]:
     """key's text in the pack's texts/en_US.lang, for packs whose manifest names are translation keys."""
     path = os.path.join(pack_dir, "texts", "en_US.lang")
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        with safe_files.open_text(path, root, encoding="utf-8-sig") as f:
             for line in f:
                 k, sep, v = line.partition("=")
                 if sep and k.strip() == key:
@@ -186,12 +186,15 @@ def _lang_value(pack_dir: str, key: str) -> Optional[str]:
     return None
 
 
-def resolve_names(manifest: dict, pack_dir: str, fallback: str) -> None:
-    """Replace translation keys like pack.name in manifest's name and description with their text."""
+def resolve_names(manifest: dict, pack_dir: str, fallback: str, root: str) -> None:
+    """Replace translation keys like pack.name in manifest's name and description with their text.
+
+    root is the folder the pack's files may not lead out of.
+    """
     for field in ("name", "description"):
         value = manifest.get(field) or ""
         if value and " " not in value and "." in value:
-            manifest[field] = _lang_value(pack_dir, value) or value
+            manifest[field] = _lang_value(pack_dir, value, root) or value
     if not manifest.get("name"):
         manifest["name"] = fallback
 
@@ -357,7 +360,7 @@ def unpack_addon(
                 raise AddonError(f"{where} can't be installed. {e}")
             dest = os.path.join(work_dir, str(i))
             _extract(pack_zip, files, dest, budget)
-            resolve_names(manifest, dest, fallback)
+            resolve_names(manifest, dest, fallback, work_dir)
             manifest["path"] = dest
             result.append(manifest)
 
@@ -375,7 +378,7 @@ def level_name(data_dir: str, env: Optional[dict] = None) -> str:
     """The world BDS loads: level-name in server.properties, else LEVEL_NAME, else BDS's default."""
     name = None
     try:
-        with open(os.path.join(data_dir, "server.properties"), "r", encoding="utf-8", errors="replace") as f:
+        with safe_files.open_text(os.path.join(data_dir, "server.properties")) as f:
             for line in f:
                 key, sep, value = line.partition("=")
                 if sep and key.strip() == "level-name":
@@ -388,6 +391,14 @@ def level_name(data_dir: str, env: Optional[dict] = None) -> str:
     return name
 
 
+def _check_inside(data_dir: str, path: str) -> None:
+    """Refuse a folder the server swapped for a link to somewhere outside its data folder."""
+    try:
+        safe_files.require_inside(data_dir, path)
+    except safe_files.UnsafePathError as e:
+        raise AddonError(f"{e} Delete the link in the Files tab.") from e
+
+
 def _world_file(data_dir: str, level: str, kind: str) -> str:
     return os.path.join(data_dir, "worlds", level, PACK_DIRS[kind][1])
 
@@ -397,9 +408,13 @@ def read_world_packs(data_dir: str, level: str, kind: str) -> List[dict]:
     if not os.path.isfile(path):
         return []
     try:
-        with open(path, "rb") as f:
+        with safe_files.open_inside(data_dir, path) as f:
             raw = f.read()
         data = load_bedrock_json(raw) if raw.strip() else []
+    except safe_files.UnsafePathError as e:
+        raise AddonError(f"{e} Delete it in the Files tab.") from e
+    except OSError as e:
+        raise AddonError(f"{os.path.basename(path)} in the world folder couldn't be read: {e.strerror}") from e
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise AddonError(f"{os.path.basename(path)} in the world folder isn't valid JSON. Fix or delete it in the Files tab.")
     if not isinstance(data, list):
@@ -409,10 +424,9 @@ def read_world_packs(data_dir: str, level: str, kind: str) -> List[dict]:
 
 def write_world_packs(data_dir: str, level: str, kind: str, packs: List[dict]) -> None:
     path = _world_file(data_dir, level, kind)
+    _check_inside(data_dir, os.path.dirname(path))
     # BDS creates the world in this folder on its first start if it doesn't exist yet
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(packs, f, indent=2)
+    safe_files.write_json(path, packs, root=data_dir)
 
 
 def _same_pack(entry: dict, pack_id: str) -> bool:
@@ -435,18 +449,18 @@ def _scan_packs(data_dir: str) -> List[dict]:
     found = []
     for kind, (folder, _) in PACK_DIRS.items():
         base = os.path.join(data_dir, folder)
-        if not os.path.isdir(base):
+        if not os.path.isdir(base) or not safe_files.is_inside(data_dir, base):
             continue
         for entry in sorted(os.scandir(base), key=lambda e: e.name.lower()):
             manifest_path = os.path.join(entry.path, "manifest.json")
-            if not entry.is_dir() or not os.path.isfile(manifest_path):
+            if not entry.is_dir(follow_symlinks=False) or not os.path.isfile(manifest_path):
                 continue
             pack = {"folder": entry.name, "path": entry.path, "kind": kind}
             try:
-                with open(manifest_path, "rb") as f:
+                with safe_files.open_inside(data_dir, manifest_path) as f:
                     pack.update(parse_manifest(f.read()))
                 pack["kind"] = kind
-                resolve_names(pack, entry.path, entry.name)
+                resolve_names(pack, entry.path, entry.name, data_dir)
             except (AddonError, OSError) as e:
                 pack.update({"uuid": None, "name": entry.name, "error": str(e)})
             found.append(pack)
@@ -509,11 +523,14 @@ def install_addon(
     level = level_name(data_dir, env)
     # Check the world files before touching anything, so a broken one doesn't leave packs half-installed
     for world_kind in PACK_DIRS:
+        _check_inside(data_dir, os.path.join(data_dir, PACK_DIRS[world_kind][0]))
+        _check_inside(data_dir, os.path.dirname(_world_file(data_dir, level, world_kind)))
         read_world_packs(data_dir, level, world_kind)
 
     existing = _scan_packs(data_dir)
     installed = []
-    with tempfile.TemporaryDirectory(dir=data_dir if os.path.isdir(data_dir) else None) as work:
+    # Next to the data folder: on the same disk, but out of the server's reach while unpacking
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(data_dir))) as work:
         packs = unpack_addon(archive_path, work, filename, shared_budget=shared_budget)
         if kind and any(pack["kind"] != kind for pack in packs):
             raise AddonError("It's a behavior pack, not a resource pack. Install it from the Add-ons tab.")
@@ -522,14 +539,12 @@ def install_addon(
             shared_budget.begin_commit()
         for pack in packs:
             base = os.path.join(data_dir, PACK_DIRS[pack["kind"]][0])
-            os.makedirs(base, exist_ok=True)
-            for old in existing:
-                if old.get("uuid") == pack["uuid"] and old["kind"] == pack["kind"]:
-                    shutil.rmtree(old["path"])
             dest = os.path.join(base, _folder_name(pack["name"], pack["uuid"]))
-            if os.path.exists(dest):
-                shutil.rmtree(dest)
-            shutil.move(pack["path"], dest)
+            replaced = {old["folder"] for old in existing if old.get("uuid") == pack["uuid"] and old["kind"] == pack["kind"]}
+            with safe_files.open_folder(data_dir, base, create=True) as at:
+                for folder in replaced | {os.path.basename(dest)}:
+                    _remove_pack(base, folder, at)
+                os.rename(pack["path"], os.path.basename(dest) if at is not None else dest, dst_dir_fd=at)
             set_pack_enabled(data_dir, level, pack["kind"], pack["uuid"], pack["version"], True)
             installed.append({
                 "uuid": pack["uuid"],
@@ -542,6 +557,18 @@ def install_addon(
         if shared_budget is not None:
             shared_budget.mark_committed()
     return installed
+
+
+def _remove_pack(base: str, folder: str, at: Optional[int]) -> None:
+    """Delete a pack's folder from the packs folder open at descriptor at. A link is removed itself."""
+    entry = folder if at is not None else os.path.join(base, folder)
+    try:
+        if stat.S_ISDIR(os.stat(entry, dir_fd=at, follow_symlinks=False).st_mode):
+            shutil.rmtree(entry, dir_fd=at)
+        else:
+            os.remove(entry, dir_fd=at)
+    except FileNotFoundError:
+        pass
 
 
 def _find_pack(data_dir: str, pack_id: str) -> dict:
@@ -566,5 +593,6 @@ def remove_addon(data_dir: str, pack_id: str, env: Optional[dict] = None) -> dic
     path = os.path.realpath(pack["path"])
     if os.path.dirname(path) != base:
         raise AddonError("That add-on's folder is outside the packs folder, so it wasn't removed.")
-    shutil.rmtree(path)
+    with safe_files.open_folder(data_dir, base) as at:
+        _remove_pack(base, os.path.basename(path), at)
     return pack

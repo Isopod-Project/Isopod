@@ -9,6 +9,8 @@ import os
 import shutil
 from typing import Dict, List, Optional
 
+from . import safe_files
+
 # Client-only mods a modpack server shouldn't download, by CurseForge project ID.
 CLIENT_ONLY_MOD_IDS: Dict[int, str] = {
     394468: "sodium",
@@ -159,7 +161,7 @@ def clear_broken_cache(data_dir: str) -> bool:
     if os.path.islink(cache_dir) or not os.path.isfile(index_path):
         return False
     try:
-        with open(index_path, "rb") as f:
+        with safe_files.open_inside(data_dir, index_path) as f:
             raw = f.read()
     except OSError:
         return False

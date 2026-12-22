@@ -12,6 +12,8 @@ import re
 import time
 from typing import Callable, Dict, List, Optional
 
+from . import safe_files
+
 # Isopod's restart policy names -> the compose `restart:` value. "always" keeps
 # unless-stopped so servers still come back after the machine restarts.
 RESTART_POLICIES = {"always": "unless-stopped", "on-failure": "on-failure", "never": "no"}
@@ -154,7 +156,7 @@ def heap_exhausted(instance_path: str) -> bool:
     """Whether the server's latest log ends in Java running out of heap."""
     log = os.path.join(instance_path, "data", "logs", "latest.log")
     try:
-        with open(log, "rb") as f:
+        with safe_files.open_inside(os.path.join(instance_path, "data"), log) as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - LOG_TAIL_BYTES))
             tail = f.read().decode("utf-8", errors="replace")
@@ -173,15 +175,19 @@ JAR_RE = re.compile(r"[\w.+\-]+\.jar")
 def latest_crash_report(instance_path: str, mod_files: List[str] = ()) -> Optional[dict]:
     """The newest report in data/crash-reports, with what analyze_report finds in it."""
     report_dir = os.path.join(instance_path, "data", "crash-reports")
-    if not os.path.isdir(report_dir):
+    data_dir = os.path.join(instance_path, "data")
+    try:
+        with safe_files.open_folder(data_dir, report_dir) as at:
+            reports = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(report_dir if at is None else at)
+                       if e.is_file(follow_symlinks=False) and e.name.endswith(".txt")]
+        if not reports:
+            return None
+        created, name = max(reports)
+        with safe_files.open_text(os.path.join(report_dir, name), data_dir) as f:
+            text = f.read(MAX_REPORT_CHARS)
+    except (FileNotFoundError, safe_files.UnsafePathError):
         return None
-    reports = [e for e in os.scandir(report_dir) if e.is_file() and e.name.endswith(".txt")]
-    if not reports:
-        return None
-    newest = max(reports, key=lambda e: e.stat().st_mtime)
-    with open(newest.path, "r", encoding="utf-8", errors="replace") as f:
-        text = f.read(MAX_REPORT_CHARS)
-    return {"name": newest.name, "created": newest.stat().st_mtime, "text": text, **analyze_report(text, mod_files)}
+    return {"name": name, "created": created, "text": text, **analyze_report(text, mod_files)}
 
 
 def _suspected_mods(lines: List[str]) -> List[str]:

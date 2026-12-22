@@ -14,12 +14,13 @@ publishes a UDP port (ISOPOD_BEDROCK_PORT) for Geyser's Bedrock listener.
 """
 import os
 import re
+import stat
 import subprocess
 import time
 import ipaddress
 from typing import Dict, List, Optional, Tuple
 
-from . import instance_compose
+from . import instance_compose, safe_files
 
 BEDROCK_IMAGE = "itzg/minecraft-bedrock-server"
 BEDROCK_CONTAINER_PORT = 19132
@@ -342,22 +343,33 @@ def remove_crossplay_jars(data_dir: str) -> List[str]:
     removed = []
     for folder in ("plugins", "mods"):
         path = os.path.join(data_dir, folder)
-        if not os.path.isdir(path):
+        if not os.path.isdir(path) or not safe_files.is_inside(data_dir, path):
             continue
-        for entry in os.scandir(path):
-            name = entry.name.lower()
-            if entry.is_file() and name.endswith((".jar", ".jar.disabled")) and name.startswith(("geyser", "floodgate")):
-                os.remove(entry.path)
-                removed.append(entry.name)
+        with safe_files.open_folder(data_dir, path) as at:
+            for entry in os.scandir(path if at is None else at):
+                name = entry.name.lower()
+                if entry.is_file() and name.endswith((".jar", ".jar.disabled")) and name.startswith(("geyser", "floodgate")):
+                    os.remove(entry.path, dir_fd=at)
+                    removed.append(entry.name)
     return removed
+
+
+def _has_level(world: str, dir_fd: Optional[int]) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(os.path.join(world, "level.dat"), dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
 
 
 def find_world_dirs(data_dir: str) -> List[str]:
     """["worlds"] when data/worlds/ holds a Bedrock world, else []."""
     worlds = os.path.join(data_dir, "worlds")
-    if not os.path.isdir(worlds):
+    try:
+        with safe_files.open_folder(data_dir, worlds) as at:
+            has_world = any(e.is_dir(follow_symlinks=False) and _has_level(e.path, at)
+                            for e in os.scandir(worlds if at is None else at))
+    except (FileNotFoundError, safe_files.UnsafePathError):
         return []
-    has_world = any(e.is_dir() and os.path.isfile(os.path.join(e.path, "level.dat")) for e in os.scandir(worlds))
     return ["worlds"] if has_world else []
 
 
@@ -387,7 +399,7 @@ def parse_online_players(log: str) -> Dict[str, Optional[str]]:
 def read_max_players(data_dir: str) -> int:
     """max-players from server.properties, or BDS's default if it's missing or unreadable."""
     try:
-        with open(os.path.join(data_dir, "server.properties")) as f:
+        with safe_files.open_text(os.path.join(data_dir, "server.properties")) as f:
             for line in f:
                 key, sep, value = line.partition("=")
                 if sep and key.strip() == "max-players":

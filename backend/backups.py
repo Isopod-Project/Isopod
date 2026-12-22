@@ -24,6 +24,7 @@ from typing import Callable, Dict, List, Optional
 from . import instance_compose
 
 from . import bedrock
+from . import safe_files
 
 BACKUPS_DIR_NAME = "backups"
 ARCHIVE_NAME_RE = re.compile(r"^(backup|snapshot)-\d{8}-\d{6}(-\d+)?\.zip$")
@@ -100,8 +101,9 @@ def find_world_dirs(instance_path: str) -> List[str]:
         return []
     return sorted(
         [entry.name for entry in os.scandir(data_dir)
-         if entry.is_dir() and os.path.isfile(os.path.join(entry.path, "level.dat"))]
-        + bedrock.find_world_dirs(data_dir)
+         if entry.is_dir() and safe_files.is_inside(data_dir, entry.path)
+         and os.path.isfile(os.path.join(entry.path, "level.dat"))]
+        + [w for w in bedrock.find_world_dirs(data_dir) if safe_files.is_inside(data_dir, os.path.join(data_dir, w))]
     )
 
 
@@ -161,14 +163,9 @@ def _new_archive_path(instance_path: str, kind: str) -> str:
     return os.path.join(bdir, name)
 
 
-def _zip_tree(zipf: zipfile.ZipFile, folder: str, relative_to: str) -> None:
-    for root, _dirs, files in os.walk(folder):
-        for file in files:
-            # session.lock is held open by the running server and isn't needed to restore.
-            if file == "session.lock":
-                continue
-            file_path = os.path.join(root, file)
-            zipf.write(file_path, os.path.relpath(file_path, relative_to))
+def _zip_tree(zipf: zipfile.ZipFile, data_dir: str, folder: str, relative_to: str) -> None:
+    # session.lock is held open by the running server and isn't needed to restore.
+    safe_files.zip_tree(zipf, data_dir, folder, relative_to, skip=("session.lock",))
 
 
 def _write_archive(instance_path: str, zip_path: str, fill: Callable[[zipfile.ZipFile], None]) -> dict:
@@ -205,15 +202,17 @@ def create_backup(instance_path: str) -> dict:
 
     def fill(zipf: zipfile.ZipFile) -> None:
         for world in worlds:
-            _zip_tree(zipf, os.path.join(data_dir, world), data_dir)
+            _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir)
 
     return _write_archive(instance_path, _new_archive_path(instance_path, "backup"), fill)
 
 
 def create_snapshot(instance_path: str, reason: str) -> dict:
     """Zip the worlds, mods/config/plugins folders, and server config, so the instance can be rolled back."""
+    data_dir = os.path.join(instance_path, "data")
     worlds = find_world_dirs(instance_path)
-    data_dirs = [d for d in SNAPSHOT_DATA_DIRS if os.path.isdir(os.path.join(instance_path, "data", d))]
+    data_dirs = [d for d in SNAPSHOT_DATA_DIRS if os.path.isdir(os.path.join(data_dir, d))
+                 and safe_files.is_inside(data_dir, os.path.join(data_dir, d))]
     files = [f for f in SNAPSHOT_FILES if os.path.isfile(os.path.join(instance_path, f))]
     manifest = {
         "reason": reason,
@@ -225,9 +224,10 @@ def create_snapshot(instance_path: str, reason: str) -> dict:
 
     def fill(zipf: zipfile.ZipFile) -> None:
         for folder in worlds + data_dirs:
-            _zip_tree(zipf, os.path.join(instance_path, "data", folder), instance_path)
+            _zip_tree(zipf, data_dir, os.path.join(data_dir, folder), instance_path)
         for file in files:
-            zipf.write(os.path.join(instance_path, file), file)
+            root = data_dir if file.startswith("data/") else instance_path
+            safe_files.zip_file(zipf, root, os.path.join(instance_path, file), file)
         zipf.writestr(SNAPSHOT_MANIFEST, json.dumps(manifest, indent=2))
 
     snapshot = _write_archive(instance_path, _new_archive_path(instance_path, "snapshot"), fill)

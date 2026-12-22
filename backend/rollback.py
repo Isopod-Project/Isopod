@@ -17,7 +17,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from . import content_limits, instance_compose
+from . import content_limits, instance_compose, safe_files
 
 # Dependencies on the game or the loader itself, not on another mod.
 PLATFORM_IDS = {
@@ -207,7 +207,7 @@ def _entry(key: tuple, read, filename: str) -> dict:
 
 
 def _read_file(path: str) -> bytes:
-    with open(path, "rb") as f:
+    with safe_files.open_mod(path) as f:
         return f.read()
 
 
@@ -223,7 +223,10 @@ def read_mods_dir(mods_dir: str) -> Dict[str, dict]:
     for e in sorted(os.scandir(mods_dir), key=lambda e: e.name):
         if e.is_file() and _is_jar(e.name):
             st = e.stat()
-            entry = _entry(("file", e.path, st.st_size, st.st_mtime_ns), lambda p=e.path: _read_file(p), e.name)
+            try:
+                entry = _entry(("file", e.path, st.st_size, st.st_mtime_ns), lambda p=e.path: _read_file(p), e.name)
+            except safe_files.UnsafePathError:
+                continue
             mods.setdefault(entry["id"], entry)
     return mods
 
@@ -506,7 +509,9 @@ def swap_jars(mods_dir: str, members: List[dict], current: Dict[str, dict], jars
             name += ".disabled"
         target = os.path.join(mods_dir, name)
         tmp = target + ".isopod-rollback"
-        with open(tmp, "wb") as f:
+        if os.path.lexists(tmp):
+            os.remove(tmp)  # Left by a crash, or a link the server planted
+        with safe_files.open_new(tmp) as f:
             f.write(jars[m["id"]])
         if now:
             old = os.path.join(mods_dir, now["file"])

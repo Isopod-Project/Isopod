@@ -48,6 +48,7 @@ from . import tours
 from . import banner
 from . import self_update
 from . import server_properties
+from . import safe_files
 import threading
 
 for stream in (sys.stdout, sys.stderr):
@@ -1179,7 +1180,7 @@ def get_bedrock_users(path: str, env: dict) -> Tuple[List[dict], bool]:
     users_file_present = False
     if os.path.exists(users_file):
         try:
-            with open(users_file, "r") as f:
+            with safe_files.open_file(users_file) as f:
                 raw = json.load(f)
             if isinstance(raw, list):
                 saved = raw
@@ -1198,8 +1199,7 @@ def get_bedrock_users(path: str, env: dict) -> Tuple[List[dict], bool]:
     )
     if users and (changed or not users_file_present):
         try:
-            with open(users_file, "w") as f:
-                json.dump(users, f, indent=2)
+            safe_files.write_json(users_file, users)
         except OSError as e:
             print(f"Error writing users.json: {e}")
     return users, bedrock_users.allow_list_enabled(env)
@@ -1250,7 +1250,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
     # 1. Primary source of truth: users.json (remains authoritative even when empty)
     if os.path.exists(users_file):
         try:
-            with open(users_file, "r") as f:
+            with safe_files.open_file(users_file) as f:
                 saved_users = json.load(f)
                 if isinstance(saved_users, list):
                     users_file_present = True
@@ -1271,7 +1271,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
     if not users_file_present:
         if os.path.exists(ops_path):
             try:
-                with open(ops_path, "r") as f:
+                with safe_files.open_file(ops_path) as f:
                     ops_data = json.load(f)
                     if isinstance(ops_data, list):
                         for entry in ops_data:
@@ -1290,7 +1290,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
                 
         if os.path.exists(whitelist_path):
             try:
-                with open(whitelist_path, "r") as f:
+                with safe_files.open_file(whitelist_path) as f:
                     wl_data = json.load(f)
                     if isinstance(wl_data, list):
                         for entry in wl_data:
@@ -1353,12 +1353,10 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
     # Persist migrated schema so future requests and active user access are guaranteed
     if (not users_file_present or migrated_any) and user_list:
         try:
-            with open(users_file, "w") as f:
-                json.dump(user_list, f, indent=2)
+            safe_files.write_json(users_file, user_list)
             if not os.path.exists(whitelist_path):
                 wl_to_write = [{"uuid": u["uuid"] or "", "name": u["name"]} for u in user_list if u.get("whitelisted") and u.get("active")]
-                with open(whitelist_path, "w") as f:
-                    json.dump(wl_to_write, f, indent=2)
+                safe_files.write_json(whitelist_path, wl_to_write)
         except Exception as e:
             print(f"Error persisting users.json after migration: {e}")
             
@@ -1461,8 +1459,7 @@ def _read_json_list_file(path: str) -> List[dict]:
     if not os.path.exists(path):
         return []
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
+        data = safe_files.read_json(path)
         return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
     except Exception:
         return []
@@ -1536,10 +1533,8 @@ def _reconcile_java_access_files(
             })
             seen_ops.add(key)
 
-    with open(os.path.join(data_dir, "whitelist.json"), "w") as f:
-        json.dump(whitelist_data, f, indent=2)
-    with open(os.path.join(data_dir, "ops.json"), "w") as f:
-        json.dump(ops_data, f, indent=2)
+    safe_files.write_json(os.path.join(data_dir, "whitelist.json"), whitelist_data)
+    safe_files.write_json(os.path.join(data_dir, "ops.json"), ops_data)
 
 
 def _pending_java_removed_ops(pending: dict) -> List[str]:
@@ -1589,14 +1584,13 @@ def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> No
                 {"uuid": format_uuid(u["uuid"]) if u.get("uuid") else "", "name": u["name"]}
                 for u in users if u.get("whitelisted") and u.get("active")
             ]
-            with open(wl_path, "w") as f:
-                json.dump(wl_entries, f, indent=2)
+            safe_files.write_json(wl_path, wl_entries)
         # Repair entries saved with undashed UUIDs, which Minecraft ignores
         for access_file in ("whitelist.json", "ops.json"):
             access_path = os.path.join(data_dir, access_file)
             if not os.path.exists(access_path):
                 continue
-            with open(access_path, "r") as f:
+            with safe_files.open_file(access_path) as f:
                 entries = json.load(f)
             if not isinstance(entries, list):
                 continue
@@ -1606,8 +1600,7 @@ def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> No
                     entry["uuid"] = format_uuid(entry["uuid"])
                     changed = True
             if changed:
-                with open(access_path, "w") as f:
-                    json.dump(entries, f, indent=2)
+                safe_files.write_json(access_path, entries)
     except Exception as e:
         print(f"Error syncing user management on start: {e}")
 
@@ -1640,7 +1633,7 @@ def update_instance_users(
     old_whitelisted: Dict[str, str] = {}
     if os.path.exists(ops_path):
         try:
-            with open(ops_path, "r") as f:
+            with safe_files.open_file(ops_path) as f:
                 ops_data_old = json.load(f)
                 if isinstance(ops_data_old, list):
                     for entry in ops_data_old:
@@ -1650,7 +1643,7 @@ def update_instance_users(
             print(f"Error reading existing ops.json: {e}")
     if os.path.exists(whitelist_path):
         try:
-            with open(whitelist_path, "r") as f:
+            with safe_files.open_file(whitelist_path) as f:
                 wl_data_old = json.load(f)
                 if isinstance(wl_data_old, list):
                     for entry in wl_data_old:
@@ -1660,7 +1653,7 @@ def update_instance_users(
             print(f"Error reading existing whitelist.json: {e}")
     if os.path.exists(users_file):
         try:
-            with open(users_file, "r") as f:
+            with safe_files.open_file(users_file) as f:
                 saved_old = json.load(f)
                 if isinstance(saved_old, list):
                     for entry in saved_old:
@@ -1723,22 +1716,19 @@ def update_instance_users(
 
     # Write users.json (Single source of truth)
     try:
-        with open(users_file, "w") as f:
-            json.dump(full_users_data, f, indent=2)
+        safe_files.write_json(users_file, full_users_data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write users.json: {str(e)}")
 
     # Write whitelist.json
     try:
-        with open(whitelist_path, "w") as f:
-            json.dump(whitelist_data, f, indent=2)
+        safe_files.write_json(whitelist_path, whitelist_data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write whitelist.json: {str(e)}")
 
     # Write ops.json
     try:
-        with open(ops_path, "w") as f:
-            json.dump(ops_data, f, indent=2)
+        safe_files.write_json(ops_path, ops_data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write ops.json: {str(e)}")
 
@@ -1870,8 +1860,7 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     ]
 
     try:
-        with open(os.path.join(data_dir, "users.json"), "w") as f:
-            json.dump(new_users, f, indent=2)
+        safe_files.write_json(os.path.join(data_dir, "users.json"), new_users)
         bedrock_users.write_access_files(data_dir, new_users, old_users, removed_xuids=removed_xuids)
     except OSError as e:
         print(f"Error writing Bedrock access files: {e}")
@@ -3395,7 +3384,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     
     # Clone the entire directory
     try:
-        shutil.copytree(old_path, new_path, ignore=shutil.ignore_patterns(backups.BACKUPS_DIR_NAME))
+        safe_files.copy_tree(old_path, new_path, skip=(backups.BACKUPS_DIR_NAME,))
     except Exception as e:
         print(f"Failed to copy instance folder: {e}")
         raise HTTPException(status_code=500, detail="Couldn't copy the instance folder.")
@@ -3457,7 +3446,7 @@ def exported_compose_text(compose_path: str) -> str:
 
 def exported_properties_text(properties_path: str) -> str:
     """server.properties with rcon.password blanked. The server writes its own back on start."""
-    with open(properties_path, "r", encoding="utf-8", errors="replace") as f:
+    with safe_files.open_text(properties_path) as f:
         lines = f.read().splitlines(keepends=True)
     return "".join("rcon.password=\n" if line.split("=", 1)[0].strip() == "rcon.password" else line
                    for line in lines)
@@ -3481,7 +3470,7 @@ def export_instance(
     
     try:
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(path):
+            for root, dirs, files in os.walk(path, onerror=safe_files.walk_error):
                 for file in files:
                     file_path = os.path.join(root, file)
                     rel_path = os.path.relpath(file_path, path)
@@ -3538,9 +3527,14 @@ def export_instance(
                         except yaml.YAMLError as e:
                             print(f"Left docker-compose.yml out of the {instance_id} export: {e}")
                     elif rel_path == os.path.join("data", "server.properties"):
-                        zipf.writestr(rel_path, exported_properties_text(file_path))
+                        try:
+                            zipf.writestr(rel_path, exported_properties_text(file_path))
+                        except OSError as e:
+                            print(f"Left server.properties out of the {instance_id} export: {e}")
                     else:
-                        zipf.write(file_path, rel_path)
+                        # Links in data/ may only point to the server's own files
+                        root_dir = os.path.join(path, "data") if parts[0] == "data" else path
+                        safe_files.zip_file(zipf, root_dir, file_path, rel_path)
         
         return FileResponse(
             zip_path, 
@@ -4706,17 +4700,27 @@ def make_instance_dir(instance_path: str, path: str) -> None:
             print(f"Could not set the owner of {created}: {e}")
 
 
+def check_mods_dir(instance_path: str, mods_dir: str) -> None:
+    """Refuse a mods or plugins folder the server swapped for a link to somewhere else."""
+    try:
+        safe_files.require_inside(os.path.join(instance_path, "data"), mods_dir)
+    except safe_files.UnsafePathError as e:
+        raise HTTPException(status_code=403, detail=f"{e} Delete the link in the Files tab.") from e
+
+
 def get_instance_mods_dir(instance_id: str, create: bool = True) -> str:
     """The instance's mods (or plugins) folder. With create=False a missing folder isn't made,
     so read-only callers never create it while the server is starting (#202)."""
     base = get_instance_path(instance_id)
     if is_plugin_server(read_compose_env(base).get("TYPE")):
         plugins_dir = os.path.join(base, "data", "plugins")
+        check_mods_dir(base, plugins_dir)
         if create:
             make_instance_dir(base, plugins_dir)
         return plugins_dir
     # Check data/mods first (standard Docker mount)
     data_mods = os.path.join(base, "data", "mods")
+    check_mods_dir(base, data_mods)
     if os.path.exists(data_mods):
         return data_mods
     # Fallback to base/mods
@@ -4810,7 +4814,7 @@ def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.Arc
         label=os.path.basename(jar_path),
     )
     try:
-        with zipfile.ZipFile(jar_path, 'r') as z:
+        with safe_files.open_mod(jar_path) as jar, zipfile.ZipFile(jar) as z:
             infos = z.infolist()
             info_map = {}
             for info in infos:
@@ -6002,29 +6006,6 @@ def instance_is_running(instance_id: str) -> bool:
         pass
     return False
 
-def write_text_file(target: str, content: str) -> None:
-    """Replace target in one step, keeping its mode and owner: the server runs as the image's
-    UID and must still be able to rewrite the file (#202)."""
-    st = os.stat(target)
-    fd, tmp = tempfile.mkstemp(prefix=".isopod-edit.", dir=os.path.dirname(target))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, st.st_mode & 0o7777)
-        try:
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except OSError:
-            pass
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-
 @app.put("/api/instances/{instance_id}/file/content")
 def save_file_content(instance_id: str, req: FileWriteRequest):
     """Save an edited text file inside an instance (#89)."""
@@ -6036,7 +6017,7 @@ def save_file_content(instance_id: str, req: FileWriteRequest):
     if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
         raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
 
-    write_text_file(target, req.content)
+    safe_files.write_text(target, req.content, root=base_path)
 
     synced = []
     if target == os.path.join(base_path, "data", "server.properties"):
@@ -6059,7 +6040,7 @@ def instance_server_properties(instance_id: str):
     is_bedrock_server = bedrock.is_bedrock(read_compose_env(path).get("TYPE"))
     current = {}
     try:
-        with open(os.path.join(path, "data", "server.properties"), "r", encoding="utf-8", errors="replace") as f:
+        with safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
             current = server_properties.current_values(f.read(), is_bedrock_server)
     except OSError:
         pass
@@ -6132,13 +6113,7 @@ def remove_entry(path: str) -> None:
 
 def zip_folder(zipf: zipfile.ZipFile, base_path: str, folder: str, arc_root: str) -> None:
     """Add folder's files to zipf, skipping links that point outside base_path (#221)."""
-    base = os.path.realpath(base_path)
-    for root, _, flist in os.walk(folder):
-        for f in flist:
-            full_f = os.path.join(root, f)
-            real = os.path.realpath(full_f)
-            if real.startswith(base + os.sep) and os.path.isfile(real):
-                zipf.write(full_f, arcname=os.path.relpath(full_f, arc_root))
+    safe_files.zip_tree(zipf, base_path, folder, arc_root)
 
 def get_unique_name(target_dir: str, name: str) -> str:
     base_name, ext = os.path.splitext(name)
