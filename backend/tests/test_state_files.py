@@ -146,6 +146,15 @@ class InterruptedSaveTests(StateFileCase):
         self.assert_save_keeps_previous(os.path.join(self.server, modpacks.INDEX_FILENAME),
                                         lambda: modpacks.save(self.server, "pack", "v2", []))
 
+    @unittest.skipUnless(os.name == "posix", "needs file modes")
+    def test_new_files_are_private_and_existing_ones_keep_their_mode(self):
+        mode = lambda: os.stat(self.meta_path).st_mode & 0o777
+        main.save_instance_meta(self.server, {"a": 1})
+        self.assertEqual(mode(), 0o600)
+        os.chmod(self.meta_path, 0o640)
+        main.save_instance_meta(self.server, {"a": 2})
+        self.assertEqual(mode(), 0o640)
+
     @unittest.skipUnless(os.name == "posix", "needs SIGKILL")
     def test_killing_isopod_mid_save(self):
         main.save_instance_meta(self.server, {"backups": BACKUPS})

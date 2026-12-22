@@ -86,11 +86,9 @@ def write(path: str, data: dict, indent: int = 2) -> None:
             f.flush()
             # Or a power cut could leave the new name on a file whose contents never reached the disk
             os.fsync(f.fileno())
-        # mkstemp makes the file private; keep the mode people could already read it with
+        # A new file stays private, as mkstemp makes it. An existing one keeps its permissions.
         if os.path.exists(path):
             shutil.copymode(path, tmp)
-        else:
-            os.chmod(tmp, 0o644)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
