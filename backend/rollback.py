@@ -17,7 +17,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from . import content_limits, instance_compose
+from . import content_limits, instance_compose, safe_files
 
 # Dependencies on the game or the loader itself, not on another mod.
 PLATFORM_IDS = {
@@ -506,7 +506,9 @@ def swap_jars(mods_dir: str, members: List[dict], current: Dict[str, dict], jars
             name += ".disabled"
         target = os.path.join(mods_dir, name)
         tmp = target + ".isopod-rollback"
-        with open(tmp, "wb") as f:
+        if os.path.lexists(tmp):
+            os.remove(tmp)  # Left by a crash, or a link the server planted
+        with safe_files.open_new(tmp) as f:
             f.write(jars[m["id"]])
         if now:
             old = os.path.join(mods_dir, now["file"])

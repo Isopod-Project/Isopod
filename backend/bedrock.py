@@ -19,7 +19,7 @@ import time
 import ipaddress
 from typing import Dict, List, Optional, Tuple
 
-from . import instance_compose
+from . import instance_compose, safe_files
 
 BEDROCK_IMAGE = "itzg/minecraft-bedrock-server"
 BEDROCK_CONTAINER_PORT = 19132
@@ -342,7 +342,7 @@ def remove_crossplay_jars(data_dir: str) -> List[str]:
     removed = []
     for folder in ("plugins", "mods"):
         path = os.path.join(data_dir, folder)
-        if not os.path.isdir(path):
+        if not os.path.isdir(path) or not safe_files.is_inside(data_dir, path):
             continue
         for entry in os.scandir(path):
             name = entry.name.lower()

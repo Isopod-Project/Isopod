@@ -19,7 +19,7 @@ import uuid as uuidlib
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
-from . import content_limits
+from . import content_limits, safe_files
 
 ADDON_EXTENSIONS = (".mcpack", ".mcaddon")
 # The Resource Packs tab takes single packs only; a .mcaddon belongs in the Add-ons tab
@@ -388,6 +388,14 @@ def level_name(data_dir: str, env: Optional[dict] = None) -> str:
     return name
 
 
+def _check_inside(data_dir: str, path: str) -> None:
+    """Refuse a folder the server swapped for a link to somewhere outside its data folder."""
+    try:
+        safe_files.require_inside(data_dir, path)
+    except safe_files.UnsafePathError as e:
+        raise AddonError(f"{e} Delete the link in the Files tab.") from e
+
+
 def _world_file(data_dir: str, level: str, kind: str) -> str:
     return os.path.join(data_dir, "worlds", level, PACK_DIRS[kind][1])
 
@@ -397,7 +405,7 @@ def read_world_packs(data_dir: str, level: str, kind: str) -> List[dict]:
     if not os.path.isfile(path):
         return []
     try:
-        with open(path, "rb") as f:
+        with safe_files.open_inside(data_dir, path) as f:
             raw = f.read()
         data = load_bedrock_json(raw) if raw.strip() else []
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -409,10 +417,10 @@ def read_world_packs(data_dir: str, level: str, kind: str) -> List[dict]:
 
 def write_world_packs(data_dir: str, level: str, kind: str, packs: List[dict]) -> None:
     path = _world_file(data_dir, level, kind)
+    _check_inside(data_dir, os.path.dirname(path))
     # BDS creates the world in this folder on its first start if it doesn't exist yet
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(packs, f, indent=2)
+    safe_files.write_json(path, packs)
 
 
 def _same_pack(entry: dict, pack_id: str) -> bool:
@@ -435,15 +443,15 @@ def _scan_packs(data_dir: str) -> List[dict]:
     found = []
     for kind, (folder, _) in PACK_DIRS.items():
         base = os.path.join(data_dir, folder)
-        if not os.path.isdir(base):
+        if not os.path.isdir(base) or not safe_files.is_inside(data_dir, base):
             continue
         for entry in sorted(os.scandir(base), key=lambda e: e.name.lower()):
             manifest_path = os.path.join(entry.path, "manifest.json")
-            if not entry.is_dir() or not os.path.isfile(manifest_path):
+            if not entry.is_dir(follow_symlinks=False) or not os.path.isfile(manifest_path):
                 continue
             pack = {"folder": entry.name, "path": entry.path, "kind": kind}
             try:
-                with open(manifest_path, "rb") as f:
+                with safe_files.open_inside(data_dir, manifest_path) as f:
                     pack.update(parse_manifest(f.read()))
                 pack["kind"] = kind
                 resolve_names(pack, entry.path, entry.name)
@@ -509,11 +517,14 @@ def install_addon(
     level = level_name(data_dir, env)
     # Check the world files before touching anything, so a broken one doesn't leave packs half-installed
     for world_kind in PACK_DIRS:
+        _check_inside(data_dir, os.path.join(data_dir, PACK_DIRS[world_kind][0]))
+        _check_inside(data_dir, os.path.dirname(_world_file(data_dir, level, world_kind)))
         read_world_packs(data_dir, level, world_kind)
 
     existing = _scan_packs(data_dir)
     installed = []
-    with tempfile.TemporaryDirectory(dir=data_dir if os.path.isdir(data_dir) else None) as work:
+    # Next to the data folder: on the same disk, but out of the server's reach while unpacking
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(data_dir)) if os.path.isdir(data_dir) else None) as work:
         packs = unpack_addon(archive_path, work, filename, shared_budget=shared_budget)
         if kind and any(pack["kind"] != kind for pack in packs):
             raise AddonError("It's a behavior pack, not a resource pack. Install it from the Add-ons tab.")

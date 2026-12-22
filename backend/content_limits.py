@@ -20,6 +20,8 @@ from typing import Any, Callable, Optional, Tuple, TypeVar
 
 import httpx
 
+from . import safe_files
+
 T = TypeVar("T")
 
 CHUNK_SIZE = 64 * 1024
@@ -525,7 +527,7 @@ async def save_upload_bounded(
     tmp_path = _part_path(dest_path)
     written = 0
     try:
-        with open(tmp_path, "wb") as out:
+        with safe_files.open_new(tmp_path) as out:
             while True:
                 chunk = await upload_file.read(CHUNK_SIZE)
                 if not chunk:
@@ -622,7 +624,7 @@ async def stream_download_to_file(
                     f"{label} exceeds the {format_limit(max_bytes)} download limit.",
                     status_code=413,
                 )
-            with open(tmp_path, "wb") as out:
+            with safe_files.open_new(tmp_path) as out:
                 async for chunk in response.aiter_bytes(CHUNK_SIZE):
                     if time.monotonic() > deadline:
                         raise ContentLimitError(f"{label} timed out.", status_code=504)
