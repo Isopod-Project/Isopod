@@ -250,11 +250,12 @@ class ModpackEndpointTests(unittest.TestCase):
 
     def test_running_check_uses_the_servers_own_project(self):
         answer = mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+        rest = ["-f", "docker-compose.yml", "ps", "-q", "--status", "running", "--status", "restarting"]
         for host, project in ((True, ["--project-name", "isopod-instance-packy"]), (False, [])):
             with self.subTest(host=host), mock.patch.object(main.instance_compose, "uses_host_docker", return_value=host), \
                     mock.patch.object(main.subprocess, "run", return_value=answer) as run:
                 self.assertTrue(main.is_instance_up(self.path))
-                self.assertEqual(run.call_args.args[0][:2 + len(project)], ["docker", "compose", *project])
+                self.assertEqual(run.call_args.args[0], ["docker", "compose", *project, *rest])
         answer.stdout = ""
         with mock.patch.object(main.subprocess, "run", return_value=answer):
             self.assertFalse(main.is_instance_up(self.path))
@@ -263,6 +264,25 @@ class ModpackEndpointTests(unittest.TestCase):
         with main.server_operations.operation(self.path, "start"), mock.patch.object(main.subprocess, "run") as run:
             self.assertTrue(main.is_instance_up(self.path))
             run.assert_not_called()
+
+    def test_a_stop_during_the_update_wins(self):
+        operations = main.server_operations
+        # The start was called off, and its Stop is waiting for it to end
+        with operations.operation(self.path, "start") as start, \
+                mock.patch.object(main.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")):
+            start.cancel()
+            self.assertFalse(main.is_instance_up(self.path))
+
+        def check(kind):
+            def running(path):
+                with operations.operation(path, kind):
+                    return True
+            return running
+        for kind, restarted in (("stop", False), ("kill", False), ("start", True)):
+            with self.subTest(kind=kind):
+                result = self.post_update(running=check(kind)).json()
+                self.assertEqual((result["restarted"], result["restart_error"]), (restarted, None))
+                self.assertEqual(self.started, ["packy"] if restarted else [])
 
     def test_update_says_so_when_docker_cannot_tell_if_it_runs(self):
         real_check = main.is_instance_up

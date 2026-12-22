@@ -4575,7 +4575,7 @@ def compose_image(instance_path: str) -> str:
 def is_instance_up(instance_path: str) -> bool:
     """Whether the server is running, starting, or between two attempts of a crash loop."""
     operation = server_operations.current(instance_path)
-    if operation and operation.kind == "start":
+    if operation and operation.kind == "start" and not operation.cancelled:
         # There's no container yet while its image downloads
         return True
     try:
@@ -4654,7 +4654,10 @@ async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
     restart_error = None
     if req.restart:
         try:
-            if await asyncio.to_thread(is_instance_up, path):
+            checked_at = time.time()
+            is_up = await asyncio.to_thread(is_instance_up, path)
+            # Someone who stopped it during the check wants it to stay stopped
+            if is_up and server_operations.ended_since(path, checked_at) not in ("stop", "kill"):
                 # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
                 await asyncio.to_thread(stop_instance, instance_id)
                 await start_instance(instance_id)

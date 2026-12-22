@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Awaitable, Callable, Dict, Iterable, Iterator, List, Optional, Set
+from typing import Awaitable, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
@@ -79,7 +79,8 @@ class Operation:
 
 
 _active: Dict[str, Operation] = {}
-_ended: Dict[str, float] = {}
+# When the last operation on each server ended, and its kind
+_ended: Dict[str, Tuple[float, str]] = {}
 _changed = threading.Condition()
 
 
@@ -99,10 +100,11 @@ def reserved_ports(exclude: Optional[str] = None) -> Set[int]:
                 if exclude is None or os.path.basename(key) != os.path.normcase(exclude)}
 
 
-def ended_since(instance_path: str, moment: float) -> bool:
-    """Whether an operation on this server ended after `moment` (seconds since the epoch)."""
+def ended_since(instance_path: str, moment: float) -> Optional[str]:
+    """The kind of the last operation on this server, if it ended after `moment` (seconds since the epoch)."""
     with _changed:
-        return _ended.get(_key(instance_path), 0) >= moment
+        ended, kind = _ended.get(_key(instance_path), (0, None))
+        return kind if ended >= moment else None
 
 
 @contextlib.contextmanager
@@ -129,7 +131,7 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = ()) -> 
     finally:
         with _changed:
             del _active[key]
-            _ended[key] = time.time()
+            _ended[key] = (time.time(), kind)
             _changed.notify_all()
 
 
