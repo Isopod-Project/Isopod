@@ -178,8 +178,7 @@ def read_json(path: str) -> Any:
 
 def open_new(path: str) -> BinaryIO:
     """Create path for writing bytes. Fails if anything, even a link, is already there."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY, 0o644)
-    return os.fdopen(fd, "wb")
+    return open(path, "xb")
 
 
 def write_text(path: str, text: str, root: Optional[str] = None) -> None:
