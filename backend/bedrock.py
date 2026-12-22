@@ -18,7 +18,7 @@ import stat
 import subprocess
 import time
 import ipaddress
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import instance_compose, safe_files
 
@@ -136,11 +136,15 @@ def bedrock_port(service: dict) -> Optional[int]:
     return None
 
 
-def reassign_ports(service: dict, used_ports: set, game_port: Optional[int] = None) -> None:
+def reassign_ports(service: dict, used_ports: set, game_port: Optional[int] = None,
+                   limits: Optional[Callable[[bool], Tuple[int, int]]] = None) -> None:
     """Move every published port to a free host port, keeping its container side and protocol.
 
     The first mapping is the game port; game_port, when given, is tried for it first.
     A Bedrock port's TCP signaling mapping moves with it.
+
+    `limits(is_bedrock)` gives the first and last port that players can reach. A taken port inside
+    them moves to another one inside them, or a ValueError says that there's none.
     """
     new_ports = []
     for i, mapping in enumerate(p for p in service.get("ports") or [] if not is_signaling_mapping(p)):
@@ -149,6 +153,12 @@ def reassign_ports(service: dict, used_ports: set, game_port: Optional[int] = No
             new_ports.append(mapping)
             continue
         port = game_port if i == 0 and game_port else current
+        low, high = limits(is_bedrock_mapping(mapping)) if limits else (1024, 65535)
+        if limits and port in used_ports and low <= port <= high:
+            free = (p for p in [*range(port, high + 1), *range(max(low, 1024), port)] if p not in used_ports)
+            port = next(free, None)
+            if port is None:
+                raise ValueError(f"Every port from {low} to {high} is used by another server.")
         while port in used_ports or port < 1024:
             port += 1
         used_ports.add(port)

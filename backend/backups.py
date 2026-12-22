@@ -23,7 +23,7 @@ import threading
 import time
 import zipfile
 from datetime import datetime
-from typing import Callable, Dict, Iterator, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from . import instance_compose
 
@@ -128,6 +128,21 @@ def _list_archives(instance_path: str, kind: str) -> List[dict]:
             items.append({"name": entry.name, "size": stat.st_size, "created": stat.st_mtime})
     items.sort(key=lambda b: (b["created"], b["name"]), reverse=True)
     return items
+
+
+def archives_in(folder: str) -> List[str]:
+    """The names of the backups and snapshots in a folder."""
+    if not os.path.isdir(folder):
+        return []
+    return sorted(e.name for e in os.scandir(folder) if e.is_file() and ARCHIVE_NAME_RE.match(e.name))
+
+
+def count_archives(instance_path: str) -> Tuple[int, int]:
+    """How many backups and snapshots a server has, with those from before a global backup folder was set."""
+    folders = {backups_dir(instance_path), os.path.join(instance_path, BACKUPS_DIR_NAME)}
+    names = [name for folder in folders for name in archives_in(folder)]
+    saved = sum(name.startswith("backup-") for name in names)
+    return saved, len(names) - saved
 
 
 def list_backups(instance_path: str) -> List[dict]:

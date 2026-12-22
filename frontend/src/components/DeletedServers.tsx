@@ -11,6 +11,7 @@ type DeletedServer = {
    removed_at: number;
    backups: number;
    size: number;
+   restorable: boolean;
    error: string | null;
 };
 
@@ -128,13 +129,13 @@ export function DeletedServers({ onRestored, confirm }: Props) {
                         : <div className="text-xs text-neutral-500">{timeLeft(server.removed_at)}</div>}
                   </div>
                   <div className="flex gap-2 shrink-0">
-                     {!server.error && (
+                     {server.restorable && (
                         <button type="button" className={button} disabled={busy !== null} onClick={() => restore(server)} aria-label={`Restore ${nameOf(server.id)}`}>
                            {busy === server.token ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} Restore
                         </button>
                      )}
                      <button type="button" className={button} disabled={busy !== null} onClick={() => remove([server])} aria-label={`Remove ${nameOf(server.id)}`}>
-                        <Trash2 className="w-4 h-4" /> {server.error ? "Try again" : "Remove"}
+                        <Trash2 className="w-4 h-4" /> {server.restorable ? "Remove" : "Try again"}
                      </button>
                   </div>
                </li>

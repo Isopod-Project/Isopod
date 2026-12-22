@@ -14,25 +14,27 @@ const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
    const [permanent, setPermanent] = useState(false);
    const [deleting, setDeleting] = useState(false);
-   // null until it's known, or when it can't be found out
+   // null until it's known
    const [backups, setBackups] = useState<string | null>(null);
+   const [countFailed, setCountFailed] = useState(false);
+   const [attempt, setAttempt] = useState(0);
 
    useEffect(() => {
       let closed = false;
+      setCountFailed(false);
       fetch(`/api/instances/${id}/backups`)
-         .then(res => res.ok ? res.json() : null)
-         .then(data => {
-            if (closed || !data) return;
-            const saved = data.backups?.length ?? 0, snapshots = data.snapshots?.length ?? 0;
+         .then(res => { if (!res.ok) throw new Error(); return res.json(); })
+         .then(({ deleted_with_server: { backups: saved, snapshots } }) => {
             const parts = [saved && count(saved, "backup"), snapshots && count(snapshots, "snapshot")].filter(Boolean);
-            setBackups(parts.length ? parts.join(" and ") : "");
+            if (!closed) setBackups(parts.join(" and "));
          })
-         .catch(() => { /* The text without a number is still right */ });
+         .catch(() => { if (!closed) setCountFailed(true); });
       return () => { closed = true; };
-   }, [id]);
+   }, [id, attempt]);
 
    const what = backups === null ? "its world, files and any backups" : backups ? `its world, files and ${backups}` : "its world and files. It has no backups";
 
+   // What can't be undone waits until it's known what goes
    const submit = async () => {
       setDeleting(true);
       await onDelete(permanent);
@@ -58,12 +60,18 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
                   <input type="checkbox" className="mt-0.5" checked={permanent} disabled={deleting} onChange={(e) => setPermanent(e.target.checked)} />
                   <span>Delete permanently now, to free up the space</span>
                </label>
+               {permanent && countFailed && (
+                  <p role="alert" className="text-red-400">
+                     Couldn't count its backups.{" "}
+                     <button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)}>Try again</button>
+                  </p>
+               )}
             </div>
             <div className="px-6 py-4 border-t border-[#323232] bg-[#242424] flex justify-end gap-3">
                <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-neutral-400 hover:text-white disabled:opacity-50">
                   Cancel
                </button>
-               <button type="button" onClick={submit} disabled={deleting} className="flex items-center gap-2 px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white text-sm font-bold disabled:opacity-50">
+               <button type="button" onClick={submit} disabled={deleting || (permanent && backups === null)} className="flex items-center gap-2 px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white text-sm font-bold disabled:opacity-50">
                   {deleting && <RefreshCw className="w-4 h-4 animate-spin" />}
                   {deleting ? "Deleting…" : permanent ? "Delete permanently" : "Delete"}
                </button>

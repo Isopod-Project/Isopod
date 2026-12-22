@@ -30,18 +30,28 @@ test.describe("Delete dialog", () => {
   ] as const) {
     test(`says what is deleted with ${backups} backups and ${snapshots} snapshots`, async ({ page }) => {
       await page.route("**/api/instances/alpha/backups", (route) =>
-        route.fulfill({ json: { backups: Array(backups).fill({}), snapshots: Array(snapshots).fill({}) } }))
+        route.fulfill({ json: { backups: [], snapshots: [], deleted_with_server: { backups, snapshots } } }))
       await askToDelete(page)
       await expect(dialog(page)).toContainText(text)
       await expect(dialog(page)).toContainText("You can restore it for 7 days")
     })
   }
 
-  test("still says that backups go when they can't be counted", async ({ page, errors }) => {
+  test("doesn't delete for good before the backups are counted", async ({ page, errors }) => {
     errors.expect(/500/)
-    await page.route("**/api/instances/alpha/backups", (route) => route.fulfill({ status: 500, json: {} }))
+    let broken = true
+    await page.route("**/api/instances/alpha/backups", (route) => broken
+      ? route.fulfill({ status: 500, json: {} })
+      : route.fulfill({ json: { deleted_with_server: { backups: 3, snapshots: 0 } } }))
     await askToDelete(page)
     await expect(dialog(page)).toContainText("its world, files and any backups")
+    await expect(dialog(page).getByRole("button", { name: "Delete" })).toBeEnabled()
+    await dialog(page).getByRole("checkbox").check()
+    await expect(dialog(page).getByRole("button", { name: "Delete permanently" })).toBeDisabled()
+    broken = false
+    await dialog(page).getByRole("button", { name: "Try again" }).click()
+    await expect(dialog(page)).toContainText("its world, files and 3 backups")
+    await expect(dialog(page).getByRole("button", { name: "Delete permanently" })).toBeEnabled()
   })
 
   test("deletes for good only when that's chosen", async ({ page }) => {
@@ -80,7 +90,7 @@ test.describe("Delete dialog", () => {
 test.describe("Deleted Servers", () => {
   const now = Date.now() / 1000
   const server = (token: string, id: string, extra = {}) =>
-    ({ token, id, deleted_at: now - 86400, removed_at: now + 6 * 86400, backups: 2, size: 3 * 1024 ** 3, error: null, ...extra })
+    ({ token, id, deleted_at: now - 86400, removed_at: now + 6 * 86400, backups: 2, size: 3 * 1024 ** 3, error: null, restorable: true, ...extra })
   let servers: ReturnType<typeof server>[]
 
   async function open(page: Page) {
@@ -127,11 +137,19 @@ test.describe("Deleted Servers", () => {
   })
 
   test("one that couldn't be removed says why and only offers to try again", async ({ page }) => {
-    servers = [server("a".repeat(16), "stuck", { error: "Couldn't remove data/x (Operation not permitted)." })]
+    servers = [server("a".repeat(16), "stuck", { error: "Couldn't remove data/x (Operation not permitted).", restorable: false })]
     await open(page)
     const row = page.getByRole("listitem").filter({ hasText: "Stuck" })
     await expect(row).toContainText("Couldn't remove data/x")
     await expect(row.getByRole("button")).toHaveText(["Try again"])
+  })
+
+  test("one whose backups weren't moved back can be restored again", async ({ page }) => {
+    servers = [server("a".repeat(16), "half", { error: "The server is at its place, but its backups weren't moved back yet." })]
+    await open(page)
+    const row = page.getByRole("listitem").filter({ hasText: "Half" })
+    await expect(row).toContainText("weren't moved back yet")
+    await expect(row.getByRole("button")).toHaveText(["Restore", "Remove"])
   })
 
   test("says so when the list can't be loaded", async ({ page, errors }) => {
