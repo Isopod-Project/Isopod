@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Awaitable, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, Iterator, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -79,8 +79,9 @@ class Operation:
 
 
 _active: Dict[str, Operation] = {}
-# When the last operation on each server ended, and its kind
-_ended: Dict[str, Tuple[float, str]] = {}
+_ended: Dict[str, float] = {}
+# How many times each server was asked to stop, counted when the request arrives
+_stop_requests: Dict[str, int] = {}
 _changed = threading.Condition()
 
 
@@ -100,24 +101,37 @@ def reserved_ports(exclude: Optional[str] = None) -> Set[int]:
                 if exclude is None or os.path.basename(key) != os.path.normcase(exclude)}
 
 
-def ended_since(instance_path: str, moment: float) -> Optional[str]:
-    """The kind of the last operation on this server, if it ended after `moment` (seconds since the epoch)."""
+def ended_since(instance_path: str, moment: float) -> bool:
+    """Whether an operation on this server ended after `moment` (seconds since the epoch)."""
     with _changed:
-        ended, kind = _ended.get(_key(instance_path), (0, None))
-        return kind if ended >= moment else None
+        return _ended.get(_key(instance_path), 0) >= moment
+
+
+def stop_requests(instance_path: str) -> int:
+    with _changed:
+        return _stop_requests.get(_key(instance_path), 0)
 
 
 @contextlib.contextmanager
-def operation(instance_path: str, kind: str, interrupts: Iterable[str] = ()) -> Iterator[Operation]:
+def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (),
+              expected_stops: Optional[int] = None) -> Iterator[Operation]:
     """Claim the server for one operation, or raise a 409 if another one has it.
 
     Operations named in `interrupts` are called off instead. That waits for them to end, so
     don't use it on the event loop.
+
+    With `expected_stops`, a 409 as for an interrupted operation if stop_requests isn't that number
+    any more. A restart uses it so that it never brings back a server someone stopped meanwhile.
     """
     key = _key(instance_path)
     op = Operation(kind)
     deadline = time.monotonic() + INTERRUPT_TIMEOUT
     with _changed:
+        if expected_stops is not None and _stop_requests.get(key, 0) != expected_stops:
+            op.cancel()
+            op.raise_if_cancelled()
+        if kind in ("stop", "kill"):
+            _stop_requests[key] = _stop_requests.get(key, 0) + 1
         while (other := _active.get(key)) is not None:
             left = deadline - time.monotonic()
             if other.kind not in interrupts or left <= 0:
@@ -131,7 +145,7 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = ()) -> 
     finally:
         with _changed:
             del _active[key]
-            _ended[key] = (time.time(), kind)
+            _ended[key] = time.time()
             _changed.notify_all()
 
 

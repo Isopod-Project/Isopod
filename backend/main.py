@@ -887,8 +887,11 @@ def validate_start_compose(config, path: str) -> None:
 
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
+    return await start_server(instance_id)
+
+async def start_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "start") as operation:
+    with server_operations.operation(path, "start", expected_stops=expected_stops) as operation:
         return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
 
 def _compose_up(path: str, config: dict, operation: server_operations.Operation) -> subprocess.CompletedProcess:
@@ -1063,8 +1066,11 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
 
 @app.post("/api/instances/{instance_id}/stop")
 def stop_instance(instance_id: str):
+    return stop_server(instance_id)
+
+def stop_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "stop", interrupts=("start",)) as operation:
+    with server_operations.operation(path, "stop", interrupts=("start",), expected_stops=expected_stops) as operation:
         # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
         autopause.wake(path)
         repair_compose_service(path)
@@ -4654,16 +4660,16 @@ async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
     restart_error = None
     if req.restart:
         try:
-            checked_at = time.time()
-            is_up = await asyncio.to_thread(is_instance_up, path)
-            # Someone who stopped it during the check wants it to stay stopped
-            if is_up and server_operations.ended_since(path, checked_at) not in ("stop", "kill"):
+            stops = server_operations.stop_requests(path)
+            if await asyncio.to_thread(is_instance_up, path):
                 # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
-                await asyncio.to_thread(stop_instance, instance_id)
-                await start_instance(instance_id)
+                await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
+                await start_server(instance_id, expected_stops=stops + 1)
                 restarted = True
         except HTTPException as e:
-            restart_error = e.detail
+            # Someone who stops the server meanwhile wants it to stay stopped, which is no failure
+            if server_operations.INTERRUPTED_HEADER not in (e.headers or {}):
+                restart_error = e.detail
         except DockerStatusError as e:
             restart_error = str(e)
 
