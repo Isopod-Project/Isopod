@@ -11,3 +11,5 @@ Pillow==13.0.0
 argon2-cffi==25.1.0
 # fastapi needs it; 1.46.0 broke fastapi 0.162.4 telemetry (get_logger signature)
 opentelemetry-api==1.46.2
+# checks who built an update before Update Now installs it
+sigstore==4.6.0
