@@ -88,9 +88,18 @@ class NewestVersionTests(unittest.TestCase):
 
     def test_an_old_answer_is_better_than_none(self):
         self.real("PAPER")
-        server_versions._known["PAPER"] = ("26.3", 0.0)
         self.answers[PAPER] = httpx.ConnectError("offline")
+        version, _, stale = server_versions._known["PAPER"]
+        server_versions._known["PAPER"] = version, 0.0, stale
         self.assertEqual(self.real("PAPER"), "26.3")
+        # But not forever: Paper catches up with Minecraft
+        server_versions._known["PAPER"] = version, 0.0, 0.0
+        self.assertEqual(self.real("PAPER"), "26.4.1")
+
+    def test_fabric_doesnt_run_quilt_mods(self):
+        # The server image finds no file for a Quilt-only mod on Fabric; the other way round it does
+        self.assertEqual(json.loads(main.modrinth_loader_filter("FABRIC")["loaders"]), ["fabric"])
+        self.assertEqual(json.loads(main.modrinth_loader_filter("QUILT")["loaders"]), ["quilt", "fabric"])
 
     def test_the_check_uses_the_version_the_server_runs(self):
         asked = []

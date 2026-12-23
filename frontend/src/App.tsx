@@ -2230,9 +2230,12 @@ export default function App() {
    const getInstanceModLoader = (env: Record<string, string>) =>
       env["TYPE"] === "MODRINTH" ? (env["ISOPOD_MODPACK_LOADER"] || "") : (env["TYPE"] || "");
 
+   // The Minecraft version to search for, or null while it's looked up
+   const searchableVersionRef = useRef<string | null>("");
    const modSearchKey = JSON.stringify([selectedId, modSearchQuery, modSearchProvider, modSearchVersion, modSearchLoader]);
    const handleModSearch = async () => {
       window.clearTimeout(modSearchTimerRef.current);
+      if (searchableVersionRef.current === null) return; // it searches by itself once that's known
       const searchId = ++latestModSearchRef.current;
       setIsModSearching(true);
       setModSearchFailed(false);
@@ -2635,9 +2638,10 @@ export default function App() {
       const request = ++latestResourcePackSearchRef.current;
       setIsResourcePackSearching(true);
       setResourcePackSearchError("");
+      const mc_version = searchableVersionRef.current;
+      if (mc_version === null) return; // it searches by itself once that's known
       try {
-         const mc_version = config?.environment ? (config.environment["VERSION"] || "") : "";
-         const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&class_type=resourcepack&mc_version=${mc_version}`);
+         const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&class_type=resourcepack&mc_version=${encodeURIComponent(mc_version)}`);
          if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
          const data = await res.json();
          if (request === latestResourcePackSearchRef.current) setResourcePackResults(Array.isArray(data) ? data : []);
@@ -2923,15 +2927,20 @@ export default function App() {
          if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
          return res.json();
       };
+      const runs = (env: Record<string, string> = {}) => JSON.stringify([env["VERSION"], getInstanceModLoader(env)]);
       try {
-         const unfit = await modsThatDontFit(ids, provider, (await loadSaved()).environment || {});
+         let saved = await loadSaved();
+         let unfit;
+         // Checked again if the server got another version or software meanwhile
+         for (let checked = ""; checked !== runs(saved.environment); saved = await loadSaved()) {
+            checked = runs(saved.environment);
+            unfit = await modsThatDontFit(ids, provider, saved.environment || {});
+         }
          if (unfit) {
             const names = unfit.ids.map(x => x === res.id ? res.name || x : modMetaCache[x.toLowerCase()]?.name || x);
             await showAlert(`${names.join(", ")} ${names.length === 1 ? "has" : "have"} no file for ${unfit.server}, and the server can't start without one. Nothing was added.`, modText`Mod Doesn't Fit`);
             return;
          }
-         // Read again: it can have been changed meanwhile
-         const saved = await loadSaved();
          if (deletionsOf(id) !== deleted) return;
          const putRes = await fetch(`/api/instances/${id}/config`, {
             method: "PUT",
@@ -3364,8 +3373,14 @@ export default function App() {
    }, [onLatest, searchableLoader, selectedId]);
    // Modrinth and CurseForge don't know "latest", and hardly any mod lists snapshots. Null until it's known.
    const searchableVersion = /^latest$/i.test(serverVersion) ? latestForLoader[searchableLoader] ?? null : /^snapshot$/i.test(serverVersion) ? "" : serverVersion;
+   searchableVersionRef.current = searchableVersion;
    useEffect(() => {
-      if (!editorOpen || !configLoaded || searchableVersion === null) return;
+      if (!editorOpen || !configLoaded) return;
+      if (searchableVersion === null) {
+         setModSearchResults([]);
+         modResultsForRef.current = "";
+         return;
+      }
       setModSearchVersion(searchableVersion);
       setModSearchLoader(searchableLoader);
       setModSearchResults([]);

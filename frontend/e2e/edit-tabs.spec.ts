@@ -580,7 +580,11 @@ test.describe("Resource Packs tab", () => {
     await page.getByRole("button", { name: /^Download (Mods|Plugins)$/ }).click()
     await expect(page.getByText("Finding out which version this server runs...")).toBeVisible()
     await expect(page.getByTestId("mod-searching")).toBeVisible()
-    expect(searches.filter((s) => !s.get("class_type"))).toEqual([])
+    // Not by hand either: it would be for the wrong version
+    await page.getByRole("button", { name: "Search", exact: true }).click()
+    await page.getByPlaceholder("Search for plugins...").press("Enter")
+    await page.waitForTimeout(300)
+    expect(searches).toEqual([])
     release()
     await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue(version)
     const loader = page.locator("select").filter({ hasText: "Any Loader" })
@@ -588,20 +592,23 @@ test.describe("Resource Packs tab", () => {
     await expect(loader.locator("option:checked")).toHaveText("Paper")
     const mods = () => searches.filter((s) => !s.get("class_type")).map((s) => [s.get("mc_version"), s.get("loader")])
     await expect.poll(mods).toEqual([[version, "PAPER"]])
+    const packs = searches.filter((s) => s.get("class_type") === "resourcepack")
+    expect(new Set(packs.map((s) => s.get("mc_version")))).toEqual(new Set([version]))
     expect(new Set(loaders)).toEqual(new Set(["PAPER"]))
   })
 
   test.describe("adding a plugin", () => {
     let checks: Record<string, unknown>[]
 
-    async function addWith(page: Page, button: string, answer: Parameters<Route["fulfill"]>[0]) {
+    async function addWith(page: Page, button: string, answer: Parameters<Route["fulfill"]>[0], held?: Promise<void>) {
       checks = []
       await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [
         { id: "worldedit", name: "WorldEdit", author: "sk89q", summary: "Edits", downloads: 10, provider: "modrinth", server_side: "required" },
       ] }))
       await page.route("**/api/mods/dependencies?**", (route) => route.fulfill({ json: ["some-lib"] }))
-      await page.route("**/api/mods/check-compatibility", (route) => {
+      await page.route("**/api/mods/check-compatibility", async (route) => {
         checks.push(route.request().postDataJSON())
+        await held
         return route.fulfill(answer)
       })
       await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST", MODRINTH_PROJECTS: "" })
@@ -627,6 +634,19 @@ test.describe("Resource Packs tab", () => {
       expect(checks[0]).toMatchObject({ modrinth_ids: ["worldedit", "some-lib"] })
       await expect(page.getByText(/^some-lib has no file for Paper 26\.3/)).toBeVisible()
       expect(configPuts).toEqual([])
+    })
+
+    test("is checked again if the server's software changed meanwhile", async ({ page }) => {
+      let release = () => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      await addWith(page, "Add", { json: { compatible: [{ id: "worldedit" }], incompatible: [], unchecked: [], mc_version: "26.3" } }, held)
+      await page.getByRole("button", { name: "Loaders", exact: true }).click()
+      await page.getByText("Purpur", { exact: true }).click()
+      expect((await saveAndConfirm(page)).TYPE).toBe("PURPUR")
+      release()
+      await expect.poll(() => configPuts.length).toBe(2)
+      expect(checks.map((c) => c.loader)).toEqual(["PAPER", "PURPUR"])
+      expect(configPuts[1].environment).toMatchObject({ TYPE: "PURPUR", MODRINTH_PROJECTS: "worldedit" })
     })
 
     for (const [when, answer] of [
