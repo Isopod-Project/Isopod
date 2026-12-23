@@ -5723,20 +5723,25 @@ def cf_installed_files(instance_path: str) -> Dict[str, dict]:
     """CurseForge mods Isopod downloaded: project ID -> {slug, name, file, mod_id}."""
     return dict(get_instance_meta(instance_path).get("curseforge_files") or {})
 
-def record_cf_file(instance_path: str, project_id: str, record: Optional[dict]) -> None:
+def modrinth_installed_files(instance_path: str) -> Dict[str, dict]:
+    """Modrinth mods Isopod downloaded: the ID or slug they're configured with -> {file, mod_id}. A project
+    can be called anything: Let Me Despawn's is lmd (#390)."""
+    return dict(get_instance_meta(instance_path).get("modrinth_files") or {})
+
+def record_cf_file(instance_path: str, project_id: str, record: Optional[dict], key: str = "curseforge_files") -> None:
     """Add or replace one project's record, or remove it with None, leaving the others as they are now."""
     def change(meta: dict) -> Optional[dict]:
-        records = dict(meta.get("curseforge_files") or {})
+        records = dict(meta.get(key) or {})
         if record is None and project_id not in records:
             return None
         records.pop(project_id, None)
         if record is not None:
             records[project_id] = record
-        return {"curseforge_files": records}
+        return {key: records}
     change_instance_meta(instance_path, change)
 
-def cf_project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
-    """The CurseForge project ID a mod file came from, or None. Matching the jar's mod ID too
+def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
+    """The ID of the project a mod file came from, or None. Matching the jar's mod ID too
     keeps the link after the server swaps the file for a newer version."""
     name = filename[:-len(".disabled")] if filename.endswith(".disabled") else filename
     for pid, rec in records.items():
@@ -5790,6 +5795,7 @@ def _scan_mod_files_on_disk(
     budget: content_limits.ArchiveBudget,
     modrinth_env_ids: Optional[List[str]] = None,
     pack_modrinth_by_file: Optional[Dict[str, str]] = None,
+    modrinth_records: Optional[Dict[str, dict]] = None,
 ):
     """Scan mod JAR files and parse bounded metadata inside a worker thread (#222)."""
     from datetime import datetime
@@ -5797,6 +5803,8 @@ def _scan_mod_files_on_disk(
     seen_ids = set()
     env_modrinth = list(modrinth_env_ids or ())
     pack_modrinth = dict(pack_modrinth_by_file or {})
+    configured = {mid.lower(): mid for mid in env_modrinth}
+    records = {mid: rec for mid, rec in (modrinth_records or {}).items() if mid in configured}
     if not os.path.exists(mods_dir):
         return mods, seen_ids
 
@@ -5820,7 +5828,7 @@ def _scan_mod_files_on_disk(
 
             mod_id = jar_meta["id"] or fname
             # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
-            cf_pid = cf_project_for_file(fname, jar_meta["id"], cf_records)
+            cf_pid = project_for_file(fname, jar_meta["id"], cf_records)
             if cf_pid:
                 mod_id = cf_pid
             seen_ids.add(mod_id.lower())
@@ -5828,9 +5836,13 @@ def _scan_mod_files_on_disk(
 
             clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
             cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
-            modrinth_slug = None if cf_pid else _match_reliable_modrinth_slug(fname, mod_id, env_modrinth, pack_modrinth)
+            recorded = None if cf_pid else project_for_file(fname, jar_meta["id"], records)
+            modrinth_slug = configured[recorded] if recorded else \
+                None if cf_pid else _match_reliable_modrinth_slug(fname, mod_id, env_modrinth, pack_modrinth)
             if modrinth_slug:
                 seen_ids.add(modrinth_slug.lower())
+                # The same for a Modrinth one, so turning it off or removing it finds it in MODRINTH_PROJECTS (#390)
+                mod_id = configured.get(modrinth_slug.lower(), mod_id)
 
             icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
             url_rejected = bool(jar_meta.get("url_rejected"))
@@ -5940,6 +5952,7 @@ async def list_instance_mods(instance_id: str):
             scan_budget,
             m_enabled + m_disabled,
             pack_modrinth_by_file,
+            modrinth_installed_files(base_path),
             timeout=content_limits.DEFAULT_METADATA_DEADLINE,
             budget=scan_budget,
         )
@@ -6298,6 +6311,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             deleted = True
 
             record_cf_file(base_path, target, None)
+            record_cf_file(base_path, target, None, "modrinth_files")
     except Exception as e:
         print(f"Error removing mod from compose: {e}")
 
@@ -6560,6 +6574,18 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     m_enabled = [x.strip() for x in env.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
     downloaded, reasons = [], {}
+    modrinth_records = modrinth_installed_files(path)
+
+    async def record_modrinth(mid: str, file_path: str) -> None:
+        jar_id = (await content_limits.run_bounded(
+            parse_mod_jar_metadata,
+            file_path,
+            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+        )).get("id")
+        name = os.path.basename(file_path)
+        record_cf_file(path, mid.lower(), {"file": name[:-len(".disabled")] if name.endswith(".disabled") else name, "mod_id": jar_id}, "modrinth_files")
+        if jar_id:
+            existing_ids.add(jar_id.lower())
 
     def why(e: Exception, source: str) -> str:
         if isinstance(e, (content_limits.ContentLimitError, MismatchError, HTTPException)):
@@ -6570,6 +6596,9 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         # 1. Modrinth
         for entry in m_enabled + m_disabled:
             mid = rollback.modrinth_entry_id(entry)
+            rec = modrinth_records.get(mid.lower()) or {}
+            if (rec.get("mod_id") or "").lower() in existing_ids or (rec.get("file") or "").lower().replace(".jar", "") in existing_stems:
+                continue
             if is_mod_on_disk(mid):
                 continue
             is_disabled = entry in m_disabled
@@ -6599,6 +6628,11 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         if not dest_path or os.path.isdir(dest_path):
                             reasons[mid] = "Its file name can't be used in the server's folder."
                             continue
+                        # Turned on or off before Isopod recorded where files come from
+                        other = mod_file_path(mods_dir, target_fname[:-len(".disabled")] if is_disabled else f"{target_fname}.disabled")
+                        if other and os.path.isfile(other) and not os.path.exists(dest_path):
+                            await record_modrinth(mid, other)
+                            continue
                         size = await content_limits.stream_download_to_file(
                             client,
                             primary["url"],
@@ -6611,6 +6645,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         )
                         existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
                         existing_ids.add(mid.lower())
+                        await record_modrinth(mid, dest_path)
                         downloaded.append(mid)
                         print(f"Synced Modrinth mod {mid} -> {target_fname} ({size} bytes)")
                         continue

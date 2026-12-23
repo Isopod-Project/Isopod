@@ -117,6 +117,60 @@ class ModTests(ServerCase):
                              ("nohash", "can't be checked"), ("missing", "doesn't have it")):
             self.assertIn(reason, result["reasons"][name])
 
+    def lmd(self):
+        """A mod whose file is called nothing like its project (#390)"""
+        jar = io.BytesIO()
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("fabric.mod.json", '{"id": "letmedespawn", "name": "Let Me Despawn", "version": "1.0"}')
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="other,lmd", CURSEFORGE_FILES="")
+        self.modrinth("lmd", jar.getvalue(), jar.getvalue(), filename="LetMeDespawn-1.0.jar")
+        self.modrinth("other", JAR)
+        return jar.getvalue()
+
+    def env(self, *names):
+        with open(self.compose) as f:
+            env = dict(item.split("=", 1) for item in yaml.safe_load(f)["services"]["mc"]["environment"])
+        return [env.get(name) for name in names]
+
+    def listed(self):
+        return sorted((m["id"], m["filename"], m["enabled"]) for m in asyncio.run(main.list_instance_mods("one")))
+
+    def resync(self):
+        return asyncio.run(main.sync_instance_mods_to_disk("one"))["downloaded"]
+
+    def test_a_mod_is_found_by_the_project_it_came_from(self):
+        self.lmd()
+        self.assertEqual(self.resync(), ["other", "lmd"])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar", True), ("other", "other.jar", True)])
+
+        main.toggle_instance_mod("one", main.ToggleModRequest(filename="LetMeDespawn-1.0.jar", mod_id="lmd", enabled=False))
+        self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", "lmd"])
+        self.assertEqual(self.resync(), [])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar.disabled", False), ("other", "other.jar", True)])
+
+        # The server can replace it with a newer version
+        os.rename(os.path.join(self.mods, "LetMeDespawn-1.0.jar.disabled"), os.path.join(self.mods, "LetMeDespawn-2.0.jar.disabled"))
+        self.assertIn(("lmd", "LetMeDespawn-2.0.jar.disabled", False), self.listed())
+        self.assertEqual(self.resync(), [])
+
+        main.delete_instance_mod("one", main.DeleteModRequest(filename="LetMeDespawn-2.0.jar.disabled", mod_id="lmd"))
+        self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", ""])
+        self.assertEqual(self.listed(), [("other", "other.jar", True)])
+        self.assertEqual(set(main.modrinth_installed_files(self.path)), {"other"})
+
+    def test_a_mod_turned_off_before_is_not_downloaded_again(self):
+        jar = self.lmd()
+        with open(os.path.join(self.mods, "LetMeDespawn-1.0.jar.disabled"), "wb") as f:
+            f.write(jar)
+        self.assertEqual(self.resync(), ["other"])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar.disabled", False), ("other", "other.jar", True)])
+
+    def test_a_mod_that_is_not_configured_keeps_its_own_id(self):
+        self.lmd()
+        self.resync()
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="other")
+        self.assertIn(("letmedespawn", "LetMeDespawn-1.0.jar", True), self.listed())
+
     def test_a_failed_download_keeps_the_file_that_was_there(self):
         # The name on disk doesn't show it's the same mod, so it's downloaded again
         existing = os.path.join(self.mods, "file.jar")
