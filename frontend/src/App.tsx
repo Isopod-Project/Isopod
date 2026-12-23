@@ -5591,7 +5591,7 @@ export default function App() {
                         )}
 
                         {editTab === "logs" && logView === "crash" && selectedInstance && (
-                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showToast={toastFor(selectedInstance.id)} showAlert={showAlert} showConfirm={showConfirm} />
+                           <CrashReportPanel key={selectedInstance.id} instanceId={selectedInstance.id} onBack={() => setLogView("console")} showToast={toastFor(selectedInstance.id)} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
 
                         {editTab === "logs" && logView === "console" && (

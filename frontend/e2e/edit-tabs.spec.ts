@@ -49,7 +49,10 @@ const logBox = (page: Page) => page.getByTestId("console-output")
 // As on http://<network address>. What's copied can then only be read while it's copied.
 const withoutClipboard = (page: Page) => page.evaluate(() => {
   Object.defineProperty(navigator, "clipboard", { value: undefined })
-  document.addEventListener("copy", () => { (window as any).copied = (document.activeElement as HTMLTextAreaElement).value })
+  document.addEventListener("copy", () => {
+    const area = document.activeElement as HTMLTextAreaElement
+    ;(window as any).copied = area.value.slice(area.selectionStart, area.selectionEnd)
+  })
 })
 
 test.describe("Console tab", () => {

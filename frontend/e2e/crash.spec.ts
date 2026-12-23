@@ -84,7 +84,10 @@ test.describe("Crash detection", () => {
       // What browsers do on http://<network address>; the text can then only be read as it's copied
       else await page.addInitScript(() => {
         Object.defineProperty(navigator, "clipboard", { value: undefined })
-        document.addEventListener("copy", () => { (window as any).copied = (document.activeElement as HTMLTextAreaElement).value })
+        document.addEventListener("copy", () => {
+          const area = document.activeElement as HTMLTextAreaElement
+          ;(window as any).copied = area.value.slice(area.selectionStart, area.selectionEnd)
+        })
       })
       const copied = () => page.evaluate((secure) => secure ? navigator.clipboard.readText() : (window as any).copied, secure)
       let body: unknown = { report: REPORT, log_tail: "[Server thread/ERROR]: Unexpected exception\n" }
@@ -120,6 +123,28 @@ test.describe("Crash detection", () => {
       await expect(copy).toBeDisabled()
     })
   }
+
+  test("another server's report can't be copied while its own is loading", async ({ page }) => {
+    await mockStatus(page, { is_running: false, is_ready: false, crash: { state: "crashed", exit_code: 1, oom_killed: false, time: 1792756800 } })
+    await page.route("**/api/instances/alpha/crash-report", (route) => route.fulfill({ json: { report: REPORT, log_tail: "" } }))
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    await page.route("**/api/instances/beta/crash-report", async (route) => { await held; await route.fulfill({ json: { report: null, log_tail: "beta's log" } }) })
+    await page.goto("/")
+    await page.getByRole("main").getByText("Alpha Server").click()
+    await page.getByRole("button", { name: "View Crash Report" }).click()
+    const copy = page.getByRole("button", { name: "Copy logs" })
+    await expect(copy).toBeEnabled()
+
+    // The selection can change under the window, as when a new server is ready
+    await page.getByRole("main").getByText("Beta Server").dispatchEvent("click")
+    await expect(page.getByRole("heading", { name: "Editing: Beta Server" })).toBeVisible()
+    await expect(copy).toBeDisabled()
+    await expect(page.getByLabel("Crash report text")).toHaveCount(0)
+    release()
+    await expect(page.getByText("beta's log")).toBeVisible()
+    await expect(copy).toBeEnabled()
+  })
 
   test("rollback suggestions show the recorded version and roll back only on request", async ({ page }) => {
     const SNAPSHOT = { name: "snapshot-20261020-120000.zip", reason: "Before changing mods", created: 1792500000 }
