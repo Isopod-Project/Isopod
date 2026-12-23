@@ -73,7 +73,7 @@ test.describe("Delete dialog", () => {
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"))
     await dialog(page).getByRole("checkbox").check()
     await expect(dialog(page).getByRole("button", { name: "Delete permanently" })).toHaveCSS("color", "rgb(255, 255, 255)")
-    await expect(dialog(page).getByText("It can't be undone.")).toHaveCSS("color", "rgb(220, 38, 38)")
+    await expect(dialog(page).getByText("It can't be undone.")).toHaveCSS("color", "rgb(163, 21, 21)")
   })
 
   test("Escape closes it without deleting", async ({ page }) => {

@@ -187,7 +187,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
                style={{ top: rect.top - PAD, left: rect.left - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 }}
             />
          ) : (
-            <div aria-hidden="true" className="absolute inset-0 bg-black/60" />
+            <div aria-hidden="true" className="absolute inset-0 bg-overlay" />
          )}
          <div
             ref={cardRef}
@@ -195,32 +195,32 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
             aria-modal="true"
             aria-labelledby={titleId}
             aria-describedby={bodyId}
-            className="tour-card absolute bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-2xl p-4 text-[#E0E0E0]"
+            className="tour-card absolute bg-surface border border-line rounded-xl shadow-2xl p-4 text-body"
             style={cardStyle}
          >
             <div className="flex items-start justify-between gap-3 mb-1">
                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-[#3E8ED0]">{tour.title}</p>
-                  <h2 id={titleId} className="text-base font-bold text-white">{step.title}</h2>
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-accent-text">{tour.title}</p>
+                  <h2 id={titleId} className="text-base font-bold text-strong">{step.title}</h2>
                </div>
                <button
                   type="button"
                   onClick={() => onFinish("dismissed")}
                   title="Skip tour"
                   aria-label="Skip tour"
-                  className="p-1 -mr-1 rounded-full text-neutral-400 hover:bg-[#3A3A3A] hover:text-white transition"
+                  className="p-1 -mr-1 rounded-full text-muted hover:bg-hover-strong hover:text-strong transition"
                >
                   <X className="w-4 h-4" />
                </button>
             </div>
-            <p id={bodyId} className="text-sm text-neutral-300 leading-relaxed">{step.body}</p>
+            <p id={bodyId} className="text-sm text-soft leading-relaxed">{step.body}</p>
             <div className="flex items-center justify-between gap-2 mt-4">
-               <span className="text-xs font-mono text-neutral-500" aria-live="polite">{index + 1} of {steps.length}</span>
+               <span className="text-xs font-mono text-faint" aria-live="polite">{index + 1} of {steps.length}</span>
                <div className="flex items-center gap-2">
                   <button
                      type="button"
                      onClick={() => onFinish("dismissed")}
-                     className="px-3 py-1.5 rounded text-xs font-bold text-neutral-400 hover:bg-[#3A3A3A] hover:text-white transition"
+                     className="px-3 py-1.5 rounded text-xs font-bold text-muted hover:bg-hover-strong hover:text-strong transition"
                   >
                      Skip
                   </button>
@@ -228,7 +228,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
                      type="button"
                      onClick={() => go(-1)}
                      disabled={index === 0}
-                     className="px-3 py-1.5 rounded text-xs font-bold border border-[#3A3A3A] text-neutral-200 hover:bg-[#3A3A3A] disabled:opacity-40 disabled:pointer-events-none transition"
+                     className="px-3 py-1.5 rounded text-xs font-bold border border-line text-body hover:bg-hover-strong disabled:opacity-40 disabled:pointer-events-none transition"
                   >
                      Back
                   </button>
@@ -236,7 +236,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
                      ref={nextRef}
                      type="button"
                      onClick={() => go(1)}
-                     className="px-3 py-1.5 rounded text-xs font-bold bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white transition"
+                     className="px-3 py-1.5 rounded text-xs font-bold bg-accent hover:bg-accent-hover text-on-solid transition"
                   >
                      {isLast ? "Done" : "Next"}
                   </button>
@@ -257,15 +257,15 @@ export function TourOfferCard({ offer, onStart, onDismiss }: { offer: TourOffer;
          aria-labelledby="tour-offer-title"
          aria-describedby="tour-offer-body"
          data-testid="tour-offer"
-         className="tour-card fixed bottom-4 left-4 right-4 sm:right-auto sm:w-[340px] z-[95] bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-2xl p-4 text-[#E0E0E0] animate-in slide-in-from-bottom-5 fade-in duration-300"
+         className="tour-card fixed bottom-4 left-4 right-4 sm:right-auto sm:w-[340px] z-[95] bg-surface border border-line rounded-xl shadow-2xl p-4 text-body animate-in slide-in-from-bottom-5 fade-in duration-300"
       >
          <div className="flex items-start gap-3">
-            <div className="p-2 bg-[#3E8ED0]/10 rounded-lg text-[#3E8ED0] flex-shrink-0">
+            <div className="p-2 bg-accent-line/10 rounded-lg text-accent-text flex-shrink-0">
                <Compass className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-               <h2 id="tour-offer-title" className="text-sm font-bold text-white">{welcome ? "Welcome to Isopod" : offer.tour.title}</h2>
-               <p id="tour-offer-body" className="text-xs text-neutral-400 mt-1 leading-relaxed">
+               <h2 id="tour-offer-title" className="text-sm font-bold text-strong">{welcome ? "Welcome to Isopod" : offer.tour.title}</h2>
+               <p id="tour-offer-body" className="text-xs text-muted mt-1 leading-relaxed">
                   {welcome
                      ? "Take a quick tour of the dashboard? It points out where everything is. You can replay it later from Settings."
                      : "This update added new controls. Take a quick tour to see where they are?"}
@@ -273,10 +273,10 @@ export function TourOfferCard({ offer, onStart, onDismiss }: { offer: TourOffer;
             </div>
          </div>
          <div className="flex justify-end gap-2 mt-3">
-            <button type="button" onClick={onDismiss} className="px-3 py-1.5 rounded text-xs font-bold text-neutral-400 hover:bg-[#3A3A3A] hover:text-white transition">
+            <button type="button" onClick={onDismiss} className="px-3 py-1.5 rounded text-xs font-bold text-muted hover:bg-hover-strong hover:text-strong transition">
                {welcome ? "Skip" : "Dismiss"}
             </button>
-            <button type="button" onClick={onStart} className="px-3 py-1.5 rounded text-xs font-bold bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white transition">
+            <button type="button" onClick={onStart} className="px-3 py-1.5 rounded text-xs font-bold bg-accent hover:bg-accent-hover text-on-solid transition">
                {welcome ? "Take the tour" : "Take a quick tour"}
             </button>
          </div>

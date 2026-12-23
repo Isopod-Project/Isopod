@@ -310,6 +310,18 @@ ISOPOD_CORS_ORIGINS=http://localhost:5173,https://isopod.example.com
 
 ---
 
+## 🎨 Colours
+
+Every colour has a name and a value for each theme in `frontend/src/index.css` (#329). Components use the names, such as `bg-surface`, `text-muted`, `border-line` and `hover:bg-hover`, and look right in both themes without extra classes.
+
+- **No hex values or Tailwind palette colours** such as `text-neutral-400` in components. They stay the same in the light theme. `npm test` fails on them.
+- **Text:** `text-strong`, `text-body`, `text-soft`, `text-muted` and `text-faint`, from most to least prominent. Don't fade text with `opacity`.
+- **Filled buttons and badges:** `bg-accent`, `bg-ok-solid`, `bg-warn-solid` or `bg-danger-solid` with `text-on-solid`, which is white in both themes.
+- **Status:** `text-ok`, `text-warn`, `text-danger` and `text-info` for text and icons, the same names with `/10` for tinted boxes (`bg-ok/10`), and `bg-ok-mark` and so on for dots and bars.
+- **Checks:** `tests/colours.test.mjs` checks each colour against the backgrounds. `e2e/contrast.spec.ts` checks the text on the main screens in both themes. Add new screens there.
+
+---
+
 ## 🔐 HTTPS
 
 Isopod itself serves plain HTTP. A proxy adds HTTPS, for example Caddy with `docker/isopod-compose.https.yml` (#229).

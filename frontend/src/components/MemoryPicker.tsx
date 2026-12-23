@@ -89,15 +89,15 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
                value={value}
                onChange={(e) => onChange(e.target.value.toUpperCase())}
                placeholder="4G"
-               className={`${compact ? "w-16 py-1.5 text-lg" : "w-20 p-2 text-sm"} bg-[#1A1A1A] border ${isValidMemory(value) ? "border-[#3A3A3A]" : "border-red-500"} px-2 rounded font-mono text-[#3E8ED0] focus:outline-none focus:border-[#3E8ED0]`}
+               className={`${compact ? "w-16 py-1.5 text-lg" : "w-20 p-2 text-sm"} bg-inset border ${isValidMemory(value) ? "border-line" : "border-danger"} px-2 rounded font-mono text-accent-text focus:outline-none focus:border-accent-line`}
             />
-            <div className="flex bg-[#1A1A1A] rounded p-0.5 border border-[#3A3A3A] gap-0.5">
+            <div className="flex bg-inset rounded p-0.5 border border-line gap-0.5">
                {PRESETS.map(m => (
                   <button
                      key={m}
                      type="button"
                      onClick={() => onChange(m)}
-                     className={`px-2 py-1 rounded text-[10px] font-bold transition-all ${value === m ? "bg-[#3E8ED0] text-white" : "text-neutral-500 hover:text-white"}`}
+                     className={`px-2 py-1 rounded text-[10px] font-bold transition-all ${value === m ? "bg-accent text-on-solid" : "text-faint hover:text-strong"}`}
                   >
                      {m}
                   </button>
@@ -107,26 +107,26 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
                <button
                   type="button"
                   onClick={() => onChange(advice.memory)}
-                  className="px-2 py-1 rounded text-[10px] font-bold border border-[#3E8ED0]/40 text-[#3E8ED0] hover:bg-[#3E8ED0]/10"
+                  className="px-2 py-1 rounded text-[10px] font-bold border border-accent-line/40 text-accent-text hover:bg-accent-line/10"
                >
                   Use {advice.memory}
                </button>
             )}
          </div>
-         {warning && <p role="status" className="text-xs text-yellow-400">{warning}</p>}
+         {warning && <p role="status" className="text-xs text-warn">{warning}</p>}
          {loading && (
-            <p className="text-[10px] text-neutral-500 flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Checking how much RAM this pack needs...</p>
+            <p className="text-[10px] text-faint flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Checking how much RAM this pack needs...</p>
          )}
          {!loading && advice && (
-            <p className={`text-[10px] flex items-start gap-1 ${advice.capped ? "text-yellow-400" : "text-neutral-500"}`}>
+            <p className={`text-[10px] flex items-start gap-1 ${advice.capped ? "text-warn" : "text-faint"}`}>
                <MemoryStick className="w-3 h-3 mt-px shrink-0" /> {adviceText(advice)}
             </p>
          )}
          {!loading && tooLittle && !advice?.capped && (
-            <p className="text-[10px] text-yellow-400 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> Less than suggested. The server may run out of memory while loading mods.</p>
+            <p className="text-[10px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> Less than suggested. The server may run out of memory while loading mods.</p>
          )}
          {!loading && overHost && (
-            <p className="text-[10px] text-yellow-400 flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((hostMemory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
+            <p className="text-[10px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((hostMemory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
          )}
       </div>
    );
