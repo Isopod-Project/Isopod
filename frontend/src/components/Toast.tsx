@@ -14,7 +14,7 @@ export function useToast() {
       window.clearTimeout(timer.current);
       setToast(message);
       // Long enough to read
-      timer.current = window.setTimeout(() => setToast(null), Math.max(5000, message.length * 80));
+      timer.current = window.setTimeout(() => setToast(null), Math.min(Math.max(5000, message.length * 80), 12000));
    }, []);
    return { toast, showToast, closeToast };
 }
@@ -26,7 +26,7 @@ export function Toast({ message, onClose }: { message: string | null; onClose: (
          {message && (
             <div className="pointer-events-auto max-w-lg min-w-0 bg-raised border border-ok pl-4 pr-2 py-2.5 rounded-lg shadow-2xl flex items-center gap-3 animate-in slide-in-from-top-5 fade-in duration-300">
                <Check className="w-4 h-4 text-ok shrink-0" />
-               <span className="text-sm text-body break-words min-w-0">{message}</span>
+               <span className="text-sm text-body break-words min-w-0 line-clamp-4">{message}</span>
                <button onClick={onClose} aria-label="Dismiss message" className="p-1 hover:bg-hover rounded text-muted hover:text-strong transition shrink-0">
                   <X className="w-4 h-4" />
                </button>

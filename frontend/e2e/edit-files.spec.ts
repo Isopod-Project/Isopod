@@ -209,6 +209,18 @@ test.describe("Files tab", () => {
     })
   })
 
+  test("a folder that can't be moved into itself isn't reported as moved", async ({ page }) => {
+    await page.route("**/api/instances/alpha/files/move", (route) => route.fulfill({ json: { success: true, moved: [] } }))
+    await row(page, "world").click()
+    await page.getByTitle("Cut selected items").click()
+    await row(page, "world").dblclick()
+    await expect(row(page, "level.dat")).toBeVisible()
+    await page.getByTitle(/^Paste 1 items/).click()
+    await expect(page.getByRole("alertdialog")).toContainText("Moved 0 of 1 item.")
+    await page.getByRole("button", { name: "OK" }).click()
+    await expect(page.getByTitle(/^Paste 1 items/)).toBeEnabled()
+  })
+
   test("Cut and paste moves the file", async ({ page }) => {
     await row(page, "eula.txt").click()
     await page.getByTitle("Cut selected items").click()
