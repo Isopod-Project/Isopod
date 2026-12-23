@@ -233,7 +233,7 @@ test.describe("Versions tab", () => {
     const alert = page.getByRole("alert")
     await expect(alert).toContainText("Couldn't check mod compatibility")
     await expect(alert).toContainText("Modrinth is down.")
-    await expect(page.getByText(/No mods to check|compatible$/)).toHaveCount(0)
+    await expect(page.getByText(/^(No mods to check|.*compatible$)/)).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toHaveCount(0)
 
     await page.getByRole("button", { name: "Continue anyway" }).click()
