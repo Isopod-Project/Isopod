@@ -438,7 +438,10 @@ def last_active(path: str, containers: list) -> Optional[float]:
         return recorded or None
     # Files that servers write while they run
     times = []
-    data = os.path.join(path, "data")
+    home = os.path.realpath(path)
+    if not home.startswith(os.path.realpath(SERVERS_DIR) + os.sep):
+        return None
+    data = os.path.join(home, "data")
     for file in [os.path.join(data, "logs", "latest.log"), *glob.glob(os.path.join(glob.escape(data), "worlds", "*", "level.dat"))]:
         with contextlib.suppress(OSError):
             times.append(os.lstat(file).st_mtime)
@@ -4756,7 +4759,7 @@ def current_crash_state(path: str, containers, is_running: bool, dismissed: bool
             # A crash that was seen, or is in the server's log, right before that stays one.
             crashed = state.get("OOMKilled") or (last or {}).get("time", 0) >= finished - diagnostics.GAP_SLACK
             if not crashed and diagnostics.runs_own_docker() and isopod_runs.was_down(finished) \
-                    and not (state.get("ExitCode") and crashes.heap_exhausted(path)):
+                    and not (state.get("ExitCode") and (crashes.heap_exhausted(path) or crashes.HEAP_OOM in _safe_logs(c))):
                 return {"state": "isopod", "time": finished}
             # Covers crashes the watchdog missed, e.g. while Isopod was down
             if state.get("ExitCode") or state.get("OOMKilled"):

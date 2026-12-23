@@ -117,6 +117,10 @@ class RedactTests(unittest.TestCase):
             "https://discord.com/api/webhooks/1/hunter22", "https://me:hunter22@example.com/x", "accessToken = hunter22",
             "Cookie: isopod_session=hunter22; isopod_device=hunter22", '"cookie": "a=hunter22"', "isopod_session=hunter22",
             '{"name":"RCON_PASSWORD","value":"hunter22"}', '{"name": "RCON_PASSWORD",\n  "value": "hunter22"}',
+            '2026-12-23T13:48:00.1Z   "name": "RCON_PASSWORD",\n2026-12-23T13:48:00.2Z   "value": "hunter22"',
+            r'{"message":"{\"cookie\":\"isopod_session=hunter22\"}"}', r'{"m":"{\"password\":\"a hunter22\"}"}',
+            r'"password": "a\"b hunter22"',
+            r'{"m":"{\"name\":\"API_KEY\",\"value\":\"hunter22\"}"}',
             "Isopod setup code: hunter22 (also saved in /servers/x).",
         ):
             with self.subTest(text):
@@ -131,14 +135,20 @@ class RedactTests(unittest.TestCase):
     def test_public_addresses_are_hidden_but_versions_and_home_networks_are_not(self):
         hidden = diagnostics.redact("Steve[/8.8.4.4:5123] logged in; listening on 8.8.8.8:25565 and [2001:4860:4860::8888]")
         self.assertNotRegex(hidden, r"8\.8|4860")
-        for text in ("Steve connected from 8.8.8.8", "Steve logged in with IP 8.8.8.8.", "banned 1.21.50.10:5123", "(/1.21.50.10)", "ip=8.8.8.8"):
+        for text in ("Steve connected from 8.8.8.8", "Steve logged in with IP 8.8.8.8.", "banned 1.21.50.10:5123", "(/1.21.50.10)", "ip=8.8.8.8", "ip=1.18.123.123",
+                     "banned IP 1.21.50.10", '"address": "1.21.50.10"'):
             self.assertIn("<public address>", diagnostics.redact(text))
+        self.assertNotIn("8.8.8", diagnostics.redact("8.8.8.8-8.8.8.9"))
         for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Updated from 1.21.50.10 to 1.21.51.2", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
             self.assertEqual(diagnostics.redact(text), text)
 
+    def test_a_password_java_wrote_with_backslashes(self):
+        self.assertIn("hunter:22", diagnostics.secrets_in_properties("rcon.password=hunter\\:22\n"))
+        self.assertIn("hunter\u00e9", diagnostics.secrets_in_properties("rcon.password=hunter\\u00E9\n"))
+
     def test_a_line_made_to_be_slow_is_not(self):
         started = time.monotonic()
-        for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: ", "cookie", "secret\", ", "isopod_session"):
+        for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: ", "cookie", "secret\", ", "secret\\\\\\\"", "\\\\\\", "ip ", "isopod_session"):
             diagnostics.redact(part * (diagnostics.TAIL_BYTES // len(part)))
         self.assertLess(time.monotonic() - started, 20)
 
@@ -234,6 +244,9 @@ class ServerTests(unittest.TestCase):
         with open(os.path.join(self.path, "data", "logs", "latest.log"), "w") as f:
             f.write("java.lang.OutOfMemoryError: Java heap space\n")
         self.assertEqual((self.crash()["state"], self.crash()["oom_killed"]), ("crashed", True))
+        os.remove(os.path.join(self.path, "data", "logs", "latest.log"))
+        self.stopped(ago=80, code=1, log=b"java.lang.OutOfMemoryError: Java heap space\n")
+        self.assertEqual((self.crash()["state"], self.crash()["oom_killed"]), ("crashed", True))
 
     def test_a_container_that_never_ran_has_no_times(self):
         never = "0001-01-01T00:00:00Z"
@@ -299,6 +312,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(files["diagnostics.json"])["servers"][0]["exit_code"], 1)
         for secret in ("rcon-in-compose", "rcon-in-properties", "env-key-1234"):
             self.assertNotIn(secret, "".join(files.values()))
+
+    def test_a_server_name_that_looks_like_a_secret_keeps_the_json_valid(self):
+        main.save_instance_meta(self.path, {"name": "Cookie: Survival"})
+        with zipfile.ZipFile(io.BytesIO(main.download_diagnostics().body)) as zipf:
+            self.assertEqual(json.loads(zipf.read("diagnostics.json"))["servers"][0]["name"], "Cookie: <hidden>")
 
     def test_a_server_without_a_container_gives_its_own_log_file(self):
         os.makedirs(os.path.join(self.path, "data", "logs"))
