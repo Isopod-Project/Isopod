@@ -4722,7 +4722,8 @@ def current_pending_snapshot(path: str, containers, is_ready: bool) -> Optional[
 
 def _docker_time(value: Optional[str]) -> float:
     try:
-        return datetime.strptime((value or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        # Docker says the year 1 for never
+        return max(0, datetime.strptime((value or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
     except ValueError:
         return 0
 
@@ -4751,7 +4752,10 @@ def current_crash_state(path: str, containers, is_running: bool, dismissed: bool
             if finished <= max(meta.get("manual_stop_at") or 0, 0 if dismissed else meta.get("crash_dismissed_at") or 0):
                 continue
             # However it exited: servers run on the Docker inside Isopod, which stops with it
-            if not state.get("OOMKilled") and diagnostics.runs_own_docker() and isopod_runs.was_down(finished):
+            # A crash that was seen, or is in the server's log, right before that stays one.
+            crashed = state.get("OOMKilled") or (last or {}).get("time", 0) >= finished - diagnostics.GAP_SLACK
+            if not crashed and diagnostics.runs_own_docker() and isopod_runs.was_down(finished) \
+                    and not (state.get("ExitCode") and crashes.heap_exhausted(path)):
                 return {"state": "isopod", "time": finished}
             # Covers crashes the watchdog missed, e.g. while Isopod was down
             if state.get("ExitCode") or state.get("OOMKilled"):
@@ -7407,7 +7411,7 @@ def download_diagnostics():
         for server_id, path in paths.items():
             crash_report = None
             with contextlib.suppress(OSError):
-                crash_report = crashes.latest_crash_report(path)
+                crash_report = crashes.read_latest_report(path)
             yield server_id, _server_output(server_id, path), (crash_report or {}).get("text", "")
 
     # Not in a temporary file: a full disk is one of the things this is for

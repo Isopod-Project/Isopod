@@ -200,13 +200,17 @@ def explain(state: Optional[dict], crash: Optional[dict], ran_before: bool, manu
     if kind == "crashed":
         return f"It {cause}." + ("" if crash.get("oom_killed") else f" {EXIT_CODES[code]}" if code in EXIT_CODES else "")
     if state is None:
-        # Stopping a server from Isopod removes its container
-        return "It was stopped from Isopod." if ran_before else "It has never been started."
+        return "It's stopped, and its container was removed. That's what stopping it from Isopod does." if ran_before \
+            else "It has never been started."
     status = state.get("Status")
     if status in ("running", "paused"):
         return "Running."
     if status == "created":
         return "Its container was made, but never ran."
+    if status == "removing":
+        return "Docker is removing its container."
+    if status == "dead":
+        return "Docker couldn't remove its container completely. Restarting Docker or the computer usually helps."
     if status == "restarting":
         return "It stopped, and is being started again."
     if finished and finished <= manual_stop_at:
@@ -222,6 +226,11 @@ SECRET_NAME_RE = re.compile(SECRET_NAME, re.I)
 # Colours, which could also split what the rules look for
 _ANSI = re.compile(r"\x1b\[[0-9;]{0,40}[A-Za-z]")
 _RULES = [
+    # Cookies are logins, whatever they're called
+    (re.compile(r"(?i)(cookie[\"']?\s{0,3}[:=]\s{0,3})[^\r\n]+"), rf"\1{HIDDEN}"),
+    (re.compile(r"(?i)(isopod_(?:session|device)[\"']?\s{0,3}[:=]\s{0,3})[^\s;,]+"), rf"\1{HIDDEN}"),
+    # {"name": "RCON_PASSWORD", "value": "..."}
+    (re.compile(rf"""(?i)({SECRET_NAME}[\w.-]{{0,40}}["']\s{{0,3}},\s{{0,40}}["']value["']\s{{0,3}}:\s{{0,3}})("[^"\n]{{0,1000}}"|'[^'\n]{{0,1000}}'|[^\s,;&}}\]]+)"""), rf"\1{HIDDEN}"),
     # name=value, name: value, "name": "value". Servers write these logs, so nothing here may take
     # long on a line made for that: each repeat has a limit.
     (re.compile(rf"""(?i)({SECRET_NAME}[\w.-]{{0,40}}["']?\s{{0,3}}[:=]\s{{0,3}})("[^"\n]{{0,1000}}"|'[^'\n]{{0,1000}}'|[^\s,;&}}\]]+)"""), rf"\1{HIDDEN}"),
@@ -231,9 +240,19 @@ _RULES = [
     # Logins in addresses
     (re.compile(r"(://)[^\s/@:]{1,200}:[^\s/@]{1,200}@"), rf"\1{HIDDEN}@"),
 ]
-# Only where it must be an address: Bedrock's versions, such as 1.21.50.10, look the same
-_IPV4 = re.compile(r"(?<![\d.])((?:\d{1,3}\.){3}\d{1,3})(?=:\d)|(?<=/)((?:\d{1,3}\.){3}\d{1,3})(?![\d.])")
+# Bedrock's versions, such as 1.21.50.10, look the same. They stay unless there's a port or slash.
+_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
+_VERSION = re.compile(r"1\.(?:1[4-9]|2\d)\.")
+_BEFORE_VERSION = re.compile(r"(?:version[:=]?\s?|v|-)$", re.I)
 _IPV6 = re.compile(r"(?<![\w:.])(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}(?![\w:])", re.I)
+
+
+def _hide_ipv4(match: re.Match) -> str:
+    text, start, end = match.string, match.start(), match.end()
+    if text[start - 1:start] != "/" and not re.match(r":\d", text[end:end + 2]) \
+            and (_VERSION.match(match.group(0)) or _BEFORE_VERSION.search(text[max(0, start - 10):start])):
+        return match.group(0)
+    return _hide_address(match)
 
 
 def _hide_address(match: re.Match) -> str:
@@ -251,7 +270,7 @@ def redact(text: str, secrets: Iterable[str] = ()) -> str:
         text = text.replace(secret, HIDDEN)
     for rule, replacement in _RULES:
         text = rule.sub(replacement, text)
-    return _IPV6.sub(_hide_address, _IPV4.sub(_hide_address, text))
+    return _IPV6.sub(_hide_address, _IPV4.sub(_hide_ipv4, text))
 
 
 def secret_values(env: Dict[str, object]) -> List[str]:
@@ -261,8 +280,11 @@ def secret_values(env: Dict[str, object]) -> List[str]:
 
 
 def secrets_in_properties(text: str) -> List[str]:
-    lines = (line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith("#"))
-    return secret_values({name.strip(): value.strip() for name, value in lines})
+    """Only Minecraft's own settings: a server could fill the file with thousands of others."""
+    lines = (line.split("=", 1) for line in text.splitlines() if "=" in line)
+    found = {name.strip(): value.strip() for name, value in lines}
+    return [found[name] for name in ("rcon.password", "management-server-secret", "management-server-tls-keystore-password")
+            if found.get(name)]
 
 
 def host_facts(info: dict) -> dict:

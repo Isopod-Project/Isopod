@@ -11,7 +11,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from backend import diagnostics, main, state_files
+from backend import crashes, diagnostics, main, state_files
 
 IDLE = {"Status": "exited", "ExitCode": 0, "OOMKilled": False}
 
@@ -115,6 +115,8 @@ class RedactTests(unittest.TestCase):
             "rcon.password=hunter22", "RCON_PASSWORD: hunter22", '"RCON_PASSWORD": "hunter22"', "CF_API_KEY=hunter22",
             "management-server-secret='hunter22'", "x-api-key: hunter22", "Authorization: Bearer hunter22hunter22",
             "https://discord.com/api/webhooks/1/hunter22", "https://me:hunter22@example.com/x", "accessToken = hunter22",
+            "Cookie: isopod_session=hunter22; isopod_device=hunter22", '"cookie": "a=hunter22"', "isopod_session=hunter22",
+            '{"name":"RCON_PASSWORD","value":"hunter22"}', '{"name": "RCON_PASSWORD",\n  "value": "hunter22"}',
             "Isopod setup code: hunter22 (also saved in /servers/x).",
         ):
             with self.subTest(text):
@@ -129,12 +131,14 @@ class RedactTests(unittest.TestCase):
     def test_public_addresses_are_hidden_but_versions_and_home_networks_are_not(self):
         hidden = diagnostics.redact("Steve[/8.8.4.4:5123] logged in; listening on 8.8.8.8:25565 and [2001:4860:4860::8888]")
         self.assertNotRegex(hidden, r"8\.8|4860")
-        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
+        for text in ("Steve connected from 8.8.8.8", "Steve logged in with IP 8.8.8.8.", "banned 1.21.50.10:5123", "(/1.21.50.10)", "ip=8.8.8.8"):
+            self.assertIn("<public address>", diagnostics.redact(text))
+        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Updated from 1.21.50.10 to 1.21.51.2", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
             self.assertEqual(diagnostics.redact(text), text)
 
     def test_a_line_made_to_be_slow_is_not(self):
         started = time.monotonic()
-        for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: "):
+        for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: ", "cookie", "secret\", ", "isopod_session"):
             diagnostics.redact(part * (diagnostics.TAIL_BYTES // len(part)))
         self.assertLess(time.monotonic() - started, 20)
 
@@ -153,7 +157,7 @@ class ExplainTests(unittest.TestCase):
             diagnostics.explain(exited, {"state": "halted", "exit_code": 1, "count": 3}, True),
             diagnostics.explain(exited, {"state": "isopod"}, True),
         ]
-        for reason, part in zip(reasons, ("Running", "never been started", "stopped from Isopod", "killed from Isopod",
+        for reason, part in zip(reasons, ("Running", "never been started", "stopping it from Isopod", "killed from Isopod",
                                           "shut down normally", "exit code 1", "ran out of memory", "3 times", "Isopod restarted")):
             self.assertIn(part, reason)
         self.assertEqual(len(set(reasons)), len(reasons))
@@ -220,6 +224,35 @@ class ServerTests(unittest.TestCase):
             main.dismiss_crash("srv")
             self.assertIsNone(self.crash())
             self.assertIn(reason, self.server()["reason"])
+
+    def test_a_crash_right_before_isopod_stopped_stays_a_crash(self):
+        self.stopped(ago=80, code=1)
+        main.save_instance_meta(self.path, {"last_crash": {"time": self.now - 80, "exit_code": 1}})
+        self.assertEqual(self.crash()["state"], "crashed")
+        main.save_instance_meta(self.path, {"last_crash": None})
+        os.makedirs(os.path.join(self.path, "data", "logs"))
+        with open(os.path.join(self.path, "data", "logs", "latest.log"), "w") as f:
+            f.write("java.lang.OutOfMemoryError: Java heap space\n")
+        self.assertEqual((self.crash()["state"], self.crash()["oom_killed"]), ("crashed", True))
+
+    def test_a_container_that_never_ran_has_no_times(self):
+        never = "0001-01-01T00:00:00Z"
+        self.containers = [FakeContainer("created", ExitCode=0, OOMKilled=False, StartedAt=never, FinishedAt=never)]
+        server = self.server()
+        self.assertEqual((server["started"], server["finished"], server["exit_code"]), (None, None, None))
+        self.assertIn("never ran", server["reason"])
+
+    def test_a_server_cannot_slow_the_download_down(self):
+        self.stopped(ago=300, code=1, log=b"x" * diagnostics.TAIL_BYTES)
+        data = os.path.join(self.path, "data")
+        with open(os.path.join(data, "server.properties"), "w") as f:
+            f.writelines(f"password{i}=value{i}\n" for i in range(50_000))
+        with open(os.path.join(data, "crash-reports", "crash-1.txt"), "w") as f:
+            f.write("a" * 200_000)
+        started = time.monotonic()
+        main.download_diagnostics()
+        crashes.latest_crash_report(self.path)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_a_kill_that_took_a_moment_is_not_a_crash(self):
         def kill(*_args, **_kwargs):

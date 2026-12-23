@@ -174,11 +174,17 @@ def heap_exhausted(instance_path: str) -> bool:
 
 MAX_REPORT_CHARS = 200_000
 EXCEPTION_RE = re.compile(r"^[\w$.]+(?:Exception|Error|Throwable)\b")
-JAR_RE = re.compile(r"[\w.+\-]+\.jar")
+# Only from the start of a word. A long one without .jar would be tried again from each letter.
+JAR_RE = re.compile(r"(?<![\w.+\-])[\w.+\-]+\.jar")
 
 
 def latest_crash_report(instance_path: str, mod_files: List[str] = ()) -> Optional[dict]:
     """The newest report in data/crash-reports, with what analyze_report finds in it."""
+    report = read_latest_report(instance_path)
+    return report and {**report, **analyze_report(report["text"], mod_files)}
+
+
+def read_latest_report(instance_path: str) -> Optional[dict]:
     report_dir = os.path.join(instance_path, "data", "crash-reports")
     data_dir = os.path.join(instance_path, "data")
     try:
@@ -192,7 +198,7 @@ def latest_crash_report(instance_path: str, mod_files: List[str] = ()) -> Option
             text = f.read(MAX_REPORT_CHARS)
     except (FileNotFoundError, safe_files.UnsafePathError):
         return None
-    return {"name": name, "created": created, "text": text, **analyze_report(text, mod_files)}
+    return {"name": name, "created": created, "text": text}
 
 
 def _suspected_mods(lines: List[str]) -> List[str]:

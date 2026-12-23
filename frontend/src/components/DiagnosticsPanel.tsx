@@ -64,7 +64,7 @@ function ServerCard({ server }: { server: ServerFacts }) {
             ["Container", server.state],
             ["Exit code", server.exit_code],
             ["Ran out of memory", server.oom_killed ? "Yes" : server.exit_code !== null && server.exit_code !== undefined ? "No" : null],
-            ["Restarted by Docker", server.restarts ? count(server.restarts, "time") : null],
+            ["Restarted by Docker", typeof server.restarts === "number" ? count(server.restarts, "time") : null],
             ["Last started", server.started ? lastRan(server.started) : null],
             ["Stopped", running ? null : server.finished ? lastRan(server.finished) : server.last_active ? lastRan(server.last_active) : null],
          ]} />
