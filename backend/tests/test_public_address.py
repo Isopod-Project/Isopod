@@ -56,14 +56,9 @@ class PublicAddressTests(LookupCase):
 
     def test_a_lookup_from_a_closed_loop_does_not_block_the_next(self):
         public = PublicAddress()
-        self.wait = 60
         loop = asyncio.new_event_loop()
-
-        async def start():
-            public.known()
-        loop.run_until_complete(start())
         loop.close()
-        self.wait = 0
+        public._lookup = mock.Mock(done=lambda: False, get_loop=lambda: loop)
         self.assertEqual(asyncio.run(public.get()).ipv4, "203.0.113.5")
 
     def test_a_failure_is_remembered_for_a_while(self):

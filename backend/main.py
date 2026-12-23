@@ -3744,6 +3744,8 @@ def remove_stopped_containers(path: str) -> None:
     if any(c.status in ("running", "restarting", "paused") for c in containers):
         raise HTTPException(status_code=409, detail="Stop the server before renaming it.")
     ours = [c for c in containers if c.labels.get("com.docker.compose.project.working_dir") == path]
+    # They know about stops that Isopod missed, so that's saved while they're here
+    last_active(path, ours)
     try:
         for container in ours:
             # Without force, Docker refuses if it has started again since

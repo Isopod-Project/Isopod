@@ -68,9 +68,15 @@ class LastActiveTests(ServerCase):
         main.record_active(self.path, 5000)
         self.containers = [self.container()]
         self.assertEqual(self.last_online(), DAY_SECONDS)
-        # A rename removes the container
-        self.containers = []
-        self.assertEqual(self.last_online(), DAY_SECONDS)
+
+    def test_a_rename_keeps_a_stop_that_isopod_missed(self):
+        main.record_active(self.path, 5000)
+        container = self.container()
+        container.labels = {"com.docker.compose.project.working_dir": self.path}
+        self.containers = [container]
+        slug = main.rename_instance("one", main.RenameInstanceRequest(name="Two"))["id"]
+        container.remove.assert_called_once()
+        self.assertEqual(main.last_active(os.path.join(self.folder, slug), []), DAY_SECONDS)
 
     def test_servers_from_before_go_by_the_files_they_wrote(self):
         self.write("logs", "latest.log", at=4000)
