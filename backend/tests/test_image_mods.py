@@ -72,9 +72,12 @@ class HandOverTests(unittest.TestCase):
         self.files("LetMeDespawn-2.jar.disabled", "LetMeDespawn-9-fork.jar")
         self.image_has("plugins/LetMeDespawn-2.jar", "mods/x.jar", "plugins/gone.jar")
         replaced = self.hand_over(self.LMD, "other")
-        self.assertEqual(replaced, {"lmd": {**self.LMD["lmd"], "file": "LetMeDespawn-2.jar"}})
+        self.assertEqual(replaced, {"lmd": {**self.LMD["lmd"], "file": "LetMeDespawn-2.jar", "sha1": None}})
         self.files("LetMeDespawn-2.jar", "LetMeDespawn-9-fork.jar")
         self.image_has()
+        self.hand_over(replaced, "lmd")
+        self.assertEqual(self.listed(), [])  # Not until Modrinth confirmed it
+        replaced["lmd"]["sha1"] = self.LMD["lmd"]["sha1"]
         self.assertEqual(self.hand_over(replaced, "lmd"), {})
         self.assertEqual(self.listed(), ["plugins/LetMeDespawn-2.jar"])
 

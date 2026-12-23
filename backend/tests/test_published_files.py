@@ -265,6 +265,50 @@ class ModTests(ServerCase):
                 self.assertEqual(main.modrinth_installed_files(self.path)["chunky"]["sha1"], sha(JAR, "sha1"))
         self.assertEqual(os.listdir(self.mods), ["Chunky-Paper-1.4.jar"])
 
+    def test_only_a_file_modrinth_knows_gets_its_hash_recorded(self):
+        jar = self.lmd()
+        self.api["lmd"][0]["project_id"] = "AbCd1234"
+        self.api["other"][0]["project_id"] = "EfGh5678"
+        with open(os.path.join(self.mods, "LetMeDespawn-1.0.jar.disabled"), "wb") as f:
+            f.write(jar)  # Changed by the user, as far as Modrinth is concerned
+        self.assertEqual(self.resync(), ["other"])
+        for look, published, expected in ((self.listed, {}, ""), (self.resync, {}, ""),
+                                          (self.listed, {sha(jar, "sha1"): "AbCd1234"}, sha(jar, "sha1")),
+                                          (self.resync, {sha(jar, "sha1"): "AbCd1234"}, sha(jar, "sha1"))):
+            main._links_looked_up.clear()
+            self.published = published
+            # From before the hash was recorded, or the one the image got
+            main.record_cf_file(self.path, "lmd", {"file": "LetMeDespawn-1.0.jar", "mod_id": "letmedespawn"}, "modrinth_files")
+            look()
+            self.assertEqual(main.modrinth_installed_files(self.path)["lmd"]["sha1"], expected)
+            self.asked.clear()
+            look()
+            self.assertEqual(self.asked, [])
+        self.assertEqual(sorted(os.listdir(self.mods)), ["LetMeDespawn-1.0.jar.disabled", "other.jar"])
+
+    def test_the_recorded_one_of_two_versions_is_checked(self):
+        self.lmd()
+        self.resync()
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="lmd")
+        os.remove(os.path.join(self.mods, "other.jar"))
+        self.api["lmd"][0]["project_id"] = "AbCd1234"
+        with zipfile.ZipFile(os.path.join(self.mods, "LetMeDespawn-2.0.jar"), "w") as z:
+            z.writestr("fabric.mod.json", '{"id": "letmedespawn", "version": "2.0"}')
+        old, new = (main.image_mods.sha1(os.path.join(self.mods, f"LetMeDespawn-{v}.0.jar")) for v in (1, 2))
+        self.published = {new: "AbCd1234", old: "AbCd1234"}
+        for look in (self.listed, self.resync):
+            main.record_cf_file(self.path, "lmd", {"file": "LetMeDespawn-1.0.jar", "mod_id": "letmedespawn"}, "modrinth_files")
+            look()
+            self.assertEqual(main.modrinth_installed_files(self.path)["lmd"]["sha1"], old)
+
+    def test_a_clear_name_modrinth_does_not_know_is_asked_about_once(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="chunky")
+        with open(os.path.join(self.mods, "Chunky-Paper-1.4.jar"), "wb") as f:
+            f.write(JAR)
+        for look in (self.listed, self.resync, self.listed):
+            look()
+        self.assertEqual(self.asked, ["/v2/version_files"])
+
     def test_a_start_hands_over_the_mods_it_starts_with(self):
         self.lmd()
         self.resync()

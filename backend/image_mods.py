@@ -35,7 +35,8 @@ def _read(path: str) -> object:
 def hand_over(data_dir: str, mods_dir: str, records: Dict[str, dict], enabled: Iterable[str],
               jar_id: Callable[[str], Optional[str]]) -> Dict[str, dict]:
     """List the files recorded for these projects as the image's own, if they're still the same: a file the
-    user added is never deleted, also under a name that was a mod's before. Returns new records for the mods the image replaced since the last time."""
+    user added is never deleted, also under a name that was a mod's before. sha1 is only recorded once Modrinth
+    confirmed it, so a mod someone changed isn't either. Returns new records for the mods the image replaced since the last time."""
     path = os.path.join(data_dir, MANIFEST)
     if not records or os.path.dirname(os.path.abspath(mods_dir)) != os.path.abspath(data_dir) or not os.path.isdir(mods_dir):
         return {}
@@ -55,11 +56,10 @@ def hand_over(data_dir: str, mods_dir: str, records: Dict[str, dict], enabled: I
     for name in (f.removeprefix(f"{folder}/") for f in listed if f.startswith(f"{folder}/")):
         if name not in here or name in recorded:
             continue
-        file = os.path.join(mods_dir, name if name in on_disk else f"{name}.disabled")
-        mod_id = jar_id(file)
+        mod_id = jar_id(os.path.join(mods_dir, name if name in on_disk else f"{name}.disabled"))
         project = rollback.project_for_file(name, mod_id, records)
         if project and records[project].get("file") not in here:
-            replaced[project] = {**records[project], "file": name, "mod_id": mod_id, "sha1": sha1(file)}
+            replaced[project] = {**records[project], "file": name, "mod_id": mod_id, "sha1": None}
 
     now = {**records, **replaced}
     files = [now[mid]["file"] for mid in enabled if mid in now and now[mid].get("file") in on_disk and now[mid].get("sha1")]
