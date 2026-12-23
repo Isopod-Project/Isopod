@@ -8,7 +8,8 @@ import { HelpButton } from "./components/HelpButton";
 import { ServerTile } from "./components/ServerTile";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
-import { initialTheme, setTheme } from "./lib/theme";
+import { remember, remembered } from "./lib/storage";
+import { rememberTheme, savedTheme, setTheme } from "./lib/theme";
 import { serverTypeName } from "./lib/serverTypes";
 import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt, ShowToast } from "./lib/dialogs";
 import { Toast, useToast } from "./components/Toast";
@@ -519,7 +520,7 @@ export default function App() {
    const [settingsTab, setSettingsTab] = useState("general");
    const [globalSettings, setGlobalSettings] = useState({
       language: 'English',
-      theme: initialTheme,
+      theme: savedTheme(),
       defaultPort: '25565',
       defaultLoader: 'VANILLA',
       defaultMemory: '1G',
@@ -2807,8 +2808,8 @@ export default function App() {
          });
 
          // Record update flag in localStorage so when page reloads, it checks version & shows success toast
-         localStorage.setItem("isopod_just_updated", "true");
-         localStorage.setItem("isopod_target_version", updateInfo?.latest_version || "");
+         remember("isopod_just_updated", "true");
+         remember("isopod_target_version", updateInfo?.latest_version || "");
 
          // Begin active polling
          let attempts = 0;
@@ -3184,6 +3185,7 @@ export default function App() {
          if (res.ok) {
             const data = await res.json();
             setGlobalSettings(data);
+            rememberTheme(data.theme);
             setSavedLanAddress(data.lanAddress || "");
             if (data.defaultMemory) setNewMemory(data.defaultMemory);
             if (data.defaultLoader) setSelectedAddLoader(data.defaultLoader.toUpperCase());
@@ -3233,6 +3235,7 @@ export default function App() {
             throw new Error(data.detail || "Failed to save global settings");
          }
          setOriginalGlobalSettings(JSON.stringify(updatedSettings));
+         rememberTheme(updatedSettings.theme);
          setSavedLanAddress(updatedSettings.lanAddress);
          if (updatedSettings.showSnapshots !== undefined) {
             setVersionFilters(prev => ({ ...prev, Snapshots: !!updatedSettings.showSnapshots }));
@@ -3256,6 +3259,8 @@ export default function App() {
    };
 
    useEffect(() => setTheme(globalSettings.theme), [globalSettings.theme]);
+   // Back at the login page, a theme that was only being tried out is gone
+   useEffect(() => () => setTheme(savedTheme()), []);
 
    const handleExportSystemLogs = () => {
       const link = document.createElement("a");
@@ -3278,11 +3283,11 @@ export default function App() {
       fetchMcVersions();
       fetchGlobalSettings();
 
-      const justUpdated = localStorage.getItem("isopod_just_updated");
+      const justUpdated = remembered("isopod_just_updated");
       if (justUpdated) {
-         localStorage.removeItem("isopod_just_updated");
-         const targetVer = localStorage.getItem("isopod_target_version") || "";
-         localStorage.removeItem("isopod_target_version");
+         remember("isopod_just_updated", null);
+         const targetVer = remembered("isopod_target_version") || "";
+         remember("isopod_target_version", null);
          showToast(targetVer ? `Isopod was updated to ${targetVer}.` : "Isopod was updated to the latest version.");
          checkSystemUpdates(true);
       } else {
