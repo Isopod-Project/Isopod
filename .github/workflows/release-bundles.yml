@@ -64,15 +64,26 @@ jobs:
         with:
           name: bundles
           path: bundles
+      # Only what a release has, whatever the build job sent
+      - name: Check what was built
+        run: |
+          cd bundles
+          printf '%s\n' "isopod-app-$TAG-amd64.tar.gz" "isopod-app-$TAG-amd64.tar.gz.sha256" "isopod-app-$TAG-arm64.tar.gz" "isopod-app-$TAG-arm64.tar.gz.sha256" | diff - <(LC_ALL=C ls -A)
+          sha256sum --check --strict ./*.sha256
       - name: Sign the bundles
         id: sign
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: bundles/*.tar.gz
+          subject-path: |
+            bundles/isopod-app-${{ env.TAG }}-amd64.tar.gz
+            bundles/isopod-app-${{ env.TAG }}-arm64.tar.gz
       - name: Attach the bundles
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNATURE: ${{ steps.sign.outputs.bundle-path }}
         run: |
           cp "$SIGNATURE" "bundles/isopod-app-$TAG.sigstore.json"
-          gh release upload "$TAG" bundles/* --clobber --repo "$GITHUB_REPOSITORY"
+          # The dashboard offers the update once a bundle and its checksum are there, so the checksums come last
+          for file in "$TAG.sigstore.json" "$TAG-amd64.tar.gz" "$TAG-arm64.tar.gz" "$TAG-amd64.tar.gz.sha256" "$TAG-arm64.tar.gz.sha256"; do
+            gh release upload "$TAG" "bundles/isopod-app-$file" --clobber --repo "$GITHUB_REPOSITORY"
+          done

@@ -110,6 +110,9 @@ class InstallTests(unittest.TestCase):
             self.run_install(bundle_bytes(), checksum="0" * 64)
         self.assert_not_pending()
         self.assertEqual(os.listdir(os.path.join(self.root, "versions")), [])
+        for broken in ("", "  \n"):
+            with self.assertRaisesRegex(self_update.UpdateError, "checksum"):
+                self.run_install(bundle_bytes(), checksum=broken)
 
     def test_checks_who_signed_exactly_this_file_for_this_version(self):
         data = bundle_bytes()

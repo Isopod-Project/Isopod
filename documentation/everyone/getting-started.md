@@ -139,9 +139,9 @@ Before it installs an update, Isopod checks that the project's own release workf
 | --- | --- |
 | **This release has no signature** | A new release gets it a few minutes after it's published. Try again later. |
 | **Isopod couldn't reach Sigstore** | The machine needs to reach `tuf-repo-cdn.sigstore.dev`. Try again, or use the commands below. |
-| **This update wasn't signed by Isopod's release workflow** | The files may have been changed. Don't install it, and [report it](https://github.com/Isopod-Project/Isopod/security). |
+| **This update wasn't signed by Isopod's release workflow** | If the release is only a few minutes old, try again later. Otherwise the files may have been changed: don't install it, and [report it](https://github.com/Isopod-Project/Isopod/security). |
 
-Versions up to v0.5.0 don't have this check yet; it starts with the update after that.
+Versions up to v0.5.0 don't have this check. They need the commands below for the next release, and check the updates after it.
 
 Some releases change the container itself, and installs from before v0.5.0 don't have this updater yet. In those cases the tab shows these commands instead, to run on the machine hosting Isopod, in the folder you cloned it into:
 

@@ -58,6 +58,19 @@ class SignatureTests(unittest.TestCase):
             with self.subTest(what), self.assertRaises(update_signature.SignatureError):
                 self.check(signature)
 
+    def test_a_valid_signature_for_something_else_is_refused(self):
+        statement = {"predicateType": update_signature.PROVENANCE, "subject": [{"name": AMD64[0], "digest": {"sha256": AMD64[1]}}]}
+        kind = "application/vnd.in-toto+json"
+        for what, answer, accepted in (("provenance", (kind, statement), True), ("another payload", ("text/plain", statement), False),
+                                       ("another statement", (kind, {**statement, "predicateType": "https://spdx.dev/Document"}), False),
+                                       ("no files", (kind, {**statement, "subject": []}), False), ("no list", (kind, ["x"]), False)):
+            with self.subTest(what), mock.patch("sigstore.verify.Verifier.verify_dsse", return_value=(answer[0], json.dumps(answer[1]).encode())):
+                if accepted:
+                    self.check()
+                else:
+                    with self.assertRaises(update_signature.SignatureError):
+                        self.check()
+
     def test_says_when_sigstore_cannot_be_reached(self):
         from sigstore.errors import TUFError
         with mock.patch("sigstore.verify.Verifier.production", side_effect=TUFError("down")), self.assertRaises(update_signature.SignatureServiceError):

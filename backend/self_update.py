@@ -190,8 +190,8 @@ def install(bundle: dict, servers_dir: str) -> None:
         archive = os.path.join(work, bundle["name"])
         checksum_file = archive + ".sha256"
         _download(bundle["sha256_url"], checksum_file, MAX_SMALL_FILE_BYTES)
-        with open(checksum_file, "r", encoding="utf-8") as f:
-            expected = f.read().split()[0].lower() if os.path.getsize(checksum_file) else ""
+        with open(checksum_file, "r", encoding="utf-8", errors="replace") as f:
+            expected = (f.read().split() or [""])[0].lower()
         sha256 = _download(bundle["url"], archive)
         if sha256 != expected:
             raise UpdateError("The download didn't match its checksum, so it wasn't installed.")

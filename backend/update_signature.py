@@ -23,7 +23,7 @@ class SignatureServiceError(Exception):
 
 def check(signature: bytes, name: str, sha256: str, repo: str, ref: str, *, offline: bool = False) -> None:
     """Raise unless one of WORKFLOWS in `repo` signed the file `name` with this SHA-256, running for `ref`.
-    offline uses the Sigstore keys that came with the library instead of asking for the current ones."""
+    offline doesn't ask Sigstore for its current keys. It uses the ones from the last time, or those that came with the library."""
     # Only needed here, and it takes a moment to load
     from sigstore.errors import Error, NetworkError, TUFError, VerificationError
     from sigstore.models import Bundle, InvalidBundle
