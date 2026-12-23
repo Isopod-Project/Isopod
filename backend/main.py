@@ -6044,17 +6044,17 @@ async def list_instance_mods(instance_id: str):
     return mods
 
 
-def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded: bool) -> bool:
-    """Exclude (or re-include) a not-yet-downloaded modpack mod via MODRINTH_EXCLUDE_FILES.
+def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded: bool) -> Dict[str, str]:
+    """Exclude (or re-include) a modpack mod via MODRINTH_EXCLUDE_FILES.
 
-    Returns False if the file isn't one of the instance's modpack mods.
+    Returns the settings that changed, or nothing if the file isn't one of the instance's modpack mods.
     """
     if not filename:
-        return False
+        return {}
     base_path = get_instance_path(instance_id)
     fname = filename[:-len(".disabled")] if filename.endswith(".disabled") else filename
     if fname not in modpacks.saved_filenames(base_path):
-        return False
+        return {}
 
     compose_path = os.path.join(base_path, "docker-compose.yml")
     with open(compose_path, 'r') as f:
@@ -6067,12 +6067,12 @@ def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded
     items = [x for x in items if x.lower() != fname.lower()]
     if excluded:
         items.append(fname)
-    env_map["MODRINTH_EXCLUDE_FILES"] = ",".join(items)
-    env_map["MODRINTH_FORCE_SYNCHRONIZE"] = "true"
+    changes = {"MODRINTH_EXCLUDE_FILES": ",".join(items), "MODRINTH_FORCE_SYNCHRONIZE": "true"}
+    env_map.update(changes)
 
     service["environment"] = [f"{k}={v}" for k, v in env_map.items()] if isinstance(env, list) else env_map
     instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
-    return True
+    return changes
 
 
 def mod_file_path(mods_dir: str, filename: str) -> Optional[str]:
@@ -6136,10 +6136,13 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
             else:
                 new_filename = cur_name
 
-    # A modpack mod that itzg hasn't downloaded yet is toggled through the pack's exclude list
-    if not target_file:
+    # A modpack mod that itzg hasn't downloaded yet is toggled through the pack's exclude list.
+    # One that was off during an update of the pack is on that list too.
+    environment = {}
+    if not target_file or req.enabled:
         try:
-            if set_modpack_mod_excluded(instance_id, req.filename, not req.enabled):
+            environment = set_modpack_mod_excluded(instance_id, new_filename or req.filename, not req.enabled)
+            if environment and not target_file:
                 new_filename = req.filename.replace(".disabled", "") + ("" if req.enabled else ".disabled")
         except Exception as e:
             print(f"Error updating modpack excludes for mod toggle: {e}")
@@ -6208,7 +6211,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
         print(f"Error updating compose for mod toggle: {e}")
 
     mark_mods_changed(instance_id)
-    return {"message": "Mod state updated successfully", "filename": new_filename, "enabled": req.enabled}
+    return {"message": "Mod state updated successfully", "filename": new_filename, "enabled": req.enabled, "environment": environment}
 
 
 class DeleteModRequest(BaseModel):
@@ -6223,32 +6226,39 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
     mods_dir = get_instance_mods_dir(instance_id)
     take_pre_update_snapshot(get_instance_path(instance_id), before_changing_mods(instance_id))
     deleted = False
+    removed = req.filename
+    target = None
 
     # Check file
     if req.filename:
         for fname in [req.filename, req.filename + ".disabled", req.filename.replace(".disabled", "")]:
             p = mod_file_path(mods_dir, fname)
             if p and os.path.isfile(p):
-                os.remove(p)
-                deleted = True
+                target = p
                 break
 
-    if not deleted and req.mod_id and os.path.exists(mods_dir):
+    if not target and req.mod_id and os.path.exists(mods_dir):
         for entry in os.scandir(mods_dir):
             stem = entry.name.replace(".disabled", "").replace(".jar", "")
             if stem.lower() == req.mod_id.lower():
-                os.remove(entry.path)
-                deleted = True
+                target = entry.path
+                removed = entry.name
                 break
 
-    # A modpack mod that itzg hasn't downloaded yet is removed by excluding it from the pack
-    if not deleted:
-        try:
-            if set_modpack_mod_excluded(instance_id, req.filename, True):
-                modpacks.mark_removed(get_instance_path(instance_id), req.filename.replace(".disabled", ""))
-                deleted = True
-        except Exception as e:
-            print(f"Error updating modpack excludes for mod delete: {e}")
+    # The next start downloads a missing mod of the modpack again, unless it's excluded from the pack.
+    # So that comes first: if it fails, the mod is still there to try again.
+    environment = {}
+    try:
+        environment = set_modpack_mod_excluded(instance_id, removed, True)
+        if environment:
+            modpacks.mark_removed(get_instance_path(instance_id), removed.replace(".disabled", ""))
+            deleted = True
+    except Exception as e:
+        print(f"Error updating modpack excludes for mod delete: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't take the mod out of the modpack, so it wasn't removed.") from e
+    if target:
+        os.remove(target)
+        deleted = True
 
     # Remove from docker-compose.yml
     try:
@@ -6293,7 +6303,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
 
     if deleted:
         mark_mods_changed(instance_id)
-    return {"message": "Mod deleted successfully", "deleted": deleted}
+    return {"message": "Mod deleted successfully", "deleted": deleted, "environment": environment}
 
 
 @app.delete("/api/instances/{instance_id}/mods/changed")

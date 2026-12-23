@@ -2604,6 +2604,7 @@ export default function App() {
 
       // Sequential: each request rewrites the instance's compose file
       const toggled: InstanceModItem[] = [];
+      let packSettings: Record<string, string> = {};
       const failed: string[] = [];
       for (const mod of installed) {
          try {
@@ -2617,6 +2618,7 @@ export default function App() {
                })
             });
             if (!res.ok) throw new Error("Failed to toggle mod");
+            packSettings = { ...packSettings, ...(await res.json().catch(() => ({}))).environment };
             toggled.push(mod);
          } catch (e) {
             console.error("Error toggling mod", e);
@@ -2625,7 +2627,7 @@ export default function App() {
       }
 
       if (toggled.length > 0) {
-         applySavedEnv(selectedId, env => moveModsInEnv(env, toggled, targetEnabled));
+         applySavedEnv(selectedId, env => ({ ...moveModsInEnv(env, toggled, targetEnabled), ...packSettings }));
          fetchStatus(selectedId);
       }
 
@@ -2643,6 +2645,7 @@ export default function App() {
       if (!confirmed) return;
 
       const removed: InstanceModItem[] = [];
+      let packSettings: Record<string, string> = {};
       const failed: string[] = [];
       // Sequential: each request rewrites the instance's compose file
       for (const mod of mods.filter(m => m.source !== "pending")) {
@@ -2656,6 +2659,7 @@ export default function App() {
                })
             });
             if (!res.ok) throw new Error("Failed to delete mod");
+            packSettings = { ...packSettings, ...(await res.json().catch(() => ({}))).environment };
             removed.push(mod);
          } catch (e) {
             console.error("Error deleting mod", e);
@@ -2669,7 +2673,7 @@ export default function App() {
          if (selectedIdRef.current === selectedId) setInstanceMods(prev => prev.filter(m => !filenames.has(m.filename) && !ids.has(m.id)));
          const removedKeys = new Set(removed.map(modKey));
          setSelectedModKeys(prev => prev.filter(k => !removedKeys.has(k)));
-         applySavedEnv(selectedId, env => removeModsFromEnv(env, removed));
+         applySavedEnv(selectedId, env => ({ ...removeModsFromEnv(env, removed), ...packSettings }));
          fetchStatus(selectedId);
          fetchInstanceMods(selectedId);
       }

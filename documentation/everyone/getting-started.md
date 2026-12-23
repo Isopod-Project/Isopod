@@ -263,6 +263,24 @@ A server on the **latest** Minecraft version runs the newest version its server 
   - **Purpur** is a Paper fork with extra gameplay and config options. It runs the same plugins as Paper, plus Purpur-only ones.
   - **Folia** runs each region of the world on its own thread, for large servers on machines with many CPU cores. Most Paper plugins don't work on Folia, so the plugin search only shows plugins marked Folia-compatible. Folia only exists for some Minecraft versions (1.19.4 and newer), and all its builds are experimental; Isopod warns you if the version you picked has no Folia build.
 
+## 📦 What a Modpack Installs
+A modpack is made for players, so some of its mods only work on a client and can crash a server. Isopod installs the same pack and version your players use, without those. Players still install the whole pack on their own computers.
+
+| | Modrinth | CurseForge |
+|---|---|---|
+| **Installed from** | The pack file (`.mrpack`) your players use | The pack your players use. If its author also publishes a separate server pack, Isopod doesn't use that yet |
+| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names | Well-known client-only mods, from a fixed list |
+| **Configs** | The pack's shared files (`overrides`), then its files for servers (`server-overrides`), which win. Both are applied again on an update | The configs in the pack |
+
+The server image has a list of client-only mods of its own, so it can leave out a few more. In the **Mods** tab, a mod that's left out is either missing or shown as turned off.
+
+**If a client-only mod slips through**, the server usually crashes while starting:
+1. Open **Edit → Logs → Crash Report** and look for suspected mods. If it names none, or there is no report, look for the error in the **Console**.
+2. Open the **Mods** tab and turn that mod off, or remove it. For a Modrinth pack that lasts through later starts and updates of the pack.
+3. Start the server again.
+
+**If a mod is missing that the server needs**, turn it on in the **Mods** tab. If it isn't in the list, search for it and add it like any other mod.
+
 ## 📦 Updating a Modrinth Modpack
 Servers created from a Modrinth modpack get a **Modpack** tab in the Edit window. It shows the pack, the version the server is on, and every version with its changelog.
 
@@ -300,7 +318,7 @@ On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFO
 3. Check the **RAM** field. Isopod fills in a suggestion from the pack: the RAM the pack recommends, or an amount based on how many mods it has. It never suggests more than Docker has; if the pack wants more, a yellow note says so. Big packs like All the Mods want 8G, so on Docker Desktop raise its memory under **Settings → Resources**.
 4. Name the server and continue, then start it. The first start downloads the pack and all of its mods, so it can take several minutes. Follow it in the **Logs** tab.
 
-The Minecraft version, loader, and Java version all come from the pack. Isopod skips well-known client-only mods (shaders, minimaps, menu mods, and similar) so they don't crash the server.
+The Minecraft version, loader, and Java version all come from the pack. Isopod skips well-known client-only mods (shaders, menu mods, and similar) so they don't crash the server. [What a Modpack Installs](#-what-a-modpack-installs) has the details.
 
 **Good to know**
 - If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.
