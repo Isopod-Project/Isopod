@@ -49,6 +49,15 @@ class LastActiveTests(ServerCase):
         self.containers = [self.container("created", finished="0001-01-01T00:00:00Z", started="0001-01-01T00:00:00Z")]
         self.assertIsNone(self.last_online())
 
+    def test_the_status_says_what_a_modpack_runs_on(self):
+        for env, expected in (({"TYPE": "MODRINTH", "ISOPOD_MODPACK_LOADER": "FABRIC"}, ("MODRINTH", "FABRIC")), ({"TYPE": "MODRINTH"}, ("MODRINTH", None)),
+                              ({"TYPE": "PAPER", "ISOPOD_MODPACK_LOADER": "FABRIC"}, ("PAPER", None))):
+            with open(os.path.join(self.path, "docker-compose.yml"), "w") as f:
+                yaml.safe_dump({"services": {"mc": {**SERVICE, "environment": env}}}, f)
+            with mock.patch.object(main.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
+                status = main.read_instance_status("one")
+            self.assertEqual((status["type"], status["modpack_loader"]), expected)
+
     def test_a_running_server_is_active_now(self):
         self.containers = [self.container("running")]
         self.assertAlmostEqual(self.last_online(), time.time(), delta=30)

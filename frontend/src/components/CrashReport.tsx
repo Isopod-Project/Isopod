@@ -151,7 +151,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
                <li key={s.suspect} aria-label={`Suggestion for ${s.name}`} className="border border-line-soft rounded-md p-3 space-y-1.5 bg-inset">
                   <div className="flex flex-wrap items-center gap-2">
                      <span className="text-sm font-bold text-strong">{s.name}</span>
-                     <span className={`text-[10px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 border ${s.status === "previous_version" ? "text-ok border-ok/30 bg-ok/10" : "text-muted border-line bg-surface"}`}>
+                     <span className={`text-[11px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 border ${s.status === "previous_version" ? "text-ok border-ok/30 bg-ok/10" : "text-muted border-line bg-surface"}`}>
                         {STATUS_LABELS[s.status]}
                      </span>
                   </div>
@@ -194,7 +194,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
             <div className="border-t border-line-soft pt-3 space-y-2">
                {info.changes.length > 0 && (
                   <div>
-                     <div className="text-[10px] font-bold text-muted uppercase tracking-widest">Mods changed since the newest snapshot</div>
+                     <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Mods changed since the newest snapshot</div>
                      <ul aria-label="Mod changes" className="mt-1 space-y-0.5">
                         {info.changes.map(c => (
                            <li key={c.id} className="text-[11px] font-mono text-muted">
@@ -225,7 +225,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
 export function CrashBadge({ crash }: { crash?: CrashInfo | null }) {
    if (!crash || crash.state === "recovered") return null;
    return (
-      <span className="mt-1 flex items-center gap-1 text-[10px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1.5 py-0.5" title={crashSummary(crash)}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1.5 py-0.5" title={crashSummary(crash)}>
          <Skull className="w-3 h-3" />
          {crashLabel(crash)}
       </span>
@@ -302,13 +302,13 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
                      <div className="flex items-start gap-2 text-sm">
                         <AlertCircle className="w-4 h-4 text-danger mt-0.5 flex-shrink-0" />
                         <div>
-                           <div className="text-[10px] font-bold text-muted uppercase tracking-widest">Root cause</div>
+                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Root cause</div>
                            <div className="font-mono text-danger break-all">{report.root_cause || "Not found in the report"}</div>
                         </div>
                      </div>
                      {report.suspects.length > 0 && (
                         <div>
-                           <div className="text-[10px] font-bold text-muted uppercase tracking-widest">Suspected mods</div>
+                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Suspected mods</div>
                            <ul className="mt-1 flex flex-wrap gap-1.5">
                               {report.suspects.map(s => (
                                  <li key={s} className="font-mono text-xs text-danger bg-danger/10 border border-danger/20 rounded px-1.5 py-0.5">{s}</li>

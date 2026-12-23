@@ -200,7 +200,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          >
             <div className="flex items-start justify-between gap-3 mb-1">
                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-accent-text">{tour.title}</p>
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-accent-text">{tour.title}</p>
                   <h2 id={titleId} className="text-base font-bold text-strong">{step.title}</h2>
                </div>
                <button

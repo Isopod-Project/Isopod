@@ -20,7 +20,7 @@ test.describe("Auto-pause", () => {
     })
     await page.goto("/")
 
-    await expect(page.getByRole("main").getByTitle("Sleeping")).toBeVisible()
+    await expect(page.getByRole("main").getByText("Sleeping").first()).toBeVisible()
     await page.getByRole("main").getByText("Alpha Server").click()
     await expect(page.getByRole("complementary").getByText("Sleeping", { exact: true })).toBeVisible()
     expect(playerRequests).toBe(0)

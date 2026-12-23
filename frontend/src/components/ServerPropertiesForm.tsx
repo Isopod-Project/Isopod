@@ -43,7 +43,7 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
             const choices = field.type === "boolean" ? ["true", "false"] : field.options || [];
             return (
                <div key={field.env} className={`space-y-2 ${field.type === "text" ? "sm:col-span-2" : ""}`}>
-                  <label htmlFor={id} className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">{field.label}</label>
+                  <label htmlFor={id} className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{field.label}</label>
                   {field.type === "boolean" || field.type === "select" ? (
                      <select id={id} value={value.toLowerCase()} onChange={e => onChange(field.env, e.target.value)} className={`${inputClass} appearance-none`}>
                         {allowBlank && <option value="">Default ({field.type === "boolean" ? (field.default === "true" ? "On" : "Off") : titleCase(field.default)})</option>}
@@ -68,7 +68,7 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
                      />
                   )}
                   {error && <p id={`${id}-error`} className="text-[11px] font-medium text-danger pl-1">{error}</p>}
-                  {field.help && <p className="text-[10px] text-faint pl-1">{field.help}</p>}
+                  {field.help && <p className="text-[11px] text-faint pl-1">{field.help}</p>}
                </div>
             );
          })}

@@ -29,7 +29,7 @@ test.describe("Lost connection to the backend", () => {
       route.fulfill({ json: { instance_id: "alpha", is_running: true, is_ready: true, containers: [{ state: "running" }] } }),
     )
     await page.goto("/")
-    await expect(page.getByText("Online", { exact: true })).toBeVisible()
+    await expect(page.locator("aside").getByText("Online", { exact: true })).toBeVisible()
     const lastActivity = page.getByText("Last Activity").locator("xpath=following-sibling::*")
     await expect(lastActivity).toHaveText("Now")
 
@@ -41,6 +41,6 @@ test.describe("Lost connection to the backend", () => {
 
     await page.unroute("**/api/health")
     await expect(page.getByText(/Lost connection to Isopod/)).toHaveCount(0, { timeout: 15_000 })
-    await expect(page.getByText("Online", { exact: true })).toBeVisible()
+    await expect(page.locator("aside").getByText("Online", { exact: true })).toBeVisible()
   })
 })

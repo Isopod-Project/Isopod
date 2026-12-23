@@ -19,7 +19,7 @@ export function ServerAddresses({ info, variant, copiedId, onCopy, onSetLan }: S
    const box = lines
       ? "w-full flex items-center justify-between gap-3 text-[11px] p-1.5 -mx-1.5 rounded-md"
       : "flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface border border-line text-[11px] min-w-0 max-w-full";
-   const label = lines ? "text-faint uppercase font-bold tracking-wider flex-shrink-0" : "text-faint uppercase font-bold text-[10px] font-mono flex-shrink-0";
+   const label = lines ? "text-faint uppercase font-bold tracking-wider flex-shrink-0" : "text-faint uppercase font-bold text-[11px] font-mono flex-shrink-0";
    return (
       <div className={lines ? "space-y-1" : "contents"} role="group" aria-label="Server addresses">
          {lines && (

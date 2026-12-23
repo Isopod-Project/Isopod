@@ -369,7 +369,7 @@ In a server's **Mods** tab you can select several mods and enable, disable, or r
 ## 📊 Resource Usage
 Live usage updates every few seconds while **Automatic Refresh** is on in Settings, and whenever you press **Refresh**.
 - **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). It is hidden on screens narrower than 1366px to keep the top bar from wrapping.
-- **One server**: Select a running server to see its CPU and RAM in the side panel. Running servers also show their RAM under their tile.
+- **One server**: Select a running server to see its CPU and RAM in the side panel. Every tile shows the server's status, type and version, and running servers also their players and RAM.
 - **Disk space**: The side panel shows how much space the selected server and its backups take up, and how much is free. If your backups are on another disk, both are listed. Screens at least 1500px wide show the free space in the top bar too, and the **Backups** tab shows it for the disk your backups are on. A server's size can be up to 5 minutes old.
 - **Low disk space**: Isopod warns you above your servers when a disk has less than 5 GB and less than 10% free. A backup, copy or import that clearly doesn't fit doesn't start, and a backup or copy stops before it fills the disk. Delete old backups, or servers under **Settings → Deleted Servers**, to free up space.
 - **CPU** is a share of your whole machine: 100% means every core is busy. Minecraft mostly runs on one core, so a busy server on an 8-core machine shows around 12%.
@@ -408,7 +408,7 @@ Isopod watches for servers that stop on their own. Stopping or killing a server 
 ## 💤 Sleep When Empty
 A Java server can pause itself when nobody is playing, so it stops using CPU.
 - Turn on **Sleep when empty** in the Edit window's **Configuration** tab and pick how many minutes it waits (10 by default). The timer starts when the last player leaves, or at startup if nobody joins. It takes effect the next time the server starts.
-- Before pausing, the server saves the world. While it's paused, its tile shows a blue dot and the side panel says **Sleeping**.
+- Before pausing, the server saves the world. While it's paused, its tile and the side panel say **Sleeping**.
 - To wake it, connect to it in Minecraft, or just refresh your server list. It resumes within a few seconds and the join goes through as normal. A wake from a server-list refresh that nobody follows up on lets it go back to sleep after about 2 minutes.
 - Stopping a sleeping server from the dashboard wakes it first, so it shuts down cleanly.
 - A paused server still holds its RAM, though your computer can move it out to disk. Stop the server if you need the memory back.
