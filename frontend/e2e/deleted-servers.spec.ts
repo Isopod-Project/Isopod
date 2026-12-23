@@ -165,6 +165,8 @@ test.describe("Deleted Servers", () => {
     servers = [server("a".repeat(16), "old-server")]
     await open(page)
     await page.setViewportSize({ width: 390, height: 800 })
+    // Both positions are only right once the window has finished opening
+    await page.getByRole("dialog").evaluate(e => Promise.all(e.getAnimations({ subtree: true }).map(a => a.finished)))
     const name = await page.getByText("Old Server", { exact: true }).boundingBox()
     const restore = await page.getByRole("button", { name: "Restore Old Server" }).boundingBox()
     expect(name!.width).toBeGreaterThan(80)

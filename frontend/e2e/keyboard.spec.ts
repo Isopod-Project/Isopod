@@ -129,14 +129,13 @@ test("a server's menu opens from a button, moves with the arrow keys and gives t
 })
 
 test("the menu stays on screen", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 420 })
-  await alpha(page).click()
+  await page.setViewportSize({ width: 900, height: 490 })
   await page.getByRole("main").getByRole("button", { name: "Actions for Alpha Server" }).click()
   const menu = page.getByRole("menu")
   await expect(menu).toBeVisible()
   await expect.poll(async () => {
     const box = (await menu.boundingBox())!
-    return box.y >= 0 && box.y + box.height <= 420 && box.x + box.width <= 900
+    return box.y >= 0 && box.y + box.height <= 490 && box.x + box.width <= 900
   }).toBe(true)
 })
 

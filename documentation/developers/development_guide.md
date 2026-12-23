@@ -481,9 +481,9 @@ The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Be
 The dashboard works from 360px wide (#98, #99). `frontend/e2e/responsive.spec.ts` checks the main screens at phone, tablet and portrait sizes.
 
 - **Below `lg` (1024px)** the side panel gets narrower, and it's only there when a server is selected.
-- **Below `md` (768px)**, the phone layout, the side panel and the main windows fill the screen. Give the column of tabs in a window the class `modal-nav`, and it becomes a row that scrolls sideways.
+- **The phone layout** has its own variant, `phone:`, for less than 768px wide or 480px high (a phone held sideways). `not-phone:` is the opposite. In it, the side panel and the main windows fill the screen. Give the column of tabs in a window the class `modal-nav`, and it becomes a row that scrolls sideways.
 - **The top bar** is a container (`@container`), so its labels depend on the room it has and not on the window.
-- **Rows with a label and a control** need `flex-wrap` or `max-md:flex-col`. Nothing but tables, logs and rows of tabs may scroll sideways.
+- **Rows with a label and a control** need `flex-wrap` or `phone:flex-col`. Nothing but tables, logs and rows of tabs may scroll sideways.
 - **No hover on touch:** anything that appears on hover also needs `pointer-coarse:opacity-100`.
 
 ## Keyboard and screen readers
