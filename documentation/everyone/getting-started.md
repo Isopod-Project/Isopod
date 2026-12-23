@@ -69,8 +69,10 @@ Then run the start command again, for example `docker compose up -d`. With the L
 `ISOPOD_BIND` is one IP address of the machine (put an IPv6 address in square brackets, as in `[::1]`):
 
 - `127.0.0.1`: only programs on the machine itself can open the dashboard, such as a reverse proxy, `tailscale serve` or an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 you@server`).
-- The machine's VPN address, such as `100.64.0.5` for Tailscale: only devices on the VPN can. The VPN has to be connected before Docker starts Isopod. If it often isn't after a reboot, use `127.0.0.1` with `tailscale serve` instead.
-- Its LAN address: only the local network can. Give the machine a fixed address in your router first.
+- The machine's VPN address, such as `100.64.0.5` for Tailscale: the dashboard is only at the address your VPN gives the machine. The VPN has to be connected before Docker starts Isopod. If it often isn't after a reboot, use `127.0.0.1` with `tailscale serve` instead.
+- Its LAN address: the dashboard is only at that address. Give the machine a fixed address in your router first.
+
+With a VPN or LAN address, any device that can send traffic to that address can still open the login page, also from another network that is routed to it. Use a firewall or your VPN's access rules to choose which devices may.
 
 This only changes the dashboard. The ports of Minecraft servers stay reachable.
 
