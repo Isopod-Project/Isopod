@@ -197,6 +197,78 @@ test.describe("in Console view", () => {
     await expect(message(page)).toHaveValue("beta's")
   })
 
+  const rename = async (page: Page, name: string, to: string) => {
+    await server(page, name).click({ button: "right" })
+    await page.getByRole("button", { name: "Rename" }).click()
+    await page.getByRole("textbox").last().fill(to)
+    await page.keyboard.press("Enter")
+  }
+
+  test("a rename keeps them, on top of what it changed itself", async ({ page }) => {
+    await message(page).fill("alpha's")
+    await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock: false, current: {}, fields: ["Message", "Difficulty"].map((label) => (
+      { key: label.toLowerCase(), env: label === "Message" ? "MOTD" : "DIFFICULTY", label, type: "text", default: "", help: "", options: null, min: null, max: null, max_length: 512 })) } }))
+    await consoleView(page).getByRole("tab", { name: "Console" }).click()
+    await settings(page)
+    await page.getByLabel("Difficulty").fill("hard")
+    const renamed = [{ ...MOCK_INSTANCES[0], id: "omega", name: "Omega" }, MOCK_INSTANCES[1]]
+    await page.route("**/api/instances/alpha/rename", async (route) => {
+      await page.route("**/api/instances", (r) => r.fulfill({ json: renamed }))
+      await route.fulfill({ json: { id: "omega" } })
+    })
+    await page.route("**/api/instances/omega/config", (route) => route.request().method() === "PUT" ? route.fallback()
+      : route.fulfill({ json: { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, MOTD: "Omega", SERVER_NAME: "Omega" } } }))
+    await rename(page, "Alpha Server", "Omega")
+    await expect(server(page, "Omega")).toHaveAttribute("aria-current", "true")
+    await expect(page.getByLabel("Difficulty")).toHaveValue("hard")
+    await expect(message(page)).toHaveValue("Omega")
+    await consoleView(page).getByRole("button", { name: "Save Changes" }).click()
+    await page.getByRole("button", { name: "OK" }).click()
+    await expect.poll(() => puts.length).toBe(1)
+    expect(puts[0]).toMatchObject({ id: "omega", environment: { MOTD: "Omega", SERVER_NAME: "Omega", DIFFICULTY: "hard" } })
+  })
+
+  test("a slow rename doesn't leave the server opened since", async ({ page }) => {
+    await message(page).fill("alpha's")
+    const release = await hold(page, "**/api/instances/alpha/rename", { id: "omega" })
+    await rename(page, "Alpha Server", "Omega")
+    await server(page, "Beta Server").click()
+    await settings(page)
+    await expect(message(page)).toHaveValue("beta's")
+    await message(page).fill("mine")
+    const listed = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/instances")
+    release()
+    await (await listed).finished()
+    await consoleView(page).getByRole("tab", { name: "Console" }).click()
+    await settings(page)
+    await expect(server(page, "Beta Server")).toHaveAttribute("aria-current", "true")
+    await expect(message(page)).toHaveValue("mine")
+  })
+
+  test("a new server with a deleted one's name doesn't get its settings", async ({ page }) => {
+    let list = MOCK_INSTANCES
+    const fresh = { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, MOTD: "new" } }
+    await page.route("**/api/instances/alpha", (route) => { list = [MOCK_INSTANCES[1]]; return route.fulfill({ json: { message: "deleted" } }) })
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() !== "POST") return route.fulfill({ json: list })
+      list = MOCK_INSTANCES
+      return route.fulfill({ json: MOCK_INSTANCES[0] })
+    })
+    await aside(page).getByRole("button", { name: "Delete" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
+    await expect(page.getByRole("main").getByText("Alpha Server")).toHaveCount(0)
+    await page.route("**/api/instances/alpha/config", (route) => route.fulfill({ json: fresh }))
+    await page.getByRole("button", { name: "Add Instance" }).click()
+    await page.getByPlaceholder("e.g. My Modded World").fill("Alpha Server")
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect(server(page, "Alpha Server")).toHaveAttribute("aria-current", "true")
+    await settings(page)
+    await expect(message(page)).toHaveValue("new")
+    await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
+  })
+
   test("Update keeps them", async ({ page }) => {
     let checks = 0
     await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))

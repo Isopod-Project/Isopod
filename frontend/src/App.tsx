@@ -350,6 +350,8 @@ export default function App() {
    selectedIdRef.current = selectedId;
    const originalConfigRef = useRef<any>(null);
    originalConfigRef.current = originalConfig;
+   const configRef = useRef(config);
+   configRef.current = config;
    // selectServer as it is now, for what took a while, such as an import
    const selectServerRef = useRef<(id: string | null) => Promise<boolean>>(async () => false);
    // The server whose Update button opened Edit
@@ -638,14 +640,11 @@ export default function App() {
             if (res.ok) {
                await fetchInstances();
                fetchGroups();
-               if (id === selectedId) {
-                  const data = await res.json();
-                  // Still the same server, with the same unsaved changes
-                  if (configForRef.current === id) {
-                     configForRef.current = data.id;
-                     setConfigFor(data.id);
-                  }
-                  setSelectedId(data.id);
+               const data = await res.json();
+               // Not if another server was selected in the meantime
+               if (selectedIdRef.current === id) {
+                  await reloadKeepingChanges(id, data.id);
+                  if (selectedIdRef.current === id) setSelectedId(data.id);
                }
             } else {
                throw await responseError(res, "Failed to rename instance");
@@ -1297,6 +1296,7 @@ export default function App() {
       try {
          const res = await fetch(`/api/instances/${id}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" });
          if (!res.ok) throw await responseError(res, "Failed to delete instance");
+         forgetConfig(id); // A new server can get the same id
          setSelectedId(null);
       } catch (err) {
          console.error(err);
@@ -1305,6 +1305,7 @@ export default function App() {
          setDeleteTarget(null);
          if (gone) {
             // Not after the message is closed: it would still be there behind it
+            forgetConfig(id);
             setSelectedId(null);
             fetchInstances();
          }
@@ -1314,6 +1315,46 @@ export default function App() {
          setDeleteTarget(null);
          fetchInstances();
       }
+   };
+
+   // Forgets a server's loaded settings and any still on their way
+   const forgetConfig = (id: string) => {
+      if (configForRef.current === id) {
+         configForRef.current = null;
+         setConfigFor(null);
+         setOriginalConfig(null);
+      }
+      latestConfigRequest.current++;
+      setSavedUsers(null);
+   };
+
+   // A rename changes the server's saved settings, such as its MOTD. Unsaved changes go on top of the new ones.
+   const reloadKeepingChanges = async (id: string, newId: string) => {
+      if (configForRef.current !== id) return;
+      const res = await fetch(`/api/instances/${newId}/config`).catch(() => null);
+      const answer = res?.ok ? await res.json().catch(() => null) : null;
+      if (configForRef.current !== id || selectedIdRef.current !== id) return;
+      if (!answer) {
+         forgetConfig(id);
+         return;
+      }
+      const fresh = { ...answer, environment: answer.environment || {} };
+      const before = JSON.parse(originalConfigRef.current);
+      const { environment: mine, ...rest } = configRef.current;
+      const changed = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+         [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
+      const next = { ...fresh, environment: { ...fresh.environment } };
+      const { environment: was, ...restBefore } = before;
+      for (const key of changed(restBefore, rest)) next[key] = (rest as Record<string, unknown>)[key];
+      for (const key of changed(was, mine)) {
+         if (key in mine) next.environment[key] = mine[key];
+         else delete next.environment[key];
+      }
+      latestConfigRequest.current++;
+      configForRef.current = newId;
+      setConfigFor(newId);
+      setConfig(next);
+      setOriginalConfig(JSON.stringify(fresh));
    };
 
    const fetchConfig = async (id: string) => {
@@ -6965,7 +7006,6 @@ export default function App() {
                                                                            ...prev,
                                                                            environment: { ...prev.environment, [envKey]: newList }
                                                                         }));
-                                                                        setTimeout(fetchInstalledResourcePacksMeta, 100);
                                                                      }}
                                                                      className="p-1.5 hover:text-red-400 text-neutral-500"
                                                                   >
@@ -7138,7 +7178,6 @@ export default function App() {
                                                                         ...prev,
                                                                         environment: { ...prev.environment, [envKey]: Array.from(newListSet).join(',') }
                                                                      }));
-                                                                     setTimeout(fetchInstalledResourcePacksMeta, 100);
                                                                   }}
                                                                   className="flex items-center gap-1.5 px-4 py-1 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded transition-all text-xs font-bold shadow-md"
                                                                >
