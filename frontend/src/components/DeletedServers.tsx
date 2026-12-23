@@ -96,14 +96,14 @@ export function DeletedServers({ onRestored, confirm }: Props) {
       });
    };
 
-   const button = "flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#3A3A3A] hover:bg-[#333] text-sm font-bold shrink-0 disabled:opacity-50";
+   const button = "flex items-center gap-2 px-3 py-1.5 rounded-lg border border-line hover:bg-hover text-sm font-bold shrink-0 disabled:opacity-50";
 
    return (
       <div className="space-y-6 animate-in slide-in-from-bottom-2 duration-300">
          <div className="flex items-start justify-between gap-4">
             <div>
                <h3 className="text-lg font-bold mb-1">Deleted Servers</h3>
-               <p className="text-sm text-neutral-500">A deleted server stays here for 7 days with its worlds and backups, and takes up space until then.</p>
+               <p className="text-sm text-faint">A deleted server stays here for 7 days with its worlds and backups, and takes up space until then.</p>
             </div>
             {servers && servers.length > 1 && (
                <button type="button" className={button} disabled={busy !== null} onClick={() => remove(servers)}>
@@ -112,21 +112,21 @@ export function DeletedServers({ onRestored, confirm }: Props) {
             )}
          </div>
 
-         {message && <p role="alert" className={`text-sm break-words ${message.ok ? "text-green-400 message-ok" : "text-red-400 message-error"}`}>{message.text}</p>}
-         {!servers && !message && <p className="text-sm text-neutral-500">Loading…</p>}
-         {servers?.length === 0 && <p className="text-sm text-neutral-500">No deleted servers.</p>}
+         {message && <p role="alert" className={`text-sm break-words ${message.ok ? "text-ok text-ok" : "text-danger text-danger"}`}>{message.text}</p>}
+         {!servers && !message && <p className="text-sm text-faint">Loading…</p>}
+         {servers?.length === 0 && <p className="text-sm text-faint">No deleted servers.</p>}
 
          <ul className="space-y-3">
             {servers?.map(server => (
-               <li key={server.token} className="flex flex-wrap items-center justify-between gap-4 p-4 bg-[#242424] rounded-lg border border-[#333]">
+               <li key={server.token} className="flex flex-wrap items-center justify-between gap-4 p-4 bg-surface rounded-lg border border-line">
                   <div className="min-w-0 grow basis-60">
                      <div className="font-bold text-sm truncate">{nameOf(server.id)}</div>
-                     <div className="text-xs text-neutral-500">
+                     <div className="text-xs text-faint">
                         Deleted {new Date(server.deleted_at * 1000).toLocaleString()} · {formatBytes(server.size)} · {server.backups} backup{server.backups === 1 ? "" : "s"}
                      </div>
                      {server.error
-                        ? <div className="text-xs text-red-400 message-error break-words">{server.error}</div>
-                        : <div className="text-xs text-neutral-500">{timeLeft(server.removed_at)}</div>}
+                        ? <div className="text-xs text-danger text-danger break-words">{server.error}</div>
+                        : <div className="text-xs text-faint">{timeLeft(server.removed_at)}</div>}
                   </div>
                   <div className="flex flex-wrap gap-2">
                      {server.restorable && (

@@ -39,9 +39,9 @@ export interface DiskSpace {
 // `warn` turns the bar red near 100%.
 function UsageBar({ percent, color, warn = false }: { percent: number; color: string; warn?: boolean }) {
    return (
-      <div className="w-full bg-[#323232] rounded-full h-1.5 overflow-hidden">
+      <div className="w-full bg-track rounded-full h-1.5 overflow-hidden">
          <div
-            className={`h-1.5 rounded-full transition-all duration-500 ease-out ${warn && percent >= 90 ? "bg-red-500" : color}`}
+            className={`h-1.5 rounded-full transition-all duration-500 ease-out ${warn && percent >= 90 ? "bg-danger-mark" : color}`}
             style={{ width: `${Math.min(Math.max(percent, 0), 100)}%` }}
          ></div>
       </div>
@@ -61,31 +61,31 @@ export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; d
    return (
       <div className="hidden min-[1366px]:flex items-center gap-3" data-testid="resource-totals">
          <div className="flex flex-col items-end w-12" title={`CPU used by ${running} running ${running === 1 ? "server" : "servers"}, as a share of ${total.host_cpus ?? "all"} host cores`}>
-            <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
+            <span className="text-[9px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                <Cpu className="w-2.5 h-2.5" /> CPU
             </span>
-            <span className="text-[11px] font-mono font-bold text-neutral-400 leading-none mb-1">{total.cpu_percent.toFixed(1)}%</span>
-            <UsageBar percent={total.cpu_percent} color="bg-sky-500" warn />
+            <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{total.cpu_percent.toFixed(1)}%</span>
+            <UsageBar percent={total.cpu_percent} color="bg-info-mark" warn />
          </div>
          <div className="flex flex-col items-end w-20 whitespace-nowrap" title={memTitle}>
-            <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
+            <span className="text-[9px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                <MemoryStick className="w-2.5 h-2.5" /> RAM
             </span>
-            <span className="text-[11px] font-mono font-bold text-neutral-400 leading-none mb-1">
+            <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">
                {total.host_memory
                   ? `${(total.memory_used / 1024 ** 3).toFixed(1)}/${Math.round(total.host_memory / 1024 ** 3)} GB`
                   : formatBytes(total.memory_used)}
             </span>
-            <UsageBar percent={memPct} color="bg-emerald-500" warn />
+            <UsageBar percent={memPct} color="bg-ok-mark" warn />
          </div>
          {/* The side panel shows it on narrower screens */}
          {disk && disk.total > 0 && (
             <div className="hidden min-[1500px]:flex flex-col items-end w-16 whitespace-nowrap" data-testid="disk-total" title={`${formatBytes(disk.free)} of ${formatBytes(disk.total)} free on the disk with your servers`}>
-               <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
+               <span className="text-[9px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                   <HardDrive className="w-2.5 h-2.5" /> Disk free
                </span>
-               <span className="text-[11px] font-mono font-bold text-neutral-400 leading-none mb-1">{formatBytes(disk.free)}</span>
-               <UsageBar percent={(1 - disk.free / disk.total) * 100} color={disk.low ? "bg-red-500" : "bg-amber-500"} />
+               <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{formatBytes(disk.free)}</span>
+               <UsageBar percent={(1 - disk.free / disk.total) * 100} color={disk.low ? "bg-danger-mark" : "bg-warn-mark"} />
             </div>
          )}
       </div>
@@ -97,27 +97,27 @@ export function InstanceResources({ usage }: { usage: InstanceUsage | undefined 
    if (!usage) return null;
    return (
       <div className="w-full mt-3 px-4" data-testid="instance-resources">
-         <div className="w-full bg-[#1A1A1A] border border-[#323232] p-2 rounded flex flex-col gap-2 shadow-inner">
+         <div className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-2 shadow-inner">
             <div className="flex flex-col gap-1" title="Share of all host CPU cores">
-               <div className="flex justify-between text-[10px] text-neutral-400 font-mono">
+               <div className="flex justify-between text-[10px] text-muted font-mono">
                   <span className="flex items-center gap-1"><Cpu className="w-3 h-3" /> CPU <HelpButton topic="resources" iconClassName="w-3 h-3" /></span>
                   <span>{usage.cpu_percent.toFixed(1)}%</span>
                </div>
-               <UsageBar percent={usage.cpu_percent} color="bg-sky-500" warn />
+               <UsageBar percent={usage.cpu_percent} color="bg-info-mark" warn />
             </div>
             {/* MEMORY only sizes the Java heap. The server also needs memory outside the heap
                 (loaded classes, compiled code, threads, network buffers), so usage normally sits
                 10-30% above it. Shown as two numbers rather than a bar so that isn't read as
                 going over a limit. */}
             <div
-               className="flex justify-between text-[10px] text-neutral-400 font-mono"
+               className="flex justify-between text-[10px] text-muted font-mono"
                title={"Total RAM the server is using. The heap is the memory set aside for Minecraft's world data;" +
                   " Java needs extra memory on top of it, so using more than the heap is normal."}
             >
                <span className="flex items-center gap-1"><MemoryStick className="w-3 h-3" /> RAM</span>
                <span>
                   {formatBytes(usage.memory_used)} used
-                  {usage.memory_allocated ? <span className="text-neutral-500"> · {formatBytes(usage.memory_allocated)} heap</span> : null}
+                  {usage.memory_allocated ? <span className="text-faint"> · {formatBytes(usage.memory_allocated)} heap</span> : null}
                </span>
             </div>
          </div>
@@ -168,11 +168,11 @@ export function InstanceDisk({ instanceId, disks }: { instanceId: string; disks:
    ];
    return (
       <div className="w-full mt-3 px-4" data-testid="instance-disk">
-         <dl className="w-full bg-[#1A1A1A] border border-[#323232] p-2 rounded flex flex-col gap-1 shadow-inner text-[10px] text-neutral-400 font-mono">
+         <dl className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-1 shadow-inner text-[10px] text-muted font-mono">
             {rows.map((row, i) => (
                <div key={row.label} className="flex justify-between gap-2">
                   <dt className="flex items-center gap-1">{i === 0 ? <HardDrive className="w-3 h-3" /> : <span className="w-3" />} {row.label}</dt>
-                  <dd className={"low" in row && row.low ? "text-red-400 message-error font-bold" : ""}>{row.value}</dd>
+                  <dd className={"low" in row && row.low ? "text-danger text-danger font-bold" : ""}>{row.value}</dd>
                </div>
             ))}
          </dl>

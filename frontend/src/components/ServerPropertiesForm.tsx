@@ -1,8 +1,8 @@
 import type { ServerPropertyField } from "../lib/serverProperties";
 
-const baseInputClass = "w-full bg-[#0F0F0F] border p-3 rounded-xl focus:outline-none text-sm text-neutral-200 transition-all";
-const inputClass = `${baseInputClass} border-[#333] focus:border-[#3E8ED0] hover:border-[#444]`;
-const invalidInputClass = `${baseInputClass} border-red-500/70 focus:border-red-500`;
+const baseInputClass = "w-full bg-sunken border p-3 rounded-xl focus:outline-none text-sm text-body transition-all";
+const inputClass = `${baseInputClass} border-line focus:border-accent-line hover:border-line-strong`;
+const invalidInputClass = `${baseInputClass} border-danger/70 focus:border-danger`;
 
 const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
@@ -25,7 +25,7 @@ export function ServerPropertyErrorSummary({ errors, className = "" }: { errors:
    const messages = Object.values(errors);
    if (!messages.length) return null;
    return (
-      <div role="alert" className={`text-[11px] font-medium text-red-400 space-y-1 ${className}`}>
+      <div role="alert" className={`text-[11px] font-medium text-danger space-y-1 ${className}`}>
          {messages.map(message => <p key={message}>{message}</p>)}
       </div>
    );
@@ -43,7 +43,7 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
             const choices = field.type === "boolean" ? ["true", "false"] : field.options || [];
             return (
                <div key={field.env} className={`space-y-2 ${field.type === "text" ? "sm:col-span-2" : ""}`}>
-                  <label htmlFor={id} className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">{field.label}</label>
+                  <label htmlFor={id} className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">{field.label}</label>
                   {field.type === "boolean" || field.type === "select" ? (
                      <select id={id} value={value.toLowerCase()} onChange={e => onChange(field.env, e.target.value)} className={`${inputClass} appearance-none`}>
                         {allowBlank && <option value="">Default ({field.type === "boolean" ? (field.default === "true" ? "On" : "Off") : titleCase(field.default)})</option>}
@@ -67,8 +67,8 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
                         className={error ? invalidInputClass : inputClass}
                      />
                   )}
-                  {error && <p id={`${id}-error`} className="text-[11px] font-medium text-red-400 pl-1">{error}</p>}
-                  {field.help && <p className="text-[10px] text-neutral-600 pl-1">{field.help}</p>}
+                  {error && <p id={`${id}-error`} className="text-[11px] font-medium text-danger pl-1">{error}</p>}
+                  {field.help && <p className="text-[10px] text-faint pl-1">{field.help}</p>}
                </div>
             );
          })}

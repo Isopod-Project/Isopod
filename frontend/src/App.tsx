@@ -34,9 +34,9 @@ import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/consol
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
 function VersionsError({ message, retry }: { message: string; retry: () => void }) {
    return (
-      <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-neutral-400" role="alert">
+      <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted" role="alert">
          <p>{message}</p>
-         <button type="button" onClick={retry} className="px-3 py-1.5 rounded bg-[#323232] hover:bg-[#3A3A3A] text-neutral-200 text-xs font-bold">Try again</button>
+         <button type="button" onClick={retry} className="px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body text-xs font-bold">Try again</button>
       </div>
    );
 }
@@ -160,7 +160,7 @@ function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean })
    const first = bedrock ? 19132 : 25565;
    const last = first + 20;
    if (!port || (port >= first && port <= last)) return null;
-   return <p role="status" className="text-xs text-amber-400 mt-1">
+   return <p role="status" className="text-xs text-warn mt-1">
       Port {port} is outside {first}–{last}, the {bedrock ? "Bedrock" : "TCP"} range published by the standard Docker-in-Docker install.
       Host Docker can publish this port directly.
    </p>;
@@ -3664,14 +3664,14 @@ export default function App() {
 
    return (
       <div
-         className={`flex h-screen bg-[#242424] text-[#E0E0E0] font-sans selection:bg-[#3E8ED0]/40 overflow-hidden${catMode ? " cat-mode" : ""}`}
+         className={`flex h-screen bg-surface text-body font-sans selection:bg-accent-line/40 overflow-hidden${catMode ? " cat-mode" : ""}`}
          style={catMode ? { backgroundImage: MEOW_BACKGROUND } : undefined}
       >
          <div className="flex-1 flex flex-col">
-            <header className={`h-[52px] min-h-[52px] ${catMode ? "bg-transparent" : "bg-[#3B3B3B]"} border-b border-[#1E1E1E] flex items-center px-4 gap-4 flex-shrink-0 shadow-sm z-10`}>
-               <div className="flex items-center gap-2 mr-4 border-r border-[#4A4A4A] pr-4 py-1">
+            <header className={`h-[52px] min-h-[52px] ${catMode ? "bg-transparent" : "bg-bar"} border-b border-line-soft flex items-center px-4 gap-4 flex-shrink-0 shadow-sm z-10`}>
+               <div className="flex items-center gap-2 mr-4 border-r border-line-strong pr-4 py-1">
                   <img src="/logo.png" className="w-8 h-8 rounded" alt="Isopod Logo" />
-                  <span className="text-xl font-bold tracking-tight text-white">Isopod</span>
+                  <span className="text-xl font-bold tracking-tight text-strong">Isopod</span>
                </div>
                <button
                   onClick={() => {
@@ -3699,9 +3699,9 @@ export default function App() {
                      setEulaAccepted(false);
                   }}
                   data-tour="add-instance"
-                  className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
+                  className="flex items-center gap-2 hover:bg-hover-strong px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
-                  <Plus className="w-4 h-4 text-emerald-400" />
+                  <Plus className="w-4 h-4 text-ok" />
                   Add Instance
                </button>
                <button
@@ -3711,22 +3711,22 @@ export default function App() {
                      setIsEditModalOpen(true);
                      fetchFileList(null);
                   }}
-                  className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
+                  className="flex items-center gap-2 hover:bg-hover-strong px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
-                  <Folder className="w-4 h-4 text-yellow-500" />
+                  <Folder className="w-4 h-4 text-warn" />
                   Folders
                </button>
                <button
                   onClick={() => openSettings()}
                   data-tour="settings-button"
-                  className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium relative"
+                  className="flex items-center gap-2 hover:bg-hover-strong px-3 py-1.5 rounded transition-colors text-sm font-medium relative"
                >
-                  <Settings className="w-4 h-4 text-neutral-300" />
+                  <Settings className="w-4 h-4 text-soft" />
                   Settings
                   {updateInfo?.has_update && (
                      <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                        <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
-                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                        <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-ok-mark"></span>
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-ok-mark"></span>
                      </span>
                   )}
                </button>
@@ -3734,28 +3734,28 @@ export default function App() {
                   topic="dashboard"
                   label="Help"
                   dataTour="help-button"
-                  className="text-white hover:bg-[#4A4A4A] px-3 py-1.5 rounded text-sm font-medium"
-                  iconClassName="text-neutral-300"
+                  className="text-strong hover:bg-hover-strong px-3 py-1.5 rounded text-sm font-medium"
+                  iconClassName="text-soft"
                />
                <div className="ml-auto flex items-center gap-4">
                   <ResourceTotals usage={resourceUsage} disk={diskSpace?.disks[0]} />
                   <div className="flex flex-col items-end">
-                     <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5">Version</span>
-                     <span className="text-[11px] font-mono font-bold text-neutral-400 leading-none">{updateInfo?.current_version || "..."}</span>
+                     <span className="text-[9px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5">Version</span>
+                     <span className="text-[11px] font-mono font-bold text-muted leading-none">{updateInfo?.current_version || "..."}</span>
                   </div>
                   <button
                      onClick={() => setCatMode(prev => !prev)}
                      title="Meow"
                      aria-pressed={catMode}
-                     className={`hover:bg-[#4A4A4A] p-1.5 rounded transition-colors ${catMode ? "bg-[#4A4A4A]" : ""}`}
+                     className={`hover:bg-hover-strong p-1.5 rounded transition-colors ${catMode ? "bg-control-strong" : ""}`}
                   >
-                     <Cat className="w-4 h-4 text-orange-300" />
+                     <Cat className="w-4 h-4 text-warn" />
                   </button>
                   <button
                      onClick={fetchInstances}
-                     className="flex items-center gap-2 hover:bg-[#4A4A4A] px-3 py-1.5 rounded transition-colors text-sm font-medium"
+                     className="flex items-center gap-2 hover:bg-hover-strong px-3 py-1.5 rounded transition-colors text-sm font-medium"
                   >
-                     <RefreshCw className="w-4 h-4 text-sky-400" />
+                     <RefreshCw className="w-4 h-4 text-info" />
                      Refresh
                   </button>
                </div>
@@ -3763,11 +3763,11 @@ export default function App() {
 
             {consoleLayout && selectedInstance ? (
             /* Console view (#210): the selected server's console and tabs, with a server list to switch */
-            <main className={`flex-1 min-h-0 flex gap-3 p-3 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
+            <main className={`flex-1 min-h-0 flex gap-3 p-3 ${catMode ? "bg-transparent" : "bg-page"}`}>
                <nav aria-label="Servers" data-tour="server-list" className="w-48 shrink-0 flex flex-col gap-1 overflow-y-auto">
                   <button
                      onClick={() => selectServer(null)}
-                     className="flex items-center gap-2 px-2 py-1.5 mb-1 rounded text-xs font-medium text-neutral-400 hover:text-white hover:bg-[#3A3A3A] transition-colors"
+                     className="flex items-center gap-2 px-2 py-1.5 mb-1 rounded text-xs font-medium text-muted hover:text-strong hover:bg-hover-strong transition-colors"
                   >
                      <ArrowLeft className="w-3.5 h-3.5" /> All servers
                   </button>
@@ -3780,9 +3780,9 @@ export default function App() {
                            onContextMenu={(e) => handleContextMenu(e, inst.id)}
                            aria-current={inst.id === selectedId ? "true" : undefined}
                            title={inst.name}
-                           className={`flex items-center gap-2 px-2 py-1.5 rounded text-left text-sm transition-colors ${inst.id === selectedId ? 'bg-[#3E8ED0]/20 text-white outline outline-1 outline-[#3E8ED0]' : 'text-neutral-300 hover:bg-[#3A3A3A]'}`}
+                           className={`flex items-center gap-2 px-2 py-1.5 rounded text-left text-sm transition-colors ${inst.id === selectedId ? 'bg-accent-line/20 text-strong outline outline-1 outline-accent-line' : 'text-soft hover:bg-hover-strong'}`}
                         >
-                           <span className={`shrink-0 w-2 h-2 rounded-full ${st?.is_running ? (st.is_paused ? 'bg-sky-500' : st.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped') : 'bg-neutral-500'}`} />
+                           <span className={`shrink-0 w-2 h-2 rounded-full ${st?.is_running ? (st.is_paused ? 'bg-info-mark' : st.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped') : 'bg-faint'}`} />
                            <span className="truncate min-w-0">{inst.name}</span>
                         </button>
                      );
@@ -3791,33 +3791,33 @@ export default function App() {
                <div ref={setEditorSlot} className="flex-1 min-w-0 min-h-0" />
             </main>
             ) : (
-            <main className={`flex-1 overflow-auto p-6 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
+            <main className={`flex-1 overflow-auto p-6 ${catMode ? "bg-transparent" : "bg-page"}`}>
                {resourceUsage?.memory_check?.overcommitted && (
-                  <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200 message-warning">{resourceUsage.memory_check.message}</div>
+                  <div role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{resourceUsage.memory_check.message}</div>
                )}
                {diskSpace?.disks.filter(d => d.low).map(d => (
-                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200 message-warning">{d.message}</div>
+                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{d.message}</div>
                ))}
                {connectionLost && instances.length > 0 && (
-                  <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 message-warning text-sm">
+                  <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-warn/40 bg-warn/10 text-warn text-warn text-sm">
                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
                      <span className="flex-1">Lost connection to Isopod. Server statuses are unknown until it's back. Retrying automatically…</span>
-                     <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-xs">Retry</button>
+                     <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-warn/10 hover:bg-warn/20 font-bold text-xs">Retry</button>
                   </div>
                )}
                {loading ? (
-                  <div className="text-neutral-400 flex items-center gap-2">
+                  <div className="text-muted flex items-center gap-2">
                      <RefreshCw className="w-5 h-5 animate-spin" /> Loading Instances...
                   </div>
                ) : instances.length === 0 && connectionLost ? (
-                  <div role="alert" className="flex flex-col items-center justify-center h-full text-neutral-400 gap-3">
+                  <div role="alert" className="flex flex-col items-center justify-center h-full text-muted gap-3">
                      <AlertCircle className="w-12 h-12 opacity-50" />
-                     <p className="font-bold text-neutral-200">Can't reach Isopod</p>
+                     <p className="font-bold text-body">Can't reach Isopod</p>
                      <p className="text-sm">The dashboard can't connect to the Isopod backend. Check that it's running. This page retries automatically.</p>
-                     <button onClick={() => reconnectRef.current()} className="px-4 py-1.5 rounded bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-sm">Retry</button>
+                     <button onClick={() => reconnectRef.current()} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Retry</button>
                   </div>
                ) : instances.length === 0 ? (
-                  <div data-tour="server-list" className="flex flex-col items-center justify-center h-full text-neutral-500">
+                  <div data-tour="server-list" className="flex flex-col items-center justify-center h-full text-faint">
                      <div className="mb-4"><IsopodLogo /></div>
                      <p>No instances found. Create folders in your servers directory.</p>
                   </div>
@@ -3829,10 +3829,10 @@ export default function App() {
                         if (ungroupedInstances.length === 0) return null;
                         return (
                            <div>
-                              <div className="flex items-center gap-2 border-b border-[#404040]/30 pb-2 mb-4 cursor-default">
-                                 <Layers className="w-4 h-4 text-neutral-400" />
-                                 <span className="font-semibold text-neutral-300">Servers</span>
-                                 <span className="text-[10px] text-neutral-500 font-mono bg-[#1A1A1A] px-2 py-0.5 rounded-full border border-[#2A2A2A]">
+                              <div className="flex items-center gap-2 border-b border-line/30 pb-2 mb-4 cursor-default">
+                                 <Layers className="w-4 h-4 text-muted" />
+                                 <span className="font-semibold text-soft">Servers</span>
+                                 <span className="text-[10px] text-faint font-mono bg-inset px-2 py-0.5 rounded-full border border-line-soft">
                                     {ungroupedInstances.length}
                                  </span>
                               </div>
@@ -3846,11 +3846,11 @@ export default function App() {
                                           onClick={() => setSelectedId(inst.id)}
                                           onContextMenu={(e) => handleContextMenu(e, inst.id)}
                                           className={`flex flex-col items-center justify-center p-3 rounded cursor-pointer transition-all w-[110px] select-none ${isSelected
-                                                ? 'bg-[#3E8ED0]/20 outline outline-2 outline-[#3E8ED0] shadow-sm'
-                                                : 'hover:bg-[#404040] border border-transparent'
+                                                ? 'bg-accent-line/20 outline outline-2 outline-accent-line shadow-sm'
+                                                : 'hover:bg-hover-strong border border-transparent'
                                              }`}
                                        >
-                                          <div className="relative mb-3 flex items-center justify-center w-[72px] h-[72px] bg-[#3B3B3B] rounded shadow-inner">
+                                          <div className="relative mb-3 flex items-center justify-center w-[72px] h-[72px] bg-bar rounded shadow-inner">
                                              {inst.icon_url ? (
                                                 <img
                                                    src={`${inst.icon_url}?v=${iconCacheBuster}`}
@@ -3858,18 +3858,18 @@ export default function App() {
                                                    className="w-16 h-16 object-contain rounded"
                                                 />
                                              ) : (
-                                                <Gamepad2 className={`w-10 h-10 ${isRunning ? (statuses[inst.id]?.is_paused ? 'text-sky-400' : statuses[inst.id]?.is_ready ? 'text-emerald-400' : 'text-amber-400') : 'text-[#878787]'}`} />
+                                                <Gamepad2 className={`w-10 h-10 ${isRunning ? (statuses[inst.id]?.is_paused ? 'text-info' : statuses[inst.id]?.is_ready ? 'text-ok' : 'text-warn') : 'text-faint'}`} />
                                              )}
-                                             <div className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-[#3B3B3B] ${isRunning
-                                                   ? (statuses[inst.id]?.is_paused ? 'bg-sky-500' : statuses[inst.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped')
-                                                   : 'bg-neutral-500'
+                                             <div className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-line ${isRunning
+                                                   ? (statuses[inst.id]?.is_paused ? 'bg-info-mark' : statuses[inst.id]?.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped')
+                                                   : 'bg-faint'
                                                 }`} title={isRunning && statuses[inst.id]?.is_paused ? "Sleeping" : undefined}></div>
                                           </div>
                                           <span className="w-full min-w-0 text-xs text-center font-medium line-clamp-2 leading-tight [overflow-wrap:anywhere]" title={inst.name}>
                                              {inst.name}
                                           </span>
                                           {isRunning && resourceUsage?.instances[inst.id] && (
-                                             <span className="text-[10px] text-neutral-500 font-mono mt-0.5" title="RAM in use">
+                                             <span className="text-[10px] text-faint font-mono mt-0.5" title="RAM in use">
                                                 {formatBytes(resourceUsage.instances[inst.id].memory_used)}
                                              </span>
                                           )}
@@ -3891,14 +3891,14 @@ export default function App() {
                         if (groupInstances.length === 0) return null;
 
                         return (
-                           <div key={groupName} className="bg-[#2D2D2D]/30 p-4 rounded-lg border border-[#3A3A3A]/40 shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-300">
-                              <div className="flex items-center justify-between border-b border-[#404040]/50 pb-2 mb-4 group/header cursor-default">
+                           <div key={groupName} className="bg-raised/30 p-4 rounded-lg border border-line/40 shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-300">
+                              <div className="flex items-center justify-between border-b border-line/50 pb-2 mb-4 group/header cursor-default">
                                  <div className="flex items-center gap-2">
-                                    <Folder className="w-4 h-4 text-yellow-500" />
-                                    <span className="font-bold text-neutral-200 tracking-wide">
+                                    <Folder className="w-4 h-4 text-warn" />
+                                    <span className="font-bold text-body tracking-wide">
                                        {groupName}
                                     </span>
-                                    <span className="text-[10px] text-neutral-500 font-mono bg-[#1A1A1A] px-2 py-0.5 rounded-full border border-[#2A2A2A]">
+                                    <span className="text-[10px] text-faint font-mono bg-inset px-2 py-0.5 rounded-full border border-line-soft">
                                        {groupInstances.length} {groupInstances.length === 1 ? "server" : "servers"}
                                     </span>
                                  </div>
@@ -3906,14 +3906,14 @@ export default function App() {
                                  <div className="flex items-center gap-2 opacity-0 group-hover/header:opacity-100 transition-opacity duration-200">
                                     <button
                                        onClick={(e) => { e.stopPropagation(); handleRenameGroup(groupName); }}
-                                       className="p-1 hover:bg-[#3E8ED0]/20 rounded text-neutral-400 hover:text-sky-400 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                       className="p-1 hover:bg-accent-line/20 rounded text-muted hover:text-info text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                                        title="Rename Folder"
                                     >
                                        <Edit className="w-3.5 h-3.5" /> Rename
                                     </button>
                                     <button
                                        onClick={(e) => { e.stopPropagation(); handleDeleteGroup(groupName); }}
-                                       className="p-1 hover:bg-red-500/20 rounded text-neutral-400 hover:text-red-400 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                                       className="p-1 hover:bg-danger/20 rounded text-muted hover:text-danger text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                                        title="Dissolve Folder"
                                     >
                                        <Trash2 className="w-3.5 h-3.5" /> Dissolve
@@ -3932,11 +3932,11 @@ export default function App() {
                                           onClick={() => setSelectedId(inst.id)}
                                           onContextMenu={(e) => handleContextMenu(e, inst.id)}
                                           className={`flex flex-col items-center justify-center p-3 rounded cursor-pointer transition-all w-[110px] select-none ${isSelected
-                                                ? 'bg-[#3E8ED0]/20 outline outline-2 outline-[#3E8ED0] shadow-sm'
-                                                : 'hover:bg-[#404040] border border-transparent'
+                                                ? 'bg-accent-line/20 outline outline-2 outline-accent-line shadow-sm'
+                                                : 'hover:bg-hover-strong border border-transparent'
                                              }`}
                                        >
-                                          <div className="relative mb-3 flex items-center justify-center w-[72px] h-[72px] bg-[#3B3B3B] rounded shadow-inner">
+                                          <div className="relative mb-3 flex items-center justify-center w-[72px] h-[72px] bg-bar rounded shadow-inner">
                                              {inst.icon_url ? (
                                                 <img
                                                    src={`${inst.icon_url}?v=${iconCacheBuster}`}
@@ -3944,18 +3944,18 @@ export default function App() {
                                                    className="w-16 h-16 object-contain rounded"
                                                 />
                                              ) : (
-                                                <Gamepad2 className={`w-10 h-10 ${isRunning ? (statuses[inst.id]?.is_paused ? 'text-sky-400' : statuses[inst.id]?.is_ready ? 'text-emerald-400' : 'text-amber-400') : 'text-[#878787]'}`} />
+                                                <Gamepad2 className={`w-10 h-10 ${isRunning ? (statuses[inst.id]?.is_paused ? 'text-info' : statuses[inst.id]?.is_ready ? 'text-ok' : 'text-warn') : 'text-faint'}`} />
                                              )}
-                                             <div className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-[#3B3B3B] ${isRunning
-                                                   ? (statuses[inst.id]?.is_paused ? 'bg-sky-500' : statuses[inst.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped')
-                                                   : 'bg-neutral-500'
+                                             <div className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-line ${isRunning
+                                                   ? (statuses[inst.id]?.is_paused ? 'bg-info-mark' : statuses[inst.id]?.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped')
+                                                   : 'bg-faint'
                                                 }`} title={isRunning && statuses[inst.id]?.is_paused ? "Sleeping" : undefined}></div>
                                           </div>
                                           <span className="w-full min-w-0 text-xs text-center font-medium line-clamp-2 leading-tight [overflow-wrap:anywhere]" title={inst.name}>
                                              {inst.name}
                                           </span>
                                           {isRunning && resourceUsage?.instances[inst.id] && (
-                                             <span className="text-[10px] text-neutral-500 font-mono mt-0.5" title="RAM in use">
+                                             <span className="text-[10px] text-faint font-mono mt-0.5" title="RAM in use">
                                                 {formatBytes(resourceUsage.instances[inst.id].memory_used)}
                                              </span>
                                           )}
@@ -3976,14 +3976,14 @@ export default function App() {
             )}
          </div>
 
-         <aside className={`w-[280px] min-w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-[#242424]"} border-l border-[#1E1E1E] flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
+         <aside className={`w-[280px] min-w-[280px] flex-shrink-0 ${catMode ? "bg-transparent" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 relative animate-in slide-in-from-right duration-300`}>
             {selectedInstance ? (
                <>
-                  <div className="p-6 flex flex-col items-center border-b border-[#323232] relative group">
+                  <div className="p-6 flex flex-col items-center border-b border-line relative group">
                      <button
                         onClick={() => selectServer(null)}
                         title="Close"
-                        className="absolute top-4 right-4 p-1 rounded-full bg-[#1E1E1E] border border-[#333] text-neutral-500 hover:text-white hover:bg-[#333] transition opacity-0 group-hover:opacity-100 shadow-lg"
+                        className="absolute top-4 right-4 p-1 rounded-full bg-panel border border-line text-faint hover:text-strong hover:bg-hover transition opacity-0 group-hover:opacity-100 shadow-lg"
                      >
                         <X className="w-3.5 h-3.5" />
                      </button>
@@ -3992,7 +3992,7 @@ export default function App() {
                            setPendingIconId(selectedInstance.id);
                            iconInputRef.current?.click();
                         }}
-                        className="w-24 h-24 bg-[#3B3B3B] rounded-lg shadow-inner flex flex-col items-center justify-center mb-4 relative cursor-pointer group/icon overflow-hidden border border-neutral-700 hover:border-sky-500 transition-all duration-300"
+                        className="w-24 h-24 bg-bar rounded-lg shadow-inner flex flex-col items-center justify-center mb-4 relative cursor-pointer group/icon overflow-hidden border border-line-strong hover:border-info transition-all duration-300"
                         title="Click to change icon"
                      >
                         {selectedInstance.icon_url ? (
@@ -4002,25 +4002,25 @@ export default function App() {
                               className="w-16 h-16 object-contain rounded transition-transform duration-300 group-hover/icon:scale-105"
                            />
                         ) : (
-                           <Gamepad2 className="w-12 h-12 text-[#878787] transition-transform duration-300 group-hover/icon:scale-105" />
+                           <Gamepad2 className="w-12 h-12 text-faint transition-transform duration-300 group-hover/icon:scale-105" />
                         )}
 
                         {/* Premium hover overlay */}
-                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
-                           <Pencil className="w-6 h-6 text-white drop-shadow-md animate-in zoom-in-50 duration-200" />
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
+                           <Pencil className="w-6 h-6 text-on-solid drop-shadow-md animate-in zoom-in-50 duration-200" />
                         </div>
 
                         {selectedStatus?.is_running && (
                            <span className="absolute top-2 right-2 flex h-3 w-3 z-10">
                               {selectedStatus.is_ready && !selectedStatus.is_paused && (
-                                 <span key={selectedInstance.id} className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
+                                 <span key={selectedInstance.id} className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-ok-mark"></span>
                               )}
-                              <span className={`relative inline-flex rounded-full h-3 w-3 ${selectedStatus.is_paused ? 'bg-sky-500' : selectedStatus?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped'}`}></span>
+                              <span className={`relative inline-flex rounded-full h-3 w-3 ${selectedStatus.is_paused ? 'bg-info-mark' : selectedStatus?.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped'}`}></span>
                            </span>
                         )}
                      </div>
                      <h2 className="w-full min-w-0 text-lg font-bold text-center leading-tight mb-1 [overflow-wrap:anywhere]" title={selectedInstance.name}>{selectedInstance.name}</h2>
-                     <p className="text-xs text-neutral-400 text-center">
+                     <p className="text-xs text-muted text-center">
                         {connectionLost ? 'Unknown' : !selectedStatus?.is_running
                            ? (selectedStatus?.startup_status === "Stopping..." ? 'Stopping...'
                               : (selectedStatus?.crash && selectedStatus.crash.state !== "recovered" ? crashLabel(selectedStatus.crash) : 'Offline'))
@@ -4039,15 +4039,15 @@ export default function App() {
 
                            return (
                               <div className="w-full mt-3 px-4">
-                                 <div className="w-full bg-[#1A1A1A] border border-[#323232] p-2 rounded flex flex-col gap-1.5 shadow-inner">
-                                    <div className="flex justify-between text-[10px] text-neutral-400 font-mono">
+                                 <div className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-1.5 shadow-inner">
+                                    <div className="flex justify-between text-[10px] text-muted font-mono">
                                        <span className="truncate max-w-[150px]">{selectedStatus.startup_status || "Starting..."}</span>
                                        {!!pct && <span>{pct}%</span>}
                                     </div>
                                     <ServerProgressBar
                                        percent={pct}
-                                       trackClassName="bg-[#323232] h-1.5"
-                                       fillClassName={isStopping ? 'bg-amber-600' : 'bg-[#3E8ED0]'}
+                                       trackClassName="bg-track h-1.5"
+                                       fillClassName={isStopping ? 'bg-warn-mark' : 'bg-info-mark'}
                                     />
                                  </div>
                               </div>
@@ -4057,8 +4057,8 @@ export default function App() {
 
                      {!connectionLost && selectedStatus?.crash && (
                         <div role="region" aria-label="Crash" className="w-full mt-3 px-4">
-                           <div className={`w-full p-3 rounded flex flex-col gap-2 border ${selectedStatus.crash.state === "recovered" ? "bg-amber-500/5 border-amber-500/30" : "bg-red-500/5 border-red-500/30"}`}>
-                              <div className={`flex items-start gap-2 text-xs ${selectedStatus.crash.state === "recovered" ? "text-amber-300" : "text-red-300"}`}>
+                           <div className={`w-full p-3 rounded flex flex-col gap-2 border ${selectedStatus.crash.state === "recovered" ? "bg-warn/5 border-warn/30" : "bg-danger/5 border-danger/30"}`}>
+                              <div className={`flex items-start gap-2 text-xs ${selectedStatus.crash.state === "recovered" ? "text-warn" : "text-danger"}`}>
                                  <Skull className="w-4 h-4 shrink-0 mt-px" />
                                  <span className="flex-1">{crashSummary(selectedStatus.crash)}</span>
                                  <HelpButton topic="crash" iconClassName="w-3.5 h-3.5" />
@@ -4067,7 +4067,7 @@ export default function App() {
                                  <button
                                     type="button"
                                     onClick={openCrashReport}
-                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 transition-all font-bold text-xs"
+                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-xs"
                                  >
                                     <FileText className="w-3.5 h-3.5" />
                                     View Crash Report
@@ -4075,7 +4075,7 @@ export default function App() {
                                  <button
                                     type="button"
                                     onClick={() => handleDismissCrash(selectedInstance.id)}
-                                    className="px-2 py-1.5 rounded border border-[#3A3A3A] text-neutral-400 hover:text-white hover:bg-[#323232] transition-all text-xs"
+                                    className="px-2 py-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all text-xs"
                                  >
                                     Dismiss
                                  </button>
@@ -4086,8 +4086,8 @@ export default function App() {
 
                      {!connectionLost && selectedStatus?.pending_snapshot && (
                         <div role="region" aria-label="Previous state" className="w-full mt-3 px-4">
-                           <div className="w-full bg-sky-500/5 border border-sky-500/30 p-3 rounded flex flex-col gap-2">
-                              <div className="flex items-start gap-2 text-xs text-sky-300">
+                           <div className="w-full bg-info/5 border border-info/30 p-3 rounded flex flex-col gap-2">
+                              <div className="flex items-start gap-2 text-xs text-info">
                                  <History className="w-4 h-4 shrink-0 mt-px" />
                                  <span className="flex-1">
                                     A snapshot was taken {selectedStatus.pending_snapshot.reason.replace(/^Before/, "before")}.
@@ -4099,7 +4099,7 @@ export default function App() {
                                  <button
                                     type="button"
                                     onClick={() => handleRestoreSnapshot(selectedInstance.id, selectedStatus.pending_snapshot!)}
-                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 text-sky-400 transition-all font-bold text-xs"
+                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-info/10 hover:bg-info/20 border border-info/30 text-info transition-all font-bold text-xs"
                                  >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     Restore previous state
@@ -4107,7 +4107,7 @@ export default function App() {
                                  <button
                                     type="button"
                                     onClick={() => handleDismissSnapshot(selectedInstance.id)}
-                                    className="px-2 py-1.5 rounded border border-[#3A3A3A] text-neutral-400 hover:text-white hover:bg-[#323232] transition-all text-xs"
+                                    className="px-2 py-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all text-xs"
                                     title="Hide this. The snapshot stays in the Backups tab."
                                  >
                                     Dismiss
@@ -4119,8 +4119,8 @@ export default function App() {
 
                      {!connectionLost && selectedStatus?.modpack_update && (
                         <div role="region" aria-label="Modpack update" className="w-full mt-3 px-4">
-                           <div className="w-full bg-emerald-500/5 border border-emerald-500/30 p-3 rounded flex flex-col gap-2">
-                              <div className="flex items-start gap-2 text-xs text-emerald-300">
+                           <div className="w-full bg-ok/5 border border-ok/30 p-3 rounded flex flex-col gap-2">
+                              <div className="flex items-start gap-2 text-xs text-ok">
                                  <Package className="w-4 h-4 shrink-0 mt-px" />
                                  <span className="flex-1 break-words min-w-0">
                                     Update available: modpack version {selectedStatus.modpack_update.latest}. This server is on {selectedStatus.modpack_update.current}.
@@ -4130,7 +4130,7 @@ export default function App() {
                               <button
                                  type="button"
                                  onClick={openModpackTab}
-                                 className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 transition-all font-bold text-xs"
+                                 className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-ok/10 hover:bg-ok/20 border border-ok/30 text-ok transition-all font-bold text-xs"
                               >
                                  <Package className="w-3.5 h-3.5" />
                                  View Update
@@ -4165,7 +4165,7 @@ export default function App() {
                            <div className="flex gap-1.5">
                               <button
                                  onClick={() => handleRestart(selectedInstance.id)}
-                                 className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded bg-[#2A2A2A] hover:bg-[#333] border border-[#3E3E3E] text-neutral-200 transition-all font-bold text-sm"
+                                 className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded bg-raised hover:bg-hover border border-line text-body transition-all font-bold text-sm"
                                  title="Stops the server safely, then starts it again"
                               >
                                  <RotateCcw className="w-3.5 h-3.5" />
@@ -4173,7 +4173,7 @@ export default function App() {
                               </button>
                               <button
                                  onClick={(e: React.MouseEvent) => handleStop(selectedInstance.id, e)}
-                                 className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-500 transition-all font-bold text-sm"
+                                 className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded bg-warn/10 hover:bg-warn/20 border border-warn/30 text-warn transition-all font-bold text-sm"
                                  title="Saves the world, then stops the server"
                               >
                                  <Square className="w-3.5 h-3.5 fill-current" />
@@ -4182,7 +4182,7 @@ export default function App() {
                            </div>
                            <button
                               onClick={(e: React.MouseEvent) => handleKill(selectedInstance.id, e)}
-                              className="flex items-center justify-center gap-2 px-3 py-2 rounded bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-500 transition-all font-bold text-sm"
+                              className="flex items-center justify-center gap-2 px-3 py-2 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-sm"
                               title="Powers the server off at once without saving. Use only if it's stuck"
                            >
                               <Skull className="w-3.5 h-3.5" />
@@ -4193,19 +4193,19 @@ export default function App() {
                         <button
                            onClick={(e: React.MouseEvent) => handleStart(selectedInstance.id, e)}
                            data-tour="server-power"
-                           className="flex items-center gap-3 px-3 py-2.5 rounded bg-[#1A3A22] hover:bg-[#204A2A] border border-[#2A5030] text-emerald-400 transition-colors"
+                           className="flex items-center gap-3 px-3 py-2.5 rounded bg-ok-solid hover:bg-ok-solid-hover border border-ok-solid text-on-solid transition-colors"
                         >
                            <Play className="w-4 h-4 fill-current" />
                            <span className="font-semibold">Start</span>
                         </button>
                      )}
 
-                     <div className="h-px bg-[#323232] my-2"></div>
+                     <div className="h-px bg-control my-2"></div>
 
                      <button
                         onClick={openEditModal}
                         data-tour="server-edit"
-                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-[#323232] text-neutral-300 transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Edit className="w-4 h-4" /> Edit
                      </button>
@@ -4216,78 +4216,78 @@ export default function App() {
                            setEditTab("files");
                            fetchFileList(selectedInstance.id);
                         }}
-                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-[#323232] text-neutral-300 transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Folder className="w-4 h-4" /> Folder
                      </button>
                      <button
                         onClick={() => handleExport(selectedInstance.id)}
-                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-[#323232] text-neutral-300 transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-hover text-soft transition-colors"
                      >
-                        <Share className="w-4 h-4 text-sky-400" /> Export
+                        <Share className="w-4 h-4 text-info" /> Export
                      </button>
-                     <div className="h-px bg-[#323232] my-2"></div>
+                     <div className="h-px bg-control my-2"></div>
                      <button
                         onClick={() => setDeleteTarget(selectedInstance.id)}
-                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-[#3D2525] text-red-400/80 transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-danger/15 text-danger transition-colors"
                      >
                         <Trash2 className="w-4 h-4" /> Delete
                      </button>
                   </div>
 
-                  <div className="mt-auto p-4 bg-[#2D2D2D] border-t border-[#3A3A3A] space-y-3">
+                  <div className="mt-auto p-4 bg-raised border-t border-line space-y-3">
                      {serverAddress && (
                         <div
                            onClick={() => copyToClipboard(`${serverAddress}:${selectedStatus?.port || 25565}`, 'sidebar')}
-                           className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-[#323232] p-1.5 -mx-1.5 rounded-md transition group"
+                           className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-hover p-1.5 -mx-1.5 rounded-md transition group"
                            title="Click to copy server address"
                         >
-                           <span className="flex items-center gap-1 text-neutral-500 uppercase font-bold tracking-wider">
+                           <span className="flex items-center gap-1 text-faint uppercase font-bold tracking-wider">
                               Address
-                              <HelpButton topic="networking" className="text-neutral-600" iconClassName="w-3 h-3" />
+                              <HelpButton topic="networking" className="text-faint" iconClassName="w-3 h-3" />
                            </span>
                            <div className="flex items-center gap-1.5">
-                              <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar' ? 'text-emerald-400' : 'text-emerald-500 group-hover:underline'}`}>
+                              <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar' ? 'text-ok' : 'text-ok group-hover:underline'}`}>
                                  {copiedId === 'sidebar' ? 'COPIED!' : `${serverAddress}:${selectedStatus?.port || 25565}`}
                               </span>
-                              <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar' ? 'text-emerald-400' : 'text-neutral-600 group-hover:text-emerald-400'} mt-[-2px]`} />
+                              <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar' ? 'text-ok' : 'text-faint group-hover:text-ok'} mt-[-2px]`} />
                            </div>
                         </div>
                      )}
                      {bedrockAddress && selectedStatus?.bedrock_port && !isBedrockType(selectedStatus.type) && (
                         <div
                            onClick={() => copyToClipboard(`${bedrockAddress}:${selectedStatus.bedrock_port}`, 'sidebar-bedrock')}
-                           className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-[#323232] p-1.5 -mx-1.5 rounded-md transition group"
+                           className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-hover p-1.5 -mx-1.5 rounded-md transition group"
                            title="Bedrock players join with this address and port (TCP and UDP)"
                            data-testid="bedrock-address"
                         >
-                           <span className="text-neutral-500 uppercase font-bold tracking-wider">Bedrock</span>
+                           <span className="text-faint uppercase font-bold tracking-wider">Bedrock</span>
                            <div className="flex items-center gap-1.5">
-                              <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-emerald-400' : 'text-emerald-500 group-hover:underline'}`}>
+                              <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-ok' : 'text-ok group-hover:underline'}`}>
                                  {copiedId === 'sidebar-bedrock' ? 'COPIED!' : `${bedrockAddress}:${selectedStatus.bedrock_port}`}
                               </span>
-                              <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-emerald-400' : 'text-neutral-600 group-hover:text-emerald-400'} mt-[-2px]`} />
+                              <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-ok' : 'text-faint group-hover:text-ok'} mt-[-2px]`} />
                            </div>
                         </div>
                      )}
                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-neutral-500 uppercase font-bold tracking-wider">Version</span>
-                        <span className="text-[#3E8ED0] font-mono font-bold bg-[#3E8ED0]/10 px-2 py-0.5 rounded border border-[#3E8ED0]/20">
+                        <span className="text-faint uppercase font-bold tracking-wider">Version</span>
+                        <span className="text-accent-text font-mono font-bold bg-accent-line/10 px-2 py-0.5 rounded border border-accent-line/20">
                            {selectedStatus?.version || "Unknown"}
                         </span>
                      </div>
                      {isOutdatedRelease(selectedStatus?.version) && latestRelease && (
                         <button
                            onClick={openVersionUpdate}
-                           className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 transition-colors"
+                           className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-ok/10 text-ok border border-ok/20 hover:bg-ok/20 transition-colors"
                            title={`Update this world to Minecraft ${latestRelease.id}`}
                         >
                            <RefreshCw className="w-3 h-3" /> Update to {latestRelease.id}
                         </button>
                      )}
                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-neutral-500 uppercase font-bold tracking-wider">Last Activity</span>
-                        <span className="text-neutral-400">
+                        <span className="text-faint uppercase font-bold tracking-wider">Last Activity</span>
+                        <span className="text-muted">
                            {selectedStatus?.last_online ? (
                               new Date(selectedStatus.last_online * 1000).toLocaleString([], {
                                  month: 'short',
@@ -4301,7 +4301,7 @@ export default function App() {
                   </div>
                </>
             ) : (
-               <div className="flex flex-col items-center justify-center p-8 h-full text-center text-neutral-500">
+               <div className="flex flex-col items-center justify-center p-8 h-full text-center text-faint">
                   <Layers className="w-12 h-12 mb-4 opacity-30" />
                   <p className="text-sm">Select an instance to view actions and details.</p>
                </div>
@@ -4309,37 +4309,37 @@ export default function App() {
          </aside>
 
          {isAddModalOpen && (
-            <div className="absolute inset-0 z-[100] flex items-center justify-center bg-black/70 p-6">
-               <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div className="absolute inset-0 z-[100] flex items-center justify-center bg-overlay p-6">
+               <div className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
 
                   {/* Top Bar: Name, Icon, Group, Port */}
-                  <div className="px-6 py-5 border-b border-[#323232] bg-[#2B2B2B] flex items-center gap-6">
+                  <div className="px-6 py-5 border-b border-line bg-raised flex items-center gap-6">
                      <div
                         onClick={() => newIconInputRef.current?.click()}
                         title="Click to choose an icon"
-                        className="w-16 h-16 bg-[#3B3B3B] rounded flex items-center justify-center shadow-inner relative group border border-[#444] cursor-pointer"
+                        className="w-16 h-16 bg-bar rounded flex items-center justify-center shadow-inner relative group border border-line-strong cursor-pointer"
                      >
-                        {(newIconPreview || selectedModpack?.icon_url) ? <img src={newIconPreview || selectedModpack.icon_url} className="w-full h-full object-cover rounded" /> : <Gamepad2 className="w-8 h-8 text-neutral-600" />}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer rounded">
-                           <Edit className="w-4 h-4 text-white" />
+                        {(newIconPreview || selectedModpack?.icon_url) ? <img src={newIconPreview || selectedModpack.icon_url} className="w-full h-full object-cover rounded" /> : <Gamepad2 className="w-8 h-8 text-faint" />}
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer rounded">
+                           <Edit className="w-4 h-4 text-on-solid" />
                         </div>
                      </div>
                      <div className="flex-1 space-y-3">
                         <div className="flex items-center gap-4">
                            <div className="flex-1">
-                              <label className="block text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">Instance Name</label>
+                              <label className="block text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Instance Name</label>
                               <input
                                  autoFocus
                                  required
                                  type="text"
                                  value={newName}
                                  onChange={(e) => setNewName(e.target.value)}
-                                 className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-1.5 rounded text-lg font-bold text-white focus:outline-none focus:border-[#3E8ED0]"
+                                 className="w-full bg-inset border border-line px-3 py-1.5 rounded text-lg font-bold text-strong focus:outline-none focus:border-accent-line"
                                  placeholder="e.g. My Modded World"
                               />
                            </div>
                            <div className="w-32">
-                              <label className="block text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">Server Port</label>
+                              <label className="block text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Server Port</label>
                               <input
                                  required
                                  type="number"
@@ -4347,16 +4347,16 @@ export default function App() {
                                  min={portBounds.min}
                                  max={portBounds.max}
                                  onChange={(e) => setNewPort(e.target.value)}
-                                 className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-1.5 rounded text-lg font-mono text-emerald-400 focus:outline-none focus:border-[#3E8ED0]"
+                                 className="w-full bg-inset border border-line px-3 py-1.5 rounded text-lg font-mono text-ok focus:outline-none focus:border-accent-line"
                                  placeholder="Port"
                               />
-                              <p className="text-xs text-neutral-400">{portHint}</p>
+                              <p className="text-xs text-muted">{portHint}</p>
                               <PortRangeWarning port={Number(newPort)} bedrock={addingBedrock} />
                            </div>
                         </div>
                         <div className="flex items-start gap-4">
                         <div className="flex-1">
-                           <label className="block text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">Group</label>
+                           <label className="block text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Group</label>
                            <select
                               aria-label="Group"
                               value={newGroup}
@@ -4366,7 +4366,7 @@ export default function App() {
                                  const name = (await showPrompt("Enter a name for the new folder:", "", "Create New Folder"))?.trim();
                                  if (name) setNewGroup(name);
                               }}
-                              className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-1 text-xs text-neutral-400 rounded focus:outline-none focus:border-[#3E8ED0]"
+                              className="w-full bg-inset border border-line px-3 py-1 text-xs text-muted rounded focus:outline-none focus:border-accent-line"
                            >
                               {Array.from(new Set(["No group", ...groups, newGroup])).map(g => <option key={g} value={g}>{g}</option>)}
                               <option value={NEW_GROUP_OPTION}>{NEW_GROUP_OPTION}</option>
@@ -4374,7 +4374,7 @@ export default function App() {
                         </div>
                         {!addingBedrock && addTab !== "import" && (
                            <div className="max-w-sm">
-                              <label className="block text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">RAM</label>
+                              <label className="block text-[10px] font-bold text-faint uppercase tracking-widest mb-1">RAM</label>
                               <MemoryPicker
                                  value={newMemory}
                                  onChange={(m) => { memoryTouched.current = true; setNewMemory(m); }}
@@ -4390,8 +4390,8 @@ export default function App() {
                   <div className="flex-1 flex overflow-hidden">
                      {/* Sidebar - Only show in Step 1 */}
                      {addStep === 1 && (
-                        <div className="w-48 bg-[#1E1E1E] border-r border-[#323232] p-2 flex flex-col gap-1">
-                           <div className="px-3 py-2 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1">Server Type</div>
+                        <div className="w-48 bg-panel border-r border-line p-2 flex flex-col gap-1">
+                           <div className="px-3 py-2 text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Server Type</div>
                            {[
                               { id: "custom", name: "Custom", icon: Gamepad2 },
                               { id: "import", name: "Import", icon: Database },
@@ -4406,7 +4406,7 @@ export default function App() {
                                        handleModpackSearch("", tab.id);
                                     }
                                  }}
-                                 className={`flex items-center gap-3 px-3 py-2 rounded text-sm font-medium transition-all ${addTab === tab.id ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                                 className={`flex items-center gap-3 px-3 py-2 rounded text-sm font-medium transition-all ${addTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                               >
                                  <tab.icon className="w-4 h-4" />
                                  {tab.name}
@@ -4417,13 +4417,13 @@ export default function App() {
 
                      {/* Step Indicator Sidebar for Step 2 */}
                      {addStep === 2 && (
-                        <div className="w-48 bg-[#1E1E1E] border-r border-[#323232] p-2 flex flex-col gap-1">
-                           <div className="px-3 py-2 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1">Configuration</div>
-                           <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium text-neutral-500 opacity-60">
-                              <Check className="w-4 h-4 text-emerald-500" />
+                        <div className="w-48 bg-panel border-r border-line p-2 flex flex-col gap-1">
+                           <div className="px-3 py-2 text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Configuration</div>
+                           <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium text-faint">
+                              <Check className="w-4 h-4 text-ok" />
                               Server Type
                            </div>
-                           <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium bg-[#3E8ED0] text-white shadow-lg">
+                           <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium bg-accent text-on-solid shadow-lg">
                               <Globe className="w-4 h-4" />
                               World Settings
                            </div>
@@ -4431,16 +4431,16 @@ export default function App() {
                      )}
 
                      {/* Content Area */}
-                     <div className="flex-1 bg-[#1A1A1A] flex flex-col overflow-hidden">
+                     <div className="flex-1 bg-inset flex flex-col overflow-hidden">
                         {addStep === 1 ? (
                            <>
                               {addTab === "custom" && (
                                  <div className="flex flex-col h-full overflow-hidden">
                                     {/* Top Half: Minecraft Version Selection */}
                                     {isBedrockType(selectedAddLoader) ? (
-                                    <div className="flex-1 flex flex-col p-4 overflow-auto border-b border-[#323232]">
-                                       <h4 className="text-sm font-bold text-neutral-300 flex items-center gap-2 mb-3">
-                                          <Layers className="w-4 h-4 text-[#3E8ED0]" />
+                                    <div className="flex-1 flex flex-col p-4 overflow-auto border-b border-line">
+                                       <h4 className="text-sm font-bold text-soft flex items-center gap-2 mb-3">
+                                          <Layers className="w-4 h-4 text-accent-text" />
                                           Bedrock Version
                                        </h4>
                                        <BedrockVersionOptions
@@ -4449,54 +4449,54 @@ export default function App() {
                                        />
                                     </div>
                                     ) : (
-                                    <div className="flex-1 flex flex-col p-4 overflow-hidden border-b border-[#323232]">
+                                    <div className="flex-1 flex flex-col p-4 overflow-hidden border-b border-line">
                                        <div className="flex items-center justify-between mb-3">
-                                          <h4 className="text-sm font-bold text-neutral-300 flex items-center gap-2">
-                                             <Layers className="w-4 h-4 text-[#3E8ED0]" />
+                                          <h4 className="text-sm font-bold text-soft flex items-center gap-2">
+                                             <Layers className="w-4 h-4 text-accent-text" />
                                              Minecraft Version
                                           </h4>
                                           <div className="flex items-center gap-4">
                                              <div className="flex items-center gap-4 mr-2">
                                                 {(['Releases', 'Snapshots', 'Betas', 'Alphas'] as const).map(f => (
-                                                   <label key={f} className="flex items-center gap-2 text-xs text-neutral-400 hover:text-white cursor-pointer">
+                                                   <label key={f} className="flex items-center gap-2 text-xs text-muted hover:text-strong cursor-pointer">
                                                       <input
                                                          type="checkbox"
                                                          checked={versionFilters[f]}
                                                          onChange={(e) => setVersionFilters(prev => ({ ...prev, [f]: e.target.checked }))}
-                                                         className="rounded bg-[#141414] border-[#333] accent-[#3E8ED0]"
+                                                         className="rounded bg-sunken border-line accent-accent-line"
                                                       />
                                                       {f}
                                                    </label>
                                                 ))}
                                              </div>
                                              <div className="relative w-48">
-                                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-neutral-600" />
+                                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-faint" />
                                                 <input
                                                    type="text"
                                                    placeholder="Search..."
-                                                   className="w-full bg-[#141414] border border-[#333] pl-9 pr-4 py-1.5 rounded text-xs focus:outline-none focus:border-[#3E8ED0]"
+                                                   className="w-full bg-sunken border border-line pl-9 pr-4 py-1.5 rounded text-xs focus:outline-none focus:border-accent-line"
                                                    value={versionSearch}
                                                    onChange={(e) => setVersionSearch(e.target.value)}
                                                 />
                                              </div>
-                                             <button onClick={fetchMcVersions} className="p-1.5 bg-[#323232] hover:bg-[#404040] rounded text-neutral-400 transition-colors">
+                                             <button onClick={fetchMcVersions} className="p-1.5 bg-control hover:bg-hover-strong rounded text-muted transition-colors">
                                                 <RefreshCw className={`w-3.5 h-3.5 ${isVersionsLoading ? 'animate-spin' : ''}`} />
                                              </button>
                                           </div>
                                        </div>
 
-                                       <div className="flex-1 border border-[#333] bg-[#0F0F0F] rounded overflow-hidden flex flex-col shadow-inner">
-                                          <div className="grid grid-cols-3 px-4 py-2 border-b border-[#333] bg-[#242424] text-[10px] font-bold text-neutral-500 uppercase tracking-widest">
+                                       <div className="flex-1 border border-line bg-sunken rounded overflow-hidden flex flex-col shadow-inner">
+                                          <div className="grid grid-cols-3 px-4 py-2 border-b border-line bg-surface text-[10px] font-bold text-faint uppercase tracking-widest">
                                              <div>Version</div>
                                              <div className="text-right">Released</div>
                                              <div className="text-right">Type</div>
                                           </div>
                                           <div className="flex-1 overflow-auto relative">
                                              {isVersionsLoading ? (
-                                                <div className="absolute inset-0 flex items-center justify-center bg-[#0F0F0F]/50">
+                                                <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                    <div className="flex flex-col items-center gap-3">
-                                                      <RefreshCw className="w-8 h-8 text-[#3E8ED0] animate-spin" />
-                                                      <span className="text-xs font-medium text-neutral-500 tracking-wide">Fetching versions...</span>
+                                                      <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
+                                                      <span className="text-xs font-medium text-faint tracking-wide">Fetching versions...</span>
                                                    </div>
                                                 </div>
                                              ) : mcVersions.length === 0 && versionsError ? (
@@ -4509,7 +4509,7 @@ export default function App() {
                                                 if (v.type === 'old_alpha' && versionFilters.Alphas) return true;
                                                 return false;
                                              }).length === 0 ? (
-                                                <div className="flex flex-col items-center justify-center h-full gap-2 text-neutral-600 opacity-50">
+                                                <div className="flex flex-col items-center justify-center h-full gap-2 text-faint">
                                                    <Search className="w-6 h-6" />
                                                    <p className="text-xs">No versions match your filters</p>
                                                 </div>
@@ -4527,14 +4527,14 @@ export default function App() {
                                                       <div
                                                          key={v.id}
                                                          onClick={() => setSelectedAddVersion(v.id)}
-                                                         className={`grid grid-cols-3 px-4 py-2 text-sm font-mono cursor-pointer border-b border-[#1A1A1A] last:border-0 transition-all ${selectedAddVersion === v.id ? 'bg-[#3E8ED0]/20 text-[#3E8ED0] border-l-2 border-l-[#3E8ED0]' : 'text-neutral-400 hover:bg-[#222]'}`}
+                                                         className={`grid grid-cols-3 px-4 py-2 text-sm font-mono cursor-pointer border-b border-line-soft last:border-0 transition-all ${selectedAddVersion === v.id ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                       >
                                                          <div className="flex items-center gap-2">
-                                                            {v.type === 'release' && <Check className={`w-3 h-3 ${selectedAddVersion === v.id ? 'text-[#3E8ED0]' : 'text-emerald-500'}`} />}
+                                                            {v.type === 'release' && <Check className={`w-3 h-3 ${selectedAddVersion === v.id ? 'text-accent-text' : 'text-ok'}`} />}
                                                             <span>{v.id}</span>
                                                          </div>
-                                                         <div className="text-right opacity-50">{new Date(v.releaseTime).toLocaleDateString()}</div>
-                                                         <div className="text-right capitalize text-[10px] font-bold opacity-60">{v.type}</div>
+                                                         <div className="text-right">{new Date(v.releaseTime).toLocaleDateString()}</div>
+                                                         <div className="text-right capitalize text-[10px] font-bold">{v.type}</div>
                                                       </div>
                                                    ))
                                              )}
@@ -4544,18 +4544,18 @@ export default function App() {
                                     )}
 
                                     {/* Bottom Half: Mod Loader selection */}
-                                    <div className="flex-1 flex flex-col p-4 bg-[#141414] overflow-hidden">
+                                    <div className="flex-1 flex flex-col p-4 bg-sunken overflow-hidden">
                                        <div className="flex items-center justify-between mb-3">
-                                          <h4 className="text-sm font-bold text-neutral-300 flex items-center gap-2">
-                                             <Cpu className="w-4 h-4 text-[#3E8ED0]" />
+                                          <h4 className="text-sm font-bold text-soft flex items-center gap-2">
+                                             <Cpu className="w-4 h-4 text-accent-text" />
                                              Mod Loader
                                           </h4>
-                                          <div className="flex bg-[#1E1E1E] rounded p-1 border border-[#323232] overflow-x-auto max-w-full">
+                                          <div className="flex bg-panel rounded p-1 border border-line overflow-x-auto max-w-full">
                                              {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'FOLIA', 'BEDROCK'].map(l => (
                                                 <button
                                                    key={l}
                                                    onClick={() => selectAddLoader(l)}
-                                                   className={`px-3 py-1 rounded text-[10px] font-bold transition-all flex-shrink-0 ${(selectedAddLoader || '').toUpperCase() === l ? 'bg-[#3E8ED0] text-white shadow-md' : 'text-neutral-500 hover:text-white'}`}
+                                                   className={`px-3 py-1 rounded text-[10px] font-bold transition-all flex-shrink-0 ${(selectedAddLoader || '').toUpperCase() === l ? 'bg-accent text-on-solid shadow-md' : 'text-faint hover:text-strong'}`}
                                                 >
                                                    {l}
                                                 </button>
@@ -4564,7 +4564,7 @@ export default function App() {
                                        </div>
 
                                        {selectedAddLoader === 'FOLIA' && (
-                                          <div role="note" className="mb-3 bg-amber-500/10 border border-amber-500/30 p-2.5 rounded flex items-start gap-2 text-[11px] text-amber-400">
+                                          <div role="note" className="mb-3 bg-warn/10 border border-warn/30 p-2.5 rounded flex items-start gap-2 text-[11px] text-warn">
                                              <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
                                              <span>
                                                 {FOLIA_WARNING}
@@ -4572,51 +4572,51 @@ export default function App() {
                                              </span>
                                           </div>
                                        )}
-                                       <div className="flex-1 border border-[#333] bg-[#0F0F0F] rounded overflow-hidden flex flex-col shadow-inner">
+                                       <div className="flex-1 border border-line bg-sunken rounded overflow-hidden flex flex-col shadow-inner">
                                           {selectedAddLoader === 'VANILLA' ? (
-                                             <div className="flex flex-col items-center justify-center h-full text-neutral-500 italic text-xs gap-3 p-8 text-center bg-[url('https://www.transparenttextures.com/patterns/dark-matter.png')] opacity-20">
-                                                <div className="w-12 h-12 rounded-full border border-neutral-700 flex items-center justify-center">
+                                             <div className="flex flex-col items-center justify-center h-full text-faint italic text-xs gap-3 p-8 text-center">
+                                                <div className="w-12 h-12 rounded-full border border-line-strong flex items-center justify-center">
                                                    <Box className="w-6 h-6" />
                                                 </div>
                                                 Vanilla does not require a mod loader.
                                              </div>
                                           ) : isBedrockType(selectedAddLoader) ? (
-                                             <div role="note" className="flex flex-col items-center justify-center h-full text-neutral-400 text-xs gap-3 p-8 text-center">
-                                                <Gamepad2 className="w-6 h-6 text-[#3E8ED0]" />
+                                             <div role="note" className="flex flex-col items-center justify-center h-full text-muted text-xs gap-3 p-8 text-center">
+                                                <Gamepad2 className="w-6 h-6 text-accent-text" />
                                                 {BEDROCK_SERVER_NOTE}
                                              </div>
                                           ) : (
                                              <>
-                                                <div className="grid grid-cols-2 px-4 py-2 border-b border-[#333] bg-[#242424] text-[10px] font-bold text-neutral-500 uppercase tracking-widest">
+                                                <div className="grid grid-cols-2 px-4 py-2 border-b border-line bg-surface text-[10px] font-bold text-faint uppercase tracking-widest">
                                                    <div>Loader Version</div>
                                                    <div className="text-right">Status</div>
                                                 </div>
                                                 <div className="flex-1 overflow-auto relative">
                                                    {isLoaderLoading ? (
-                                                      <div className="absolute inset-0 flex items-center justify-center bg-[#0F0F0F]/50">
+                                                      <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                          <div className="flex flex-col items-center gap-3">
-                                                            <RefreshCw className="w-6 h-6 text-[#3E8ED0] animate-spin" />
-                                                            <span className="text-[10px] text-neutral-500">Scanning versions...</span>
+                                                            <RefreshCw className="w-6 h-6 text-accent-text animate-spin" />
+                                                            <span className="text-[10px] text-faint">Scanning versions...</span>
                                                          </div>
                                                       </div>
                                                    ) : (
-                                                      <div className="divide-y divide-[#1A1A1A]">
+                                                      <div className="divide-y divide-line-soft">
                                                          <div
                                                             onClick={() => setSelectedAddLoaderVersion("latest")}
-                                                            className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${selectedAddLoaderVersion === 'latest' ? 'bg-[#3E8ED0]/20 text-[#3E8ED0] border-l-2 border-l-[#3E8ED0]' : 'text-neutral-400 hover:bg-[#222]'}`}
+                                                            className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${selectedAddLoaderVersion === 'latest' ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                          >
                                                             <div className="font-bold italic">Latest Recommended</div>
-                                                            <div className="text-right text-[10px] opacity-60">AUTO</div>
+                                                            <div className="text-right text-[10px]">AUTO</div>
                                                          </div>
                                                          {loaderVersions.map((lv) => (
                                                             <div
                                                                key={lv.id}
                                                                onClick={() => setSelectedAddLoaderVersion(lv.id)}
-                                                               className={`grid grid-cols-2 px-4 py-2 text-sm font-mono cursor-pointer transition-all ${selectedAddLoaderVersion === lv.id ? 'bg-[#3E8ED0]/20 text-[#3E8ED0] border-l-2 border-l-[#3E8ED0]' : 'text-neutral-400 hover:bg-[#222]'}`}
+                                                               className={`grid grid-cols-2 px-4 py-2 text-sm font-mono cursor-pointer transition-all ${selectedAddLoaderVersion === lv.id ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                             >
                                                                <div>{lv.id}</div>
                                                                <div className="text-right">
-                                                                  <span className={`text-[10px] px-1.5 py-0.5 rounded ${lv.stable ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'}`}>
+                                                                  <span className={`text-[10px] px-1.5 py-0.5 rounded ${lv.stable ? 'bg-ok/10 text-ok border border-ok/20' : 'bg-warn/10 text-warn border border-warn/20'}`}>
                                                                      {lv.stable ? 'STABLE' : 'UNSTABLE'}
                                                                   </span>
                                                                </div>
@@ -4633,17 +4633,17 @@ export default function App() {
                               )}
 
                               {addTab === "import" && (
-                                 <div className="flex flex-col items-center justify-center h-full text-neutral-500 p-20 text-center space-y-6">
-                                    <div className="w-20 h-20 bg-[#3E8ED0]/10 rounded-full flex items-center justify-center border border-[#3E8ED0]/20">
-                                       <Database className="w-10 h-10 text-[#3E8ED0]" />
+                                 <div className="flex flex-col items-center justify-center h-full text-faint p-20 text-center space-y-6">
+                                    <div className="w-20 h-20 bg-accent-line/10 rounded-full flex items-center justify-center border border-accent-line/20">
+                                       <Database className="w-10 h-10 text-accent-text" />
                                     </div>
                                     <div className="space-y-2">
-                                       <h3 className="text-xl font-bold text-white">
+                                       <h3 className="text-xl font-bold text-strong">
                                           {importFile ? "File Selected" : "Import Server / World"}
                                        </h3>
-                                       <p className="text-sm text-neutral-400 max-w-sm">
+                                       <p className="text-sm text-muted max-w-sm">
                                           {importFile ? (
-                                             <span className="font-mono text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded border border-emerald-500/20 block truncate max-w-xs mx-auto">
+                                             <span className="font-mono text-ok bg-ok/10 px-2 py-1 rounded border border-ok/20 block truncate max-w-xs mx-auto">
                                                 {importFile.name}
                                              </span>
                                           ) : (
@@ -4652,7 +4652,7 @@ export default function App() {
                                        </p>
                                     </div>
                                     <div className="flex gap-2">
-                                       <label className="px-6 py-2.5 bg-[#3E8ED0] hover:bg-[#2B6A9E] rounded-lg font-bold text-white transition-all cursor-pointer shadow-lg shadow-[#3E8ED0]/15 text-sm">
+                                       <label className="px-6 py-2.5 bg-accent hover:bg-accent-hover rounded-lg font-bold text-on-solid transition-all cursor-pointer shadow-lg shadow-accent-line/15 text-sm">
                                           {importFile ? "Change Zip File" : "Browse Zip File"}
                                           <input type="file" className="hidden" accept=".zip" onChange={handleImport} />
                                        </label>
@@ -4662,7 +4662,7 @@ export default function App() {
                                                 setImportFile(null);
                                                 setNewName("");
                                              }}
-                                             className="px-6 py-2.5 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-500 rounded-lg font-bold transition-all text-sm"
+                                             className="px-6 py-2.5 bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger rounded-lg font-bold transition-all text-sm"
                                           >
                                              Clear
                                           </button>
@@ -4672,23 +4672,23 @@ export default function App() {
                               )}
 
                               {(addTab === "modrinth" || addTab === "curseforge") && (
-                                 <div className="flex flex-col h-full bg-[#1E1E1E]/50">
-                                    <div className="p-4 bg-[#242424] border-b border-[#323232] flex flex-col gap-3">
+                                 <div className="flex flex-col h-full bg-panel/50">
+                                    <div className="p-4 bg-surface border-b border-line flex flex-col gap-3">
                                        <div className="flex gap-3 w-full">
                                           <div className="flex-1 relative">
-                                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-500" />
+                                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint" />
                                              <input
                                                 type="text"
                                                 placeholder={`Search ${addTab} modpacks...`}
                                                 value={searchModpacks}
                                                 onChange={(e) => setSearchModpacks(e.target.value)}
                                                 onKeyDown={(e) => e.key === 'Enter' && handleModpackSearch(searchModpacks, addTab)}
-                                                className="w-full bg-[#141414] border border-[#3A3A3A] pl-10 pr-4 py-2 rounded focus:outline-none focus:border-[#3E8ED0] text-sm"
+                                                className="w-full bg-sunken border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm"
                                              />
                                           </div>
                                           <button
                                              onClick={() => handleModpackSearch(searchModpacks, addTab)}
-                                             className="px-6 py-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white font-bold rounded text-sm transition-all shadow-lg shadow-[#3E8ED0]/15"
+                                             className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid font-bold rounded text-sm transition-all shadow-lg shadow-accent-line/15"
                                           >
                                              Search
                                           </button>
@@ -4699,35 +4699,35 @@ export default function App() {
                                                 type="checkbox"
                                                 checked={onlyServerSideModpacks}
                                                 onChange={(e) => setOnlyServerSideModpacks(e.target.checked)}
-                                                className="rounded border-[#3A3A3A] bg-[#141414] text-[#3E8ED0] focus:ring-[#3E8ED0]"
+                                                className="rounded border-line bg-sunken text-accent-text focus:ring-accent-line"
                                              />
-                                             <span className="text-xs text-neutral-400 select-none">Show only server-side compatible modpacks</span>
+                                             <span className="text-xs text-muted select-none">Show only server-side compatible modpacks</span>
                                           </label>
                                        )}
                                     </div>
                                     <div className="flex-1 overflow-auto p-4 grid grid-cols-1 gap-2">
                                        {isModpackLoading ? (
-                                          <div className="flex flex-col items-center justify-center h-64 text-neutral-600 gap-3">
+                                          <div className="flex flex-col items-center justify-center h-64 text-faint gap-3">
                                              <RefreshCw className="w-8 h-8 animate-spin" />
                                              <span className="text-sm font-medium">Fetching modpacks...</span>
                                           </div>
                                        ) : modpackSearchError ? (
-                                          <div role="alert" className="flex flex-col items-center justify-center h-64 text-red-400 gap-2 px-6 text-center">
+                                          <div role="alert" className="flex flex-col items-center justify-center h-64 text-danger gap-2 px-6 text-center">
                                              <AlertCircle className="w-10 h-10" />
                                              <p className="text-sm font-medium">Couldn't load modpacks</p>
-                                             <p className="text-xs text-red-400/80 break-words max-w-md">{modpackSearchError}</p>
+                                             <p className="text-xs text-danger break-words max-w-md">{modpackSearchError}</p>
                                              {isCurseForgeKeyError(modpackSearchError) && (
                                                 <button
                                                    type="button"
                                                    onClick={() => openSettings("curseforge")}
-                                                   className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-xs"
+                                                   className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                                 >
                                                    Open CurseForge settings
                                                 </button>
                                              )}
                                           </div>
                                        ) : modpackResults.length === 0 ? (
-                                          <div className="flex flex-col items-center justify-center h-64 text-neutral-600 opacity-40">
+                                          <div className="flex flex-col items-center justify-center h-64 text-faint">
                                              <Box className="w-12 h-12 mb-3" />
                                              <p className="text-sm">Enter keywords to find modpacks</p>
                                           </div>
@@ -4741,25 +4741,25 @@ export default function App() {
                                                    if (!newName || newName === selectedModpack?.name) setNewName(pack.name);
                                                    fetchModpackVersions(pack.id, addTab);
                                                 }}
-                                                className={`flex items-center gap-4 p-3 rounded-lg border cursor-pointer transition-all ${selectedModpack?.id === pack.id ? 'bg-[#3E8ED0]/20 border-[#3E8ED0] shadow-lg shadow-[#3E8ED0]/5' : 'bg-[#222] border-[#333] hover:bg-[#282828] hover:border-[#444]'}`}
+                                                className={`flex items-center gap-4 p-3 rounded-lg border cursor-pointer transition-all ${selectedModpack?.id === pack.id ? 'bg-accent-line/20 border-accent-line shadow-lg shadow-accent-line/5' : 'bg-surface border-line hover:bg-hover-soft hover:border-line-strong'}`}
                                              >
-                                                <div className="w-12 h-12 bg-[#333] rounded overflow-hidden flex-shrink-0 shadow-inner">
-                                                   {pack.icon_url ? <img src={pack.icon_url} className="w-full h-full object-cover" /> : <Box className="w-full h-full p-2 text-neutral-600" />}
+                                                <div className="w-12 h-12 bg-control rounded overflow-hidden flex-shrink-0 shadow-inner">
+                                                   {pack.icon_url ? <img src={pack.icon_url} className="w-full h-full object-cover" /> : <Box className="w-full h-full p-2 text-faint" />}
                                                 </div>
                                                 <div className="flex-1 min-w-0">
                                                    <div className="flex items-center justify-between mb-0.5">
-                                                      <h5 className="font-bold text-[#E0E0E0] truncate text-sm">{pack.name || 'Unknown'}</h5>
-                                                      <span className="text-[10px] font-mono text-neutral-500 bg-[#111] px-1.5 py-0.5 rounded italic">By {pack.author || 'Unknown'}</span>
+                                                      <h5 className="font-bold text-body truncate text-sm">{pack.name || 'Unknown'}</h5>
+                                                      <span className="text-[10px] font-mono text-faint bg-sunken px-1.5 py-0.5 rounded italic">By {pack.author || 'Unknown'}</span>
                                                    </div>
-                                                   <p className="text-[11px] text-neutral-400 line-clamp-1 leading-relaxed">{pack.summary || 'No description provided.'}</p>
+                                                   <p className="text-[11px] text-muted line-clamp-1 leading-relaxed">{pack.summary || 'No description provided.'}</p>
                                                    <div className="flex items-center gap-4 mt-1">
-                                                      <span className="text-[9px] font-bold text-neutral-500 uppercase flex items-center gap-1"><RefreshCw className="w-2.5 h-2.5" /> {(pack.downloads || 0).toLocaleString()} DL</span>
+                                                      <span className="text-[9px] font-bold text-faint uppercase flex items-center gap-1"><RefreshCw className="w-2.5 h-2.5" /> {(pack.downloads || 0).toLocaleString()} DL</span>
                                                    </div>
                                                    {selectedModpack?.id === pack.id && (
-                                                      <div className="mt-3 pt-3 border-t border-[#3E8ED0]/20 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
-                                                         <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider">Select Version</label>
+                                                      <div className="mt-3 pt-3 border-t border-accent-line/20 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
+                                                         <label className="text-[10px] font-bold text-muted uppercase tracking-wider">Select Version</label>
                                                          {isModpackVersionsLoading ? (
-                                                            <div className="flex items-center gap-2 text-xs text-neutral-500">
+                                                            <div className="flex items-center gap-2 text-xs text-faint">
                                                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                                                                <span>Loading versions...</span>
                                                             </div>
@@ -4768,7 +4768,7 @@ export default function App() {
                                                                <select
                                                                   value={selectedModpackVersion}
                                                                   onChange={(e) => setSelectedModpackVersion(e.target.value)}
-                                                                  className="w-full bg-[#141414] border border-[#3E8ED0]/40 rounded p-1.5 text-xs text-[#E0E0E0] focus:outline-none focus:border-[#3E8ED0] font-medium"
+                                                                  className="w-full bg-sunken border border-accent-line/40 rounded p-1.5 text-xs text-body focus:outline-none focus:border-accent-line font-medium"
                                                                >
                                                                   {modpackVersions.map((v: any) => (
                                                                      <option key={v.id} value={v.id}>
@@ -4780,16 +4780,16 @@ export default function App() {
                                                                   const activeVer = modpackVersions.find((v: any) => v.id === selectedModpackVersion);
                                                                   if (!activeVer) return null;
                                                                   return (
-                                                                     <div className="flex flex-wrap gap-x-3 gap-y-1 mt-0.5 text-[10px] text-neutral-500">
+                                                                     <div className="flex flex-wrap gap-x-3 gap-y-1 mt-0.5 text-[10px] text-faint">
                                                                         <span className="flex items-center gap-1">
-                                                                           <span className="font-semibold text-neutral-400">Minecraft:</span> {activeVer.game_versions?.join(', ') || 'N/A'}
+                                                                           <span className="font-semibold text-muted">Minecraft:</span> {activeVer.game_versions?.join(', ') || 'N/A'}
                                                                         </span>
                                                                         <span className="flex items-center gap-1">
-                                                                           <span className="font-semibold text-neutral-400">Loader:</span> {activeVer.loaders?.join(', ') || 'N/A'}
+                                                                           <span className="font-semibold text-muted">Loader:</span> {activeVer.loaders?.join(', ') || 'N/A'}
                                                                         </span>
                                                                         <span className="flex items-center gap-1">
-                                                                           <span className="font-semibold text-neutral-400">Type:</span>
-                                                                           <span className={`px-1 rounded text-[9px] uppercase font-bold ${activeVer.version_type === 'release' ? 'bg-green-500/10 text-green-400' : 'bg-yellow-500/10 text-yellow-400'}`}>
+                                                                           <span className="font-semibold text-muted">Type:</span>
+                                                                           <span className={`px-1 rounded text-[9px] uppercase font-bold ${activeVer.version_type === 'release' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
                                                                               {activeVer.version_type || 'N/A'}
                                                                            </span>
                                                                         </span>
@@ -4812,35 +4812,35 @@ export default function App() {
                            <div className="flex flex-col h-full p-8 overflow-auto animate-in fade-in slide-in-from-right-4 duration-300">
                               <div className="max-w-xl mx-auto w-full space-y-8">
                                  <div className="flex items-center gap-4 mb-2">
-                                    <div className="p-3 bg-[#3E8ED0]/10 rounded-xl border border-[#3E8ED0]/20 text-[#3E8ED0]">
+                                    <div className="p-3 bg-accent-line/10 rounded-xl border border-accent-line/20 text-accent-text">
                                        <Globe className="w-8 h-8" />
                                     </div>
                                     <div>
-                                       <h3 className="text-2xl font-bold text-white">World configuration</h3>
-                                       <p className="text-neutral-500 text-sm">Fine-tune your world generation and gameplay rules.</p>
+                                       <h3 className="text-2xl font-bold text-strong">World configuration</h3>
+                                       <p className="text-faint text-sm">Fine-tune your world generation and gameplay rules.</p>
                                     </div>
                                  </div>
 
                                  <div className="space-y-6">
                                     <div className="space-y-3">
-                                       <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">World Seed</label>
+                                       <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">World Seed</label>
                                        <input
                                           type="text"
                                           value={newSeed}
                                           onChange={(e) => setNewSeed(e.target.value)}
                                           placeholder="Leave empty for random seed..."
-                                          className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm font-mono text-white transition-all hover:border-[#444]"
+                                          className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all hover:border-line-strong"
                                        />
-                                       <p className="text-[10px] text-neutral-600 italic px-1">Supports text and numbers. Minecraft will hash text seeds.</p>
+                                       <p className="text-[10px] text-faint italic px-1">Supports text and numbers. Minecraft will hash text seeds.</p>
                                     </div>
 
                                     <div className="grid grid-cols-2 gap-8">
                                        <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Level Type</label>
+                                          <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
                                           <select
                                              value={newLevelType}
                                              onChange={(e) => setNewLevelType(e.target.value)}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
+                                             className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
                                              {addingBedrock ? (
                                                 BEDROCK_LEVEL_TYPES.map(t => <option key={t.id} value={t.id}>{t.name}</option>)
@@ -4856,11 +4856,11 @@ export default function App() {
                                           </select>
                                        </div>
                                        <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Difficulty</label>
+                                          <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Difficulty</label>
                                           <select
                                              value={newDifficulty}
                                              onChange={(e) => setNewDifficulty(e.target.value)}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
+                                             className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
                                              <option value="peaceful">Peaceful</option>
                                              <option value="easy">Easy</option>
@@ -4872,11 +4872,11 @@ export default function App() {
 
                                     <div className="grid grid-cols-2 gap-8">
                                        <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Game Mode</label>
+                                          <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Game Mode</label>
                                           <select
                                              value={newGamemode}
                                              onChange={(e) => setNewGamemode(e.target.value)}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
+                                             className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
                                              <option value="survival">Survival</option>
                                              <option value="creative">Creative</option>
@@ -4886,10 +4886,10 @@ export default function App() {
                                        </div>
                                        {!addingBedrock && (
                                        <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Structures</label>
+                                          <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
                                           <button
                                              onClick={() => setNewGenerateStructures(!newGenerateStructures)}
-                                             className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${newGenerateStructures ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-400' : 'bg-red-500/5 border-red-500/20 text-red-400'}`}
+                                             className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${newGenerateStructures ? 'bg-ok/5 border-ok/20 text-ok' : 'bg-danger/5 border-danger/20 text-danger'}`}
                                           >
                                              <span className="text-sm font-bold uppercase tracking-wider">{newGenerateStructures ? 'Enabled' : 'Disabled'}</span>
                                              {newGenerateStructures ? <Check className="w-5 h-5" /> : <X className="w-5 h-5" />}
@@ -4900,7 +4900,7 @@ export default function App() {
                                  </div>
 
                                  {/* server.properties settings for the first start (#89) */}
-                                 <div className="bg-[#242424] border border-[#3A3A3A] rounded-2xl shadow-xl">
+                                 <div className="bg-surface border border-line rounded-2xl shadow-xl">
                                     <button
                                        type="button"
                                        onClick={() => setShowNewProperties(!showNewProperties)}
@@ -4908,13 +4908,13 @@ export default function App() {
                                        className="w-full flex items-center justify-between p-5 text-left"
                                     >
                                        <div>
-                                          <h4 className="font-bold text-white text-base">Advanced: server settings</h4>
-                                          <p className="text-xs text-neutral-400">Max players, view distance, PvP, {addingBedrock ? "server name" : "MOTD"} and more. Blank fields use Minecraft's defaults.</p>
+                                          <h4 className="font-bold text-strong text-base">Advanced: server settings</h4>
+                                          <p className="text-xs text-muted">Max players, view distance, PvP, {addingBedrock ? "server name" : "MOTD"} and more. Blank fields use Minecraft's defaults.</p>
                                        </div>
-                                       <ChevronRight className={`w-5 h-5 text-neutral-400 transition-transform ${showNewProperties ? "rotate-90" : ""}`} />
+                                       <ChevronRight className={`w-5 h-5 text-muted transition-transform ${showNewProperties ? "rotate-90" : ""}`} />
                                     </button>
                                     {showNewProperties && (
-                                       <div className="px-5 pb-5 pt-4 border-t border-[#333]">
+                                       <div className="px-5 pb-5 pt-4 border-t border-line">
                                           <ServerPropertiesForm
                                              fields={newPropertyFields}
                                              values={newProperties}
@@ -4928,32 +4928,32 @@ export default function App() {
                                  </div>
 
                                  {/* Server Whitelist & Player Access */}
-                                 <div className="bg-[#242424] border border-[#3A3A3A] p-6 rounded-2xl space-y-4 shadow-xl">
+                                 <div className="bg-surface border border-line p-6 rounded-2xl space-y-4 shadow-xl">
                                     <div className="flex items-center justify-between">
                                        <div className="flex items-center gap-3">
-                                          <div className="p-2 bg-amber-500/10 rounded-lg text-amber-400">
+                                          <div className="p-2 bg-warn/10 rounded-lg text-warn">
                                              <Shield className="w-5 h-5" />
                                           </div>
                                           <div>
-                                             <h4 className="font-bold text-white text-base">Server Whitelist</h4>
-                                             <p className="text-xs text-neutral-400">{addingBedrock ? "Restrict access to specified Xbox gamertags." : "Restrict access to specified Minecraft usernames."}</p>
+                                             <h4 className="font-bold text-strong text-base">Server Whitelist</h4>
+                                             <p className="text-xs text-muted">{addingBedrock ? "Restrict access to specified Xbox gamertags." : "Restrict access to specified Minecraft usernames."}</p>
                                           </div>
                                        </div>
                                        <button
                                           type="button"
                                           onClick={() => setModalWhitelistEnabled(!modalWhitelistEnabled)}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${modalWhitelistEnabled ? 'bg-amber-500' : 'bg-[#333]'}`}
+                                          className={`w-12 h-6 rounded-full transition-all relative ${modalWhitelistEnabled ? 'bg-warn-solid' : 'bg-switch-off'}`}
                                        >
                                           <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${modalWhitelistEnabled ? 'left-7' : 'left-1'}`} />
                                        </button>
                                     </div>
 
-                                    <div className="space-y-3 pt-2 border-t border-[#333]">
+                                    <div className="space-y-3 pt-2 border-t border-line">
                                        <div className="flex items-center justify-between">
-                                          <label className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest block">
+                                          <label className="text-[10px] font-bold text-muted uppercase tracking-widest block">
                                              Allowed Players ({modalWhitelistUsers.length})
                                           </label>
-                                          <span className="text-[10px] text-neutral-500 font-medium">
+                                          <span className="text-[10px] text-faint font-medium">
                                              {modalWhitelistEnabled ? "Whitelist active" : "Whitelist inactive (players saved to server roster)"}
                                           </span>
                                        </div>
@@ -4973,7 +4973,7 @@ export default function App() {
                                                    }
                                                 }}
                                                 placeholder={addingBedrock ? "Enter Xbox gamertag..." : "Enter Minecraft username..."}
-                                                className="flex-1 bg-[#141414] border border-[#3A3A3A] px-3 py-2 rounded-lg text-sm text-white focus:outline-none focus:border-amber-500/50"
+                                                className="flex-1 bg-sunken border border-line px-3 py-2 rounded-lg text-sm text-strong focus:outline-none focus:border-warn/50"
                                              />
                                              <button
                                                 type="button"
@@ -4984,7 +4984,7 @@ export default function App() {
                                                       setModalWhitelistUserDraft("");
                                                    }
                                                 }}
-                                                className="px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-xs rounded-lg border border-amber-500/30 transition-colors"
+                                                className="px-4 py-2 bg-warn/10 hover:bg-warn/20 text-warn font-bold text-xs rounded-lg border border-warn/30 transition-colors"
                                              >
                                                 Add Player
                                              </button>
@@ -4995,7 +4995,7 @@ export default function App() {
                                                 {modalWhitelistUsers.map((u) => (
                                                    <span
                                                       key={u}
-                                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141414] border border-[#3A3A3A] text-xs font-mono text-neutral-200"
+                                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sunken border border-line text-xs font-mono text-body"
                                                    >
                                                       <img
                                                          src={playerAvatarUrl(u, 24)}
@@ -5009,7 +5009,7 @@ export default function App() {
                                                       <button
                                                          type="button"
                                                          onClick={() => setModalWhitelistUsers(modalWhitelistUsers.filter(x => x !== u))}
-                                                         className="text-neutral-500 hover:text-red-400 ml-0.5"
+                                                         className="text-faint hover:text-danger ml-0.5"
                                                       >
                                                          <X className="w-3 h-3" />
                                                       </button>
@@ -5017,7 +5017,7 @@ export default function App() {
                                                 ))}
                                              </div>
                                           ) : (
-                                             <p className="text-xs text-neutral-500 italic">
+                                             <p className="text-xs text-faint italic">
                                                 {modalWhitelistEnabled
                                                    ? "No players added yet. Everyone will be blocked until added to the whitelist."
                                                    : "No players added yet. The whitelist is off, so anyone can join."}
@@ -5026,13 +5026,13 @@ export default function App() {
                                        </div>
                                  </div>
 
-                                 <div className="bg-[#2D2D2D] border border-[#3A3A3A] p-6 rounded-2xl flex gap-5 items-start shadow-xl">
-                                    <div className="p-2 bg-amber-500/10 rounded-lg text-amber-500">
+                                 <div className="bg-raised border border-line p-6 rounded-2xl flex gap-5 items-start shadow-xl">
+                                    <div className="p-2 bg-warn/10 rounded-lg text-warn">
                                        <AlertCircle className="w-6 h-6" />
                                     </div>
                                     <div className="space-y-2">
-                                       <h4 className="font-bold text-neutral-200">World Management Info</h4>
-                                       <p className="text-xs text-neutral-500 leading-relaxed">
+                                       <h4 className="font-bold text-body">World Management Info</h4>
+                                       <p className="text-xs text-faint leading-relaxed">
                                           These settings apply to the world created when the server first starts.
                                           If you change them later, they may only affect newly generated chunks or require a world reset.
                                        </p>
@@ -5046,26 +5046,26 @@ export default function App() {
                   </div>
 
                   {addStep === 2 && (
-                     <div className="px-6 py-3 bg-[#2D2D2D] border-t border-[#3A3A3A]">
+                     <div className="px-6 py-3 bg-raised border-t border-line">
                         <label className="flex items-start gap-2 cursor-pointer">
                            <input
                               type="checkbox"
                               checked={eulaAccepted}
                               onChange={(e) => setEulaAccepted(e.target.checked)}
-                              className="mt-0.5 rounded border-[#3A3A3A] bg-[#141414] text-emerald-500 focus:ring-emerald-500"
+                              className="mt-0.5 rounded border-line bg-sunken text-ok focus:ring-ok"
                            />
                            {addingBedrock ? (
-                              <span className="text-xs text-neutral-300 select-none">
+                              <span className="text-xs text-soft select-none">
                                  I accept the{" "}
-                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Minecraft EULA</a>
+                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">Minecraft EULA</a>
                                  {" "}and the{" "}
-                                 <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Microsoft Privacy Policy</a>
+                                 <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">Microsoft Privacy Policy</a>
                                  , which the Bedrock Dedicated Server is licensed under.
                               </span>
                            ) : (
-                              <span className="text-xs text-neutral-300 select-none">
+                              <span className="text-xs text-soft select-none">
                                  I accept the{" "}
-                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-[#3E8ED0] hover:underline">Minecraft EULA</a>
+                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">Minecraft EULA</a>
                                  . Running a Minecraft server requires it.
                               </span>
                            )}
@@ -5074,19 +5074,19 @@ export default function App() {
                   )}
 
                   {/* Bottom Actions */}
-                  <div className="p-4 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-6">
+                  <div className="p-4 bg-raised border-t border-line flex justify-between items-center px-6">
                      <div className="flex items-center gap-4">
                         <HelpButton topic={`new-${addTab}`} label="Help" className="text-xs font-medium" />
                         {addStep === 2 && <ServerPropertyErrorSummary errors={newPropertyErrors} />}
                         {isCreating && addTab === 'import' && (
                            <div className="flex flex-col gap-1.5 w-64 md:w-80">
-                              <div className="flex justify-between text-xs font-semibold text-neutral-300">
-                                 <span className="text-amber-500 anim-pulse-stepped">{importStatus || "Uploading & extracting..."}</span>
+                              <div className="flex justify-between text-xs font-semibold text-soft">
+                                 <span className="text-warn anim-pulse-stepped">{importStatus || "Uploading & extracting..."}</span>
                                  {importProgress !== null && <span>{importProgress}%</span>}
                               </div>
-                              <div className="w-full h-2 bg-neutral-800 rounded-full overflow-hidden border border-[#3A3A3A]">
+                              <div className="w-full h-2 bg-track rounded-full overflow-hidden border border-line">
                                  <div
-                                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-300 ease-out"
+                                    className="h-full bg-ok-mark rounded-full transition-all duration-300 ease-out"
                                     style={{ width: `${importProgress !== null ? importProgress : 50}%` }}
                                  />
                               </div>
@@ -5097,14 +5097,14 @@ export default function App() {
                         {addStep === 2 && (
                            <button
                               onClick={() => setAddStep(1)}
-                              className="px-6 py-2 rounded bg-transparent hover:bg-[#3A3A3A] text-neutral-400 hover:text-white font-bold transition-all text-sm border border-[#444]"
+                              className="px-6 py-2 rounded bg-transparent hover:bg-hover-strong text-muted hover:text-strong font-bold transition-all text-sm border border-line-strong"
                            >
                               Back
                            </button>
                         )}
                         <button
                            onClick={() => setIsAddModalOpen(false)}
-                           className="px-6 py-2 rounded bg-transparent hover:bg-[#3A3A3A] text-neutral-400 hover:text-white font-bold transition-all text-sm"
+                           className="px-6 py-2 rounded bg-transparent hover:bg-hover-strong text-muted hover:text-strong font-bold transition-all text-sm"
                         >
                            Cancel
                         </button>
@@ -5112,7 +5112,7 @@ export default function App() {
                            <button
                               onClick={() => setAddStep(2)}
                               disabled={!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
-                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/10'
+                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-accent hover:bg-accent-hover text-on-solid shadow-accent-line/10'
                                  }`}
                            >
                               Next <ChevronRight className="w-4 h-4" />
@@ -5122,7 +5122,7 @@ export default function App() {
                               onClick={handleAddInstance}
                               disabled={isCreating || !newName || !eulaAccepted || newPropertiesInvalid}
                               title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
-                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted || newPropertiesInvalid ? 'bg-neutral-800 text-neutral-600 cursor-not-allowed border border-[#333]' : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/10'
+                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted || newPropertiesInvalid ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-ok-solid hover:bg-ok-solid-hover text-on-solid shadow-ok/10'
                                  }`}
                            >
                               {isCreating ? "Creating..." : "Create Instance"}
@@ -5138,15 +5138,15 @@ export default function App() {
          {((isEditModalOpen && (selectedInstance || isGlobalBrowser)) || (embeddedEditor && editorSlot && selectedInstance)) && placeEditor(
             <div
                onMouseDown={embeddedEditor ? undefined : onBackdrop(closeEditModal)}
-               className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-black/70 p-6"}
+               className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-overlay p-6"}
                data-testid={embeddedEditor ? "console-view" : undefined}
             >
                <div className={embeddedEditor
-                  ? "bg-[#242424] border border-[#3A3A3A] rounded-lg w-full h-full flex flex-col overflow-hidden"
-                  : "bg-[#242424] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
+                  ? "bg-surface border border-line rounded-lg w-full h-full flex flex-col overflow-hidden"
+                  : "bg-surface border border-line rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
                   {embeddedEditor ? (
                      /* Console view: the tabs that live on the main page */
-                     <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-[#3A3A3A] bg-[#2B2B2B] overflow-x-auto overflow-y-hidden">
+                     <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-line bg-raised overflow-x-auto overflow-y-hidden">
                         {[
                            { tab: "logs", label: "Console", Icon: Terminal },
                            { tab: "mods", label: editingBedrock ? "Add-ons" : "Mods", Icon: Box },
@@ -5163,7 +5163,7 @@ export default function App() {
                                  if (tab === "files") fetchFileList(selectedInstance?.id || null);
                                  if (tab === "logs") setLogView("console");
                               }}
-                              className={`flex items-center gap-2 px-3 py-2 rounded-t text-sm font-medium border-b-2 -mb-px transition-colors ${editTab === tab ? 'border-[#3E8ED0] text-white bg-[#242424]' : 'border-transparent text-neutral-400 hover:text-neutral-200'}`}
+                              className={`flex items-center gap-2 px-3 py-2 rounded-t text-sm font-medium border-b-2 -mb-px transition-colors ${editTab === tab ? 'border-accent-line text-strong bg-surface' : 'border-transparent text-muted hover:text-body'}`}
                            >
                               <Icon className="w-4 h-4" />
                               {label}
@@ -5173,47 +5173,47 @@ export default function App() {
                            {configChanged && (
                               <>
                                  <ServerPropertyErrorSummary errors={editPropertyErrors} />
-                                 <span className="text-[11px] text-amber-500 font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Unsaved Changes</span>
+                                 <span className="text-[11px] text-warn font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Unsaved Changes</span>
                                  <button
                                     onClick={handleSaveConfig}
                                     disabled={isSaving || editPropertiesInvalid}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#3E8ED0] hover:bg-[#2B6A9E] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold"
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-solid text-xs font-bold"
                                  >
                                     {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                                     Save Changes
                                  </button>
                               </>
                            )}
-                           <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-4 h-4" />
+                           <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-4 h-4" />
                         </div>
                      </div>
                   ) : (
                   /* Header */
-                  <div className="px-6 py-4 border-b border-[#3A3A3A] flex justify-between items-center gap-4 bg-[#2B2B2B]">
+                  <div className="px-6 py-4 border-b border-line flex justify-between items-center gap-4 bg-raised">
                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="p-1.5 bg-[#3E8ED0]/10 rounded border border-[#3E8ED0]/30 shrink-0">
-                           <Edit className="w-5 h-5 text-[#3E8ED0]" />
+                        <div className="p-1.5 bg-accent-line/10 rounded border border-accent-line/30 shrink-0">
+                           <Edit className="w-5 h-5 text-accent-text" />
                         </div>
                         <div className="flex flex-col gap-1 min-w-0">
                            <div className="flex items-center gap-3 min-w-0">
-                              <h2 className="text-xl font-bold text-[#E0E0E0] truncate min-w-0" title={isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
+                              <h2 className="text-xl font-bold text-body truncate min-w-0" title={isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
                                  {isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
                               </h2>
                               {!isGlobalBrowser && selectedInstance && (
-                                 <div className="flex items-center gap-2 bg-[#1A1A1A] border border-[#3A3A3A] px-2.5 py-0.5 rounded-full shrink-0">
+                                 <div className="flex items-center gap-2 bg-inset border border-line px-2.5 py-0.5 rounded-full shrink-0">
                                     <span className="relative flex h-2 w-2">
                                        {statuses[selectedInstance.id]?.is_ready && !statuses[selectedInstance.id]?.is_paused && (
-                                          <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400"></span>
+                                          <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-ok-mark"></span>
                                        )}
-                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${statuses[selectedInstance.id]?.is_running ? (statuses[selectedInstance.id]?.is_paused ? 'bg-sky-500' : statuses[selectedInstance.id]?.is_ready ? 'bg-emerald-500' : 'bg-amber-500 anim-pulse-stepped') : 'bg-neutral-500'}`}></span>
+                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${statuses[selectedInstance.id]?.is_running ? (statuses[selectedInstance.id]?.is_paused ? 'bg-info-mark' : statuses[selectedInstance.id]?.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped') : 'bg-faint'}`}></span>
                                     </span>
-                                    <span className="text-[11px] font-medium text-neutral-300">
+                                    <span className="text-[11px] font-medium text-soft">
                                        {connectionLost ? 'Unknown' : !statuses[selectedInstance.id]?.is_running
                                           ? (statuses[selectedInstance.id]?.startup_status === "Stopping..." ? 'Stopping' : 'Offline')
                                           : (statuses[selectedInstance.id]?.is_paused ? 'Sleeping' : statuses[selectedInstance.id]?.is_ready ? 'Online' : (statuses[selectedInstance.id]?.startup_status || 'Starting...'))}
                                     </span>
                                     {statuses[selectedInstance.id]?.is_ready && playerLists[selectedInstance.id]?.available && (
-                                       <span className="text-[11px] font-mono text-neutral-500 border-l border-[#3A3A3A] pl-2 flex items-center gap-1" title={playerLists[selectedInstance.id].players.join(", ") || "No players online"} data-testid="edit-player-count">
+                                       <span className="text-[11px] font-mono text-faint border-l border-line pl-2 flex items-center gap-1" title={playerLists[selectedInstance.id].players.join(", ") || "No players online"} data-testid="edit-player-count">
                                           <Users className="w-3 h-3" /> {playerLists[selectedInstance.id].online}/{playerLists[selectedInstance.id].max}
                                        </span>
                                     )}
@@ -5225,8 +5225,8 @@ export default function App() {
                         </div>
                      </div>
                      <div className="flex items-center gap-2 shrink-0">
-                        <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-5 h-5" />
-                        <button onClick={closeEditModal} className="p-1 hover:bg-[#3A3A3A] rounded-full text-neutral-400 hover:text-white transition" title="Close">
+                        <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-5 h-5" />
+                        <button onClick={closeEditModal} className="p-1 hover:bg-hover-strong rounded-full text-muted hover:text-strong transition" title="Close">
                            <X className="w-6 h-6" />
                         </button>
                      </div>
@@ -5236,21 +5236,21 @@ export default function App() {
                   <div className="flex flex-1 overflow-hidden">
                      {/* Left Sidebar Tabs */}
                      {!embeddedEditor && (
-                     <div className="w-56 bg-[#1E1E1E] border-r border-[#3A3A3A] p-4 flex flex-col justify-between min-h-0">
+                     <div className="w-56 bg-panel border-r border-line p-4 flex flex-col justify-between min-h-0">
                         {/* Tabs scroll on short windows so Save Changes below always stays visible */}
                         <div className="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
                            {/* Global Folders isn't about a server */}
                            {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("logs")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Terminal className="w-4 h-4" />
                               Console
                            </button>
                            <button
                               onClick={() => setEditTab("version")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "version" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "version" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Database className="w-4 h-4" />
                               Versions
@@ -5258,7 +5258,7 @@ export default function App() {
                            {!editingBedrock && (
                            <button
                               onClick={() => setEditTab("loader")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "loader" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "loader" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Cpu className="w-4 h-4" />
                               Loaders
@@ -5270,7 +5270,7 @@ export default function App() {
                                  setEditTab("files");
                                  fetchFileList(isGlobalBrowser ? null : (selectedInstance?.id || null));
                               }}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "files" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "files" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Folder className="w-4 h-4" />
                               Files
@@ -5278,28 +5278,28 @@ export default function App() {
                            {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("world")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "world" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "world" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Globe className="w-4 h-4" />
                               World
                            </button>
                            <button
                               onClick={() => setEditTab("properties")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
                               Server Settings
                            </button>
                            <button
                               onClick={() => setEditTab("backups")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "backups" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "backups" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Archive className="w-4 h-4" />
                               Backups
                            </button>
                            <button
                               onClick={() => setEditTab("mods")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Box className="w-4 h-4" />
                               {editingBedrock ? "Add-ons" : "Mods"}
@@ -5307,7 +5307,7 @@ export default function App() {
                            {!!config.environment?.["MODRINTH_MODPACK"] && (
                            <button
                               onClick={() => setEditTab("modpack")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "modpack" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "modpack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Package className="w-4 h-4" />
                               Modpack
@@ -5315,14 +5315,14 @@ export default function App() {
                            )}
                            <button
                               onClick={() => setEditTab("resource-pack")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "resource-pack" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "resource-pack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Layers className="w-4 h-4" />
                               Resource Packs
                            </button>
                            <button
                               onClick={() => setEditTab("config")}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "config" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "config" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
                               Configuration
@@ -5333,7 +5333,7 @@ export default function App() {
                                  setEditTab("users");
                                  if (!editingBedrock) banList.refresh();
                               }}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "users" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "users" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Users className="w-4 h-4" />
                               User Management
@@ -5343,7 +5343,7 @@ export default function App() {
 
                         <div className="mt-auto pt-4 flex flex-col gap-2 shrink-0">
                            {!isGlobalBrowser && configChanged && (
-                              <div className="text-[10px] text-amber-500 font-bold mb-1 flex items-center gap-1">
+                              <div className="text-[10px] text-warn font-bold mb-1 flex items-center gap-1">
                                  <AlertCircle className="w-3 h-3" /> Unsaved Changes
                               </div>
                            )}
@@ -5353,8 +5353,8 @@ export default function App() {
                                  onClick={handleSaveConfig}
                                  disabled={isSaving || editPropertiesInvalid || !configChanged}
                                  className={`w-full flex items-center justify-center gap-2 font-bold py-2 rounded shadow-lg transition-all ${editPropertiesInvalid || !configChanged
-                                       ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed opacity-50'
-                                       : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white'
+                                       ? 'bg-control text-faint cursor-not-allowed opacity-50'
+                                       : 'bg-accent hover:bg-accent-hover text-on-solid'
                                     }`}
                               >
                                  {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
@@ -5366,14 +5366,14 @@ export default function App() {
                      )}
 
                      {/* Main Area */}
-                     <div className="flex-1 bg-[#1A1A1A] flex flex-col min-w-0 overflow-hidden">
+                     <div className="flex-1 bg-inset flex flex-col min-w-0 overflow-hidden">
                         {needsConfig && !configLoaded && (
-                           <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center text-neutral-400" role="status">
+                           <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center text-muted" role="status">
                               {configError ? (
                                  <>
-                                    <AlertCircle className="w-6 h-6 text-red-400" />
+                                    <AlertCircle className="w-6 h-6 text-danger" />
                                     <p>Couldn't load this server's settings: {configError}</p>
-                                    <button onClick={() => selectedId && fetchConfig(selectedId)} className="px-4 py-2 rounded bg-[#323232] hover:bg-[#3A3A3A] text-neutral-200 text-sm font-bold">Try again</button>
+                                    <button onClick={() => selectedId && fetchConfig(selectedId)} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold">Try again</button>
                                  </>
                               ) : (
                                  <>
@@ -5389,37 +5389,37 @@ export default function App() {
                         )}
 
                         {editTab === "logs" && logView === "console" && (
-                           <div className="flex flex-col h-full bg-[#181818] overflow-hidden">
+                           <div className="flex flex-col h-full bg-inset overflow-hidden">
                               {/* Header with Title, Checkboxes, and Actions */}
-                              <div className="flex flex-wrap justify-between items-center gap-3 px-5 py-3 border-b border-[#2C2C2C] bg-[#222222]">
+                              <div className="flex flex-wrap justify-between items-center gap-3 px-5 py-3 border-b border-line-soft bg-surface">
                                  <div className="flex flex-wrap items-center gap-5">
                                     <div className="flex items-center gap-2">
-                                       <Terminal className="w-5 h-5 text-[#3E8ED0]" />
-                                       <span className="text-base font-bold text-white">Console</span>
+                                       <Terminal className="w-5 h-5 text-accent-text" />
+                                       <span className="text-base font-bold text-strong">Console</span>
                                        <button
                                           type="button"
                                           onClick={() => setLogView("crash")}
-                                          className="ml-2 flex items-center gap-1.5 px-2 py-1 rounded border border-[#3A3A3A] text-xs text-neutral-400 hover:text-white hover:bg-[#323232] transition-colors"
+                                          className="ml-2 flex items-center gap-1.5 px-2 py-1 rounded border border-line text-xs text-muted hover:text-strong hover:bg-hover transition-colors"
                                        >
                                           <Skull className="w-3.5 h-3.5" /> Crash Report
                                        </button>
                                     </div>
                                     <div className="flex items-center gap-4 text-xs select-none">
-                                       <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white transition-colors">
+                                       <label className="flex items-center gap-1.5 cursor-pointer text-soft hover:text-strong transition-colors">
                                           <input
                                              type="checkbox"
                                              checked={logWrapLines}
                                              onChange={(e) => setLogWrapLines(e.target.checked)}
-                                             className="w-4 h-4 rounded border-[#404040] bg-[#1A1A1A] text-[#3E8ED0] accent-[#3E8ED0] cursor-pointer"
+                                             className="w-4 h-4 rounded border-line bg-inset text-accent-text accent-accent-line cursor-pointer"
                                           />
                                           <span>Wrap lines</span>
                                        </label>
-                                       <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white transition-colors">
+                                       <label className="flex items-center gap-1.5 cursor-pointer text-soft hover:text-strong transition-colors">
                                           <input
                                              type="checkbox"
                                              checked={logColorLines}
                                              onChange={(e) => setLogColorLines(e.target.checked)}
-                                             className="w-4 h-4 rounded border-[#404040] bg-[#1A1A1A] text-[#3E8ED0] accent-[#3E8ED0] cursor-pointer"
+                                             className="w-4 h-4 rounded border-line bg-inset text-accent-text accent-accent-line cursor-pointer"
                                           />
                                           <span>Color lines</span>
                                        </label>
@@ -5427,31 +5427,31 @@ export default function App() {
                                  </div>
 
                                  <div className="flex items-center gap-2.5">
-                                    <div className="flex bg-[#141414] border border-[#333] p-0.5 rounded">
+                                    <div className="flex bg-sunken border border-line p-0.5 rounded">
                                        <button
                                           onClick={() => setIsVerbose(false)}
-                                          className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${!isVerbose ? 'bg-[#3E8ED0] text-white shadow-sm' : 'text-neutral-400 hover:text-neutral-200'}`}
+                                          className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${!isVerbose ? 'bg-accent text-on-solid shadow-sm' : 'text-muted hover:text-body'}`}
                                        >
                                           Simplified
                                        </button>
                                        <button
                                           onClick={() => setIsVerbose(true)}
-                                          className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${isVerbose ? 'bg-[#3E8ED0] text-white shadow-sm' : 'text-neutral-400 hover:text-neutral-200'}`}
+                                          className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${isVerbose ? 'bg-accent text-on-solid shadow-sm' : 'text-muted hover:text-body'}`}
                                        >
                                           Verbose
                                        </button>
                                     </div>
                                     <button
                                        onClick={handleCopyLogs}
-                                       className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2D2D2D] hover:bg-[#3D3D3D] text-neutral-200 hover:text-white border border-[#404040] rounded text-xs font-medium transition-colors cursor-pointer"
+                                       className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors cursor-pointer"
                                        title="Copy log output to clipboard"
                                     >
-                                       {logCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                                       {logCopied ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
                                        <span>{logCopied ? "Copied" : "Copy"}</span>
                                     </button>
                                     <button
                                        onClick={handleClearLogs}
-                                       className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2D2D2D] hover:bg-[#3D3D3D] text-neutral-200 hover:text-white border border-[#404040] rounded text-xs font-medium transition-colors cursor-pointer"
+                                       className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors cursor-pointer"
                                        title="Clear console view"
                                     >
                                        <Trash2 className="w-3.5 h-3.5" />
@@ -5463,10 +5463,10 @@ export default function App() {
                                           setFollowLatest(true);
                                           setConsoleStreamKey(k => k + 1);
                                        }}
-                                       className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2D2D2D] hover:bg-[#3D3D3D] text-neutral-200 hover:text-white border border-[#404040] rounded text-xs font-medium transition-colors cursor-pointer"
+                                       className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors cursor-pointer"
                                        title="Reconnect to the server's live output"
                                     >
-                                       <RefreshCw className={`w-3.5 h-3.5 ${isLogsLoading ? 'animate-spin text-[#3E8ED0]' : ''}`} />
+                                       <RefreshCw className={`w-3.5 h-3.5 ${isLogsLoading ? 'animate-spin text-accent-text' : ''}`} />
                                        <span>Refresh</span>
                                     </button>
                                  </div>
@@ -5481,12 +5481,12 @@ export default function App() {
                                  data-testid="console-output"
                                  // Scrolling up stops following new output; back at the bottom, it follows again
                                  onScroll={(e) => setFollowLatest(isScrolledToBottom(e.currentTarget))}
-                                 className={`flex-1 min-h-0 bg-[#0D0D0D] p-4 overflow-auto text-xs font-mono selection:bg-[#3E8ED0]/40 shadow-inner scrollbar-custom ${
+                                 className={`flex-1 min-h-0 bg-console p-4 overflow-auto text-xs font-mono selection:bg-accent-line/40 shadow-inner scrollbar-custom ${
                                     logWrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre overflow-x-auto'
                                  }`}
                               >
                                  {displayLogLines.length === 0 ? (
-                                    <span className="text-neutral-500 italic">
+                                    <span className="text-faint italic">
                                        {logs ? "No logs match current filter." : (isLogsLoading ? "Connecting..." : "Waiting for output...")}
                                     </span>
                                  ) : (
@@ -5501,33 +5501,33 @@ export default function App() {
                                        const isCurrentMatch = matchingLineIndices.length > 0 && matchingLineIndices[currentMatchIndex] === idx;
                                        const isMatch = matchingLineIndices.includes(idx);
 
-                                       let lineStyle = "text-neutral-300";
+                                       let lineStyle = "text-soft";
                                        let containerStyle = "";
 
                                        if (logColorLines) {
                                           if (isCommand) {
-                                             lineStyle = "text-[#4ADE80] font-semibold";
-                                             containerStyle = "bg-[#14532D]/30 border border-emerald-800/30 px-1.5 py-0.5 rounded my-0.5";
+                                             lineStyle = "text-ok font-semibold";
+                                             containerStyle = "bg-ok/20 border border-ok/40 px-1.5 py-0.5 rounded my-0.5";
                                           } else if (isError) {
-                                             lineStyle = "text-[#F87171] font-semibold";
-                                             containerStyle = "bg-[#7F1D1D]/25 border border-red-900/30 px-1.5 py-0.5 rounded my-0.5";
+                                             lineStyle = "text-danger font-semibold";
+                                             containerStyle = "bg-danger/20 border border-danger/40 px-1.5 py-0.5 rounded my-0.5";
                                           } else if (isWarn) {
-                                             lineStyle = "text-[#FBBF24]";
-                                             containerStyle = "bg-[#78350F]/20 border border-amber-900/30 px-1.5 py-0.5 rounded my-0.5";
+                                             lineStyle = "text-warn";
+                                             containerStyle = "bg-warn/20 border border-warn/40 px-1.5 py-0.5 rounded my-0.5";
                                           } else if (isPlayer) {
-                                             lineStyle = "text-[#2DD4BF] font-medium";
+                                             lineStyle = "text-teal font-medium";
                                           } else if (isLauncherMeta) {
-                                             lineStyle = "text-[#C084FC] font-medium";
+                                             lineStyle = "text-violet font-medium";
                                           } else if (isInfo) {
-                                             lineStyle = "text-[#60A5FA]";
+                                             lineStyle = "text-info";
                                           }
                                        }
 
                                        let matchHighlight = "";
                                        if (isCurrentMatch) {
-                                          matchHighlight = " ring-2 ring-yellow-400 bg-yellow-500/20";
+                                          matchHighlight = " ring-2 ring-warn bg-warn/20";
                                        } else if (isMatch) {
-                                          matchHighlight = " bg-yellow-500/10";
+                                          matchHighlight = " bg-warn/10";
                                        }
 
                                        let content: React.ReactNode = line;
@@ -5541,8 +5541,8 @@ export default function App() {
                                                       key={pIdx}
                                                       className={`${
                                                          isCurrentMatch
-                                                            ? 'bg-yellow-400 text-neutral-950 font-bold ring-1 ring-yellow-300'
-                                                            : 'bg-yellow-500/50 text-yellow-100 font-semibold'
+                                                            ? 'bg-warn-solid text-on-solid font-bold ring-1 ring-warn'
+                                                            : 'bg-control-strong text-strong font-semibold'
                                                       } rounded px-0.5 py-0`}
                                                    >
                                                       {part}
@@ -5568,7 +5568,7 @@ export default function App() {
                               {!followLatest && (
                                  <button
                                     onClick={handleJumpToLatest}
-                                    className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white text-xs font-bold shadow-lg"
+                                    className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent hover:bg-accent-hover text-on-solid text-xs font-bold shadow-lg"
                                  >
                                     <ArrowDown className="w-3.5 h-3.5" /> Jump to latest
                                  </button>
@@ -5576,9 +5576,9 @@ export default function App() {
                               </div>
 
                               {/* Search and Find Row */}
-                              <div className="flex items-center gap-2 bg-[#202020] border-t border-[#2C2C2C] px-4 py-2.5">
+                              <div className="flex items-center gap-2 bg-panel border-t border-line-soft px-4 py-2.5">
                                  <div className="relative flex-1">
-                                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" />
+                                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
                                     <input
                                        type="text"
                                        placeholder="Search"
@@ -5593,10 +5593,10 @@ export default function App() {
                                              handleFindNext();
                                           }
                                        }}
-                                       className="w-full bg-[#141414] border border-[#333] pl-9 pr-24 py-1.5 rounded text-xs text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-[#3E8ED0]"
+                                       className="w-full bg-sunken border border-line pl-9 pr-24 py-1.5 rounded text-xs text-body placeholder-faint focus:outline-none focus:border-accent-line"
                                     />
                                     {logSearchQuery.trim() && (
-                                       <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-neutral-400 font-mono select-none">
+                                       <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-muted font-mono select-none">
                                           {matchingLineIndices.length > 0
                                              ? `${currentMatchIndex + 1} of ${matchingLineIndices.length}`
                                              : "No match"}
@@ -5606,16 +5606,16 @@ export default function App() {
                                  <button
                                     onClick={handleFindNext}
                                     disabled={matchingLineIndices.length === 0}
-                                    className="px-4 py-1.5 bg-[#2D2D2D] hover:bg-[#3D3D3D] disabled:opacity-40 disabled:hover:bg-[#2D2D2D] text-neutral-200 hover:text-white border border-[#404040] rounded text-xs font-medium transition-colors select-none cursor-pointer"
+                                    className="px-4 py-1.5 bg-raised hover:bg-hover-strong disabled:opacity-40 disabled:hover:bg-hover-soft text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors select-none cursor-pointer"
                                  >
                                     Find
                                  </button>
                               </div>
 
                               {/* Command Input Row: off until the server takes commands (RCON up) */}
-                              <div className="flex items-center bg-[#1A1A1A] p-3 gap-3 border-t border-[#2C2C2C]">
+                              <div className="flex items-center bg-inset p-3 gap-3 border-t border-line-soft">
                                  {!commandsAccepted && (
-                                    <span className="text-xs font-medium text-amber-500 whitespace-nowrap" role="note" data-testid="command-unavailable">
+                                    <span className="text-xs font-medium text-warn whitespace-nowrap" role="note" data-testid="command-unavailable">
                                        {!selectedStatus?.is_running ? "Server offline" : serverStopping ? "Server stopping" : "Server starting"}
                                     </span>
                                  )}
@@ -5623,7 +5623,7 @@ export default function App() {
                                     type="text"
                                     aria-label="Console command"
                                     placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : (selectedStatus?.is_running ? "Commands open once the server is up" : "Start the server to send commands")}
-                                    className="flex-1 bg-[#121212] border border-[#333] px-3 py-2 rounded text-emerald-400 font-mono text-sm focus:outline-none focus:border-[#3E8ED0]"
+                                    className="flex-1 bg-sunken border border-line px-3 py-2 rounded text-ok font-mono text-sm focus:outline-none focus:border-accent-line"
                                     value={consoleCommand}
                                     onChange={(e) => setConsoleCommand(e.target.value)}
                                     onKeyDown={(e) => {
@@ -5661,9 +5661,9 @@ export default function App() {
                                  <button
                                     onClick={() => handleSendCommand(selectedInstance?.id || "", consoleCommand)}
                                     disabled={isExecuting || !commandsAccepted}
-                                    className="px-4 py-2 bg-[#2D2D2D] hover:bg-[#3D3D3D] disabled:opacity-50 disabled:cursor-not-allowed rounded text-xs font-bold text-neutral-300 hover:text-white transition-colors flex items-center gap-2 border border-[#404040] cursor-pointer"
+                                    className="px-4 py-2 bg-raised hover:bg-hover-strong disabled:opacity-50 disabled:cursor-not-allowed rounded text-xs font-bold text-soft hover:text-strong transition-colors flex items-center gap-2 border border-line cursor-pointer"
                                  >
-                                    {isExecuting ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3E8ED0]" /> : <Terminal className="w-3.5 h-3.5" />}
+                                    {isExecuting ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" /> : <Terminal className="w-3.5 h-3.5" />}
                                     Send
                                  </button>
                               </div>
@@ -5671,42 +5671,42 @@ export default function App() {
                         )}
 
                         {editTab === "users" && (
-                           <div className="flex flex-col h-full p-8 overflow-auto scrollbar-custom text-[#E0E0E0]">
+                           <div className="flex flex-col h-full p-8 overflow-auto scrollbar-custom text-body">
                               <div className="max-w-4xl w-full mx-auto space-y-6">
                                  {/* Header with Whitelist Toggle */}
-                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#2D2D2D]">
+                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-line-soft">
                                     <div className="flex items-center gap-3">
-                                       <div className="p-2.5 rounded-xl bg-[#3E8ED0]/10 border border-[#3E8ED0]/30 text-[#3E8ED0]">
+                                       <div className="p-2.5 rounded-xl bg-accent-line/10 border border-accent-line/30 text-accent-text">
                                           <Users className="w-6 h-6" />
                                        </div>
                                        <div>
                                           <h3 className="text-xl font-bold tracking-tight">User Management</h3>
-                                          <p className="text-xs text-neutral-400">{editingBedrock ? "Manage the allowlist and operators by Xbox gamertag." : "Manage player access, whitelist gating, and operator permissions."}</p>
+                                          <p className="text-xs text-muted">{editingBedrock ? "Manage the allowlist and operators by Xbox gamertag." : "Manage player access, whitelist gating, and operator permissions."}</p>
                                        </div>
                                     </div>
 
                                     {/* Whitelist (On/Off) Toggle Switch */}
-                                    <div className="flex items-center gap-3 bg-[#242424] border border-[#3A3A3A] px-4 py-2.5 rounded-xl shadow-lg">
+                                    <div className="flex items-center gap-3 bg-surface border border-line px-4 py-2.5 rounded-xl shadow-lg">
                                        <div className="flex items-center gap-2">
-                                          <Shield className={`w-4 h-4 transition-colors ${usersWhitelistOn ? 'text-amber-400' : 'text-neutral-500'}`} />
+                                          <Shield className={`w-4 h-4 transition-colors ${usersWhitelistOn ? 'text-warn' : 'text-faint'}`} />
                                           <div className="flex flex-col">
-                                             <span className="text-xs font-bold text-neutral-200 uppercase tracking-wider">{editingBedrock ? "Allowlist" : "Whitelist"}</span>
-                                             <span className="text-[10px] text-neutral-500 font-medium">Access Restriction</span>
+                                             <span className="text-xs font-bold text-body uppercase tracking-wider">{editingBedrock ? "Allowlist" : "Whitelist"}</span>
+                                             <span className="text-[10px] text-faint font-medium">Access Restriction</span>
                                           </div>
                                        </div>
                                        <button
                                           type="button"
                                           onClick={() => setUsersWhitelistOn(on => !on)}
                                           aria-label={editingBedrock ? "Toggle Allowlist" : "Toggle Whitelist"}
-                                          className={`w-12 h-6 rounded-full transition-all relative outline-none focus:ring-2 focus:ring-[#3E8ED0]/40 ${usersWhitelistOn ? 'bg-amber-500 shadow-md shadow-amber-500/25' : 'bg-neutral-800 border border-neutral-700'
+                                          className={`w-12 h-6 rounded-full transition-all relative outline-none focus:ring-2 focus:ring-accent-line/40 ${usersWhitelistOn ? 'bg-warn-solid shadow-md shadow-warn/25' : 'bg-switch-off border border-line-strong'
                                              }`}
                                        >
                                           <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all shadow ${usersWhitelistOn ? 'left-7' : 'left-1'
                                              }`} />
                                        </button>
                                        <span className={`px-2.5 py-0.5 rounded text-[10px] font-bold border transition-all ${usersWhitelistOn
-                                             ? 'bg-amber-500/20 border-amber-500/50 text-amber-400'
-                                             : 'bg-neutral-800 border-neutral-700 text-neutral-500'
+                                             ? 'bg-warn/20 border-warn/50 text-warn'
+                                             : 'bg-control border-line-strong text-faint'
                                           }`}>
                                           {usersWhitelistOn ? 'ON' : 'OFF'}
                                        </span>
@@ -5719,20 +5719,20 @@ export default function App() {
                                        role="alert"
                                        className={`flex flex-col gap-2.5 p-4 rounded-xl border text-xs ${
                                           userPermissionSync.status === "pending_retry"
-                                             ? "bg-red-500/10 border-red-500/40 text-red-200"
-                                             : "bg-amber-500/10 border-amber-500/40 text-amber-200"
+                                             ? "bg-danger/10 border-danger/40 text-danger"
+                                             : "bg-warn/10 border-warn/40 text-warn"
                                        }`}
                                     >
                                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                                           <div className="flex items-start gap-2.5">
-                                             <AlertTriangle className={`w-4 h-4 shrink-0 mt-0.5 ${userPermissionSync.status === "pending_retry" ? "text-red-400" : "text-amber-400"}`} />
+                                             <AlertTriangle className={`w-4 h-4 shrink-0 mt-0.5 ${userPermissionSync.status === "pending_retry" ? "text-danger" : "text-warn"}`} />
                                              <div className="space-y-1">
                                                 <div className="font-bold">
                                                    {userPermissionSync.status === "pending_retry"
                                                       ? "Saved to disk — live permission sync failed"
                                                       : "Saved to disk — restart required"}
                                                 </div>
-                                                <p className="text-neutral-300">{userPermissionSync.summary}</p>
+                                                <p className="text-soft">{userPermissionSync.summary}</p>
                                              </div>
                                           </div>
                                           {userPermissionSync.retry_recommended && selectedInstance && (
@@ -5740,7 +5740,7 @@ export default function App() {
                                                 type="button"
                                                 disabled={isUsersSyncRetrying}
                                                 onClick={() => retryInstanceUserSync(selectedInstance.id)}
-                                                className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-400/50 text-red-100 font-bold text-xs transition-all disabled:opacity-50"
+                                                className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-danger/10 hover:bg-danger/20 border border-danger/50 text-danger font-bold text-xs transition-all disabled:opacity-50"
                                              >
                                                 <RefreshCw className={`w-3.5 h-3.5 ${isUsersSyncRetrying ? "animate-spin" : ""}`} />
                                                 Retry Live Sync
@@ -5748,10 +5748,10 @@ export default function App() {
                                           )}
                                        </div>
                                        {userPermissionSync.failed_commands && userPermissionSync.failed_commands.length > 0 && (
-                                          <ul className="pl-6 space-y-1 text-[11px] font-mono text-red-200/90 list-disc">
+                                          <ul className="pl-6 space-y-1 text-[11px] font-mono text-danger list-disc">
                                              {userPermissionSync.failed_commands.map((f, i) => (
                                                 <li key={`${f.command}-${i}`}>
-                                                   <span>{f.command}</span>: <span className="font-sans text-neutral-300">{f.error}</span>
+                                                   <span>{f.command}</span>: <span className="font-sans text-soft">{f.error}</span>
                                                 </li>
                                              ))}
                                           </ul>
@@ -5761,8 +5761,8 @@ export default function App() {
 
                                  {/* State Notification Banner */}
                                  {usersWhitelistOn ? (
-                                    <div className="flex items-center gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-300">
-                                       <Shield className="w-4 h-4 text-amber-400 shrink-0" />
+                                    <div className="flex items-center gap-3 p-3.5 bg-warn/10 border border-warn/30 rounded-xl text-xs text-warn">
+                                       <Shield className="w-4 h-4 text-warn shrink-0" />
                                        <div>
                                           {editingBedrock
                                              ? <><span className="font-bold">Allowlist On:</span> Only allowlisted, active players below can join this server.</>
@@ -5770,25 +5770,25 @@ export default function App() {
                                        </div>
                                     </div>
                                  ) : (
-                                    <div className="flex items-center gap-3 p-3.5 bg-[#242424] border border-[#3A3A3A] rounded-xl text-xs text-neutral-400">
-                                       <Users className="w-4 h-4 text-neutral-500 shrink-0" />
+                                    <div className="flex items-center gap-3 p-3.5 bg-surface border border-line rounded-xl text-xs text-muted">
+                                       <Users className="w-4 h-4 text-faint shrink-0" />
                                        <div>
                                           {editingBedrock
-                                             ? <><span className="font-bold text-neutral-300">Allowlist Off:</span> Anyone can join. The players below are kept for when you turn the allowlist on.</>
-                                             : <><span className="font-bold text-neutral-300">Standard Access Active:</span> Whitelist gating is disabled. Standard user access rules apply without whitelist gating.</>}
+                                             ? <><span className="font-bold text-soft">Allowlist Off:</span> Anyone can join. The players below are kept for when you turn the allowlist on.</>
+                                             : <><span className="font-bold text-soft">Standard Access Active:</span> Whitelist gating is disabled. Standard user access rules apply without whitelist gating.</>}
                                        </div>
                                     </div>
                                  )}
 
                                  {/* Add Player Section (Fully functional regardless of whitelist state) */}
-                                 <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-xl relative z-20">
-                                    <div className="px-4 py-3 bg-[#2D2D2D] border-b border-[#3A3A3A] flex justify-between items-center bg-gradient-to-r from-[#2D2D2D] to-[#242424] rounded-t-xl">
-                                       <span className="text-xs font-bold text-neutral-200 uppercase tracking-wider">Add Player</span>
+                                 <div className="bg-surface border border-line rounded-xl shadow-xl relative z-20">
+                                    <div className="px-4 py-3 bg-raised border-b border-line flex justify-between items-center  rounded-t-xl">
+                                       <span className="text-xs font-bold text-body uppercase tracking-wider">Add Player</span>
                                     </div>
                                     <div className="p-5 space-y-4">
                                        <div className="flex gap-2">
                                           <div className="relative flex-1 group">
-                                             <div className="absolute left-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded bg-[#1A1A1A] border border-[#333] flex items-center justify-center overflow-hidden">
+                                             <div className="absolute left-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded bg-inset border border-line flex items-center justify-center overflow-hidden">
                                                 {userSearchPreview ? (
                                                    <img
                                                       src={playerAvatarUrl(userSearchPreview.uuid || userSearchPreview.name, 32)}
@@ -5800,7 +5800,7 @@ export default function App() {
                                                       }}
                                                    />
                                                 ) : (
-                                                   <Users className="w-3 h-3 text-neutral-600" />
+                                                   <Users className="w-3 h-3 text-faint" />
                                                 )}
                                              </div>
                                              <input
@@ -5843,30 +5843,30 @@ export default function App() {
                                                    }
                                                 }}
                                                 placeholder={editingBedrock ? "Xbox gamertag..." : "Minecraft Gamertag..."}
-                                                className="w-full bg-[#1A1A1A] border border-[#333] pl-12 pr-4 py-3 rounded-lg focus:outline-none focus:border-[#3E8ED0]/60 text-sm placeholder:text-neutral-700 transition-all font-medium text-neutral-200"
+                                                className="w-full bg-inset border border-line pl-12 pr-4 py-3 rounded-lg focus:outline-none focus:border-accent-line/60 text-sm placeholder:text-faint transition-all font-medium text-body"
                                              />
                                              {isUserSearchVerifying && (
                                                 <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                                                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-600" />
+                                                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-faint" />
                                                 </div>
                                              )}
                                              {userSearchPreview && (
-                                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-[#3E8ED0]/80 bg-[#3E8ED0]/10 px-2 py-0.5 rounded border border-[#3E8ED0]/30">
+                                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold text-accent-text bg-accent-line/10 px-2 py-0.5 rounded border border-accent-line/30">
                                                    FOUND
                                                 </div>
                                              )}
 
                                              {/* Autocomplete Dropdown (2-3 gamertags) */}
                                              {isUserSearchFocused && userSearchText.trim().length >= 1 && userSearchSuggestions.length > 0 && (
-                                                <div className="absolute top-full left-0 right-0 mt-2 bg-[#1C1C1C] border-2 border-[#3E8ED0]/70 rounded-xl shadow-[0_16px_45px_rgba(0,0,0,0.95)] z-50 overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
-                                                   <div className="px-4 py-2.5 bg-[#252525] border-b border-[#353535] flex justify-between items-center text-[10px] font-bold text-neutral-300 uppercase tracking-wider">
-                                                      <span className="flex items-center gap-1.5 text-[#3E8ED0]">
+                                                <div className="absolute top-full left-0 right-0 mt-2 bg-inset border-2 border-accent-line/70 rounded-xl shadow-[0_16px_45px_rgba(0,0,0,0.95)] z-50 overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
+                                                   <div className="px-4 py-2.5 bg-surface border-b border-line flex justify-between items-center text-[10px] font-bold text-soft uppercase tracking-wider">
+                                                      <span className="flex items-center gap-1.5 text-accent-text">
                                                          <Users className="w-3.5 h-3.5" />
                                                          Suggested Gamertags ({userSearchSuggestions.length})
                                                       </span>
-                                                      <span className="text-neutral-500 font-normal">Click or Tab to autocomplete</span>
+                                                      <span className="text-faint font-normal">Click or Tab to autocomplete</span>
                                                    </div>
-                                                   <div className="divide-y divide-[#2B2B2B]">
+                                                   <div className="divide-y divide-line-soft">
                                                       {userSearchSuggestions.map((sug: { name: string; uuid?: string }) => (
                                                          <div
                                                             key={sug.name}
@@ -5876,24 +5876,24 @@ export default function App() {
                                                                setUserSearchPreview({ name: sug.name, uuid: sug.uuid || "" });
                                                                setIsUserSearchFocused(false);
                                                             }}
-                                                            className="flex items-center gap-3.5 px-4 py-3 hover:bg-[#2A2A2A] cursor-pointer transition-colors group"
+                                                            className="flex items-center gap-3.5 px-4 py-3 hover:bg-hover-soft cursor-pointer transition-colors group"
                                                          >
                                                             <img
                                                                src={playerAvatarUrl(sug.uuid || sug.name, 32)}
                                                                alt=""
-                                                               className="w-7 h-7 rounded-md border border-[#444] shadow-sm shrink-0 bg-[#141414]"
+                                                               className="w-7 h-7 rounded-md border border-line-strong shadow-sm shrink-0 bg-sunken"
                                                                onError={(e) => {
                                                                   showFallbackAvatar(e.currentTarget, sug.name, 32);
                                                                }}
                                                             />
                                                             <div className="flex flex-col min-w-0">
-                                                               <span className="text-sm font-bold text-neutral-200 group-hover:text-white truncate">
+                                                               <span className="text-sm font-bold text-body group-hover:text-strong truncate">
                                                                   {sug.name}
                                                                </span>
-                                                               {sug.uuid && <span className="text-[10px] font-mono text-neutral-500 truncate">{sug.uuid}</span>}
+                                                               {sug.uuid && <span className="text-[10px] font-mono text-faint truncate">{sug.uuid}</span>}
                                                             </div>
                                                             <div className="ml-auto flex items-center">
-                                                               <span className="text-[10px] font-bold text-[#3E8ED0] bg-[#3E8ED0]/15 px-2.5 py-1 rounded-md border border-[#3E8ED0]/30 group-hover:bg-[#3E8ED0] group-hover:text-white transition-all shadow-sm">
+                                                               <span className="text-[10px] font-bold text-accent-text bg-accent-line/15 px-2.5 py-1 rounded-md border border-accent-line/30 group-hover:bg-accent group-hover:text-on-solid transition-all shadow-sm">
                                                                   Autocomplete
                                                                </span>
                                                             </div>
@@ -5930,28 +5930,28 @@ export default function App() {
                                                    setIsUserSearchFocused(false);
                                                 }
                                              }}
-                                             className="px-6 py-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] rounded-lg text-sm font-bold transition-all text-white shadow-md shadow-[#3E8ED0]/15"
+                                             className="px-6 py-2 bg-accent hover:bg-accent-hover rounded-lg text-sm font-bold transition-all text-on-solid shadow-md shadow-accent-line/15"
                                           >
                                              Add Player
                                           </button>
                                        </div>
-                                       {userSearchProblem && <p role="status" className="text-xs text-amber-400 message-warning">{lookupMessage(userSearchProblem)}</p>}
+                                       {userSearchProblem && <p role="status" className="text-xs text-warn text-warn">{lookupMessage(userSearchProblem)}</p>}
                                     </div>
                                  </div>
 
                                  {/* Players List Table */}
-                                 <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl overflow-hidden shadow-xl">
-                                    <div className="px-4 py-3 bg-[#2D2D2D] border-b border-[#3A3A3A] flex justify-between items-center bg-gradient-to-r from-[#2D2D2D] to-[#242424]">
-                                       <span className="text-xs font-bold text-neutral-200 uppercase tracking-wider">Managed Players ({instanceUsers.length})</span>
+                                 <div className="bg-surface border border-line rounded-xl overflow-hidden shadow-xl">
+                                    <div className="px-4 py-3 bg-raised border-b border-line flex justify-between items-center ">
+                                       <span className="text-xs font-bold text-body uppercase tracking-wider">Managed Players ({instanceUsers.length})</span>
                                     </div>
 
                                     {isUsersLoading ? (
                                        <div className="flex flex-col items-center justify-center py-12 gap-3">
-                                          <RefreshCw className="w-8 h-8 text-[#3E8ED0] animate-spin" />
-                                          <span className="text-xs text-neutral-500">Loading user lists...</span>
+                                          <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
+                                          <span className="text-xs text-faint">Loading user lists...</span>
                                        </div>
                                     ) : instanceUsers.length === 0 ? (
-                                       <div className="flex flex-col items-center justify-center py-12 text-neutral-600 text-sm gap-2">
+                                       <div className="flex flex-col items-center justify-center py-12 text-faint text-sm gap-2">
                                           <Users className="w-8 h-8 opacity-20" />
                                           <span className="italic">No players configured on this server.</span>
                                        </div>
@@ -5959,7 +5959,7 @@ export default function App() {
                                        <div className="overflow-x-auto">
                                           <table className="w-full text-left border-collapse text-xs">
                                              <thead>
-                                                <tr className="border-b border-[#2D2D2D] text-[10px] font-bold text-neutral-500 uppercase tracking-wider">
+                                                <tr className="border-b border-line-soft text-[10px] font-bold text-faint uppercase tracking-wider">
                                                    <th className="px-5 py-3.5">Player</th>
                                                    <th className="px-5 py-3.5">Account Status</th>
                                                    <th className="px-5 py-3.5">{editingBedrock ? "Allowlist" : "Whitelist"}</th>
@@ -5967,20 +5967,20 @@ export default function App() {
                                                    <th className="px-5 py-3.5 text-right">Actions</th>
                                                 </tr>
                                              </thead>
-                                             <tbody className="divide-y divide-[#2D2D2D]">
+                                             <tbody className="divide-y divide-line-soft">
                                                 {instanceUsers.map((user, idx) => (
-                                                   <tr key={user.name} className={`hover:bg-[#2A2A2A]/40 transition-colors ${user.active === false ? 'opacity-60 bg-black/20' : ''}`}>
+                                                   <tr key={user.name} className={`hover:bg-hover-soft transition-colors ${user.active === false ? 'bg-sunken text-faint' : ''}`}>
                                                       <td className="px-5 py-3 flex items-center gap-3">
                                                          {editingBedrock ? (
                                                             // A gamertag isn't a Java account, so there's no skin to show
-                                                            <div className="w-7 h-7 rounded bg-[#141414] border border-[#333] flex items-center justify-center">
-                                                               <Users className="w-3.5 h-3.5 text-neutral-600" />
+                                                            <div className="w-7 h-7 rounded bg-sunken border border-line flex items-center justify-center">
+                                                               <Users className="w-3.5 h-3.5 text-faint" />
                                                             </div>
                                                          ) : (
                                                             <img
                                                                src={playerAvatarUrl(user.uuid || user.name, 32)}
                                                                alt=""
-                                                               className="w-7 h-7 rounded bg-[#141414] border border-[#333]"
+                                                               className="w-7 h-7 rounded bg-sunken border border-line"
                                                                onError={(e) => {
                                                                   showFallbackAvatar(e.currentTarget, user.name, 32);
                                                                }}
@@ -5988,13 +5988,13 @@ export default function App() {
                                                          )}
                                                          <div className="flex flex-col min-w-0">
                                                             <span className="flex items-center gap-2 min-w-0">
-                                                               <span className={`text-sm font-bold truncate max-w-[14rem] ${user.active === false ? 'text-neutral-500 line-through' : 'text-neutral-200'}`} title={user.name}>{user.name}</span>
+                                                               <span className={`text-sm font-bold truncate max-w-[14rem] ${user.active === false ? 'text-faint line-through' : 'text-body'}`} title={user.name}>{user.name}</span>
                                                                {selectedInstance && <OnlineBadge list={playerLists[selectedInstance.id]} name={user.name} />}
                                                                <BannedBadge banned={banList.isBanned(user.name)} />
                                                             </span>
                                                             {editingBedrock
-                                                               ? user.xuid && <span className="text-[9px] font-mono text-neutral-600">XUID {user.xuid}</span>
-                                                               : user.uuid && <span className="text-[9px] font-mono text-neutral-600">{user.uuid}</span>}
+                                                               ? user.xuid && <span className="text-[9px] font-mono text-faint">XUID {user.xuid}</span>
+                                                               : user.uuid && <span className="text-[9px] font-mono text-faint">{user.uuid}</span>}
                                                          </div>
                                                       </td>
                                                       <td className="px-5 py-3">
@@ -6004,8 +6004,8 @@ export default function App() {
                                                                setInstanceUsers(prev => prev.map((u, i) => i === idx ? { ...u, active: u.active === false ? true : false } : u));
                                                             }}
                                                             className={`px-3 py-1 rounded text-[10px] font-bold transition-all border ${user.active !== false
-                                                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25'
-                                                                  : 'bg-rose-500/15 border-rose-500/40 text-rose-400 hover:bg-rose-500/25'
+                                                                  ? 'bg-ok/10 border-ok/40 text-ok hover:bg-ok/20'
+                                                                  : 'bg-danger/10 border-danger/40 text-danger hover:bg-danger/20'
                                                                }`}
                                                             title={user.active !== false ? "Click to deactivate player access" : "Click to activate player access"}
                                                          >
@@ -6019,8 +6019,8 @@ export default function App() {
                                                                setInstanceUsers(prev => prev.map((u, i) => i === idx ? { ...u, whitelisted: !u.whitelisted } : u));
                                                             }}
                                                             className={`px-3 py-1 rounded text-[10px] font-bold transition-all border ${user.whitelisted
-                                                                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-400 hover:bg-amber-500/30'
-                                                                  : 'bg-neutral-800 border-neutral-700 text-neutral-500 hover:bg-neutral-700 hover:text-neutral-300'
+                                                                  ? 'bg-warn/10 border-warn/50 text-warn hover:bg-warn/20'
+                                                                  : 'bg-control border-line-strong text-faint hover:bg-hover-strong hover:text-soft'
                                                                }`}
                                                             title={editingBedrock ? "Toggle whether the player is on the allowlist" : "Toggle player whitelist eligibility"}
                                                          >
@@ -6041,7 +6041,7 @@ export default function App() {
                                                                   level: val
                                                                } : u));
                                                             }}
-                                                            className="w-44 bg-[#141414] border border-[#333] p-1.5 rounded text-xs text-neutral-300 focus:outline-none focus:border-[#3E8ED0]/40"
+                                                            className="w-44 bg-sunken border border-line p-1.5 rounded text-xs text-soft focus:outline-none focus:border-accent-line/40"
                                                          >
                                                             {editingBedrock ? (<>
                                                                {/* Bedrock has no operator levels */}
@@ -6080,7 +6080,7 @@ export default function App() {
                                                             onClick={() => {
                                                                setInstanceUsers(prev => prev.filter((_, i) => i !== idx));
                                                             }}
-                                                            className="p-1.5 bg-[#3D2525]/30 hover:bg-red-500/20 text-red-400 rounded border border-red-500/20 transition-all"
+                                                            className="p-1.5 bg-danger/10 hover:bg-danger/20 text-danger rounded border border-danger/20 transition-all"
                                                             title="Remove player"
                                                          >
                                                             <Trash2 className="w-3.5 h-3.5" />
@@ -6096,7 +6096,7 @@ export default function App() {
                                  </div>
 
                                  {editingBedrock && (
-                                    <div role="note" className="flex flex-col gap-1.5 p-3.5 bg-[#242424] border border-[#3A3A3A] rounded-xl text-xs text-neutral-400">
+                                    <div role="note" className="flex flex-col gap-1.5 p-3.5 bg-surface border border-line rounded-xl text-xs text-muted">
                                        <span>{BEDROCK_OPS_NOTE}</span>
                                        <span>{BEDROCK_NO_BAN_NOTE}</span>
                                     </div>
@@ -6116,11 +6116,11 @@ export default function App() {
                                  )}
 
                                  {/* Save Panel */}
-                                 <div className="flex justify-end gap-3 pt-4 border-t border-[#3A3A3A]">
+                                 <div className="flex justify-end gap-3 pt-4 border-t border-line">
                                     <button
                                        type="button"
                                        onClick={() => fetchInstanceUsers(selectedInstance?.id || "")}
-                                       className="px-5 py-2.5 rounded-lg text-neutral-400 hover:bg-[#323232] hover:text-white font-bold transition-all text-xs"
+                                       className="px-5 py-2.5 rounded-lg text-muted hover:bg-hover hover:text-strong font-bold transition-all text-xs"
                                     >
                                        Discard Changes
                                     </button>
@@ -6128,7 +6128,7 @@ export default function App() {
                                        type="button"
                                        onClick={() => saveInstanceUsers(selectedInstance?.id || "")}
                                        disabled={isUsersSaving || !usersLoaded}
-                                       className="px-6 disabled:opacity-50 disabled:cursor-not-allowed py-2.5 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded-lg font-bold text-xs shadow-md shadow-[#3E8ED0]/15 transition-all flex items-center gap-2"
+                                       className="px-6 disabled:opacity-50 disabled:cursor-not-allowed py-2.5 bg-accent hover:bg-accent-hover text-on-solid rounded-lg font-bold text-xs shadow-md shadow-accent-line/15 transition-all flex items-center gap-2"
                                     >
                                        {isUsersSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                                        Save User Configuration
@@ -6144,9 +6144,9 @@ export default function App() {
                               <div className="flex flex-col gap-6">
                                  <div>
                                     <h3 className="text-xl font-bold mb-2 flex items-center gap-2">
-                                       <Database className="text-[#3E8ED0]" /> Minecraft Version
+                                       <Database className="text-accent-text" /> Minecraft Version
                                     </h3>
-                                    <p className="text-neutral-400 text-sm mb-6">
+                                    <p className="text-muted text-sm mb-6">
                                        {editingBedrock
                                           ? "Choose which Bedrock Dedicated Server release to run, or type an exact version like 1.21.50.07 to pin it."
                                           : "Select the base version of Minecraft for this instance. This will pull the appropriate server JAR."}
@@ -6154,11 +6154,11 @@ export default function App() {
                                  </div>
 
                                  <div className="space-y-4">
-                                    <label className="block text-sm font-medium text-neutral-300">Current Version</label>
+                                    <label className="block text-sm font-medium text-soft">Current Version</label>
                                     <div className="flex gap-2">
                                        <input
                                           type="text"
-                                          className="flex-1 bg-[#141414] border border-[#3A3A3A] p-3 rounded focus:outline-none focus:border-[#3E8ED0] text-[#E0E0E0] font-mono"
+                                          className="flex-1 bg-sunken border border-line p-3 rounded focus:outline-none focus:border-accent-line text-body font-mono"
                                           value={config.environment["VERSION"] || "latest"}
                                           onChange={(e) => setConfig(prev => ({
                                              ...prev,
@@ -6174,25 +6174,25 @@ export default function App() {
                                           onChange={(v) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, VERSION: v } }))}
                                        />
                                     ) : (<>
-                                    <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg overflow-hidden h-72 flex flex-col">
-                                       <div className="p-3 bg-[#2D2D2D] border-b border-[#3A3A3A] flex justify-between items-center">
-                                          <span className="text-xs font-bold text-neutral-400 uppercase tracking-widest">Available Versions</span>
-                                          <div className="text-[10px] bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/20">Official Manifest</div>
+                                    <div className="bg-surface border border-line rounded-lg overflow-hidden h-72 flex flex-col">
+                                       <div className="p-3 bg-raised border-b border-line flex justify-between items-center">
+                                          <span className="text-xs font-bold text-muted uppercase tracking-widest">Available Versions</span>
+                                          <div className="text-[10px] bg-ok/10 text-ok px-2 py-0.5 rounded border border-ok/20">Official Manifest</div>
                                        </div>
                                        <div className="overflow-auto flex-1">
                                           {mcVersions.length === 0 && versionsError && !isVersionsLoading ? (
                                              <VersionsError message={versionsError} retry={fetchMcVersions} />
                                           ) : mcVersions.length === 0 ? (
-                                             <div className="p-8 text-center text-neutral-500 italic">Loading versions...</div>
+                                             <div className="p-8 text-center text-faint italic">Loading versions...</div>
                                           ) : (
                                              mcVersions.slice(0, 50).map((v: any) => (
                                                 <div
                                                    key={v.id}
                                                    onClick={() => handleVersionClick(v.id)}
-                                                   className={`px-4 py-2.5 flex items-center justify-between cursor-pointer border-b border-[#2D2D2D] transition-colors ${config.environment["VERSION"] === v.id ? 'bg-[#3E8ED0]/20 text-[#3E8ED0]' : 'hover:bg-[#2D2D2D]'}`}
+                                                   className={`px-4 py-2.5 flex items-center justify-between cursor-pointer border-b border-line-soft transition-colors ${config.environment["VERSION"] === v.id ? 'bg-accent-line/20 text-accent-text' : 'hover:bg-hover-soft'}`}
                                                 >
                                                    <span className="font-mono text-sm">{v.id}</span>
-                                                   <span className={`text-[10px] px-2 py-0.5 rounded uppercase font-bold ${v.type === 'release' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-orange-500/20 text-orange-400'}`}>
+                                                   <span className={`text-[10px] px-2 py-0.5 rounded uppercase font-bold ${v.type === 'release' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
                                                       {v.type}
                                                    </span>
                                                 </div>
@@ -6200,7 +6200,7 @@ export default function App() {
                                           )}
                                        </div>
                                     </div>
-                                    <p className="text-xs text-neutral-500 mt-2">Showing the 50 most recent versions from Mojang manifest.</p>
+                                    <p className="text-xs text-faint mt-2">Showing the 50 most recent versions from Mojang manifest.</p>
                                     </>)}
                                  </div>
                               </div>
@@ -6209,12 +6209,12 @@ export default function App() {
 
                         {shownTab === "loader" && (
                            <div className="flex flex-col h-full p-8 max-w-2xl mx-auto w-full overflow-auto scrollbar-custom">
-                              <div className="flex flex-col gap-6 text-neutral-300">
+                              <div className="flex flex-col gap-6 text-soft">
                                  <div>
                                     <h3 className="text-xl font-bold mb-2 flex items-center gap-2">
-                                       <Cpu className="text-[#3E8ED0]" /> Mod Loader
+                                       <Cpu className="text-accent-text" /> Mod Loader
                                     </h3>
-                                    <p className="text-neutral-400 text-sm">Choose how Minecraft should load its mods. Vanilla has no mod support.</p>
+                                    <p className="text-muted text-sm">Choose how Minecraft should load its mods. Vanilla has no mod support.</p>
                                  </div>
 
                                  <div className="grid grid-cols-2 gap-4">
@@ -6236,13 +6236,13 @@ export default function App() {
                                              if (environment[CROSSPLAY_ENV] === "true" && !supportsCrossplay(l.id)) environment[CROSSPLAY_ENV] = "false";
                                              return { ...prev, environment };
                                           })}
-                                          className={`p-4 rounded-lg border-2 cursor-pointer transition-all ${config.environment["TYPE"] === l.id ? 'border-[#3E8ED0] bg-[#3E8ED0]/10' : 'border-[#333] hover:border-[#444] bg-[#222]'}`}
+                                          className={`p-4 rounded-lg border-2 cursor-pointer transition-all ${config.environment["TYPE"] === l.id ? 'border-accent-line bg-accent-line/10' : 'border-line hover:border-line-strong bg-surface'}`}
                                        >
                                           <div className="flex items-center gap-3 mb-2">
-                                             <l.icon className={`w-5 h-5 ${config.environment["TYPE"] === l.id ? 'text-[#3E8ED0]' : 'text-neutral-500'}`} />
+                                             <l.icon className={`w-5 h-5 ${config.environment["TYPE"] === l.id ? 'text-accent-text' : 'text-faint'}`} />
                                              <span className="font-bold">{l.name}</span>
                                           </div>
-                                          <p className="text-xs text-neutral-500 leading-tight">{l.desc}</p>
+                                          <p className="text-xs text-faint leading-tight">{l.desc}</p>
                                        </div>
                                     ))}
                                  </div>
@@ -6254,13 +6254,13 @@ export default function App() {
 
                                  {config.environment["TYPE"] !== "VANILLA" && (
                                     <>
-                                       <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-amber-400">
+                                       <div className="bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn">
                                           <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
                                           <p>Warning: Changing the mod loader type or version may cause existing mods to stop loading or fail to start. Ensure your mods are compatible with the selected loader and version.</p>
                                        </div>
 
                                        {config.environment["TYPE"] === "FOLIA" && (
-                                          <div role="note" className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-amber-400">
+                                          <div role="note" className="bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn">
                                              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
                                              <p>
                                                 {FOLIA_WARNING}
@@ -6269,31 +6269,31 @@ export default function App() {
                                           </div>
                                        )}
 
-                                       <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg overflow-hidden h-60 flex flex-col">
-                                          <div className="grid grid-cols-2 px-4 py-2.5 border-b border-[#3A3A3A] bg-[#2D2D2D] text-[10px] font-bold text-neutral-400 uppercase tracking-widest">
+                                       <div className="bg-surface border border-line rounded-lg overflow-hidden h-60 flex flex-col">
+                                          <div className="grid grid-cols-2 px-4 py-2.5 border-b border-line bg-raised text-[10px] font-bold text-muted uppercase tracking-widest">
                                              <div>Loader Version</div>
                                              <div className="text-right">Status</div>
                                           </div>
                                           <div className="flex-1 overflow-auto relative">
                                              {isLoaderLoading ? (
-                                                <div className="absolute inset-0 flex items-center justify-center bg-[#0F0F0F]/50">
+                                                <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                    <div className="flex flex-col items-center gap-3">
-                                                      <RefreshCw className="w-5 h-5 text-[#3E8ED0] animate-spin" />
-                                                      <span className="text-[10px] text-neutral-500">Scanning versions...</span>
+                                                      <RefreshCw className="w-5 h-5 text-accent-text animate-spin" />
+                                                      <span className="text-[10px] text-faint">Scanning versions...</span>
                                                    </div>
                                                 </div>
                                              ) : (
-                                                <div className="divide-y divide-[#1A1A1A]">
+                                                <div className="divide-y divide-line-soft">
                                                    <div
                                                       onClick={() => setConfig(prev => {
                                                          const environment = { ...prev.environment };
                                                          delete environment[loaderVersionKey(environment["TYPE"])];
                                                          return { ...prev, environment };
                                                       })}
-                                                      className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${(!config.environment[loaderVersionKey(config.environment["TYPE"])] || config.environment[loaderVersionKey(config.environment["TYPE"])] === 'latest') ? 'bg-[#3E8ED0]/20 text-[#3E8ED0] border-l-2 border-l-[#3E8ED0]' : 'text-neutral-400 hover:bg-[#222]'}`}
+                                                      className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${(!config.environment[loaderVersionKey(config.environment["TYPE"])] || config.environment[loaderVersionKey(config.environment["TYPE"])] === 'latest') ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                    >
                                                       <div className="font-bold italic">Latest Recommended</div>
-                                                      <div className="text-right text-[10px] opacity-60">AUTO</div>
+                                                      <div className="text-right text-[10px]">AUTO</div>
                                                    </div>
                                                    {loaderVersions.map((lv) => (
                                                       <div
@@ -6302,11 +6302,11 @@ export default function App() {
                                                             ...prev,
                                                             environment: { ...prev.environment, [loaderVersionKey(prev.environment["TYPE"])]: lv.id }
                                                          }))}
-                                                         className={`grid grid-cols-2 px-4 py-2 text-sm font-mono cursor-pointer transition-all ${config.environment[loaderVersionKey(config.environment["TYPE"])] === lv.id ? 'bg-[#3E8ED0]/20 text-[#3E8ED0] border-l-2 border-l-[#3E8ED0]' : 'text-neutral-400 hover:bg-[#222]'}`}
+                                                         className={`grid grid-cols-2 px-4 py-2 text-sm font-mono cursor-pointer transition-all ${config.environment[loaderVersionKey(config.environment["TYPE"])] === lv.id ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                       >
                                                          <div>{lv.id}</div>
                                                          <div className="text-right">
-                                                            <span className={`text-[10px] px-1.5 py-0.5 rounded ${lv.stable ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'}`}>
+                                                            <span className={`text-[10px] px-1.5 py-0.5 rounded ${lv.stable ? 'bg-ok/10 text-ok border border-ok/20' : 'bg-warn/10 text-warn border border-warn/20'}`}>
                                                                {lv.stable ? 'STABLE' : 'UNSTABLE'}
                                                             </span>
                                                          </div>
@@ -6327,14 +6327,14 @@ export default function App() {
                               <div className="max-w-2xl mx-auto w-full space-y-8">
                                  <div>
                                     <div className="flex items-center gap-3 mb-2">
-                                       <Settings className="w-8 h-8 text-[#3E8ED0]" />
-                                       <h3 className="text-2xl font-bold text-white">Server Settings</h3>
+                                       <Settings className="w-8 h-8 text-accent-text" />
+                                       <h3 className="text-2xl font-bold text-strong">Server Settings</h3>
                                     </div>
-                                    <p className="text-neutral-500 text-sm">
-                                       Common <span className="font-mono text-neutral-400">server.properties</span> settings. Isopod keeps them in the server's
+                                    <p className="text-faint text-sm">
+                                       Common <span className="font-mono text-muted">server.properties</span> settings. Isopod keeps them in the server's
                                        environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.
                                     </p>
-                                    <p className="text-amber-500/80 text-sm font-medium mt-2" role="note">
+                                    <p className="text-warn text-sm font-medium mt-2" role="note">
                                        {selectedStatus?.is_running
                                           ? "The server is running. Saving restarts it to apply these settings."
                                           : "Click Save to keep your changes. They apply the next time the server starts."}
@@ -6352,7 +6352,7 @@ export default function App() {
                                        onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value.replace(/\$/g, "$$$$") } }))}
                                     />
                                  ) : (
-                                    <div className="flex items-center gap-2 text-sm text-neutral-500"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
+                                    <div className="flex items-center gap-2 text-sm text-faint"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
                                  )}
                               </div>
                            </div>
@@ -6386,16 +6386,16 @@ export default function App() {
                               <div className="max-w-2xl mx-auto w-full space-y-10">
                                  <div>
                                     <div className="flex items-center gap-3 mb-2">
-                                       <Globe className="w-8 h-8 text-[#3E8ED0]" />
-                                       <h3 className="text-2xl font-bold text-white">World Settings</h3>
+                                       <Globe className="w-8 h-8 text-accent-text" />
+                                       <h3 className="text-2xl font-bold text-strong">World Settings</h3>
                                     </div>
-                                    <p className="text-neutral-500 text-sm">Configure your world generation and core gameplay settings.
-                                       <span className="text-amber-500/80 ml-1 font-medium">Note: Most changes require a server restart.</span></p>
+                                    <p className="text-faint text-sm">Configure your world generation and core gameplay settings.
+                                       <span className="text-warn ml-1 font-medium">Note: Most changes require a server restart.</span></p>
                                  </div>
 
                                  <div className="grid grid-cols-1 gap-8">
                                     <div className="space-y-3">
-                                       <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">World Seed</label>
+                                       <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">World Seed</label>
                                        <div className="relative group">
                                           <input
                                              type="text"
@@ -6405,22 +6405,22 @@ export default function App() {
                                                 environment: { ...prev.environment, [worldEnv.seed]: e.target.value }
                                              }))}
                                              placeholder="Random Seed"
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm font-mono text-white transition-all group-hover:border-[#444]"
+                                             className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all group-hover:border-line-strong"
                                           />
                                        </div>
-                                       <p className="text-[10px] text-neutral-600 pl-1 italic">Used for terrain generation. Changing this won't alter already generated terrain.</p>
+                                       <p className="text-[10px] text-faint pl-1 italic">Used for terrain generation. Changing this won't alter already generated terrain.</p>
                                     </div>
 
                                     <div className="grid grid-cols-2 gap-8">
                                        <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Level Type</label>
+                                          <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
                                           <select
                                              value={config.environment["LEVEL_TYPE"] || "DEFAULT"}
                                              onChange={(e) => setConfig(prev => ({
                                                 ...prev,
                                                 environment: { ...prev.environment, LEVEL_TYPE: e.target.value }
                                              }))}
-                                             className="w-full bg-[#0F0F0F] border border-[#333] p-4 rounded-xl focus:outline-none focus:border-[#3E8ED0] text-sm text-neutral-300 appearance-none transition-all hover:border-[#444]"
+                                             className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
                                              {editingBedrock ? (
                                                 BEDROCK_LEVEL_TYPES.map(t => <option key={t.id} value={t.id}>{t.name}</option>)
@@ -6437,13 +6437,13 @@ export default function App() {
                                        </div>
                                        {!editingBedrock && (
                                        <div className="space-y-3">
-                                          <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Structures</label>
+                                          <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
                                           <button
                                              onClick={() => setConfig(prev => ({
                                                 ...prev,
                                                 environment: { ...prev.environment, GENERATE_STRUCTURES: prev.environment["GENERATE_STRUCTURES"] === "false" ? "true" : "false" }
                                              }))}
-                                             className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${config.environment["GENERATE_STRUCTURES"] !== "false" ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-400' : 'bg-red-500/5 border-red-500/20 text-red-400'}`}
+                                             className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${config.environment["GENERATE_STRUCTURES"] !== "false" ? 'bg-ok/5 border-ok/20 text-ok' : 'bg-danger/5 border-danger/20 text-danger'}`}
                                           >
                                              <span className="text-sm font-bold uppercase tracking-wider">{config.environment["GENERATE_STRUCTURES"] !== "false" ? 'Enabled' : 'Disabled'}</span>
                                              {config.environment["GENERATE_STRUCTURES"] !== "false" ? <Check className="w-5 h-5" /> : <X className="w-5 h-5" />}
@@ -6453,15 +6453,15 @@ export default function App() {
                                     </div>
                                  </div>
 
-                                 <div className="bg-[#2D2D2D] border border-[#3A3A3A] p-6 rounded-2xl flex gap-5 items-start shadow-xl">
-                                    <div className="p-2 bg-amber-500/10 rounded-lg text-amber-500">
+                                 <div className="bg-raised border border-line p-6 rounded-2xl flex gap-5 items-start shadow-xl">
+                                    <div className="p-2 bg-warn/10 rounded-lg text-warn">
                                        <AlertCircle className="w-6 h-6" />
                                     </div>
                                     <div className="space-y-2">
-                                       <h4 className="font-bold text-neutral-200">World Management Info</h4>
-                                       <p className="text-xs text-neutral-500 leading-relaxed">
+                                       <h4 className="font-bold text-body">World Management Info</h4>
+                                       <p className="text-xs text-faint leading-relaxed">
                                           Seed and Level Type only take effect during initial world creation. To generate a completely
-                                          new world with these settings, you may need to delete the <span className="font-mono text-neutral-400 bg-black/30 px-1 rounded">world</span> folder
+                                          new world with these settings, you may need to delete the <span className="font-mono text-muted bg-sunken px-1 rounded">world</span> folder
                                           in the instance files.
                                        </p>
                                     </div>
@@ -6474,10 +6474,10 @@ export default function App() {
                         )}
 
                         {shownTab === "mods" && !editingBedrock && (
-                           <div className="flex flex-col h-full overflow-hidden bg-[#1E1E1E]">
+                           <div className="flex flex-col h-full overflow-hidden bg-panel">
                               {modListView === "list" ? (
                                  /* PRISM LAUNCHER STYLE MOD CONSOLE VIEW */
-                                 <div className="flex flex-col h-full bg-[#1A1A1A] text-neutral-200 select-none">
+                                 <div className="flex flex-col h-full bg-inset text-body select-none">
                                     {/* Hidden file input for "Add File" */}
                                     <input
                                        type="file"
@@ -6488,18 +6488,18 @@ export default function App() {
                                     />
 
                                     {/* Top Header */}
-                                    <div className="px-5 py-3 border-b border-[#2C2C2C] bg-[#222222] flex items-center justify-between">
-                                       <h3 className="text-base font-bold text-white flex items-center gap-2">
+                                    <div className="px-5 py-3 border-b border-line-soft bg-surface flex items-center justify-between">
+                                       <h3 className="text-base font-bold text-strong flex items-center gap-2">
                                           {isPluginServer ? "Plugins" : "Mods"} ({installedModCount} installed{pendingModCount > 0 ? `, ${pendingModCount} pending` : ""})
-                                          {isInstanceModsLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#3E8ED0]" />}
-                                          <span className="text-[11px] font-normal text-neutral-500">Changes here apply right away; no need to Save.</span>
+                                          {isInstanceModsLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" />}
+                                          <span className="text-[11px] font-normal text-faint">Changes here apply right away; no need to Save.</span>
                                        </h3>
                                        {selectedMods.length > 1 && (
                                           <div className="flex items-center gap-2 text-xs" data-testid="mod-selection-count">
-                                             <span className="font-semibold text-[#3E8ED0]">{selectedMods.length} mods selected</span>
+                                             <span className="font-semibold text-accent-text">{selectedMods.length} mods selected</span>
                                              <button
                                                 onClick={clearModSelection}
-                                                className="text-neutral-500 hover:text-white transition-colors"
+                                                className="text-faint hover:text-strong transition-colors"
                                              >
                                                 Clear
                                              </button>
@@ -6510,7 +6510,7 @@ export default function App() {
                                     {/* Main Content: Split Table (Left) + Action Sidebar (Right) */}
                                     <div className="flex-1 flex overflow-hidden p-3 gap-3">
                                        {/* Left Panel: Table & Bottom Search */}
-                                       <div className="flex-1 flex flex-col min-w-0 bg-[#1E1E1E] border border-[#2D2D2D] rounded">
+                                       <div className="flex-1 flex flex-col min-w-0 bg-panel border border-line-soft rounded">
                                           {/* Table Container */}
                                           <div
                                              className="flex-1 overflow-auto scrollbar-custom"
@@ -6518,7 +6518,7 @@ export default function App() {
                                           >
                                              <table className="w-full text-left border-collapse table-fixed">
                                                 <thead>
-                                                   <tr className="bg-[#262626] border-b border-[#333333] text-[11px] font-bold text-neutral-400 sticky top-0 z-10 select-none">
+                                                   <tr className="bg-surface border-b border-line text-[11px] font-bold text-muted sticky top-0 z-10 select-none">
                                                       <th className="px-2 py-2 w-16 text-center">Enable</th>
                                                       <th className="px-2 py-2 w-14 text-center">Image</th>
                                                       <th className="px-3 py-2">Name</th>
@@ -6526,10 +6526,10 @@ export default function App() {
                                                       <th className="px-3 py-2 w-36">Last Modified</th>
                                                    </tr>
                                                 </thead>
-                                                <tbody className="divide-y divide-[#282828]">
+                                                <tbody className="divide-y divide-line-soft">
                                                    {filteredInstanceMods.length === 0 ? (
                                                       <tr>
-                                                         <td colSpan={5} className="py-16 text-center text-neutral-500 italic text-xs">
+                                                         <td colSpan={5} className="py-16 text-center text-faint italic text-xs">
                                                             {instanceMods.length === 0
                                                                ? 'No mods installed. Click "Download Mods" or "Add File" to install mods.'
                                                                : 'No mods match your search filter.'}
@@ -6573,9 +6573,9 @@ export default function App() {
                                                                aria-selected={isSelected}
                                                                className={`cursor-pointer transition-colors text-xs ${
                                                                   isSelected
-                                                                     ? 'bg-[#3E8ED0]/25 text-white shadow-[inset_3px_0_0_#3E8ED0]'
-                                                                     : 'hover:bg-[#252525] text-neutral-300'
-                                                               } ${!mod.enabled ? (isSelected ? 'text-neutral-400' : 'opacity-50 text-neutral-500') : ''}`}
+                                                                     ? 'bg-accent-line/20 text-strong shadow-[inset_3px_0_0_var(--color-accent-line)]'
+                                                                     : 'hover:bg-hover-soft text-soft'
+                                                               } ${!mod.enabled ? (isSelected ? 'text-muted' : 'text-faint') : ''}`}
                                                             >
                                                                {/* Enable Checkbox */}
                                                                <td className="px-2 py-2 text-center" onClick={(e) => e.stopPropagation()}>
@@ -6583,17 +6583,17 @@ export default function App() {
                                                                      type="checkbox"
                                                                      checked={mod.enabled}
                                                                      onChange={(e) => toggleMods([mod], e.target.checked)}
-                                                                     className="rounded border-[#444] bg-[#181818] accent-[#3E8ED0] w-4 h-4 cursor-pointer"
+                                                                     className="rounded border-line-strong bg-inset accent-accent-line w-4 h-4 cursor-pointer"
                                                                   />
                                                                </td>
 
                                                                {/* Mod Thumbnail Image */}
                                                                <td className="px-2 py-2 text-center">
-                                                                  <div className="w-8 h-8 rounded bg-[#2A2A2A] border border-[#383838] overflow-hidden flex items-center justify-center mx-auto shadow-sm">
+                                                                  <div className="w-8 h-8 rounded bg-raised border border-line overflow-hidden flex items-center justify-center mx-auto shadow-sm">
                                                                      {displayIcon ? (
                                                                         <img src={displayIcon} alt="" className="w-full h-full object-cover" />
                                                                      ) : (
-                                                                        <Box className="w-4 h-4 text-neutral-500" />
+                                                                        <Box className="w-4 h-4 text-faint" />
                                                                      )}
                                                                   </div>
                                                                </td>
@@ -6601,11 +6601,11 @@ export default function App() {
                                                                {/* Name (Clean name ONLY) */}
                                                                <td className="px-3 py-2 min-w-0">
                                                                   <div className="flex items-center gap-1.5 min-w-0">
-                                                                     <span className={`font-semibold truncate ${isSelected ? 'text-white' : mod.enabled ? 'text-neutral-100' : 'text-neutral-400'}`} title={displayName}>
+                                                                     <span className={`font-semibold truncate ${isSelected ? 'text-strong' : mod.enabled ? 'text-body' : 'text-muted'}`} title={displayName}>
                                                                         {displayName}
                                                                      </span>
                                                                      {mod.source === "pending" && (
-                                                                        <span className="text-[9px] font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 whitespace-nowrap">
+                                                                        <span className="text-[9px] font-bold text-warn bg-warn/10 px-1.5 py-0.5 rounded border border-warn/20 whitespace-nowrap">
                                                                            Pending
                                                                         </span>
                                                                      )}
@@ -6613,14 +6613,14 @@ export default function App() {
                                                                </td>
 
                                                                {/* Version */}
-                                                               <td className="px-3 py-2 font-mono text-[11px] truncate text-neutral-400" title={displayVersion}>
+                                                               <td className="px-3 py-2 font-mono text-[11px] truncate text-muted" title={displayVersion}>
                                                                   {displayVersion}
                                                                </td>
 
                                                                {/* Last Modified */}
-                                                               <td className="px-3 py-2 font-mono text-[11px] text-neutral-400 whitespace-nowrap">
+                                                               <td className="px-3 py-2 font-mono text-[11px] text-muted whitespace-nowrap">
                                                                   {mod.source === "pending" ? (
-                                                                     <span className="text-amber-400 font-semibold bg-amber-400/10 px-1.5 py-0.5 rounded border border-amber-400/20 text-[10px]">
+                                                                     <span className="text-warn font-semibold bg-warn/10 px-1.5 py-0.5 rounded border border-warn/20 text-[10px]">
                                                                         Installing...
                                                                      </span>
                                                                   ) : (
@@ -6636,20 +6636,20 @@ export default function App() {
                                           </div>
 
                                           {/* Bottom Search Bar */}
-                                          <div className="px-3 py-2 border-t border-[#2D2D2D] bg-[#222222] flex items-center gap-2">
-                                             <span className="text-xs font-semibold text-neutral-400">Search</span>
+                                          <div className="px-3 py-2 border-t border-line-soft bg-surface flex items-center gap-2">
+                                             <span className="text-xs font-semibold text-muted">Search</span>
                                              <div className="relative flex-1 max-w-sm">
                                                 <input
                                                    type="text"
                                                    value={modFilterQuery}
                                                    onChange={(e) => setModFilterQuery(e.target.value)}
                                                    placeholder=""
-                                                   className="w-full bg-[#161616] border border-[#333] px-2.5 py-1 rounded text-xs text-neutral-200 focus:outline-none focus:border-[#3E8ED0]"
+                                                   className="w-full bg-sunken border border-line px-2.5 py-1 rounded text-xs text-body focus:outline-none focus:border-accent-line"
                                                 />
                                                 {modFilterQuery && (
                                                    <button
                                                       onClick={() => setModFilterQuery("")}
-                                                      className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-white text-xs font-bold"
+                                                      className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-strong text-xs font-bold"
                                                    >
                                                       ×
                                                    </button>
@@ -6662,41 +6662,41 @@ export default function App() {
                                        <div className="w-44 flex flex-col gap-1.5 flex-shrink-0 select-none">
                                           <button
                                              onClick={() => setModListView("search")}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838] transition-colors"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
                                              {isPluginServer ? "Download Plugins" : "Download Mods"}
                                           </button>
 
                                           <button
                                              onClick={handleCheckUpdatesAndSyncMods}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838] transition-colors flex items-center justify-between"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors flex items-center justify-between"
                                           >
                                              <span>Check for Updates</span>
-                                             {isInstanceModsLoading && <RefreshCw className="w-3 h-3 animate-spin text-[#3E8ED0]" />}
+                                             {isInstanceModsLoading && <RefreshCw className="w-3 h-3 animate-spin text-accent-text" />}
                                           </button>
 
                                           <button
                                              disabled
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium text-faint bg-surface border border-line-soft cursor-not-allowed"
                                           >
                                              Change Version
                                           </button>
 
                                           <button
                                              onClick={() => modFileInputRef.current?.click()}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838] transition-colors"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
                                              Add File
                                           </button>
 
-                                          <div className="h-px bg-[#303030] my-1" />
+                                          <div className="h-px bg-raised my-1" />
 
                                           <button
                                              disabled={selectedMods.length === 0}
                                              onClick={() => deleteMods(selectedMods)}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedMods.length > 0
-                                                   ? 'bg-[#2A2A2A] hover:bg-red-950/40 text-neutral-200 hover:text-red-400 border border-[#383838] hover:border-red-900/50'
-                                                   : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
+                                                   ? 'bg-raised hover:bg-danger/20 text-body hover:text-danger border border-line hover:border-danger/40'
+                                                   : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
                                              {selectedMods.length > 1 ? `Remove (${selectedMods.length})` : 'Remove'}
@@ -6706,8 +6706,8 @@ export default function App() {
                                              disabled={selectedDisabledMods.length === 0}
                                              onClick={() => toggleMods(selectedDisabledMods, true)}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedDisabledMods.length > 0
-                                                   ? 'bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838]'
-                                                   : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
+                                                   ? 'bg-raised hover:bg-hover text-body border border-line'
+                                                   : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
                                              {selectedMods.length > 1 ? `Enable (${selectedDisabledMods.length})` : 'Enable'}
@@ -6717,22 +6717,22 @@ export default function App() {
                                              disabled={selectedEnabledMods.length === 0}
                                              onClick={() => toggleMods(selectedEnabledMods, false)}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedEnabledMods.length > 0
-                                                   ? 'bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838]'
-                                                   : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
+                                                   ? 'bg-raised hover:bg-hover text-body border border-line'
+                                                   : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
                                              {selectedMods.length > 1 ? `Disable (${selectedEnabledMods.length})` : 'Disable'}
                                           </button>
 
-                                          <div className="h-px bg-[#303030] my-1" />
+                                          <div className="h-px bg-raised my-1" />
 
                                           <button
                                              disabled={!selectedModHomepage}
                                              onClick={() => openModHomepage(selectedModHomepage)}
                                              title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedModHomepage
-                                                   ? 'bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838]'
-                                                   : 'text-neutral-600 bg-[#222222] border border-[#2A2A2A] cursor-not-allowed'
+                                                   ? 'bg-raised hover:bg-hover text-body border border-line'
+                                                   : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
                                              View Homepage
@@ -6740,19 +6740,19 @@ export default function App() {
 
                                           <button
                                              onClick={exportModsList}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838] transition-colors"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
                                              Export List
                                           </button>
 
-                                          <div className="h-px bg-[#303030] my-1" />
+                                          <div className="h-px bg-raised my-1" />
 
                                           <button
                                              onClick={() => {
                                                 setEditTab("files");
                                                 fetchFileList(selectedId, "data/mods");
                                              }}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838] transition-colors"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
                                              View Folder
                                           </button>
@@ -6762,7 +6762,7 @@ export default function App() {
                                                 setEditTab("files");
                                                 fetchFileList(selectedId, "data/config");
                                              }}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-[#2A2A2A] hover:bg-[#343434] text-neutral-200 border border-[#383838] transition-colors"
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
                                              View Configs
                                           </button>
@@ -6772,18 +6772,18 @@ export default function App() {
                               ) : (
                                  /* SEARCH / DOWNLOAD VIEW */
                                  <div className="flex flex-col h-full overflow-hidden">
-                                    <div className="p-4 border-b border-[#323232] bg-[#242424] flex items-center gap-4 shadow-sm">
+                                    <div className="p-4 border-b border-line bg-surface flex items-center gap-4 shadow-sm">
                                        <button
                                           onClick={() => setModListView("list")}
-                                          className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-[#333] text-neutral-300 hover:text-white rounded border border-[#383838] transition-colors text-xs font-semibold"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-hover text-soft hover:text-strong rounded border border-line transition-colors text-xs font-semibold"
                                        >
                                           <ArrowLeft className="w-4 h-4" /> Back to Mods
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
                                           Mod Search
-                                          {isModSearching && <RefreshCw className="w-4 h-4 animate-spin text-[#3E8ED0]" />}
+                                          {isModSearching && <RefreshCw className="w-4 h-4 animate-spin text-accent-text" />}
                                        </h3>
-                                       <div className="ml-auto flex rounded border border-[#383838] overflow-hidden" role="group" aria-label="Mod source">
+                                       <div className="ml-auto flex rounded border border-line overflow-hidden" role="group" aria-label="Mod source">
                                           {MOD_PROVIDERS.map(p => (
                                              <button
                                                 key={p.id}
@@ -6794,7 +6794,7 @@ export default function App() {
                                                    setModSearchProvider(p.id);
                                                 }}
                                                 aria-pressed={modSearchProvider === p.id}
-                                                className={`px-3 py-1.5 text-xs font-semibold transition-colors ${modSearchProvider === p.id ? 'bg-[#3E8ED0] text-white' : 'bg-[#1A1A1A] text-neutral-400 hover:text-white hover:bg-[#333]'}`}
+                                                className={`px-3 py-1.5 text-xs font-semibold transition-colors ${modSearchProvider === p.id ? 'bg-accent text-on-solid' : 'bg-inset text-muted hover:text-strong hover:bg-hover'}`}
                                              >
                                                 {p.name}
                                              </button>
@@ -6803,13 +6803,13 @@ export default function App() {
                                        <HelpButton topic="mod-search" />
                                     </div>
 
-                                    <div className="p-6 bg-[#242424] border-b border-[#323232] flex flex-col gap-4">
+                                    <div className="p-6 bg-surface border-b border-line flex flex-col gap-4">
                                        <div className="flex items-center gap-3">
                                           <div className="flex-1 relative group">
-                                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-500 group-focus-within:text-[#3E8ED0] transition-colors" />
+                                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint group-focus-within:text-accent-text transition-colors" />
                                              <input
                                                 type="text"
-                                                className="w-full bg-[#1A1A1A] border border-[#3A3A3A] pl-10 pr-4 py-2 rounded focus:outline-none focus:border-[#3E8ED0] text-sm transition-all"
+                                                className="w-full bg-inset border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm transition-all"
                                                 placeholder="Search for mods..."
                                                 value={modSearchQuery}
                                                 onChange={(e) => setModSearchQuery(e.target.value)}
@@ -6818,7 +6818,7 @@ export default function App() {
                                           </div>
 
                                           <select
-                                             className="bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-2 rounded text-xs focus:outline-none focus:border-[#3E8ED0]"
+                                             className="bg-inset border border-line px-3 py-2 rounded text-xs focus:outline-none focus:border-accent-line"
                                              value={modSearchVersion}
                                              onChange={(e) => setModSearchVersion(e.target.value)}
                                           >
@@ -6829,7 +6829,7 @@ export default function App() {
                                           </select>
 
                                           <select
-                                             className="bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-2 rounded text-xs focus:outline-none focus:border-[#3E8ED0]"
+                                             className="bg-inset border border-line px-3 py-2 rounded text-xs focus:outline-none focus:border-accent-line"
                                              value={modSearchLoader}
                                              onChange={(e) => setModSearchLoader(e.target.value)}
                                           >
@@ -6847,17 +6847,17 @@ export default function App() {
 
                                           <button
                                              onClick={handleModSearch}
-                                             className="px-6 py-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
+                                             className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
                                           >
                                              Search
                                           </button>
                                        </div>
                                     </div>
 
-                                    <div className="flex-1 overflow-auto p-4 bg-[#1E1E1E]">
+                                    <div className="flex-1 overflow-auto p-4 bg-panel">
                                        <div className="grid grid-cols-1 gap-2">
                                           {modSearchResults.length === 0 ? (
-                                             <div className="flex flex-col items-center justify-center p-12 text-neutral-600 opacity-50">
+                                             <div className="flex flex-col items-center justify-center p-12 text-faint">
                                                 <Search className="w-12 h-12 mb-3" />
                                                 <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? "No mods found matching your query and filters." : "Search for something above!"}</p>
                                              </div>
@@ -6869,19 +6869,19 @@ export default function App() {
                                                 const blockedReason = res.downloadable === false ? "The author only allows downloads through the CurseForge app, so Isopod can't install this mod." : undefined;
 
                                                 return (
-                                                   <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-[#333] bg-[#222] hover:bg-[#282828] transition-colors group">
-                                                      <div className="w-12 h-12 bg-[#333] rounded overflow-hidden flex-shrink-0 shadow-inner">
-                                                         {res.icon_url ? <img src={res.icon_url} alt="" className="w-full h-full object-cover" /> : <Box className="w-full h-full p-2 text-neutral-600" />}
+                                                   <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-line bg-surface hover:bg-hover-soft transition-colors group">
+                                                      <div className="w-12 h-12 bg-control rounded overflow-hidden flex-shrink-0 shadow-inner">
+                                                         {res.icon_url ? <img src={res.icon_url} alt="" className="w-full h-full object-cover" /> : <Box className="w-full h-full p-2 text-faint" />}
                                                       </div>
                                                       <div className="flex-1 min-w-0">
                                                          <div className="flex items-center justify-between mb-0.5">
-                                                            <h5 className="font-bold text-[#E0E0E0] truncate text-sm">{res.name}</h5>
-                                                            <a href={res.url} target="_blank" className="text-neutral-500 hover:text-white group-hover:block hidden"><ExternalLink className="w-3 h-3" /></a>
+                                                            <h5 className="font-bold text-body truncate text-sm">{res.name}</h5>
+                                                            <a href={res.url} target="_blank" className="text-faint hover:text-strong group-hover:block hidden"><ExternalLink className="w-3 h-3" /></a>
                                                          </div>
-                                                         <p className="text-[11px] text-neutral-400 line-clamp-2 leading-relaxed mb-2">{res.summary}</p>
+                                                         <p className="text-[11px] text-muted line-clamp-2 leading-relaxed mb-2">{res.summary}</p>
                                                          <div className="flex items-center justify-between">
                                                             <div className="flex flex-col gap-1">
-                                                               <span className="text-[10px] text-neutral-500 font-mono">By {res.author} • {res.downloads.toLocaleString()} downloads</span>
+                                                               <span className="text-[10px] text-faint font-mono">By {res.author} • {res.downloads.toLocaleString()} downloads</span>
                                                                {/* Conflict/Warning display */}
                                                                {(() => {
                                                                   const instanceLoader = getInstanceModLoader(config.environment);
@@ -6890,34 +6890,34 @@ export default function App() {
                                                                   const hasForge = modCats.includes("forge") || modCats.includes("neoforge");
 
                                                                   if (instanceLoader === "FABRIC" && hasForge && !hasFabric) {
-                                                                     return <div className="text-[9px] text-red-400 font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Potential Forge-only mod</div>;
+                                                                     return <div className="text-[9px] text-danger font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Potential Forge-only mod</div>;
                                                                   }
                                                                   if ((instanceLoader === "FORGE" || instanceLoader === "NEOFORGE") && hasFabric && !hasForge) {
-                                                                     return <div className="text-[9px] text-red-400 font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Potential Fabric-only mod</div>;
+                                                                     return <div className="text-[9px] text-danger font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Potential Fabric-only mod</div>;
                                                                   }
                                                                   return null;
                                                                })()}
                                                             </div>
                                                             {isAdded ? (
-                                                               <div className="flex items-center gap-1 text-emerald-400 text-[10px] font-bold bg-emerald-400/10 px-2 py-0.5 rounded border border-emerald-400/20">
+                                                               <div className="flex items-center gap-1 text-ok text-[10px] font-bold bg-ok/10 px-2 py-0.5 rounded border border-ok/20">
                                                                   <Check className="w-3 h-3" /> Added
                                                                </div>
                                                             ) : blockedReason ? (
-                                                               <div title={blockedReason} className="flex items-center gap-1 text-neutral-500 text-[10px] font-bold bg-[#2A2A2A] px-2 py-0.5 rounded border border-[#383838]">
+                                                               <div title={blockedReason} className="flex items-center gap-1 text-faint text-[10px] font-bold bg-raised px-2 py-0.5 rounded border border-line">
                                                                   <AlertCircle className="w-3 h-3" /> CurseForge app only
                                                                </div>
                                                             ) : (
                                                                <div className="flex gap-2">
                                                                   <button
                                                                      onClick={() => handleAddMod(res, modSearchProvider)}
-                                                                     className="flex items-center gap-1.5 px-3 py-1 bg-[#222] hover:bg-[#333] text-neutral-400 hover:text-white rounded border border-[#333] transition-all text-[11px] font-bold"
+                                                                     className="flex items-center gap-1.5 px-3 py-1 bg-surface hover:bg-hover text-muted hover:text-strong rounded border border-line transition-all text-[11px] font-bold"
                                                                   >
                                                                      <Plus className="w-3 h-3" /> Add
                                                                   </button>
                                                                   <button
                                                                      onClick={() => addWithDependencies(res, modSearchProvider)}
                                                                      title="Also installs every mod this one requires"
-                                                                     className="flex items-center gap-1.5 px-3 py-1 bg-[#3E8ED0]/10 hover:bg-[#3E8ED0] text-[#3E8ED0] hover:text-white rounded border border-[#3E8ED0]/30 transition-all text-[11px] font-bold"
+                                                                     className="flex items-center gap-1.5 px-3 py-1 bg-accent-line/10 hover:bg-accent text-accent-text hover:text-on-solid rounded border border-accent-line/30 transition-all text-[11px] font-bold"
                                                                   >
                                                                      <RefreshCw className="w-3 h-3" /> Add with Deps
                                                                   </button>
@@ -6948,24 +6948,24 @@ export default function App() {
                         )}
 
                         {shownTab === "resource-pack" && !editingBedrock && (
-                           <div className="flex flex-col h-full overflow-hidden bg-[#1E1E1E]">
+                           <div className="flex flex-col h-full overflow-hidden bg-panel">
                               {resourcePackListView === "list" ? (
                                  /* INSTALLED RESOURCE PACKS LIST VIEW */
                                  <div className="flex flex-col h-full">
-                                    <div className="p-4 border-b border-[#323232] bg-[#242424] flex items-center justify-between">
+                                    <div className="p-4 border-b border-line bg-surface flex items-center justify-between">
                                        <h3 className="text-lg font-bold flex items-center gap-2">
                                           Resource Packs ({installedResourcePacksMeta.length} selected)
                                        </h3>
                                        <div className="flex gap-2">
                                           <button
                                              onClick={() => setResourcePackListView("search")}
-                                             className="flex items-center gap-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white px-4 py-1.5 rounded text-sm font-bold transition-all"
+                                             className="flex items-center gap-2 bg-accent hover:bg-accent-hover text-on-solid px-4 py-1.5 rounded text-sm font-bold transition-all"
                                           >
                                              <Plus className="w-4 h-4" /> Add Packs
                                           </button>
                                           <button
                                              onClick={fetchInstalledResourcePacksMeta}
-                                             className="flex items-center gap-2 bg-[#333] hover:bg-[#444] text-white px-3 py-1.5 rounded text-sm font-bold transition-all"
+                                             className="flex items-center gap-2 bg-control hover:bg-hover-strong text-strong px-3 py-1.5 rounded text-sm font-bold transition-all"
                                           >
                                              <RefreshCw className={`w-4 h-4 ${isResourcePackMetaLoading ? 'animate-spin' : ''}`} /> Refresh
                                           </button>
@@ -6973,44 +6973,44 @@ export default function App() {
                                     </div>
 
                                     <div className="flex-1 overflow-x-auto p-4">
-                                       <div className="bg-[#242424] border border-[#323232] rounded-lg overflow-x-auto scrollbar-custom">
+                                       <div className="bg-surface border border-line rounded-lg overflow-x-auto scrollbar-custom">
                                           <table className="w-full text-left border-collapse min-w-[700px]">
                                              <thead>
-                                                <tr className="bg-[#2D2D2D] border-b border-[#323232] text-[11px] font-bold text-neutral-500 uppercase tracking-widest">
+                                                <tr className="bg-raised border-b border-line text-[11px] font-bold text-faint uppercase tracking-widest">
                                                    <th className="px-4 py-2 w-16">Image</th>
                                                    <th className="px-4 py-2">Name</th>
                                                    <th className="px-4 py-2">Provider</th>
                                                    <th className="px-4 py-2 text-right">Actions</th>
                                                 </tr>
                                              </thead>
-                                             <tbody className="divide-y divide-[#323232]">
+                                             <tbody className="divide-y divide-line-soft">
                                                 {installedResourcePacksMeta.length === 0 ? (
                                                    <tr>
-                                                      <td colSpan={5} className="p-12 text-center text-neutral-600 italic text-sm">
+                                                      <td colSpan={5} className="p-12 text-center text-faint italic text-sm">
                                                          No resource packs selected. Click "Add Packs" to search!
                                                       </td>
                                                    </tr>
                                                 ) : (
                                                    installedResourcePacksMeta.map((pack) => {
                                                       return (
-                                                         <tr key={pack.id} className="hover:bg-[#2A2A2A] transition-colors group">
+                                                         <tr key={pack.id} className="hover:bg-hover-soft transition-colors group">
                                                             <td className="px-4 py-3">
-                                                               <div className="w-10 h-10 bg-[#333] rounded overflow-hidden shadow-inner flex items-center justify-center">
-                                                                  {pack.icon_url ? <img src={pack.icon_url} className="w-full h-full object-cover" /> : <Layers className="w-5 h-5 text-neutral-600" />}
+                                                               <div className="w-10 h-10 bg-control rounded overflow-hidden shadow-inner flex items-center justify-center">
+                                                                  {pack.icon_url ? <img src={pack.icon_url} className="w-full h-full object-cover" /> : <Layers className="w-5 h-5 text-faint" />}
                                                                </div>
                                                             </td>
                                                             <td className="px-4 py-3">
                                                                <div className="flex flex-col min-w-0">
-                                                                  <span className="font-bold text-sm text-[#E0E0E0] truncate max-w-md" title={pack.name}>{pack.name}</span>
-                                                                  <span className="text-[10px] text-neutral-500 truncate max-w-md">{pack.summary || "No description available"}</span>
+                                                                  <span className="font-bold text-sm text-body truncate max-w-md" title={pack.name}>{pack.name}</span>
+                                                                  <span className="text-[10px] text-faint truncate max-w-md">{pack.summary || "No description available"}</span>
                                                                </div>
                                                             </td>
                                                             <td className="px-4 py-3">
-                                                               <span className="text-[10px] font-bold bg-[#333] px-2 py-0.5 rounded text-neutral-400 capitalize">{pack.provider}</span>
+                                                               <span className="text-[10px] font-bold bg-control px-2 py-0.5 rounded text-muted capitalize">{pack.provider}</span>
                                                             </td>
                                                             <td className="px-4 py-3 text-right">
                                                                <div className="flex justify-end gap-2 items-center">
-                                                                  <a href={pack.url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:text-white text-neutral-500"><ExternalLink className="w-4 h-4" /></a>
+                                                                  <a href={pack.url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:text-strong text-faint"><ExternalLink className="w-4 h-4" /></a>
                                                                   <button
                                                                      onClick={() => {
                                                                         const envKey = pack.provider === 'modrinth' ? 'RESOURCE_PACKS_MODRINTH' : 'RESOURCE_PACKS_CF';
@@ -7021,7 +7021,7 @@ export default function App() {
                                                                            environment: { ...prev.environment, [envKey]: newList }
                                                                         }));
                                                                      }}
-                                                                     className="p-1.5 hover:text-red-400 text-neutral-500"
+                                                                     className="p-1.5 hover:text-danger text-faint"
                                                                   >
                                                                      <Trash2 className="w-4 h-4" />
                                                                   </button>
@@ -7036,11 +7036,11 @@ export default function App() {
                                        </div>
                                     </div>
 
-                                    <div className="p-6 bg-[#242424] border-t border-[#323232] flex items-center justify-between">
+                                    <div className="p-6 bg-surface border-t border-line flex items-center justify-between">
                                        <div className="flex flex-col gap-1">
                                           <div className="flex items-center gap-2">
-                                             <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Requirement Policy</span>
-                                             <div className="flex bg-[#141414] rounded-md p-1 border border-[#333] h-[32px]">
+                                             <span className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Requirement Policy</span>
+                                             <div className="flex bg-sunken rounded-md p-1 border border-line h-[32px]">
                                                 <button
                                                    onClick={() => setConfig(prev => ({
                                                       ...prev,
@@ -7050,7 +7050,7 @@ export default function App() {
                                                          REQUIRE_RESOURCE_PACK: "FALSE"
                                                       }
                                                    }))}
-                                                   className={`px-3 rounded text-[9px] font-bold transition-all ${String(config.environment["RESOURCE_PACK_ENFORCE"]).toUpperCase() !== "TRUE" && String(config.environment["REQUIRE_RESOURCE_PACK"]).toUpperCase() !== "TRUE" ? 'bg-[#333] text-white shadow-inner' : 'text-neutral-500 hover:text-neutral-300'}`}
+                                                   className={`px-3 rounded text-[9px] font-bold transition-all ${String(config.environment["RESOURCE_PACK_ENFORCE"]).toUpperCase() !== "TRUE" && String(config.environment["REQUIRE_RESOURCE_PACK"]).toUpperCase() !== "TRUE" ? 'bg-control text-strong shadow-inner' : 'text-faint hover:text-soft'}`}
                                                 >
                                                    SUGGESTED
                                                 </button>
@@ -7070,21 +7070,21 @@ export default function App() {
 
                                                       return { ...prev, environment: newEnv };
                                                    })}
-                                                   className={`px-3 rounded text-[9px] font-bold transition-all ${String(config.environment["RESOURCE_PACK_ENFORCE"]).toUpperCase() === "TRUE" || String(config.environment["REQUIRE_RESOURCE_PACK"]).toUpperCase() === "TRUE" ? 'bg-amber-600/20 text-amber-500 border border-amber-600/30 shadow-inner' : 'text-neutral-500 hover:text-neutral-300'}`}
+                                                   className={`px-3 rounded text-[9px] font-bold transition-all ${String(config.environment["RESOURCE_PACK_ENFORCE"]).toUpperCase() === "TRUE" || String(config.environment["REQUIRE_RESOURCE_PACK"]).toUpperCase() === "TRUE" ? 'bg-warn/20 text-warn border border-warn/30 shadow-inner' : 'text-faint hover:text-soft'}`}
                                                 >
                                                    REQUIRED
                                                 </button>
                                              </div>
                                           </div>
-                                          <span className="text-[10px] text-neutral-600 italic">All selected packs will be automatically bundled and served to players via MCPacks.</span>
+                                          <span className="text-[10px] text-faint italic">All selected packs will be automatically bundled and served to players via MCPacks.</span>
                                        </div>
                                        <div className="flex flex-col gap-2 min-w-[300px]">
-                                          <label className="text-[9px] font-bold text-neutral-500 uppercase tracking-widest px-1">Bundle Install Message</label>
+                                          <label className="text-[9px] font-bold text-faint uppercase tracking-widest px-1">Bundle Install Message</label>
                                           <input
                                              type="text"
                                              value={config.environment["RESOURCE_PACK_PROMPT"] || ""}
                                              onChange={(e) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, RESOURCE_PACK_PROMPT: e.target.value } }))}
-                                             className="bg-[#141414] border border-[#3A3A3A] px-3 py-1.5 rounded text-xs text-neutral-400 focus:outline-none focus:border-[#3E8ED0]"
+                                             className="bg-sunken border border-line px-3 py-1.5 rounded text-xs text-muted focus:outline-none focus:border-accent-line"
                                              placeholder="Message shown when players join"
                                           />
                                        </div>
@@ -7093,26 +7093,26 @@ export default function App() {
                               ) : (
                                  /* SEARCH / DOWNLOAD VIEW */
                                  <div className="flex flex-col h-full overflow-hidden">
-                                    <div className="p-4 border-b border-[#323232] bg-[#242424] flex items-center gap-4 shadow-sm">
+                                    <div className="p-4 border-b border-line bg-surface flex items-center gap-4 shadow-sm">
                                        <button
                                           onClick={() => setResourcePackListView("list")}
-                                          className="p-2 hover:bg-[#333] rounded-full transition-colors text-neutral-400 hover:text-white"
+                                          className="p-2 hover:bg-hover rounded-full transition-colors text-muted hover:text-strong"
                                        >
                                           <X className="w-5 h-5" />
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
                                           Search Resource Packs (Modrinth)
-                                          {isResourcePackSearching && <RefreshCw className="w-4 h-4 animate-spin text-[#3E8ED0]" />}
+                                          {isResourcePackSearching && <RefreshCw className="w-4 h-4 animate-spin text-accent-text" />}
                                        </h3>
                                     </div>
 
-                                    <div className="p-6 bg-[#242424] border-b border-[#323232] flex flex-col gap-4">
+                                    <div className="p-6 bg-surface border-b border-line flex flex-col gap-4">
                                        <div className="flex items-center gap-3">
                                           <div className="flex-1 relative group">
-                                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-500 group-focus-within:text-[#3E8ED0] transition-colors" />
+                                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint group-focus-within:text-accent-text transition-colors" />
                                              <input
                                                 type="text"
-                                                className="w-full bg-[#1A1A1A] border border-[#3A3A3A] pl-10 pr-4 py-2 rounded focus:outline-none focus:border-[#3E8ED0] text-sm transition-all"
+                                                className="w-full bg-inset border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm transition-all"
                                                 placeholder="Search for textures, packs, assets..."
                                                 value={resourcePackQuery}
                                                 onChange={(e) => setResourcePackQuery(e.target.value)}
@@ -7122,17 +7122,17 @@ export default function App() {
 
                                           <button
                                              onClick={() => handleResourcePackSearch(resourcePackQuery, resourcePackProvider)}
-                                             className="px-6 py-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
+                                             className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
                                           >
                                              Search
                                           </button>
                                        </div>
                                     </div>
 
-                                    <div className="flex-1 overflow-auto p-4 bg-[#1E1E1E]">
+                                    <div className="flex-1 overflow-auto p-4 bg-panel">
                                        <div className="grid grid-cols-1 gap-2">
                                           {resourcePackSearchError ? (
-                                             <div role="alert" className="flex flex-col items-center justify-center p-12 text-red-400 message-error gap-2 text-center">
+                                             <div role="alert" className="flex flex-col items-center justify-center p-12 text-danger text-danger gap-2 text-center">
                                                 <AlertCircle className="w-10 h-10" />
                                                 <p className="text-sm font-medium">Couldn't load resource packs</p>
                                                 <p className="text-xs break-words max-w-md">{resourcePackSearchError}</p>
@@ -7140,7 +7140,7 @@ export default function App() {
                                                    <button
                                                       type="button"
                                                       onClick={() => openSettings("curseforge")}
-                                                      className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#2B6A9E] text-[#fff] font-bold text-xs"
+                                                      className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                                    >
                                                       Open CurseForge settings
                                                    </button>
@@ -7148,14 +7148,14 @@ export default function App() {
                                                    <button
                                                       type="button"
                                                       onClick={() => handleResourcePackSearch(resourcePackQuery, resourcePackProvider)}
-                                                      className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#2B6A9E] text-[#fff] font-bold text-xs"
+                                                      className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                                    >
                                                       Retry
                                                    </button>
                                                 )}
                                              </div>
                                           ) : resourcePackResults.length === 0 ? (
-                                             <div className="flex flex-col items-center justify-center p-12 text-neutral-600 opacity-50">
+                                             <div className="flex flex-col items-center justify-center p-12 text-faint">
                                                 <Search className="w-12 h-12 mb-3" />
                                                 <p className="text-sm font-medium text-center">{resourcePackQuery ? "No packs found matching your query." : "Search for a pack above!"}</p>
                                              </div>
@@ -7166,20 +7166,20 @@ export default function App() {
                                                 const isAdded = currentList.split(',').map(s => s.trim()).includes(res.id);
 
                                                 return (
-                                                   <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-[#333] bg-[#222] hover:bg-[#282828] transition-colors group">
-                                                      <div className="w-12 h-12 bg-[#333] rounded overflow-hidden flex-shrink-0 shadow-inner">
-                                                         {res.icon_url ? <img src={res.icon_url} alt="" className="w-full h-full object-cover" /> : <Layers className="w-full h-full p-2 text-neutral-600" />}
+                                                   <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-line bg-surface hover:bg-hover-soft transition-colors group">
+                                                      <div className="w-12 h-12 bg-control rounded overflow-hidden flex-shrink-0 shadow-inner">
+                                                         {res.icon_url ? <img src={res.icon_url} alt="" className="w-full h-full object-cover" /> : <Layers className="w-full h-full p-2 text-faint" />}
                                                       </div>
                                                       <div className="flex-1 min-w-0">
                                                          <div className="flex items-center justify-between mb-0.5">
-                                                            <h5 className="font-bold text-[#E0E0E0] truncate text-sm">{res.name}</h5>
-                                                            <a href={res.url} target="_blank" rel="noopener noreferrer" className="text-neutral-500 hover:text-white group-hover:block hidden"><ExternalLink className="w-3 h-3" /></a>
+                                                            <h5 className="font-bold text-body truncate text-sm">{res.name}</h5>
+                                                            <a href={res.url} target="_blank" rel="noopener noreferrer" className="text-faint hover:text-strong group-hover:block hidden"><ExternalLink className="w-3 h-3" /></a>
                                                          </div>
-                                                         <p className="text-[11px] text-neutral-400 line-clamp-1 leading-relaxed mb-1">{res.summary}</p>
+                                                         <p className="text-[11px] text-muted line-clamp-1 leading-relaxed mb-1">{res.summary}</p>
                                                          <div className="flex items-center justify-between">
-                                                            <span className="text-[10px] text-neutral-500 font-mono">By {res.author} • {res.downloads.toLocaleString()} dl</span>
+                                                            <span className="text-[10px] text-faint font-mono">By {res.author} • {res.downloads.toLocaleString()} dl</span>
                                                             {isAdded ? (
-                                                               <div className="flex items-center gap-1 text-emerald-400 text-[10px] font-bold bg-emerald-400/10 px-2 py-0.5 rounded border border-emerald-400/20 shadow-sm">
+                                                               <div className="flex items-center gap-1 text-ok text-[10px] font-bold bg-ok/10 px-2 py-0.5 rounded border border-ok/20 shadow-sm">
                                                                   <Check className="w-3 h-3" /> Added
                                                                </div>
                                                             ) : (
@@ -7193,7 +7193,7 @@ export default function App() {
                                                                         environment: { ...prev.environment, [envKey]: Array.from(newListSet).join(',') }
                                                                      }));
                                                                   }}
-                                                                  className="flex items-center gap-1.5 px-4 py-1 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded transition-all text-xs font-bold shadow-md"
+                                                                  className="flex items-center gap-1.5 px-4 py-1 bg-accent hover:bg-accent-hover text-on-solid rounded transition-all text-xs font-bold shadow-md"
                                                                >
                                                                   <Plus className="w-3.5 h-3.5" /> Add
                                                                </button>
@@ -7212,7 +7212,7 @@ export default function App() {
                         )}
                         {editTab === "files" && (
                            <div
-                              className="flex flex-col h-full bg-[#1A1A1A] p-6 overflow-hidden relative select-none"
+                              className="flex flex-col h-full bg-inset p-6 overflow-hidden relative select-none"
                               onContextMenu={(e) => {
                                  e.preventDefault();
                                  setFileContextMenu({ x: e.clientX, y: e.clientY, target: null });
@@ -7240,10 +7240,10 @@ export default function App() {
                            >
                               {/* External Drag Overlay */}
                               {isExternalDragOver && (
-                                 <div className="absolute inset-0 z-40 bg-[#3E8ED0]/20 border-2 border-dashed border-[#3E8ED0] rounded-xl flex flex-col items-center justify-center pointer-events-none animate-in fade-in duration-150">
-                                    <Upload className="w-12 h-12 text-[#3E8ED0] mb-2" />
-                                    <span className="text-lg font-bold text-white">Drop files to upload here</span>
-                                    <span className="text-xs text-neutral-300 mt-1 max-w-full px-6 text-center break-all">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
+                                 <div className="absolute inset-0 z-40 bg-accent-line/20 border-2 border-dashed border-accent-line rounded-xl flex flex-col items-center justify-center pointer-events-none animate-in fade-in duration-150">
+                                    <Upload className="w-12 h-12 text-accent-text mb-2" />
+                                    <span className="text-lg font-bold text-strong">Drop files to upload here</span>
+                                    <span className="text-xs text-soft mt-1 max-w-full px-6 text-center break-all">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
                                  </div>
                               )}
 
@@ -7264,11 +7264,11 @@ export default function App() {
                               {/* Header & Breadcrumbs & Action Toolbar */}
                               <div className="flex flex-wrap justify-between items-center gap-4 mb-4">
                                  <div className="flex flex-col min-w-0">
-                                    <h3 className="text-xl font-bold flex items-center gap-2 text-white">
-                                       <Folder className="w-6 h-6 text-yellow-500" /> {isGlobalBrowser ? "Global Folders" : "Files"}
+                                    <h3 className="text-xl font-bold flex items-center gap-2 text-strong">
+                                       <Folder className="w-6 h-6 text-warn" /> {isGlobalBrowser ? "Global Folders" : "Files"}
                                     </h3>
                                     {/* Breadcrumbs with Drop Targets */}
-                                    <div className="flex items-center gap-1 text-xs text-neutral-400 mt-1 flex-wrap">
+                                    <div className="flex items-center gap-1 text-xs text-muted mt-1 flex-wrap">
                                        <span
                                           onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, ".")}
                                           onDragOver={(e) => {
@@ -7291,7 +7291,7 @@ export default function App() {
                                                 setDraggedFileNames(null);
                                              }
                                           }}
-                                          className={`px-1.5 py-0.5 rounded cursor-pointer transition ${dragTargetFolder === "." ? 'bg-[#3E8ED0] text-white font-bold ring-2 ring-[#3E8ED0]' : 'hover:bg-[#333] hover:text-white'}`}
+                                          className={`px-1.5 py-0.5 rounded cursor-pointer transition ${dragTargetFolder === "." ? 'bg-accent text-on-solid font-bold ring-2 ring-accent-line' : 'hover:bg-hover hover:text-strong'}`}
                                        >
                                           {isGlobalBrowser ? "isopod" : "root"}
                                        </span>
@@ -7300,7 +7300,7 @@ export default function App() {
                                           const isLast = i === arr.length - 1;
                                           return (
                                              <React.Fragment key={i}>
-                                                <ChevronRight className="w-3.5 h-3.5 text-neutral-600" />
+                                                <ChevronRight className="w-3.5 h-3.5 text-faint" />
                                                 <span
                                                    onClick={() => !isLast && fetchFileList(isGlobalBrowser ? null : selectedId, segPath)}
                                                    onDragOver={(e) => {
@@ -7323,7 +7323,7 @@ export default function App() {
                                                          setDraggedFileNames(null);
                                                       }
                                                    }}
-                                                   className={`px-1.5 py-0.5 rounded transition break-all ${isLast ? 'text-neutral-200 font-semibold cursor-default' : 'cursor-pointer hover:bg-[#333] hover:text-white'} ${dragTargetFolder === segPath ? 'bg-[#3E8ED0] text-white font-bold ring-2 ring-[#3E8ED0]' : ''}`}
+                                                   className={`px-1.5 py-0.5 rounded transition break-all ${isLast ? 'text-body font-semibold cursor-default' : 'cursor-pointer hover:bg-hover hover:text-strong'} ${dragTargetFolder === segPath ? 'bg-accent text-on-solid font-bold ring-2 ring-accent-line' : ''}`}
                                                 >
                                                    {seg}
                                                 </span>
@@ -7343,7 +7343,7 @@ export default function App() {
                                              const instanceId = isGlobalBrowser ? null : selectedId;
                                              fetchFileList(instanceId, parts.join('/') || ".");
                                           }}
-                                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 transition"
+                                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft transition"
                                           title="Go to parent directory"
                                        >
                                           <ArrowLeft className="w-3.5 h-3.5" /> Back
@@ -7352,32 +7352,32 @@ export default function App() {
 
                                     <button
                                        onClick={() => setInlineEditing({ type: "new_file", value: "" })}
-                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 hover:text-white transition"
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
                                        title="New File"
                                     >
-                                       <FilePlus className="w-3.5 h-3.5 text-[#3E8ED0]" /> New File
+                                       <FilePlus className="w-3.5 h-3.5 text-accent-text" /> New File
                                     </button>
 
                                     <button
                                        onClick={() => setInlineEditing({ type: "new_folder", value: "" })}
-                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 hover:text-white transition"
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
                                        title="New Folder"
                                     >
-                                       <FolderPlus className="w-3.5 h-3.5 text-yellow-500" /> New Folder
+                                       <FolderPlus className="w-3.5 h-3.5 text-warn" /> New Folder
                                     </button>
 
                                     <button
                                        onClick={() => fileUploadInputRef.current?.click()}
-                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 hover:text-white transition"
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
                                        title="Upload Files from OS"
                                     >
-                                       <Upload className="w-3.5 h-3.5 text-green-400" /> Upload
+                                       <Upload className="w-3.5 h-3.5 text-ok" /> Upload
                                     </button>
 
                                     {fileClipboard && (
                                        <button
                                           onClick={handlePasteClipboard}
-                                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#3E8ED0]/20 hover:bg-[#3E8ED0]/30 border border-[#3E8ED0]/50 rounded text-xs text-[#3E8ED0] font-semibold transition"
+                                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/50 rounded text-xs text-accent-text font-semibold transition"
                                           title={`Paste ${fileClipboard.files.length} items (${fileClipboard.action})`}
                                        >
                                           <Clipboard className="w-3.5 h-3.5" /> Paste ({fileClipboard.files.length})
@@ -7388,10 +7388,10 @@ export default function App() {
                                        <>
                                           <button
                                              onClick={() => handleDownloadFilesOrFolders(selectedFileNames)}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 hover:text-white transition"
+                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
                                              title="Download selected items"
                                           >
-                                             <Download className="w-3.5 h-3.5 text-blue-400" /> Download ({selectedFileNames.length})
+                                             <Download className="w-3.5 h-3.5 text-info" /> Download ({selectedFileNames.length})
                                           </button>
                                           <button
                                              onClick={() => {
@@ -7402,7 +7402,7 @@ export default function App() {
                                                    instanceId: isGlobalBrowser ? null : selectedId
                                                 });
                                              }}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 hover:text-white transition"
+                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
                                              title="Cut selected items"
                                           >
                                              <Scissors className="w-3.5 h-3.5" /> Cut
@@ -7416,14 +7416,14 @@ export default function App() {
                                                    instanceId: isGlobalBrowser ? null : selectedId
                                                 });
                                              }}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-xs text-neutral-300 hover:text-white transition"
+                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
                                              title="Copy selected items"
                                           >
                                              <Copy className="w-3.5 h-3.5" /> Copy
                                           </button>
                                           <button
                                              onClick={() => handleDeleteFilesOrFolders(selectedFileNames)}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-red-950/40 hover:bg-red-900/60 border border-red-800/60 rounded text-xs text-red-300 font-medium transition"
+                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-danger/10 hover:bg-danger/20 border border-danger/40 rounded text-xs text-danger font-medium transition"
                                              title="Delete selected items"
                                           >
                                              <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedFileNames.length})
@@ -7433,7 +7433,7 @@ export default function App() {
 
                                     <button
                                        onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath)}
-                                       className="flex items-center justify-center p-2 bg-[#2A2A2A] hover:bg-[#383838] border border-[#3A3A3A] rounded text-neutral-300 transition"
+                                       className="flex items-center justify-center p-2 bg-raised hover:bg-hover-strong border border-line rounded text-soft transition"
                                        title="Refresh file list"
                                     >
                                        <RefreshCw className={`w-3.5 h-3.5 ${isFilesLoading ? 'animate-spin' : ''}`} />
@@ -7443,39 +7443,39 @@ export default function App() {
 
                               {/* File Viewer or Table */}
                               {viewingFile && viewingFile.instanceId === (isGlobalBrowser ? null : selectedId) ? (
-                                 <div className="flex flex-col flex-1 bg-[#0D0D0D] border border-[#333] rounded-lg overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
-                                    <div className="px-4 py-2.5 bg-[#1F1F1F] border-b border-[#333] flex justify-between items-center gap-3">
+                                 <div className="flex flex-col flex-1 bg-console border border-line rounded-lg overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
+                                    <div className="px-4 py-2.5 bg-panel border-b border-line flex justify-between items-center gap-3">
                                        <div className="flex items-center gap-2 min-w-0">
-                                          <FileText className="w-4 h-4 text-[#3E8ED0] shrink-0" />
-                                          <span className="text-sm font-bold text-neutral-300 truncate" title={viewingFile.name}>{viewingFile.name}</span>
-                                          {viewingFile.content !== viewingFile.original && <span aria-label="Unsaved changes" title="Unsaved changes" className="text-amber-400">●</span>}
+                                          <FileText className="w-4 h-4 text-accent-text shrink-0" />
+                                          <span className="text-sm font-bold text-soft truncate" title={viewingFile.name}>{viewingFile.name}</span>
+                                          {viewingFile.content !== viewingFile.original && <span aria-label="Unsaved changes" title="Unsaved changes" className="text-warn">●</span>}
                                        </div>
                                        <div className="flex items-center gap-2 shrink-0">
-                                          {!isGlobalBrowser && <button onClick={saveViewingFile} disabled={viewingFile.saving || viewingFile.content === viewingFile.original} className="px-2 py-1 rounded text-sm text-neutral-200 hover:bg-[#333] disabled:opacity-40">
+                                          {!isGlobalBrowser && <button onClick={saveViewingFile} disabled={viewingFile.saving || viewingFile.content === viewingFile.original} className="px-2 py-1 rounded text-sm text-body hover:bg-hover disabled:opacity-40">
                                              {viewingFile.saving ? "Saving…" : "Save"}
                                           </button>}
                                           <button
                                              onClick={() => handleDownloadFilesOrFolders([viewingFile.name])}
-                                             className="p-1 hover:bg-[#333] rounded text-neutral-400 hover:text-white transition"
+                                             className="p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
                                              title="Download file"
                                           >
                                              <Download className="w-4 h-4" />
                                           </button>
                                           <button aria-label="Close file" disabled={viewingFile.saving} onClick={async () => {
                                              if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes")) setViewingFile(null);
-                                          }} className="p-1 hover:bg-[#333] rounded text-neutral-500 hover:text-white transition">
+                                          }} className="p-1 hover:bg-hover rounded text-faint hover:text-strong transition">
                                              <X className="w-5 h-5" />
                                           </button>
                                        </div>
                                     </div>
-                                    {viewingFile.notice && <div role="status" className="px-4 py-2 text-xs text-amber-400">{viewingFile.notice}</div>}
+                                    {viewingFile.notice && <div role="status" className="px-4 py-2 text-xs text-warn">{viewingFile.notice}</div>}
                                     <FileEditor key={viewingFile.path} fileName={viewingFile.name} value={viewingFile.content} readOnly={isGlobalBrowser || !viewingFile.instanceId}
                                        onChange={content => setViewingFile(current => current && { ...current, content, notice: "" })}
                                        onSave={saveViewingFile} />
                                  </div>
                               ) : (
                                  <div
-                                    className="flex-1 flex flex-col bg-[#1E1E1E]/50 border border-[#333] rounded-lg overflow-hidden shadow-2xl"
+                                    className="flex-1 flex flex-col bg-panel/50 border border-line rounded-lg overflow-hidden shadow-2xl"
                                     onClick={(e) => {
                                        if (e.target === e.currentTarget) {
                                           setSelectedFileNames([]);
@@ -7483,7 +7483,7 @@ export default function App() {
                                     }}
                                  >
                                     {/* Table Header */}
-                                    <div className="grid grid-cols-12 px-4 py-2.5 border-b border-[#333] text-[10px] uppercase font-bold text-neutral-400 tracking-wider bg-[#242424] items-center">
+                                    <div className="grid grid-cols-12 px-4 py-2.5 border-b border-line text-[10px] uppercase font-bold text-muted tracking-wider bg-surface items-center">
                                        <div className="col-span-1 flex items-center">
                                           <input
                                              type="checkbox"
@@ -7495,7 +7495,7 @@ export default function App() {
                                                    setSelectedFileNames([]);
                                                 }
                                              }}
-                                             className="w-3.5 h-3.5 rounded bg-[#1A1A1A] border-[#444] text-[#3E8ED0] focus:ring-0 cursor-pointer"
+                                             className="w-3.5 h-3.5 rounded bg-inset border-line-strong text-accent-text focus:ring-0 cursor-pointer"
                                           />
                                        </div>
                                        <div className="col-span-6">Name</div>
@@ -7514,12 +7514,12 @@ export default function App() {
                                     >
                                        {/* Synthetic Inline Creation Row */}
                                        {inlineEditing && (inlineEditing.type === "new_file" || inlineEditing.type === "new_folder") && (
-                                          <div className="grid grid-cols-12 px-4 py-2.5 border-b border-[#3E8ED0]/40 bg-[#3E8ED0]/10 items-center animate-in fade-in duration-150">
+                                          <div className="grid grid-cols-12 px-4 py-2.5 border-b border-accent-line/40 bg-accent-line/10 items-center animate-in fade-in duration-150">
                                              <div className="col-span-1 flex items-center">
                                                 {inlineEditing.type === "new_folder" ? (
-                                                   <Folder className="w-4 h-4 text-yellow-500 fill-current" />
+                                                   <Folder className="w-4 h-4 text-warn fill-current" />
                                                 ) : (
-                                                   <FileText className="w-4 h-4 text-[#3E8ED0]" />
+                                                   <FileText className="w-4 h-4 text-accent-text" />
                                                 )}
                                              </div>
                                              <div className="col-span-6 flex items-center gap-2">
@@ -7543,36 +7543,36 @@ export default function App() {
                                                          setInlineEditing(null);
                                                       }
                                                    }}
-                                                   className="bg-[#141414] border border-[#3E8ED0] rounded px-2 py-1 text-xs text-white focus:outline-none w-full"
+                                                   className="bg-sunken border border-accent-line rounded px-2 py-1 text-xs text-strong focus:outline-none w-full"
                                                 />
                                              </div>
-                                             <div className="col-span-5 text-neutral-500 text-[11px] italic">
+                                             <div className="col-span-5 text-faint text-[11px] italic">
                                                 Press Enter to save, Esc to cancel
                                              </div>
                                           </div>
                                        )}
 
                                        {isFilesLoading ? (
-                                          <div className="flex flex-col items-center justify-center h-64 text-neutral-500 gap-3">
-                                             <RefreshCw className="w-8 h-8 animate-spin text-[#3E8ED0]" />
+                                          <div className="flex flex-col items-center justify-center h-64 text-faint gap-3">
+                                             <RefreshCw className="w-8 h-8 animate-spin text-accent-text" />
                                              <span className="text-sm font-medium">Scanning directory...</span>
                                           </div>
                                        ) : filesError ? (
-                                          <div role="alert" className="flex flex-col items-center justify-center h-64 text-red-400 message-error gap-2 px-6 text-center">
+                                          <div role="alert" className="flex flex-col items-center justify-center h-64 text-danger text-danger gap-2 px-6 text-center">
                                              <AlertCircle className="w-10 h-10" />
                                              <p className="text-sm font-medium">Couldn't load this folder</p>
                                              <p className="text-xs break-words max-w-md">{filesError}</p>
                                              <button
                                                 type="button"
                                                 onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath)}
-                                                className="mt-2 px-3 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#2B6A9E] text-[#fff] font-bold text-xs"
+                                                className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                              >
                                                 Retry
                                              </button>
                                           </div>
                                        ) : fileList.length === 0 && !inlineEditing ? (
                                           <div
-                                             className="flex flex-col items-center justify-center h-64 text-neutral-500 gap-2 opacity-60"
+                                             className="flex flex-col items-center justify-center h-64 text-faint gap-2"
                                              onContextMenu={(e) => {
                                                 e.preventDefault();
                                                 e.stopPropagation();
@@ -7581,7 +7581,7 @@ export default function App() {
                                           >
                                              <Box className="w-10 h-10" />
                                              <span className="text-sm">Empty folder</span>
-                                             <span className="text-xs text-neutral-600">Drag files here to upload or right-click to create</span>
+                                             <span className="text-xs text-faint">Drag files here to upload or right-click to create</span>
                                           </div>
                                        ) : (
                                           fileList.map((file, i) => {
@@ -7664,12 +7664,12 @@ export default function App() {
                                                       }
                                                       setFileContextMenu({ x: e.clientX, y: e.clientY, target: file });
                                                    }}
-                                                   className={`grid grid-cols-12 px-4 py-2.5 border-b border-[#282828] transition-colors cursor-pointer group items-center ${
+                                                   className={`grid grid-cols-12 px-4 py-2.5 border-b border-line-soft transition-colors cursor-pointer group items-center ${
                                                       isDropTarget
-                                                         ? 'bg-[#3E8ED0]/20 ring-2 ring-inset ring-[#3E8ED0]'
+                                                         ? 'bg-accent-line/20 ring-2 ring-inset ring-accent-line'
                                                          : isSelected
-                                                         ? 'bg-[#3E8ED0]/15 border-[#3E8ED0]/30'
-                                                         : 'hover:bg-white/[0.04]'
+                                                         ? 'bg-accent-line/15 border-accent-line/30'
+                                                         : 'hover:bg-strong/[0.04]'
                                                    } ${isCut ? 'opacity-40' : ''}`}
                                                 >
                                                    {/* Checkbox */}
@@ -7687,16 +7687,16 @@ export default function App() {
                                                                setSelectedFileNames(prev => prev.filter(n => n !== file.name));
                                                             }
                                                          }}
-                                                         className="w-3.5 h-3.5 rounded bg-[#1A1A1A] border-[#444] text-[#3E8ED0] focus:ring-0 cursor-pointer"
+                                                         className="w-3.5 h-3.5 rounded bg-inset border-line-strong text-accent-text focus:ring-0 cursor-pointer"
                                                       />
                                                    </div>
 
                                                    {/* Name column */}
                                                    <div className="col-span-6 flex items-center gap-2.5 min-w-0 pr-2">
                                                       {file.is_dir ? (
-                                                         <Folder className="w-4 h-4 text-yellow-500 fill-current shrink-0" />
+                                                         <Folder className="w-4 h-4 text-warn fill-current shrink-0" />
                                                       ) : (
-                                                         <FileText className="w-4 h-4 text-neutral-400 shrink-0" />
+                                                         <FileText className="w-4 h-4 text-muted shrink-0" />
                                                       )}
 
                                                       {isEditingThis ? (
@@ -7720,10 +7720,10 @@ export default function App() {
                                                                   setInlineEditing(null);
                                                                }
                                                             }}
-                                                            className="bg-[#141414] border border-[#3E8ED0] rounded px-1.5 py-0.5 text-xs text-white focus:outline-none w-full"
+                                                            className="bg-sunken border border-accent-line rounded px-1.5 py-0.5 text-xs text-strong focus:outline-none w-full"
                                                          />
                                                       ) : (
-                                                         <span className={`text-sm truncate ${file.is_dir ? 'text-neutral-200 font-medium' : 'text-neutral-300 font-normal'} group-hover:text-white transition-colors`} title={file.name}>
+                                                         <span className={`text-sm truncate ${file.is_dir ? 'text-body font-medium' : 'text-soft font-normal'} group-hover:text-strong transition-colors`} title={file.name}>
                                                             {file.name}
                                                          </span>
                                                       )}
@@ -7735,7 +7735,7 @@ export default function App() {
                                                                const instanceId = isGlobalBrowser ? null : selectedId;
                                                                handleOpenFile(instanceId, folderFullPath, file.name);
                                                             }}
-                                                            className="bg-[#3E8ED0]/15 text-[9px] px-1.5 py-0.5 rounded text-[#3E8ED0] font-bold border border-[#3E8ED0]/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-[#3E8ED0]/30"
+                                                            className="bg-accent-line/10 text-[9px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-accent hover:text-on-solid"
                                                          >
                                                             VIEW
                                                          </span>
@@ -7743,19 +7743,19 @@ export default function App() {
                                                    </div>
 
                                                    {/* Size column */}
-                                                   <div className="col-span-2 text-xs text-neutral-400 flex items-center">
+                                                   <div className="col-span-2 text-xs text-muted flex items-center">
                                                       {file.is_dir ? '--' : (file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${(file.size / 1024).toFixed(1)} KB`)}
                                                    </div>
 
                                                    {/* Modified column */}
-                                                   <div className="col-span-3 text-xs text-neutral-500 flex items-center justify-between pr-2">
+                                                   <div className="col-span-3 text-xs text-faint flex items-center justify-between pr-2">
                                                       <span>{new Date(file.modified * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>
                                                       <button
                                                          onClick={(e) => {
                                                             e.stopPropagation();
                                                             handleDownloadFilesOrFolders([file.name]);
                                                          }}
-                                                         className="opacity-0 group-hover:opacity-100 p-1 hover:bg-[#333] rounded text-neutral-400 hover:text-white transition"
+                                                         className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
                                                          title="Download"
                                                       >
                                                          <Download className="w-3.5 h-3.5" />
@@ -7772,7 +7772,7 @@ export default function App() {
                               {/* Right-Click Context Menu */}
                               {fileContextMenu && (
                                  <div
-                                    className="fixed z-50 bg-[#222222] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 text-xs text-neutral-200 min-w-[170px] animate-in fade-in zoom-in-95 duration-100"
+                                    className="fixed z-50 bg-surface border border-line rounded-lg shadow-2xl py-1 text-xs text-body min-w-[170px] animate-in fade-in zoom-in-95 duration-100"
                                     style={{
                                        top: Math.min(fileContextMenu.y, window.innerHeight - 250),
                                        left: Math.min(fileContextMenu.x, window.innerWidth - 190)
@@ -7790,9 +7790,9 @@ export default function App() {
                                                    fetchFileList(instanceId, newPath);
                                                    setFileContextMenu(null);
                                                 }}
-                                                className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                              >
-                                                <Folder className="w-3.5 h-3.5 text-yellow-500" /> Open Folder
+                                                <Folder className="w-3.5 h-3.5 text-warn" /> Open Folder
                                              </button>
                                           ) : (
                                              <button
@@ -7802,9 +7802,9 @@ export default function App() {
                                                    handleOpenFile(instanceId, newPath, fileContextMenu.target.name);
                                                    setFileContextMenu(null);
                                                 }}
-                                                className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                              >
-                                                <FileText className="w-3.5 h-3.5 text-[#3E8ED0]" /> View Content
+                                                <FileText className="w-3.5 h-3.5 text-accent-text" /> View Content
                                              </button>
                                           )}
 
@@ -7816,12 +7816,12 @@ export default function App() {
                                                 handleDownloadFilesOrFolders(targets);
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Download className="w-3.5 h-3.5 text-blue-400" /> Download
+                                             <Download className="w-3.5 h-3.5 text-info" /> Download
                                           </button>
 
-                                          <div className="h-[1px] bg-[#333] my-1" />
+                                          <div className="h-[1px] bg-control my-1" />
 
                                           <button
                                              onClick={() => {
@@ -7832,9 +7832,9 @@ export default function App() {
                                                 });
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Edit className="w-3.5 h-3.5 text-neutral-400" /> Rename (F2)
+                                             <Edit className="w-3.5 h-3.5 text-muted" /> Rename (F2)
                                           </button>
 
                                           <button
@@ -7850,9 +7850,9 @@ export default function App() {
                                                 });
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Scissors className="w-3.5 h-3.5 text-neutral-400" /> Cut (Ctrl+X)
+                                             <Scissors className="w-3.5 h-3.5 text-muted" /> Cut (Ctrl+X)
                                           </button>
 
                                           <button
@@ -7868,12 +7868,12 @@ export default function App() {
                                                 });
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Copy className="w-3.5 h-3.5 text-neutral-400" /> Copy (Ctrl+C)
+                                             <Copy className="w-3.5 h-3.5 text-muted" /> Copy (Ctrl+C)
                                           </button>
 
-                                          <div className="h-[1px] bg-[#333] my-1" />
+                                          <div className="h-[1px] bg-control my-1" />
 
                                           <button
                                              onClick={() => {
@@ -7883,7 +7883,7 @@ export default function App() {
                                                 handleDeleteFilesOrFolders(targets);
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-red-600 hover:text-white text-red-400 flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-danger-solid-hover hover:text-on-solid text-danger flex items-center gap-2 transition"
                                           >
                                              <Trash2 className="w-3.5 h-3.5" /> Delete (Del)
                                           </button>
@@ -7895,9 +7895,9 @@ export default function App() {
                                                 setInlineEditing({ type: "new_file", value: "" });
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <FilePlus className="w-3.5 h-3.5 text-[#3E8ED0]" /> New File
+                                             <FilePlus className="w-3.5 h-3.5 text-accent-text" /> New File
                                           </button>
 
                                           <button
@@ -7905,9 +7905,9 @@ export default function App() {
                                                 setInlineEditing({ type: "new_folder", value: "" });
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <FolderPlus className="w-3.5 h-3.5 text-yellow-500" /> New Folder
+                                             <FolderPlus className="w-3.5 h-3.5 text-warn" /> New Folder
                                           </button>
 
                                           <button
@@ -7915,9 +7915,9 @@ export default function App() {
                                                 fileUploadInputRef.current?.click();
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Upload className="w-3.5 h-3.5 text-green-400" /> Upload Files...
+                                             <Upload className="w-3.5 h-3.5 text-ok" /> Upload Files...
                                           </button>
 
                                           {fileClipboard && (
@@ -7926,20 +7926,20 @@ export default function App() {
                                                    handlePasteClipboard();
                                                    setFileContextMenu(null);
                                                 }}
-                                                className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                                className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                              >
-                                                <Clipboard className="w-3.5 h-3.5 text-neutral-300" /> Paste ({fileClipboard.files.length})
+                                                <Clipboard className="w-3.5 h-3.5 text-soft" /> Paste ({fileClipboard.files.length})
                                              </button>
                                           )}
 
-                                          <div className="h-[1px] bg-[#333] my-1" />
+                                          <div className="h-[1px] bg-control my-1" />
 
                                           <button
                                              onClick={() => {
                                                 setSelectedFileNames(fileList.map(f => f.name));
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
                                              <Check className="w-3.5 h-3.5" /> Select All (Ctrl+A)
                                           </button>
@@ -7949,7 +7949,7 @@ export default function App() {
                                                 fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath);
                                                 setFileContextMenu(null);
                                              }}
-                                             className="w-full text-left px-3 py-1.5 hover:bg-[#3E8ED0] hover:text-white flex items-center gap-2 transition"
+                                             className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
                                              <RefreshCw className="w-3.5 h-3.5" /> Refresh
                                           </button>
@@ -7960,31 +7960,31 @@ export default function App() {
 
                               {/* Conflict Modal */}
                               {fileConflictModal && (
-                                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 animate-in fade-in duration-200">
-                                    <div className="bg-[#242424] border border-[#3E3E3E] rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
-                                       <div className="flex items-center gap-3 text-amber-400">
+                                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay animate-in fade-in duration-200">
+                                    <div className="bg-surface border border-line rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
+                                       <div className="flex items-center gap-3 text-warn">
                                           <AlertCircle className="w-6 h-6 shrink-0" />
-                                          <h4 className="text-lg font-bold text-white">{fileConflictModal.title}</h4>
+                                          <h4 className="text-lg font-bold text-strong">{fileConflictModal.title}</h4>
                                        </div>
-                                       <p className="text-xs text-neutral-300 whitespace-pre-line leading-relaxed">
+                                       <p className="text-xs text-soft whitespace-pre-line leading-relaxed">
                                           {fileConflictModal.message}
                                        </p>
                                        <div className="flex justify-end gap-2 pt-2">
                                           <button
                                              onClick={() => fileConflictModal.onResolve("cancel")}
-                                             className="px-3 py-1.5 bg-[#333] hover:bg-[#444] rounded text-xs text-neutral-300 transition"
+                                             className="px-3 py-1.5 bg-control hover:bg-hover-strong rounded text-xs text-soft transition"
                                           >
                                              Cancel
                                           </button>
                                           <button
                                              onClick={() => fileConflictModal.onResolve("rename_new")}
-                                             className="px-3 py-1.5 bg-[#3E8ED0]/20 hover:bg-[#3E8ED0]/30 border border-[#3E8ED0]/40 rounded text-xs text-[#3E8ED0] font-semibold transition"
+                                             className="px-3 py-1.5 bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/40 rounded text-xs text-accent-text font-semibold transition"
                                           >
                                              Keep Both (Auto-Rename)
                                           </button>
                                           <button
                                              onClick={() => fileConflictModal.onResolve("overwrite")}
-                                             className="px-3 py-1.5 bg-red-600 hover:bg-red-700 rounded text-xs text-white font-semibold transition shadow-md"
+                                             className="px-3 py-1.5 bg-danger-solid hover:bg-danger-solid-hover rounded text-xs text-on-solid font-semibold transition shadow-md"
                                           >
                                              Overwrite
                                           </button>
@@ -7999,21 +7999,21 @@ export default function App() {
                            <div className="flex flex-col h-full p-8 overflow-auto">
                               <div className="max-w-4xl w-full mx-auto">
                                  <div className="flex items-center gap-3 mb-6">
-                                    <Settings className="w-6 h-6 text-[#3E8ED0]" />
+                                    <Settings className="w-6 h-6 text-accent-text" />
                                     <h3 className="text-xl font-bold">Advanced: RAW Environment</h3>
                                  </div>
 
                                  <div className="space-y-6">
                                     {config.port != null && <label className="flex items-center gap-4 text-sm font-bold">Server port
-                                       <input type="number" value={config.port || ""} className="bg-[#141414] border border-[#3A3A3A] p-2 rounded"
+                                       <input type="number" value={config.port || ""} className="bg-sunken border border-line p-2 rounded"
                                           onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
                                     </label>}
                                     {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
                                     {!editingBedrock && (
-                                       <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-start justify-between gap-4">
+                                       <div className="bg-surface border border-line rounded-lg p-4 flex items-start justify-between gap-4">
                                           <div>
-                                             <label className="text-sm font-bold text-white">RAM</label>
-                                             <p className="text-xs text-neutral-500">
+                                             <label className="text-sm font-bold text-strong">RAM</label>
+                                             <p className="text-xs text-faint">
                                                 Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods. Takes effect the next time the server starts.
                                              </p>
                                           </div>
@@ -8027,10 +8027,10 @@ export default function App() {
                                           </div>
                                        </div>
                                     )}
-                                    <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-center justify-between gap-4">
+                                    <div className="bg-surface border border-line rounded-lg p-4 flex items-center justify-between gap-4">
                                        <div>
-                                          <label htmlFor="restart-policy" className="text-sm font-bold text-white">Restart automatically</label>
-                                          <p className="text-xs text-neutral-500">
+                                          <label htmlFor="restart-policy" className="text-sm font-bold text-strong">Restart automatically</label>
+                                          <p className="text-xs text-faint">
                                              If the server crashes 3 times within 2 minutes, Isopod stops it instead of restarting it again. Takes effect the next time the server starts.
                                           </p>
                                        </div>
@@ -8038,7 +8038,7 @@ export default function App() {
                                           id="restart-policy"
                                           value={config.restart_policy || "always"}
                                           onChange={(e) => setConfig(prev => ({ ...prev, restart_policy: e.target.value }))}
-                                          className="bg-[#141414] border border-[#3A3A3A] p-2 rounded text-sm text-[#E0E0E0] focus:outline-none focus:border-[#3E8ED0]"
+                                          className="bg-sunken border border-line p-2 rounded text-sm text-body focus:outline-none focus:border-accent-line"
                                        >
                                           <option value="always">Always (also after a reboot)</option>
                                           <option value="on-failure">Only after a crash</option>
@@ -8047,16 +8047,16 @@ export default function App() {
                                     </div>
 
                                     {!editingBedrock && (
-                                       <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 flex items-center justify-between gap-4">
+                                       <div className="bg-surface border border-line rounded-lg p-4 flex items-center justify-between gap-4">
                                           <div>
-                                             <label htmlFor="auto-pause" className="text-sm font-bold text-white">Sleep when empty</label>
-                                             <p className="text-xs text-neutral-500">
+                                             <label htmlFor="auto-pause" className="text-sm font-bold text-strong">Sleep when empty</label>
+                                             <p className="text-xs text-faint">
                                                 Pauses the server after nobody has been online for a while, so it stops using CPU. The first player to connect (or refresh their server list) wakes it within a few seconds. Takes effect the next time the server starts.
                                              </p>
                                           </div>
                                           <div className="flex items-center gap-3 shrink-0">
                                              {autoPauseOn && (
-                                                <label className="flex items-center gap-2 text-xs text-neutral-400">
+                                                <label className="flex items-center gap-2 text-xs text-muted">
                                                    after
                                                    <input
                                                       type="number"
@@ -8067,7 +8067,7 @@ export default function App() {
                                                          ...prev,
                                                          environment: { ...prev.environment, AUTOPAUSE_TIMEOUT_EST: String(Math.max(1, Math.round(Number(e.target.value) || 1)) * 60) }
                                                       }))}
-                                                      className="w-16 bg-[#141414] border border-[#3A3A3A] p-2 rounded text-sm text-[#E0E0E0] focus:outline-none focus:border-[#3E8ED0]"
+                                                      className="w-16 bg-sunken border border-line p-2 rounded text-sm text-body focus:outline-none focus:border-accent-line"
                                                    />
                                                    min
                                                 </label>
@@ -8084,15 +8084,15 @@ export default function App() {
                                                       AUTOPAUSE_TIMEOUT_EST: prev.environment.AUTOPAUSE_TIMEOUT_EST || String(AUTO_PAUSE_DEFAULT_MINUTES * 60),
                                                    }
                                                 }))}
-                                                className="w-4 h-4 accent-[#3E8ED0]"
+                                                className="w-4 h-4 accent-accent-line"
                                              />
                                           </div>
                                        </div>
                                     )}
 
-                                    <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg overflow-hidden">
-                                       <div className="px-4 py-2.5 bg-[#2D2D2D] border-b border-[#3A3A3A] flex justify-between items-center">
-                                          <span className="text-xs font-bold text-neutral-400 uppercase">Environment Variables</span>
+                                    <div className="bg-surface border border-line rounded-lg overflow-hidden">
+                                       <div className="px-4 py-2.5 bg-raised border-b border-line flex justify-between items-center">
+                                          <span className="text-xs font-bold text-muted uppercase">Environment Variables</span>
                                        </div>
                                        <div className="p-4 space-y-3">
                                           {Object.entries(config.environment).map(([k, v]) => (
@@ -8101,7 +8101,7 @@ export default function App() {
                                                    type="text"
                                                    readOnly
                                                    value={k}
-                                                   className="flex-[0.4] bg-[#1A1A1A] border border-[#333] p-2 rounded text-xs font-mono text-[#3E8ED0] focus:outline-none"
+                                                   className="flex-[0.4] bg-inset border border-line p-2 rounded text-xs font-mono text-accent-text focus:outline-none"
                                                 />
                                                 <input
                                                    type="text"
@@ -8111,7 +8111,7 @@ export default function App() {
                                                       ...prev,
                                                       environment: { ...prev.environment, [k]: e.target.value }
                                                    }))}
-                                                   className="flex-1 bg-[#141414] border border-[#3A3A3A] p-2 rounded text-xs font-mono text-neutral-200 focus:outline-none focus:border-[#3E8ED0]"
+                                                   className="flex-1 bg-sunken border border-line p-2 rounded text-xs font-mono text-body focus:outline-none focus:border-accent-line"
                                                 />
                                              </div>
                                           ))}
@@ -8120,11 +8120,11 @@ export default function App() {
 
 
 
-                                    <div className="bg-[#3D2525]/10 border border-[#4D2525] p-4 rounded-lg">
-                                       <div className="flex items-center gap-2 text-red-400 mb-2 font-bold text-sm">
+                                    <div className="bg-danger/10 border border-danger/30 p-4 rounded-lg">
+                                       <div className="flex items-center gap-2 text-danger mb-2 font-bold text-sm">
                                           <AlertCircle className="w-4 h-4" /> Hard Reset
                                        </div>
-                                       <p className="text-xs text-neutral-500 mb-3 leading-relaxed">
+                                       <p className="text-xs text-faint mb-3 leading-relaxed">
                                           Manually editing the environment variables can cause the container to fail if invalid values are provided.
                                           It is recommended to use the dedicated tabs for Versions, Loaders, and Mods.
                                        </p>
@@ -8154,29 +8154,29 @@ export default function App() {
                      const address = `${serverAddress}:${port}`;
 
                      return (
-                        <div role="region" aria-label="Server controls" className="bg-[#1C1C1C] border-t border-[#3A3A3A] px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
+                        <div role="region" aria-label="Server controls" className="bg-inset border-t border-line px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
                            {/* Progress Bar Section (Visible during Starting, Stopping, or Restarting) */}
                            {showProgress && (
-                              <div className="w-full bg-[#141414] border border-[#2F2F2F] rounded-lg p-2.5 flex flex-col gap-1.5 shadow-inner animate-in fade-in slide-in-from-bottom-1 duration-200">
+                              <div className="w-full bg-sunken border border-line-soft rounded-lg p-2.5 flex flex-col gap-1.5 shadow-inner animate-in fade-in slide-in-from-bottom-1 duration-200">
                                  <div className="flex justify-between items-center text-[11px] font-mono">
                                     <div className="flex items-center gap-2">
-                                       <Loader className={`w-3.5 h-3.5 anim-spin-stepped ${isStopping ? 'text-amber-400' : 'text-[#3E8ED0]'}`} />
-                                       <span className={`font-semibold ${isStopping ? 'text-amber-300' : 'text-neutral-200'}`}>
+                                       <Loader className={`w-3.5 h-3.5 anim-spin-stepped ${isStopping ? 'text-warn' : 'text-accent-text'}`} />
+                                       <span className={`font-semibold ${isStopping ? 'text-warn' : 'text-body'}`}>
                                           {status?.startup_status || (isStopping ? "Stopping server..." : "Starting server...")}
                                        </span>
                                     </div>
                                     {!!pct && (
-                                       <span className="font-bold text-neutral-300 bg-[#242424] px-2 py-0.5 rounded border border-[#383838] text-[10px]">
+                                       <span className="font-bold text-soft bg-surface px-2 py-0.5 rounded border border-line text-[10px]">
                                           {pct}%
                                        </span>
                                     )}
                                  </div>
                                  <ServerProgressBar
                                     percent={pct}
-                                    trackClassName="bg-[#262626] h-1.5"
+                                    trackClassName="bg-track h-1.5"
                                     fillClassName={isStopping
-                                       ? 'bg-gradient-to-r from-amber-600 to-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.5)]'
-                                       : 'bg-gradient-to-r from-[#3E8ED0] to-cyan-400 shadow-[0_0_8px_rgba(62,142,208,0.5)]'}
+                                       ? 'bg-warn-mark shadow-[0_0_8px_rgba(245,158,11,0.5)]'
+                                       : 'bg-info-mark shadow-[0_0_8px_rgba(62,142,208,0.5)]'}
                                  />
                               </div>
                            )}
@@ -8187,20 +8187,20 @@ export default function App() {
                               <div className="flex items-center gap-3">
                                  {/* Status Badge */}
                                  <div className={`flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold transition-colors ${isPaused
-                                       ? 'bg-sky-500/10 border-sky-500/30 text-sky-400'
+                                       ? 'bg-info/10 border-info/30 text-info'
                                        : isReady
-                                       ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                       ? 'bg-ok/10 border-ok/30 text-ok'
                                        : isRunning
-                                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                          ? 'bg-warn/10 border-warn/30 text-warn'
                                           : isStopping
-                                             ? 'bg-red-500/10 border-red-500/30 text-red-400'
-                                             : 'bg-neutral-800 border-neutral-700 text-neutral-400'
+                                             ? 'bg-danger/10 border-danger/30 text-danger'
+                                             : 'bg-control border-line-strong text-muted'
                                     }`}>
                                     <span className="relative flex h-2 w-2">
                                        {isReady && !isPaused && (
-                                          <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-emerald-400" />
+                                          <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-ok-mark" />
                                        )}
-                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${isPaused ? 'bg-sky-500' : isReady ? 'bg-emerald-500' : (isRunning ? 'bg-amber-500 anim-pulse-stepped' : 'bg-neutral-500')
+                                       <span className={`relative inline-flex rounded-full h-2 w-2 ${isPaused ? 'bg-info-mark' : isReady ? 'bg-ok-mark' : (isRunning ? 'bg-warn-mark anim-pulse-stepped' : 'bg-faint')
                                           }`} />
                                     </span>
                                     <span>
@@ -8211,23 +8211,23 @@ export default function App() {
                                  </div>
 
                                  {/* Version & Loader Pill */}
-                                 <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#242424] border border-[#333] text-[11px] text-neutral-300 font-mono">
-                                    <span className="text-neutral-500 font-bold uppercase">{loader}</span>
-                                    <span className="text-neutral-300">{version}</span>
+                                 <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface border border-line text-[11px] text-soft font-mono">
+                                    <span className="text-faint font-bold uppercase">{loader}</span>
+                                    <span className="text-soft">{version}</span>
                                  </div>
 
                                  {/* Address Pill */}
                                  {serverAddress && (
                                     <button
                                        onClick={() => copyToClipboard(address, 'statusBar')}
-                                       className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#242424] hover:bg-[#2A2A2A] border border-[#333] hover:border-[#444] text-[11px] font-mono transition group"
+                                       className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface hover:bg-hover-soft border border-line hover:border-line-strong text-[11px] font-mono transition group"
                                        title="Click to copy server address"
                                     >
-                                       <span className="text-neutral-500 font-bold text-[10px]">IP:</span>
-                                       <span className={copiedId === 'statusBar' ? 'text-emerald-400 font-bold' : 'text-neutral-300'}>
+                                       <span className="text-faint font-bold text-[10px]">IP:</span>
+                                       <span className={copiedId === 'statusBar' ? 'text-ok font-bold' : 'text-soft'}>
                                           {copiedId === 'statusBar' ? 'COPIED!' : address}
                                        </span>
-                                       <Copy className={`w-3 h-3 ${copiedId === 'statusBar' ? 'text-emerald-400' : 'text-neutral-500 group-hover:text-[#3E8ED0]'}`} />
+                                       <Copy className={`w-3 h-3 ${copiedId === 'statusBar' ? 'text-ok' : 'text-faint group-hover:text-accent-text'}`} />
                                     </button>
                                  )}
 
@@ -8235,14 +8235,14 @@ export default function App() {
                                  {bedrockAddress && status?.bedrock_port && !isBedrockType(status.type) && (
                                     <button
                                        onClick={() => copyToClipboard(`${bedrockAddress}:${status.bedrock_port}`, 'statusBarBedrock')}
-                                       className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#242424] hover:bg-[#2A2A2A] border border-[#333] hover:border-[#444] text-[11px] font-mono transition group"
+                                       className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface hover:bg-hover-soft border border-line hover:border-line-strong text-[11px] font-mono transition group"
                                        title="Bedrock players join with this address and port (TCP and UDP)"
                                     >
-                                       <span className="text-neutral-500 font-bold text-[10px]">BEDROCK:</span>
-                                       <span className={copiedId === 'statusBarBedrock' ? 'text-emerald-400 font-bold' : 'text-neutral-300'}>
+                                       <span className="text-faint font-bold text-[10px]">BEDROCK:</span>
+                                       <span className={copiedId === 'statusBarBedrock' ? 'text-ok font-bold' : 'text-soft'}>
                                           {copiedId === 'statusBarBedrock' ? 'COPIED!' : `${bedrockAddress}:${status.bedrock_port}`}
                                        </span>
-                                       <Copy className={`w-3 h-3 ${copiedId === 'statusBarBedrock' ? 'text-emerald-400' : 'text-neutral-500 group-hover:text-[#3E8ED0]'}`} />
+                                       <Copy className={`w-3 h-3 ${copiedId === 'statusBarBedrock' ? 'text-ok' : 'text-faint group-hover:text-accent-text'}`} />
                                     </button>
                                  )}
                               </div>
@@ -8252,10 +8252,10 @@ export default function App() {
                                  {editTab !== "logs" && (
                                     <button
                                        onClick={() => setEditTab("logs")}
-                                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#262626] hover:bg-[#323232] text-neutral-300 hover:text-white font-semibold text-xs border border-[#383838] transition-all"
+                                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-hover text-soft hover:text-strong font-semibold text-xs border border-line transition-all"
                                        title="Switch to live Minecraft logs"
                                     >
-                                       <Terminal className="w-3.5 h-3.5 text-[#3E8ED0]" />
+                                       <Terminal className="w-3.5 h-3.5 text-accent-text" />
                                        <span>Console</span>
                                     </button>
                                  )}
@@ -8263,7 +8263,7 @@ export default function App() {
                                  {!isRunning ? (
                                     <button
                                        onClick={(e) => handleStart(selectedInstance.id, e)}
-                                       className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
+                                       className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-ok-solid hover:bg-ok-solid-hover text-on-solid font-bold text-xs shadow-md shadow-ok/20 transition-all"
                                     >
                                        <Play className="w-3.5 h-3.5 fill-current" />
                                        <span>Start</span>
@@ -8272,15 +8272,15 @@ export default function App() {
                                     <>
                                        <button
                                           onClick={() => handleRestart(selectedInstance.id)}
-                                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2A2A2A] hover:bg-[#333] text-neutral-200 font-bold text-xs border border-[#3E3E3E] transition-all"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-raised hover:bg-hover text-body font-bold text-xs border border-line transition-all"
                                           title="Stops the server safely, then starts it again"
                                        >
-                                          <RotateCcw className="w-3.5 h-3.5 text-neutral-400" />
+                                          <RotateCcw className="w-3.5 h-3.5 text-muted" />
                                           <span>Restart</span>
                                        </button>
                                        <button
                                           onClick={(e) => handleStop(selectedInstance.id, e)}
-                                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-md shadow-amber-600/20 transition-all"
+                                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-warn-solid hover:bg-warn-solid-hover text-on-solid font-bold text-xs shadow-md shadow-warn/20 transition-all"
                                           title="Saves the world, then stops the server"
                                        >
                                           <Square className="w-3.5 h-3.5 fill-current" />
@@ -8288,7 +8288,7 @@ export default function App() {
                                        </button>
                                        <button
                                           onClick={(e) => handleKill(selectedInstance.id, e)}
-                                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-950/40 hover:bg-red-900/60 text-red-400 hover:text-red-300 font-bold text-xs border border-red-900/40 transition-all"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger/10 hover:bg-danger/20 text-danger hover:text-danger font-bold text-xs border border-danger/40 transition-all"
                                           title="Powers the server off at once without saving. Use only if it's stuck"
                                        >
                                           <Skull className="w-3.5 h-3.5" />
@@ -8305,14 +8305,14 @@ export default function App() {
             </div>
          )}
          {isVersionModalOpen && (
-            <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-black/80 p-6">
-               <div className="bg-[#1E1E1E] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-2xl max-h-full flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
-                  <div className="shrink-0 p-6 border-b border-[#3A3A3A] flex justify-between items-center bg-[#242424]">
+            <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-overlay p-6">
+               <div className="bg-panel border border-line rounded-xl shadow-2xl w-full max-w-2xl max-h-full flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+                  <div className="shrink-0 p-6 border-b border-line flex justify-between items-center bg-surface">
                      <div className="flex items-center gap-3">
-                        <Database className="w-6 h-6 text-[#3E8ED0]" />
-                        <h3 className="text-xl font-bold text-white">Change Minecraft Version</h3>
+                        <Database className="w-6 h-6 text-accent-text" />
+                        <h3 className="text-xl font-bold text-strong">Change Minecraft Version</h3>
                      </div>
-                     <button onClick={() => setIsVersionModalOpen(false)} className="text-neutral-500 hover:text-white transition">
+                     <button onClick={() => setIsVersionModalOpen(false)} className="text-faint hover:text-strong transition">
                         <X className="w-6 h-6" />
                      </button>
                   </div>
@@ -8320,85 +8320,85 @@ export default function App() {
                   <div className="p-8 space-y-8 overflow-y-auto min-h-0">
                      <div className="flex items-center justify-center gap-8 py-4">
                         <div className="flex flex-col items-center gap-2">
-                           <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Current</span>
-                           <div className="px-4 py-2 bg-[#2D2D2D] rounded border border-[#3A3A3A] font-mono text-[#3E8ED0] font-bold shadow-inner">
+                           <span className="text-[10px] font-bold text-faint uppercase tracking-widest">Current</span>
+                           <div className="px-4 py-2 bg-raised rounded border border-line font-mono text-accent-text font-bold shadow-inner">
                               {config.environment["VERSION"] || "latest"}
                            </div>
                         </div>
-                        <ChevronRight className="w-6 h-6 text-neutral-600 mt-6" />
+                        <ChevronRight className="w-6 h-6 text-faint mt-6" />
                         <div className="flex flex-col items-center gap-2">
-                           <span className="text-[10px] font-bold text-emerald-500 uppercase tracking-widest">Target</span>
-                           <div className="px-4 py-2 bg-emerald-500/10 rounded border border-emerald-500/30 font-mono text-emerald-400 font-bold shadow-lg">
+                           <span className="text-[10px] font-bold text-ok uppercase tracking-widest">Target</span>
+                           <div className="px-4 py-2 bg-ok/10 rounded border border-ok/30 font-mono text-ok font-bold shadow-lg">
                               {pendingVersion}
                            </div>
                         </div>
                      </div>
 
                      <div className="space-y-4">
-                        <div className="flex items-center gap-3 p-4 rounded-lg bg-[#242424] border border-[#333] hover:border-[#3E8ED0]/40 transition-colors cursor-pointer group" onClick={() => setUpdateLoader(!updateLoader)}>
-                           <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${updateLoader ? 'bg-[#3E8ED0] border-[#3E8ED0]' : 'border-[#444] group-hover:border-[#555]'}`}>
-                              {updateLoader && <Check className="w-3.5 h-3.5 text-white" />}
+                        <div className="flex items-center gap-3 p-4 rounded-lg bg-surface border border-line hover:border-accent-line/40 transition-colors cursor-pointer group" onClick={() => setUpdateLoader(!updateLoader)}>
+                           <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${updateLoader ? 'bg-accent border-accent-line' : 'border-line-strong group-hover:border-line-strong'}`}>
+                              {updateLoader && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
                            <div className="flex-1">
-                              <p className="text-sm font-bold text-neutral-200">Automatically update Mod Loader</p>
-                              <p className="text-xs text-neutral-500">Pick the latest recommended loader for {pendingVersion}</p>
+                              <p className="text-sm font-bold text-body">Automatically update Mod Loader</p>
+                              <p className="text-xs text-faint">Pick the latest recommended loader for {pendingVersion}</p>
                            </div>
                         </div>
 
-                        <div className="flex items-center gap-3 p-4 rounded-lg bg-[#242424] border border-[#333] hover:border-[#3E8ED0]/40 transition-colors cursor-pointer group" onClick={() => setUpdateMods(!updateMods)}>
-                           <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${updateMods ? 'bg-[#3E8ED0] border-[#3E8ED0]' : 'border-[#444] group-hover:border-[#555]'}`}>
-                              {updateMods && <Check className="w-3.5 h-3.5 text-white" />}
+                        <div className="flex items-center gap-3 p-4 rounded-lg bg-surface border border-line hover:border-accent-line/40 transition-colors cursor-pointer group" onClick={() => setUpdateMods(!updateMods)}>
+                           <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${updateMods ? 'bg-accent border-accent-line' : 'border-line-strong group-hover:border-line-strong'}`}>
+                              {updateMods && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
                            <div className="flex-1">
-                              <p className="text-sm font-bold text-neutral-200">Verify & Disable incompatible Mods</p>
-                              <p className="text-xs text-neutral-500">Check compatibility and keep only working mods.</p>
+                              <p className="text-sm font-bold text-body">Verify & Disable incompatible Mods</p>
+                              <p className="text-xs text-faint">Check compatibility and keep only working mods.</p>
                            </div>
                         </div>
                      </div>
 
                      {isCheckingCompatibility ? (
-                        <div className="flex flex-col items-center justify-center p-8 bg-[#242424] border border-dashed border-[#333] rounded-lg gap-3">
-                           <RefreshCw className="w-8 h-8 text-[#3E8ED0] animate-spin" />
-                           <p className="text-sm text-neutral-400 font-medium">Checking mod compatibility with {pendingVersion}...</p>
+                        <div className="flex flex-col items-center justify-center p-8 bg-surface border border-dashed border-line rounded-lg gap-3">
+                           <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
+                           <p className="text-sm text-muted font-medium">Checking mod compatibility with {pendingVersion}...</p>
                         </div>
                      ) : (
                         <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
                            {compatibilityUnknown && (
-                              <div role="alert" className="p-5 bg-amber-500/10 border border-amber-500/30 rounded-lg space-y-3">
-                                 <div className="flex items-center gap-2 text-amber-400 message-warning font-bold">
+                              <div role="alert" className="p-5 bg-warn/10 border border-warn/30 rounded-lg space-y-3">
+                                 <div className="flex items-center gap-2 text-warn text-warn font-bold">
                                     <AlertCircle className="w-5 h-5 shrink-0" />
                                     <span>{compatibilityError ? "Couldn't check mod compatibility" : `Couldn't check ${compatibility.unchecked.length} of your mods`}</span>
                                  </div>
-                                 <p className="text-xs text-neutral-400 leading-relaxed break-words">
+                                 <p className="text-xs text-muted leading-relaxed break-words">
                                     {compatibilityError && <>{compatibilityError.replace(/\.$/, "")}. </>}
                                     If you continue, {compatibilityError ? "all your mods" : "these mods"} are kept, but they may not work on {pendingVersion}.
                                  </p>
                                  {compatibility.unchecked.length > 0 && (
                                     <div className="flex flex-wrap gap-2">
                                        {compatibility.unchecked.map((m: any) => (
-                                          <span key={`${m.provider}:${m.id}`} className="text-[10px] px-2 py-1 bg-amber-500/20 text-amber-300 message-warning rounded-md font-bold">{m.name || m.id}</span>
+                                          <span key={`${m.provider}:${m.id}`} className="text-[10px] px-2 py-1 bg-warn/20 text-warn text-warn rounded-md font-bold">{m.name || m.id}</span>
                                        ))}
                                     </div>
                                  )}
-                                 <button type="button" onClick={() => handleVersionClick(pendingVersion)} className="px-3 py-1.5 rounded bg-[#323232] hover:bg-[#404040] text-neutral-200 font-bold text-xs">
+                                 <button type="button" onClick={() => handleVersionClick(pendingVersion)} className="px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body font-bold text-xs">
                                     Check again
                                  </button>
                               </div>
                            )}
 
                            {compatibility.incompatible.length > 0 && (
-                              <div className="p-5 bg-red-500/10 border border-red-500/30 rounded-lg space-y-3 shadow-[0_0_20px_rgba(239,68,68,0.1)]">
-                                 <div className="flex items-center gap-2 text-red-400 font-bold">
+                              <div className="p-5 bg-danger/10 border border-danger/30 rounded-lg space-y-3 shadow-[0_0_20px_rgba(239,68,68,0.1)]">
+                                 <div className="flex items-center gap-2 text-danger font-bold">
                                     <AlertCircle className="w-5 h-5" />
                                     <span>{compatibility.incompatible.length} Mods are INCOMPATIBLE!</span>
                                  </div>
-                                 <p className="text-xs text-neutral-400 leading-relaxed">
-                                    The following mods don't seem to have a version for <span className="font-bold text-white">{pendingVersion}</span> yet.
-                                    If you proceed, they will be <span className="text-red-400 font-bold uppercase underline">automatically disabled</span> to prevent server crashes.
+                                 <p className="text-xs text-muted leading-relaxed">
+                                    The following mods don't seem to have a version for <span className="font-bold text-strong">{pendingVersion}</span> yet.
+                                    If you proceed, they will be <span className="text-danger font-bold uppercase underline">automatically disabled</span> to prevent server crashes.
                                  </p>
                                  <div className="flex flex-wrap gap-2 pt-2">
                                     {compatibility.incompatible.map((m: any) => (
-                                       <span key={`${m.provider}:${m.id}`} className="text-[10px] px-2 py-1 bg-red-500/20 text-red-300 rounded-md border border-red-500/20 font-bold">
+                                       <span key={`${m.provider}:${m.id}`} className="text-[10px] px-2 py-1 bg-danger/20 text-danger rounded-md border border-danger/20 font-bold">
                                           {m.name || m.id}
                                        </span>
                                     ))}
@@ -8407,30 +8407,30 @@ export default function App() {
                            )}
 
                            {compatibility.compatible.length > 0 && (
-                              <div className="flex items-center gap-2 text-emerald-500 text-xs font-bold px-1">
+                              <div className="flex items-center gap-2 text-ok text-xs font-bold px-1">
                                  <Check className="w-4 h-4" />
                                  <span>{compatibility.compatible.length} Mods verified compatible.</span>
                               </div>
                            )}
 
                            {compatibility.incompatible.length === 0 && compatibility.compatible.length === 0 && !compatibilityUnknown && updateMods && (
-                              <p className="text-xs text-neutral-500 italic text-center py-4">No mods detected to check compatibility for.</p>
+                              <p className="text-xs text-faint italic text-center py-4">No mods detected to check compatibility for.</p>
                            )}
                         </div>
                      )}
                   </div>
 
-                  <div className="shrink-0 p-6 bg-[#242424] border-t border-[#3A3A3A] flex gap-3">
+                  <div className="shrink-0 p-6 bg-surface border-t border-line flex gap-3">
                      <button
                         onClick={() => setIsVersionModalOpen(false)}
-                        className="flex-1 px-4 py-3 bg-[#323232] hover:bg-[#404040] text-neutral-300 font-bold rounded-lg transition-all"
+                        className="flex-1 px-4 py-3 bg-control hover:bg-hover-strong text-soft font-bold rounded-lg transition-all"
                      >
                         Cancel
                      </button>
                      <button
                         onClick={applyVersionChange}
                         disabled={isCheckingCompatibility}
-                        className={`flex-[1.5] px-4 py-3 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white font-bold rounded-lg shadow-xl shadow-[#3E8ED0]/10 transition-all ${isCheckingCompatibility ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        className={`flex-[1.5] px-4 py-3 bg-accent hover:bg-accent-hover text-on-solid font-bold rounded-lg shadow-xl shadow-accent-line/10 transition-all ${isCheckingCompatibility ? 'opacity-50 cursor-not-allowed' : ''}`}
                      >
                         {compatibilityUnknown && !isCheckingCompatibility ? "Continue anyway" : `Change to ${pendingVersion}`}
                      </button>
@@ -8449,25 +8449,25 @@ export default function App() {
          )}
 
          {isSettingsModalOpen && (
-            <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-black/75 p-6">
-               <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-[#E0E0E0]">
+            <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-overlay p-6">
+               <div className="bg-surface border border-line rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-body">
                   {/* Header */}
-                  <div className="px-6 py-5 border-b border-[#323232] bg-[#2B2B2B] flex justify-between items-center">
+                  <div className="px-6 py-5 border-b border-line bg-raised flex justify-between items-center">
                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-[#3E8ED0]/10 rounded-lg text-[#3E8ED0]">
+                        <div className="p-2 bg-accent-line/10 rounded-lg text-accent-text">
                            <Settings className="w-6 h-6" />
                         </div>
                         <div>
-                           <h2 className="text-xl font-bold text-white">Application Settings</h2>
-                           <p className="text-[10px] text-neutral-500 uppercase tracking-widest font-bold mt-0.5">Global Configuration & Defaults</p>
+                           <h2 className="text-xl font-bold text-strong">Application Settings</h2>
+                           <p className="text-[10px] text-faint uppercase tracking-widest font-bold mt-0.5">Global Configuration & Defaults</p>
                         </div>
                      </div>
                      <div className="flex items-center gap-2">
-                        <HelpButton topic={`settings-${settingsTab}`} className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-5 h-5" />
+                        <HelpButton topic={`settings-${settingsTab}`} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-5 h-5" />
                         <button
                            onClick={closeSettings}
                            title="Close"
-                           className="p-1.5 hover:bg-[#3A3A3A] rounded-full text-neutral-400 hover:text-white transition"
+                           className="p-1.5 hover:bg-hover-strong rounded-full text-muted hover:text-strong transition"
                         >
                            <X className="w-6 h-6" />
                         </button>
@@ -8476,8 +8476,8 @@ export default function App() {
 
                   <div className="flex-1 flex overflow-hidden">
                      {/* Sidebar */}
-                     <div className="w-56 bg-[#1E1E1E] border-r border-[#323232] p-3 flex flex-col gap-1.5">
-                        <h5 className="px-3 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1 mt-2">Preferences</h5>
+                     <div data-testid="settings-tabs" className="w-56 bg-panel border-r border-line p-3 flex flex-col gap-1.5">
+                        <h5 className="px-3 text-[10px] font-bold text-faint uppercase tracking-widest mb-1 mt-2">Preferences</h5>
                         {[
                            { id: "general", name: "General", icon: Monitor },
                            { id: "language", name: "Language", icon: Languages },
@@ -8486,14 +8486,14 @@ export default function App() {
                            <button
                               key={tab.id}
                               onClick={() => setSettingsTab(tab.id)}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <tab.icon className="w-4 h-4" />
                               {tab.name}
                            </button>
                         ))}
 
-                        <h5 className="px-3 text-[10px] font-bold text-neutral-600 uppercase tracking-widest mb-1 mt-4">System</h5>
+                        <h5 className="px-3 text-[10px] font-bold text-faint uppercase tracking-widest mb-1 mt-4">System</h5>
                         {[
                            { id: "defaults", name: "Server Defaults", icon: Database },
                            { id: "updates", name: "Updates", icon: RefreshCw },
@@ -8508,7 +8508,7 @@ export default function App() {
                                  setSettingsTab(tab.id);
                                  if (tab.id === "updates") checkSystemUpdates();
                               }}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <tab.icon className="w-4 h-4" />
                               {tab.name}
@@ -8517,19 +8517,19 @@ export default function App() {
                      </div>
 
                      {/* Content Area */}
-                     <div className="flex-1 bg-[#1A1A1A] p-8 overflow-auto scrollbar-custom text-[#E0E0E0]">
+                     <div className="flex-1 bg-inset p-8 overflow-auto scrollbar-custom text-body">
                         {settingsTab === "general" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
                                  <h3 className="text-lg font-bold mb-1">General Settings</h3>
-                                 <p className="text-sm text-neutral-500">Configure basic application behavior.</p>
+                                 <p className="text-sm text-faint">Configure basic application behavior.</p>
                               </div>
                               <div className="space-y-4">
-                                 <fieldset className="flex flex-col gap-3 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                 <fieldset className="flex flex-col gap-3 p-4 bg-surface rounded-lg border border-line">
                                     <legend className="sr-only">Layout</legend>
                                     <div className="flex items-center gap-2">
                                        <span className="font-bold text-sm" aria-hidden="true">Layout</span>
-                                       <HelpButton topic="layout" className="p-1 hover:bg-[#3A3A3A] rounded-full text-neutral-400" iconClassName="w-3.5 h-3.5" />
+                                       <HelpButton topic="layout" className="p-1 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-3.5 h-3.5" />
                                     </div>
                                     {([
                                        { value: "instance", label: "Instance view", help: "Works like Prism Launcher: open a server's console and settings from Edit." },
@@ -8542,42 +8542,42 @@ export default function App() {
                                              value={option.value}
                                              checked={(globalSettings.layout || "instance") === option.value}
                                              onChange={() => setGlobalSettings({ ...globalSettings, layout: option.value })}
-                                             className="mt-0.5 accent-[#3E8ED0]"
+                                             className="mt-0.5 accent-accent-line"
                                           />
                                           <span className="flex flex-col">
                                              <span className="text-sm font-medium">{option.label}</span>
-                                             <span className="text-xs text-neutral-500">{option.help}</span>
+                                             <span className="text-xs text-faint">{option.help}</span>
                                           </span>
                                        </label>
                                     ))}
                                  </fieldset>
-                                 <div className="flex items-center justify-between p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                 <div className="flex items-center justify-between p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
                                        <span className="font-bold text-sm">Automatic Refresh</span>
-                                       <span className="text-xs text-neutral-500">Auto-update instance statuses every 5 seconds.</span>
+                                       <span className="text-xs text-faint">Auto-update instance statuses every 5 seconds.</span>
                                     </div>
                                     <button
                                        onClick={() => setGlobalSettings({ ...globalSettings, autoRefresh: !globalSettings.autoRefresh })}
-                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.autoRefresh ? 'bg-emerald-500' : 'bg-[#333]'}`}
+                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.autoRefresh ? 'bg-ok-solid' : 'bg-switch-off'}`}
                                     >
                                        <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.autoRefresh ? 'left-7' : 'left-1'}`} />
                                     </button>
                                  </div>
-                                 <div className="flex items-center justify-between p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                 <div className="flex items-center justify-between p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
                                        <span className="font-bold text-sm">Show Snapshots</span>
-                                       <span className="text-xs text-neutral-500">Show Minecraft snapshots in version selection by default.</span>
+                                       <span className="text-xs text-faint">Show Minecraft snapshots in version selection by default.</span>
                                     </div>
                                     <button
                                        onClick={() => setGlobalSettings({ ...globalSettings, showSnapshots: !globalSettings.showSnapshots })}
-                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.showSnapshots ? 'bg-[#3E8ED0]' : 'bg-[#333]'}`}
+                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.showSnapshots ? 'bg-accent' : 'bg-switch-off'}`}
                                     >
                                        <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.showSnapshots ? 'left-7' : 'left-1'}`} />
                                     </button>
                                  </div>
-                                 <div className="flex flex-col gap-2 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                 <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
                                     <label htmlFor="backups-path" className="font-bold text-sm">Backup Folder</label>
-                                    <span className="text-xs text-neutral-500">
+                                    <span className="text-xs text-faint">
                                        Where world backups are stored. Leave empty to keep them in each instance's <span className="font-mono">backups</span> folder.
                                        Otherwise each instance gets its own subfolder here. When running in Docker, the folder must be mounted into the Isopod container.
                                     </span>
@@ -8587,12 +8587,12 @@ export default function App() {
                                        placeholder="/servers/<instance>/backups"
                                        value={globalSettings.backupsPath || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, backupsPath: e.target.value })}
-                                       className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-xs font-mono text-neutral-300"
+                                       className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>
-                                 <div className="flex flex-col gap-2 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                 <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
                                     <label htmlFor="bedrock-address" className="font-bold text-sm">Bedrock Address</label>
-                                    <span className="text-xs text-neutral-500">
+                                    <span className="text-xs text-faint">
                                        The IP address Bedrock players are told to connect to. Leave empty to use your public IP, which works for players outside your network once the port is forwarded. Enter your server's LAN IP (like 192.168.1.20) if only players on your network will join. Restart Bedrock servers after changing it.
                                     </span>
                                     <input
@@ -8601,13 +8601,13 @@ export default function App() {
                                        placeholder="Public IP (automatic)"
                                        value={globalSettings.bedrockAddress || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, bedrockAddress: e.target.value })}
-                                       className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-xs font-mono text-neutral-300"
+                                       className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>
-                                 <div className="flex items-center justify-between gap-4 p-4 bg-[#242424] rounded-lg border border-[#333]">
+                                 <div className="flex items-center justify-between gap-4 p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
                                        <span className="font-bold text-sm">Dashboard Walkthrough</span>
-                                       <span className="text-xs text-neutral-500">A short guided tour that points out where everything is on the dashboard.</span>
+                                       <span className="text-xs text-faint">A short guided tour that points out where everything is on the dashboard.</span>
                                     </div>
                                     <button
                                        type="button"
@@ -8616,7 +8616,7 @@ export default function App() {
                                           closeSettings();
                                           tours.start(WELCOME_TOUR);
                                        }}
-                                       className="flex-shrink-0 px-4 py-2 rounded-lg bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-xs transition"
+                                       className="flex-shrink-0 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs transition"
                                     >
                                        Replay Walkthrough
                                     </button>
@@ -8629,14 +8629,14 @@ export default function App() {
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
                                  <h3 className="text-lg font-bold mb-1">Language</h3>
-                                 <p className="text-sm text-neutral-500">Select your preferred interface language.</p>
+                                 <p className="text-sm text-faint">Select your preferred interface language.</p>
                               </div>
                               <div className="grid grid-cols-2 gap-3">
                                  {['English', 'Spanish', 'French', 'German', 'Russian', 'Chinese', 'Japanese'].map((lang) => (
                                     <button
                                        key={lang}
                                        onClick={() => setGlobalSettings({ ...globalSettings, language: lang })}
-                                       className={`flex items-center justify-between p-4 rounded-lg border transition-all ${globalSettings.language === lang ? 'border-[#3E8ED0] bg-[#3E8ED0]/10 text-white' : 'border-[#333] bg-[#242424] text-neutral-400 hover:border-[#444]'}`}
+                                       className={`flex items-center justify-between p-4 rounded-lg border transition-all ${globalSettings.language === lang ? 'border-accent-line bg-accent-line/10 text-strong' : 'border-line bg-surface text-muted hover:border-line-strong'}`}
                                     >
                                        <span className="font-bold text-sm">{lang}</span>
                                        {globalSettings.language === lang && <Check className="w-4 h-4" />}
@@ -8650,7 +8650,7 @@ export default function App() {
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
                                  <h3 className="text-lg font-bold mb-1">Appearance</h3>
-                                 <p className="text-sm text-neutral-500">Customize the look and feel of Isopod.</p>
+                                 <p className="text-sm text-faint">Customize the look and feel of Isopod.</p>
                               </div>
                               <div className="grid grid-cols-2 gap-4">
                                  {[
@@ -8660,10 +8660,10 @@ export default function App() {
                                     <button
                                        key={theme.id}
                                        onClick={() => setGlobalSettings({ ...globalSettings, theme: theme.id })}
-                                       className={`flex flex-col items-center gap-3 p-6 rounded-xl border transition-all ${globalSettings.theme === theme.id ? 'border-[#3E8ED0] bg-[#3E8ED0]/15' : 'border-[#333] bg-[#242424] grayscale opacity-60 hover:grayscale-0 hover:opacity-100 hover:border-[#444]'}`}
+                                       className={`flex flex-col items-center gap-3 p-6 rounded-xl border transition-all ${globalSettings.theme === theme.id ? 'border-accent-line bg-accent-line/15' : 'border-line bg-surface grayscale hover:grayscale-0 hover:opacity-100 hover:border-line-strong'}`}
                                     >
-                                       <theme.icon className={`w-8 h-8 ${globalSettings.theme === theme.id ? 'text-[#3E8ED0]' : 'text-neutral-500'}`} />
-                                       <span className={`font-bold text-sm ${globalSettings.theme === theme.id ? 'text-white' : 'text-neutral-400'}`}>{theme.name}</span>
+                                       <theme.icon className={`w-8 h-8 ${globalSettings.theme === theme.id ? 'text-accent-text' : 'text-faint'}`} />
+                                       <span className={`font-bold text-sm ${globalSettings.theme === theme.id ? 'text-strong' : 'text-muted'}`}>{theme.name}</span>
                                     </button>
                                  ))}
                               </div>
@@ -8674,26 +8674,26 @@ export default function App() {
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
                                  <h3 className="text-lg font-bold mb-1">Server Defaults</h3>
-                                 <p className="text-sm text-neutral-500">Initial values for new server instances.</p>
+                                 <p className="text-sm text-faint">Initial values for new server instances.</p>
                               </div>
                               <div className="space-y-6">
                                  <div className="flex flex-col gap-2">
-                                    <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Default Port Range Start</label>
+                                    <label className="text-[10px] font-bold text-faint uppercase tracking-widest">Default Port Range Start</label>
                                     <input
                                        type="number"
                                        value={globalSettings.defaultPort}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, defaultPort: e.target.value })}
-                                       className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-sm font-mono text-emerald-400"
+                                       className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-sm font-mono text-ok"
                                     />
                                  </div>
                                  <div className="flex flex-col gap-2">
-                                    <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Default Mod Loader</label>
+                                    <label className="text-[10px] font-bold text-faint uppercase tracking-widest">Default Mod Loader</label>
                                     <div className="grid grid-cols-5 gap-2">
                                        {['VANILLA', 'FABRIC', 'FORGE', 'QUILT', 'NEOFORGE'].map((loader) => (
                                           <button
                                              key={loader}
                                              onClick={() => setGlobalSettings({ ...globalSettings, defaultLoader: loader })}
-                                             className={`py-2 rounded-md border text-[10px] font-bold transition-all ${globalSettings.defaultLoader === loader ? 'border-[#3E8ED0] bg-[#3E8ED0] text-white' : 'border-[#333] bg-[#242424] text-neutral-500 hover:border-[#444]'}`}
+                                             className={`py-2 rounded-md border text-[10px] font-bold transition-all ${globalSettings.defaultLoader === loader ? 'border-accent-line bg-accent text-on-solid' : 'border-line bg-surface text-faint hover:border-line-strong'}`}
                                           >
                                              {loader}
                                           </button>
@@ -8701,51 +8701,51 @@ export default function App() {
                                     </div>
                                  </div>
 
-                                 <div className="flex flex-col gap-3 pt-2 text-[#E0E0E0]">
-                                    <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest pl-1">Default RAM Allocation</label>
+                                 <div className="flex flex-col gap-3 pt-2 text-body">
+                                    <label className="text-[10px] font-bold text-faint uppercase tracking-widest pl-1">Default RAM Allocation</label>
                                     <div className="flex gap-3">
                                        <input
                                           type="text"
                                           value={globalSettings.defaultMemory}
                                           onChange={(e) => setGlobalSettings({ ...globalSettings, defaultMemory: e.target.value })}
                                           placeholder="1G"
-                                          className="flex-1 bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-sm font-mono text-[#3E8ED0]"
+                                          className="flex-1 bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-sm font-mono text-accent-text"
                                        />
-                                       <div className="flex bg-[#242424] rounded-lg p-1 border border-[#333] gap-1">
+                                       <div className="flex bg-surface rounded-lg p-1 border border-line gap-1">
                                           {['1G', '2G', '4G', '6G', '8G'].map(m => (
                                              <button
                                                 key={m}
                                                 type="button"
                                                 onClick={() => setGlobalSettings({ ...globalSettings, defaultMemory: m })}
-                                                className={`px-4 py-1.5 rounded-md text-[10px] font-bold transition-all ${globalSettings.defaultMemory === m ? 'bg-[#3E8ED0] text-white' : 'text-neutral-500 hover:text-white'}`}
+                                                className={`px-4 py-1.5 rounded-md text-[10px] font-bold transition-all ${globalSettings.defaultMemory === m ? 'bg-accent text-on-solid' : 'text-faint hover:text-strong'}`}
                                              >
                                                 {m}
                                              </button>
                                           ))}
                                        </div>
                                     </div>
-                                    <p className="text-[10px] text-neutral-600 px-1">Memory allocated to new Minecraft server instances by default.</p>
+                                    <p className="text-[10px] text-faint px-1">Memory allocated to new Minecraft server instances by default.</p>
                                  </div>
 
-                                 <div className="pt-4 border-t border-[#333] space-y-4">
+                                 <div className="pt-4 border-t border-line space-y-4">
                                     <div className="flex items-center justify-between">
                                        <div className="flex flex-col">
-                                          <span className="font-bold text-sm text-neutral-200">Default Whitelist</span>
-                                          <span className="text-xs text-neutral-500">Enable whitelist by default for new servers.</span>
+                                          <span className="font-bold text-sm text-body">Default Whitelist</span>
+                                          <span className="text-xs text-faint">Enable whitelist by default for new servers.</span>
                                        </div>
                                        <button
                                           onClick={() => setGlobalSettings({ ...globalSettings, defaultWhitelistEnabled: !globalSettings.defaultWhitelistEnabled })}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.defaultWhitelistEnabled ? 'bg-amber-500' : 'bg-[#333]'}`}
+                                          className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.defaultWhitelistEnabled ? 'bg-warn-solid' : 'bg-switch-off'}`}
                                        >
                                           <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.defaultWhitelistEnabled ? 'left-7' : 'left-1'}`} />
                                        </button>
                                     </div>
 
-                                    <div className="space-y-3 pt-2 border-t border-[#333]">
-                                       <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest block">Default Whitelisted Players ({globalSettings.defaultWhitelistUsers.length})</label>
+                                    <div className="space-y-3 pt-2 border-t border-line">
+                                       <label className="text-[10px] font-bold text-faint uppercase tracking-widest block">Default Whitelisted Players ({globalSettings.defaultWhitelistUsers.length})</label>
                                           <div className="flex gap-2">
                                              <div className="relative flex-1">
-                                                <div className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-sm bg-[#1A1A1A] border border-[#333] flex items-center justify-center overflow-hidden">
+                                                <div className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-sm bg-inset border border-line flex items-center justify-center overflow-hidden">
                                                    {whitelistPreview ? (
                                                       <img
                                                          src={playerAvatarUrl(whitelistPreview.uuid || whitelistPreview.name, 32)}
@@ -8757,7 +8757,7 @@ export default function App() {
                                                          }}
                                                       />
                                                    ) : (
-                                                      <Users className="w-3 h-3 text-neutral-500" />
+                                                      <Users className="w-3 h-3 text-faint" />
                                                    )}
                                                 </div>
                                                 <input
@@ -8777,17 +8777,17 @@ export default function App() {
                                                       }
                                                    }}
                                                    placeholder="Add username..."
-                                                   className="w-full bg-[#141414] border border-[#333] pl-10 pr-4 py-2.5 rounded-lg focus:outline-none focus:border-amber-500/50 text-sm placeholder:text-neutral-700"
+                                                   className="w-full bg-sunken border border-line pl-10 pr-4 py-2.5 rounded-lg focus:outline-none focus:border-warn/50 text-sm placeholder:text-faint"
                                                 />
                                                 {isVerifyingUser && (
                                                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                                                      <RefreshCw className="w-3 h-3 animate-spin text-neutral-600" />
+                                                      <RefreshCw className="w-3 h-3 animate-spin text-faint" />
                                                    </div>
                                                 )}
 
                                                 {/* Dropdown Suggestions */}
                                                 {newWhitelistUser.length >= 1 && (
-                                                   <div className="absolute top-full left-0 right-0 mt-1 bg-[#1E1E1E] border border-[#333] rounded-lg shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-1 duration-200">
+                                                   <div className="absolute top-full left-0 right-0 mt-1 bg-panel border border-line rounded-lg shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-1 duration-200">
                                                       {seenPlayers.filter(p => p.name.toLowerCase().includes(newWhitelistUser.toLowerCase())).slice(0, 5).map(p => (
                                                          <div
                                                             key={p.uuid}
@@ -8795,11 +8795,11 @@ export default function App() {
                                                                setNewWhitelistUser(p.name);
                                                                setWhitelistPreview(p);
                                                             }}
-                                                            className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#333] cursor-pointer border-b border-[#282828] last:border-0 group"
+                                                            className="flex items-center gap-3 px-4 py-2.5 hover:bg-hover cursor-pointer border-b border-line-soft last:border-0 group"
                                                          >
                                                             <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { showFallbackAvatar(e.currentTarget, p.name, 16); }} />
-                                                            <span className="text-sm font-medium text-neutral-300 group-hover:text-white truncate min-w-0" title={p.name}>{p.name}</span>
-                                                            <span className="text-[10px] text-neutral-600 font-mono ml-auto shrink-0">RECENT</span>
+                                                            <span className="text-sm font-medium text-soft group-hover:text-strong truncate min-w-0" title={p.name}>{p.name}</span>
+                                                            <span className="text-[10px] text-faint font-mono ml-auto shrink-0">RECENT</span>
                                                          </div>
                                                       ))}
                                                    </div>
@@ -8816,21 +8816,21 @@ export default function App() {
                                                       setWhitelistPreview(null);
                                                    }
                                                 }}
-                                                className="px-4 py-2 bg-[#333] hover:bg-[#444] rounded-lg text-sm font-bold transition-all border border-[#444]"
+                                                className="px-4 py-2 bg-control hover:bg-hover-strong rounded-lg text-sm font-bold transition-all border border-line-strong"
                                              >
                                                 Add
                                              </button>
                                           </div>
-                                          {whitelistProblem && <p role="status" className="text-xs text-amber-400 message-warning">{lookupMessage(whitelistProblem)}</p>}
+                                          {whitelistProblem && <p role="status" className="text-xs text-warn text-warn">{lookupMessage(whitelistProblem)}</p>}
 
-                                          <div className="flex flex-wrap gap-2 min-h-[40px] p-3 bg-[#141414] rounded-lg border border-[#333]">
+                                          <div className="flex flex-wrap gap-2 min-h-[40px] p-3 bg-sunken rounded-lg border border-line">
                                              {globalSettings.defaultWhitelistUsers.length === 0 ? (
-                                                <span className="text-xs text-neutral-600 italic text-center w-full py-2">No default users added.</span>
+                                                <span className="text-xs text-faint italic text-center w-full py-2">No default users added.</span>
                                              ) : (
                                                 globalSettings.defaultWhitelistUsers.map(user => (
-                                                   <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-[#242424] border border-[#333] rounded-md text-xs group hover:border-amber-500/30 transition-colors max-w-full min-w-0">
+                                                   <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-surface border border-line rounded-md text-xs group hover:border-warn/30 transition-colors max-w-full min-w-0">
                                                       <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { showFallbackAvatar(e.currentTarget, user, 16); }} />
-                                                      <span className="text-neutral-300 font-medium truncate min-w-0" title={user}>{user}</span>
+                                                      <span className="text-soft font-medium truncate min-w-0" title={user}>{user}</span>
                                                       <button
                                                          onClick={() => {
                                                             setGlobalSettings({
@@ -8838,9 +8838,9 @@ export default function App() {
                                                                defaultWhitelistUsers: globalSettings.defaultWhitelistUsers.filter(u => u !== user)
                                                             });
                                                          }}
-                                                         className="text-neutral-600 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-all"
+                                                         className="text-faint hover:text-danger opacity-0 group-hover:opacity-100 transition-all"
                                                       >
-                                                         <X className="w-3 h-3 text-red-400" />
+                                                         <X className="w-3 h-3 text-danger" />
                                                       </button>
                                                    </div>
                                                 ))
@@ -8858,11 +8858,11 @@ export default function App() {
 
                         {settingsTab === "advanced" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
-                              <div className="p-6 bg-amber-500/10 border border-amber-500/20 rounded-xl flex gap-4">
-                                 <AlertCircle className="w-8 h-8 text-amber-500 flex-shrink-0" />
+                              <div className="p-6 bg-warn/10 border border-warn/20 rounded-xl flex gap-4">
+                                 <AlertCircle className="w-8 h-8 text-warn flex-shrink-0" />
                                  <div className="space-y-2">
-                                    <h3 className="text-amber-500 font-bold">Advanced Settings</h3>
-                                    <p className="text-xs text-neutral-400 leading-relaxed">
+                                    <h3 className="text-warn font-bold">Advanced Settings</h3>
+                                    <p className="text-xs text-muted leading-relaxed">
                                        These settings can affect application stability and security.
                                        Only modify them if you know what you are doing.
                                     </p>
@@ -8870,21 +8870,21 @@ export default function App() {
                               </div>
                               <div className="space-y-4">
                                  <div className="flex flex-col gap-2">
-                                    <label className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Docker Socket Path</label>
+                                    <label className="text-[10px] font-bold text-faint uppercase tracking-widest">Docker Socket Path</label>
                                     <input
                                        type="text"
                                        value={globalSettings.dockerSocket || "/var/run/docker.sock"}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, dockerSocket: e.target.value })}
-                                       className="w-full bg-[#141414] border border-[#333] p-3 rounded-lg focus:outline-none focus:border-[#3E8ED0] text-xs font-mono text-neutral-300"
+                                       className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>
                                  <button
                                      onClick={handleExportSystemLogs}
-                                     className="w-full py-3 bg-[#333] hover:bg-[#3E8ED0]/20 text-[#3E8ED0] hover:text-white font-bold rounded-lg border border-[#444] hover:border-[#3E8ED0]/50 transition-all text-xs flex items-center justify-center gap-2">
+                                     className="w-full py-3 bg-control hover:bg-accent-line/20 text-accent-text hover:text-strong font-bold rounded-lg border border-line-strong hover:border-accent-line/50 transition-all text-xs flex items-center justify-center gap-2">
                                     <FileText className="w-4 h-4" />
                                      EXPORT ISOPOD'S APPLICATION LOG
                                  </button>
-                                 <p className="text-xs text-neutral-500">
+                                 <p className="text-xs text-faint">
                                     Isopod's own log, for bug reports. It doesn't include your Minecraft servers' output; that's in each server's Console.
                                  </p>
                               </div>
@@ -8896,12 +8896,12 @@ export default function App() {
                               <div className="flex justify-between items-start">
                                  <div>
                                     <h3 className="text-lg font-bold mb-1">Updates</h3>
-                                    <p className="text-sm text-neutral-500">Manage Isopod application updates.</p>
+                                    <p className="text-sm text-faint">Manage Isopod application updates.</p>
                                  </div>
                                  <button
                                     onClick={() => checkSystemUpdates(true)}
                                     disabled={isCheckingUpdates}
-                                    className="p-2 hover:bg-[#333] rounded-lg transition-colors text-[#3E8ED0] disabled:opacity-50"
+                                    className="p-2 hover:bg-hover rounded-lg transition-colors text-accent-text disabled:opacity-50"
                                  >
                                     <RefreshCw className={`w-5 h-5 ${isCheckingUpdates ? 'animate-spin' : ''}`} />
                                  </button>
@@ -8909,74 +8909,74 @@ export default function App() {
 
                               {updateInfo && (
                                  <div className="space-y-6">
-                                    <div className="bg-[#242424] border border-[#3A3A3A] rounded-xl overflow-hidden shadow-sm">
-                                       <div className="p-6 flex items-center justify-between bg-gradient-to-r from-[#242424] to-[#2A2A2A]">
+                                    <div className="bg-surface border border-line rounded-xl overflow-hidden shadow-sm">
+                                       <div className="p-6 flex items-center justify-between bg-raised">
                                           <div className="flex items-center gap-6">
                                              <div className="flex flex-col items-center">
-                                                <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest mb-1">Current</span>
-                                                <div className="bg-[#1A1A1A] border border-[#333] px-4 py-2 rounded-lg font-mono text-xs font-bold text-neutral-400">{updateInfo.current_version}</div>
+                                                <span className="text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Current</span>
+                                                <div className="bg-inset border border-line px-4 py-2 rounded-lg font-mono text-xs font-bold text-muted">{updateInfo.current_version}</div>
                                              </div>
-                                             <ChevronRight className="w-5 h-5 text-neutral-700 mt-4" />
+                                             <ChevronRight className="w-5 h-5 text-faint mt-4" />
                                              <div className="flex flex-col items-center">
-                                                <span className={`text-[10px] font-bold uppercase tracking-widest mb-1 ${updateInfo.has_update ? 'text-emerald-500' : 'text-neutral-500'}`}>Latest</span>
-                                                <div className={`px-4 py-2 rounded-lg font-mono text-xs font-bold border transition-all ${updateInfo.has_update ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shadow-[0_0_15px_rgba(16,185,129,0.1)]' : 'bg-[#1A1A1A] border-[#333] text-neutral-400'}`}>
+                                                <span className={`text-[10px] font-bold uppercase tracking-widest mb-1 ${updateInfo.has_update ? 'text-ok' : 'text-faint'}`}>Latest</span>
+                                                <div className={`px-4 py-2 rounded-lg font-mono text-xs font-bold border transition-all ${updateInfo.has_update ? 'bg-ok/10 border-ok/30 text-ok shadow-[0_0_15px_rgba(16,185,129,0.1)]' : 'bg-inset border-line text-muted'}`}>
                                                    {updateInfo.latest_version}
                                                 </div>
                                              </div>
                                           </div>
 
                                           {updateInfo.failed_version && (
-                                             <div className="flex items-center gap-2 text-red-400 text-xs font-bold bg-red-500/10 px-4 py-2 rounded-lg border border-red-500/20">
+                                             <div className="flex items-center gap-2 text-danger text-xs font-bold bg-danger/10 px-4 py-2 rounded-lg border border-danger/20">
                                                 <AlertTriangle className="w-4 h-4" /> {updateInfo.failed_version} didn't start, so Isopod went back
                                              </div>
                                           )}
                                           {updateInfo.has_update && !updateInfo.can_self_update ? (
-                                             <div className="flex items-center gap-2 text-amber-400 text-xs font-bold bg-amber-500/10 px-4 py-2 rounded-lg border border-amber-500/20">
+                                             <div className="flex items-center gap-2 text-warn text-xs font-bold bg-warn/10 px-4 py-2 rounded-lg border border-warn/20">
                                                 <AlertTriangle className="w-4 h-4" /> Update available
                                              </div>
                                           ) : updateInfo.has_update ? (
                                              <button
                                                 onClick={performSystemUpdate}
                                                 disabled={isUpdatingSystem}
-                                                className="px-6 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg font-bold text-sm shadow-xl shadow-emerald-500/10 transition-all flex items-center gap-2"
+                                                className="px-6 py-2.5 bg-ok-solid hover:bg-ok-solid-hover text-on-solid rounded-lg font-bold text-sm shadow-xl shadow-ok/10 transition-all flex items-center gap-2"
                                              >
                                                 {isUpdatingSystem ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
                                                 Update Now
                                              </button>
                                           ) : (
-                                             <div className="flex items-center gap-2 text-emerald-500 text-xs font-bold bg-emerald-500/10 px-4 py-2 rounded-lg border border-emerald-500/20">
+                                             <div className="flex items-center gap-2 text-ok text-xs font-bold bg-ok/10 px-4 py-2 rounded-lg border border-ok/20">
                                                 <Check className="w-4 h-4" /> Up to date
                                              </div>
                                           )}
                                        </div>
 
                                        {updateInfo.has_update && !updateInfo.can_self_update && (
-                                          <div className="p-6 border-t border-[#3A3A3A] bg-[#1E1E1E] text-sm text-neutral-300 space-y-3">
+                                          <div className="p-6 border-t border-line bg-panel text-sm text-soft space-y-3">
                                              <p>This update can't be installed from the dashboard. To install {updateInfo.latest_version}, run these in the folder you cloned Isopod into, on the machine hosting it:</p>
-                                             <pre className="bg-[#111] border border-[#333] rounded-lg p-3 font-mono text-xs text-neutral-200 overflow-x-auto">{"git pull\ndocker compose up -d --build"}</pre>
-                                             <p className="text-xs text-neutral-400">Use the Compose file from your install. If you use the original Docker-in-Docker setup, add <code>-f isopod-compose.yml</code>. On macOS, keep <code>COMPOSE_FILE</code> in <code>.env</code>.</p>
+                                             <pre className="bg-sunken border border-line rounded-lg p-3 font-mono text-xs text-body overflow-x-auto">{"git pull\ndocker compose up -d --build"}</pre>
+                                             <p className="text-xs text-muted">Use the Compose file from your install. If you use the original Docker-in-Docker setup, add <code>-f isopod-compose.yml</code>. On macOS, keep <code>COMPOSE_FILE</code> in <code>.env</code>.</p>
                                           </div>
                                        )}
 
                                        {updateInfo.has_update && (
-                                          <div className="p-6 border-t border-[#3A3A3A] bg-[#1E1E1E]">
+                                          <div className="p-6 border-t border-line bg-panel">
                                              <div className="flex items-center gap-2 mb-4">
-                                                <FileText className="w-4 h-4 text-[#3E8ED0]" />
-                                                <h4 className="text-xs font-bold text-neutral-300 uppercase tracking-wider">Release Notes</h4>
+                                                <FileText className="w-4 h-4 text-accent-text" />
+                                                <h4 className="text-xs font-bold text-soft uppercase tracking-wider">Release Notes</h4>
                                              </div>
-                                             <div className="bg-[#141414] border border-[#333] p-4 rounded-lg text-xs text-neutral-400 font-sans leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-auto scrollbar-custom">
+                                             <div className="bg-sunken border border-line p-4 rounded-lg text-xs text-muted font-sans leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-auto scrollbar-custom">
                                                 {updateInfo.release_notes}
                                              </div>
-                                             <div className="mt-4 flex items-center gap-2 text-[10px] text-neutral-600">
+                                             <div className="mt-4 flex items-center gap-2 text-[10px] text-faint">
                                                 <Globe className="w-3 h-3" /> Published on {new Date(updateInfo.published_at).toLocaleDateString()}
                                              </div>
                                           </div>
                                        )}
                                     </div>
 
-                                    <div className="bg-[#3E8ED0]/5 border border-[#3E8ED0]/20 p-4 rounded-lg flex gap-3 items-start">
-                                       <AlertCircle className="w-5 h-5 text-[#3E8ED0] mt-0.5" />
-                                       <p className="text-[11px] text-neutral-500 leading-relaxed">
+                                    <div className="bg-accent-line/5 border border-accent-line/20 p-4 rounded-lg flex gap-3 items-start">
+                                       <AlertCircle className="w-5 h-5 text-accent-text mt-0.5" />
+                                       <p className="text-[11px] text-faint leading-relaxed">
                                           Updates will preserve all your instance data, world files, and configurations. The application will experience a brief downtime while it restarts with the new version.
                                        </p>
                                     </div>
@@ -8985,8 +8985,8 @@ export default function App() {
 
                               {!updateInfo && isCheckingUpdates && (
                                  <div className="flex flex-col items-center justify-center p-12 gap-4">
-                                    <RefreshCw className="w-8 h-8 text-[#3E8ED0] animate-spin" />
-                                    <span className="text-sm font-medium text-neutral-500">Retrieving update information...</span>
+                                    <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
+                                    <span className="text-sm font-medium text-faint">Retrieving update information...</span>
                                  </div>
                               )}
                            </div>
@@ -8995,10 +8995,10 @@ export default function App() {
                   </div>
 
                   {/* Footer */}
-                  <div className="p-6 bg-[#2D2D2D] border-t border-[#3A3A3A] flex justify-between items-center px-8 shadow-inner">
+                  <div className="p-6 bg-raised border-t border-line flex justify-between items-center px-8 shadow-inner">
                      <div className="flex items-center gap-3">
                         {globalSettingsDirty && (
-                           <div className="flex items-center gap-2 text-amber-500 text-xs font-bold">
+                           <div className="flex items-center gap-2 text-warn text-xs font-bold">
                               <AlertCircle className="w-4 h-4" />
                               UNSAVED CHANGES
                            </div>
@@ -9007,7 +9007,7 @@ export default function App() {
                      <div className="flex gap-3">
                         <button
                            onClick={closeSettings}
-                           className="px-6 py-2.5 rounded-lg text-neutral-400 hover:bg-[#3A3A3A] hover:text-white font-bold transition-all text-sm"
+                           className="px-6 py-2.5 rounded-lg text-muted hover:bg-hover-strong hover:text-strong font-bold transition-all text-sm"
                         >
                            {globalSettingsDirty ? "Discard Changes" : "Close"}
                         </button>
@@ -9015,8 +9015,8 @@ export default function App() {
                            onClick={handleSaveGlobalSettings}
                            disabled={isSavingGlobal || !globalSettingsDirty}
                            className={`px-8 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-all shadow-xl text-sm ${!globalSettingsDirty
-                                 ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed opacity-50 border border-neutral-700'
-                                 : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white shadow-[#3E8ED0]/15'
+                                 ? 'bg-control text-faint cursor-not-allowed opacity-50 border border-line-strong'
+                                 : 'bg-accent hover:bg-accent-hover text-on-solid shadow-accent-line/15'
                               }`}
                         >
                            {isSavingGlobal ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
@@ -9030,22 +9030,22 @@ export default function App() {
          {modContextMenu && editorOpen && editTab === "mods" && (
             <div
                role="menu"
-               className="fixed z-[1000] w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 text-xs text-neutral-200 animate-in fade-in zoom-in duration-150"
+               className="fixed z-[1000] w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-raised border border-line rounded-lg shadow-2xl py-1 text-xs text-body animate-in fade-in zoom-in duration-150"
                style={{
                   top: Math.min(modContextMenu.y, Math.max(8, window.innerHeight - 250)),
                   left: Math.min(modContextMenu.x, Math.max(8, window.innerWidth - 228))
                }}
                onClick={(e) => e.stopPropagation()}
             >
-               <div className="px-3 py-1.5 text-[10px] font-bold text-neutral-500 uppercase tracking-widest border-b border-[#3A3A3A] mb-1">
+               <div className="px-3 py-1.5 text-[10px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1">
                   {selectedMods.length} {selectedMods.length === 1 ? "mod" : "mods"} selected
                </div>
                <button
                   disabled={selectedDisabledMods.length === 0}
                   onClick={() => { setModContextMenu(null); toggleMods(selectedDisabledMods, true); }}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedDisabledMods.length > 0
-                     ? 'hover:bg-[#3E8ED0] hover:text-white'
-                     : 'text-neutral-600 cursor-not-allowed'}`}
+                     ? 'hover:bg-accent hover:text-on-solid'
+                     : 'text-faint cursor-not-allowed'}`}
                >
                   <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Enable (${selectedDisabledMods.length})` : "Enable"}
                </button>
@@ -9053,8 +9053,8 @@ export default function App() {
                   disabled={selectedEnabledMods.length === 0}
                   onClick={() => { setModContextMenu(null); toggleMods(selectedEnabledMods, false); }}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedEnabledMods.length > 0
-                     ? 'hover:bg-[#3E8ED0] hover:text-white'
-                     : 'text-neutral-600 cursor-not-allowed'}`}
+                     ? 'hover:bg-accent hover:text-on-solid'
+                     : 'text-faint cursor-not-allowed'}`}
                >
                   <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Disable (${selectedEnabledMods.length})` : "Disable"}
                </button>
@@ -9062,12 +9062,12 @@ export default function App() {
                   disabled={selectedMods.length === 0}
                   onClick={() => { setModContextMenu(null); deleteMods(selectedMods); }}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedMods.length > 0
-                     ? 'text-red-400 hover:bg-red-600 hover:text-white'
-                     : 'text-neutral-600 cursor-not-allowed'}`}
+                     ? 'text-danger hover:bg-danger-solid-hover hover:text-on-solid'
+                     : 'text-faint cursor-not-allowed'}`}
                >
                   <Trash2 className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Remove (${selectedMods.length})` : "Remove"}
                </button>
-               <div className="h-px bg-[#3A3A3A] my-1" />
+               <div className="h-px bg-control-strong my-1" />
                <button
                   disabled={!selectedModHomepage}
                   onClick={() => {
@@ -9076,8 +9076,8 @@ export default function App() {
                   }}
                   title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedModHomepage
-                     ? 'hover:bg-[#3E8ED0] hover:text-white'
-                     : 'text-neutral-600 cursor-not-allowed'}`}
+                     ? 'hover:bg-accent hover:text-on-solid'
+                     : 'text-faint cursor-not-allowed'}`}
                >
                   <ExternalLink className="w-3.5 h-3.5" /> View Homepage
                </button>
@@ -9085,20 +9085,20 @@ export default function App() {
          )}
          {contextMenu && (
             <div
-               className="fixed z-[1000] w-[220px] bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
+               className="fixed z-[1000] w-[220px] bg-raised border border-line rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
                style={{
                   top: contextMenu.y + 400 > window.innerHeight ? contextMenu.y - 400 : contextMenu.y,
                   left: contextMenu.x + 220 > window.innerWidth ? contextMenu.x - 220 : contextMenu.x
                }}
                onClick={(e) => e.stopPropagation()}
             >
-               <div className="px-3 py-1.5 text-[10px] font-bold text-neutral-500 uppercase tracking-widest border-b border-[#3A3A3A] mb-1 truncate">
+               <div className="px-3 py-1.5 text-[10px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1 truncate">
                   {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
                </div>
 
                <button
                   onClick={() => { handleRename(contextMenu.instanceId); setContextMenu(null); }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Pencil className="w-4 h-4" /> Rename
                </button>
@@ -9109,12 +9109,12 @@ export default function App() {
                      iconInputRef.current?.click();
                      setContextMenu(null);
                   }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Image className="w-4 h-4 text-sky-400" /> Change Icon
+                  <Image className="w-4 h-4 text-info" /> Change Icon
                </button>
 
-               <div className="h-px bg-[#3A3A3A] my-1"></div>
+               <div className="h-px bg-control-strong my-1"></div>
 
                {(() => {
                   const isRunning = statuses[contextMenu.instanceId]?.is_running;
@@ -9124,8 +9124,8 @@ export default function App() {
                            disabled={isRunning}
                            onClick={(e) => { handleStart(contextMenu.instanceId, e as any); setContextMenu(null); }}
                            className={`w-full flex items-center justify-between px-3 py-2 text-sm transition-colors text-left ${isRunning
-                                 ? 'text-neutral-600 cursor-not-allowed opacity-40'
-                                 : 'text-neutral-300 hover:bg-[#3E8ED0] hover:text-white'
+                                 ? 'text-faint cursor-not-allowed opacity-40'
+                                 : 'text-soft hover:bg-accent hover:text-on-solid'
                               }`}
                         >
                            <div className="flex items-center gap-3">
@@ -9137,8 +9137,8 @@ export default function App() {
                            disabled={!isRunning}
                            onClick={() => { handleRestart(contextMenu.instanceId); setContextMenu(null); }}
                            className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors text-left ${!isRunning
-                                 ? 'text-neutral-600 cursor-not-allowed opacity-40'
-                                 : 'text-neutral-300 hover:bg-[#3E8ED0] hover:text-white'
+                                 ? 'text-faint cursor-not-allowed opacity-40'
+                                 : 'text-soft hover:bg-accent hover:text-on-solid'
                               }`}
                            title={isRunning ? "Stops the server safely, then starts it again" : "Server is offline"}
                         >
@@ -9148,8 +9148,8 @@ export default function App() {
                            disabled={!isRunning}
                            onClick={(e) => { handleStop(contextMenu.instanceId, e as any); setContextMenu(null); }}
                            className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors text-left ${!isRunning
-                                 ? 'text-neutral-600 cursor-not-allowed opacity-40'
-                                 : 'text-amber-500 hover:bg-amber-500 hover:text-white'
+                                 ? 'text-faint cursor-not-allowed opacity-40'
+                                 : 'text-warn hover:bg-warn-solid-hover hover:text-on-solid'
                               }`}
                            title={isRunning ? "Saves the world, then stops the server" : "Server is offline"}
                         >
@@ -9159,8 +9159,8 @@ export default function App() {
                            disabled={!isRunning}
                            onClick={(e) => { handleKill(contextMenu.instanceId, e as any); setContextMenu(null); }}
                            className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors text-left ${!isRunning
-                                 ? 'text-neutral-600 cursor-not-allowed opacity-40'
-                                 : 'text-red-400 hover:bg-red-600 hover:text-white'
+                                 ? 'text-faint cursor-not-allowed opacity-40'
+                                 : 'text-danger hover:bg-danger-solid-hover hover:text-on-solid'
                               }`}
                            title={isRunning ? "Powers the server off at once without saving. Use only if it's stuck" : "Server is offline"}
                         >
@@ -9170,19 +9170,19 @@ export default function App() {
                   );
                })()}
 
-               <div className="h-px bg-[#3A3A3A] my-1"></div>
+               <div className="h-px bg-control-strong my-1"></div>
 
                <button
                   onClick={() => { setSelectedId(contextMenu.instanceId); openEditModal(); setContextMenu(null); }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <List className="w-4 h-4" /> Edit...
                </button>
                <button
                   onClick={() => { handleChangeGroup(contextMenu.instanceId); setContextMenu(null); }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Tag className="w-4 h-4 text-sky-400" /> Change Group...
+                  <Tag className="w-4 h-4 text-info" /> Change Group...
                </button>
                <button
                   onClick={() => {
@@ -9192,13 +9192,13 @@ export default function App() {
                      fetchFileList(contextMenu.instanceId);
                      setContextMenu(null);
                   }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Folder className="w-4 h-4" /> Folder
                </button>
                <button
                   onClick={() => { handleExport(contextMenu.instanceId); setContextMenu(null); }}
-                  className="w-full flex items-center justify-between px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center justify-between px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <div className="flex items-center gap-3">
                      <Share className="w-4 h-4" /> Export...
@@ -9207,29 +9207,29 @@ export default function App() {
                </button>
                <button
                   onClick={() => { handleDuplicate(contextMenu.instanceId); setContextMenu(null); }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-neutral-300 hover:bg-[#3E8ED0] hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Copy className="w-4 h-4" /> Duplicate
                </button>
                <button
                   onClick={() => { setDeleteTarget(contextMenu.instanceId); setContextMenu(null); }}
-                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-red-400 hover:bg-red-500 hover:text-white transition-colors text-left"
+                  className="w-full flex items-center gap-3 px-3 py-2 text-sm text-danger hover:bg-danger-solid-hover hover:text-on-solid transition-colors text-left"
                >
                   <Trash2 className="w-4 h-4" /> Delete
                </button>
             </div>
          )}
          {dialog && (
-            <div onMouseDown={onBackdrop(() => dialog.onResult(null))} className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200">
-               <div className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
-                  <div className="px-6 py-4 border-b border-[#323232] bg-[#242424] flex items-center gap-3 shrink-0">
-                     {dialog.type === 'alert' && <AlertCircle className="w-5 h-5 text-amber-500" />}
-                     {dialog.type === 'confirm' && <HelpCircle className="w-5 h-5 text-[#3E8ED0]" />}
-                     {dialog.type === 'prompt' && <Edit className="w-5 h-5 text-[#3E8ED0]" />}
-                     <h3 className="font-bold text-white tracking-wide uppercase text-[10px] truncate min-w-0" title={dialog.title}>{dialog.title}</h3>
+            <div onMouseDown={onBackdrop(() => dialog.onResult(null))} className="fixed inset-0 z-[2000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200">
+               <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
+                  <div className="px-6 py-4 border-b border-line bg-surface flex items-center gap-3 shrink-0">
+                     {dialog.type === 'alert' && <AlertCircle className="w-5 h-5 text-warn" />}
+                     {dialog.type === 'confirm' && <HelpCircle className="w-5 h-5 text-accent-text" />}
+                     {dialog.type === 'prompt' && <Edit className="w-5 h-5 text-accent-text" />}
+                     <h3 className="font-bold text-strong tracking-wide uppercase text-[10px] truncate min-w-0" title={dialog.title}>{dialog.title}</h3>
                   </div>
                   <div className="p-6 overflow-y-auto max-h-[60vh] scrollbar-custom">
-                     <p className="text-neutral-300 text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{dialog.message}</p>
+                     <p className="text-soft text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{dialog.message}</p>
                      {dialog.type === 'prompt' && (
                         <input
                            autoFocus
@@ -9239,7 +9239,7 @@ export default function App() {
                            onKeyDown={(e) => {
                               if (e.key === 'Enter') dialog.onResult(e.currentTarget.value);
                            }}
-                           className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-2 rounded text-white focus:outline-none focus:border-[#3E8ED0] text-sm"
+                           className="w-full bg-inset border border-line px-3 py-2 rounded text-strong focus:outline-none focus:border-accent-line text-sm"
                         />
                      )}
                      {dialog.type === 'select' && (
@@ -9250,21 +9250,21 @@ export default function App() {
                            onKeyDown={(e) => {
                               if (e.key === 'Enter') dialog.onResult(e.currentTarget.value);
                            }}
-                           className="w-full bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-2 rounded text-white focus:outline-none focus:border-[#3E8ED0] text-sm"
+                           className="w-full bg-inset border border-line px-3 py-2 rounded text-strong focus:outline-none focus:border-accent-line text-sm"
                         >
                            {dialog.options?.map((opt) => (
-                              <option key={opt} value={opt} className="bg-[#2A2A2A] text-white">
+                              <option key={opt} value={opt} className="bg-raised text-strong">
                                  {opt}
                               </option>
                            ))}
                         </select>
                      )}
                   </div>
-                  <div className="px-6 py-4 bg-[#242424] border-t border-[#323232] flex justify-end gap-3">
+                  <div className="px-6 py-4 bg-surface border-t border-line flex justify-end gap-3">
                      {(dialog.type === 'confirm' || dialog.type === 'prompt' || dialog.type === 'select') && (
                         <button
                            onClick={() => dialog.onResult(null)}
-                           className="px-4 py-2 text-[10px] font-bold text-neutral-400 hover:text-white transition-colors uppercase tracking-widest"
+                           className="px-4 py-2 text-[10px] font-bold text-muted hover:text-strong transition-colors uppercase tracking-widest"
                         >
                            {dialog.cancelLabel || "Cancel"}
                         </button>
@@ -9282,7 +9282,7 @@ export default function App() {
                               dialog.onResult(true);
                            }
                         }}
-                        className="px-6 py-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white font-bold rounded text-[10px] transition-all shadow-lg shadow-[#3E8ED0]/15 uppercase tracking-widest"
+                        className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid font-bold rounded text-[10px] transition-all shadow-lg shadow-accent-line/15 uppercase tracking-widest"
                      >
                         {dialog.confirmLabel || "OK"}
                      </button>
@@ -9291,114 +9291,114 @@ export default function App() {
             </div>
          )}
          {isExportModalOpen && (
-            <div onMouseDown={onBackdrop(() => { if (!isExporting) closeExport(); })} className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200">
-               <div className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-200">
-                  <div className="px-6 py-4 border-b border-[#323232] bg-[#242424] flex items-center justify-between">
+            <div onMouseDown={onBackdrop(() => { if (!isExporting) closeExport(); })} className="fixed inset-0 z-[1000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200">
+               <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-200">
+                  <div className="px-6 py-4 border-b border-line bg-surface flex items-center justify-between">
                      <div className="flex items-center gap-2">
-                        <Share className="w-5 h-5 text-sky-400" />
-                        <h3 className="font-bold text-white tracking-wide uppercase text-[10px] tracking-widest">Export Instance</h3>
+                        <Share className="w-5 h-5 text-info" />
+                        <h3 className="font-bold text-strong tracking-wide uppercase text-[10px] tracking-widest">Export Instance</h3>
                      </div>
                      <button
                         onClick={closeExport}
                         aria-label="Close"
-                        className="p-1 hover:bg-[#323232] rounded-full text-neutral-400 hover:text-white transition"
+                        className="p-1 hover:bg-hover rounded-full text-muted hover:text-strong transition"
                      >
                         <X className="w-4 h-4" />
                      </button>
                   </div>
                   <div className="p-6 flex flex-col gap-4">
-                     <p className="text-neutral-300 text-sm leading-relaxed">
-                        Select the components you want to include in the backup zip for <strong className="text-white break-all">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
+                     <p className="text-soft text-sm leading-relaxed">
+                        Select the components you want to include in the backup zip for <strong className="text-strong break-all">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
                      </p>
 
                      <div className="flex flex-col gap-3">
-                        <label className="flex items-start gap-3 p-3 bg-[#202020] hover:bg-[#252525] rounded-lg border border-[#333] cursor-pointer transition select-none">
+                        <label className="flex items-start gap-3 p-3 bg-panel hover:bg-hover-soft rounded-lg border border-line cursor-pointer transition select-none">
                            <input
                               type="checkbox"
                               checked={exportWorld}
                               disabled={isExporting}
                               onChange={(e) => setExportWorld(e.target.checked)}
-                              className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
+                              className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-neutral-200">World Files</div>
-                              <div className="text-xs text-neutral-400">Includes Overworld, Nether, and End dimensions.</div>
+                              <div className="text-sm font-semibold text-body">World Files</div>
+                              <div className="text-xs text-muted">Includes Overworld, Nether, and End dimensions.</div>
                            </div>
                         </label>
 
-                        <label className="flex items-start gap-3 p-3 bg-[#202020] hover:bg-[#252525] rounded-lg border border-[#333] cursor-pointer transition select-none">
+                        <label className="flex items-start gap-3 p-3 bg-panel hover:bg-hover-soft rounded-lg border border-line cursor-pointer transition select-none">
                            <input
                               type="checkbox"
                               checked={exportConfigs}
                               disabled={isExporting}
                               onChange={(e) => setExportConfigs(e.target.checked)}
-                              className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
+                              className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-neutral-200">Configurations & Settings</div>
-                              <div className="text-xs text-neutral-400">Includes server.properties, compose files, and mod configs.</div>
+                              <div className="text-sm font-semibold text-body">Configurations & Settings</div>
+                              <div className="text-xs text-muted">Includes server.properties, compose files, and mod configs.</div>
                            </div>
                         </label>
 
-                        <label className="flex items-start gap-3 p-3 bg-[#202020] hover:bg-[#252525] rounded-lg border border-[#333] cursor-pointer transition select-none">
+                        <label className="flex items-start gap-3 p-3 bg-panel hover:bg-hover-soft rounded-lg border border-line cursor-pointer transition select-none">
                            <input
                               type="checkbox"
                               checked={exportMods}
                               disabled={isExporting}
                               onChange={(e) => setExportMods(e.target.checked)}
-                              className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
+                              className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-neutral-200">Mods</div>
-                              <div className="text-xs text-neutral-400">Includes Fabric/Forge jar files from the mods folder.</div>
+                              <div className="text-sm font-semibold text-body">Mods</div>
+                              <div className="text-xs text-muted">Includes Fabric/Forge jar files from the mods folder.</div>
                            </div>
                         </label>
 
-                        <label className="flex items-start gap-3 p-3 bg-[#202020] hover:bg-[#252525] rounded-lg border border-[#333] cursor-pointer transition select-none">
+                        <label className="flex items-start gap-3 p-3 bg-panel hover:bg-hover-soft rounded-lg border border-line cursor-pointer transition select-none">
                            <input
                               type="checkbox"
                               checked={exportPlugins}
                               disabled={isExporting}
                               onChange={(e) => setExportPlugins(e.target.checked)}
-                              className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
+                              className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-neutral-200">Plugins</div>
-                              <div className="text-xs text-neutral-400">Includes Spigot/Paper server plugins.</div>
+                              <div className="text-sm font-semibold text-body">Plugins</div>
+                              <div className="text-xs text-muted">Includes Spigot/Paper server plugins.</div>
                            </div>
                         </label>
 
-                        <label className="flex items-start gap-3 p-3 bg-[#202020] hover:bg-[#252525] rounded-lg border border-[#333] cursor-pointer transition select-none">
+                        <label className="flex items-start gap-3 p-3 bg-panel hover:bg-hover-soft rounded-lg border border-line cursor-pointer transition select-none">
                            <input
                               type="checkbox"
                               checked={exportLogs}
                               disabled={isExporting}
                               onChange={(e) => setExportLogs(e.target.checked)}
-                              className="mt-1 accent-sky-500 rounded border-neutral-600 focus:ring-sky-500"
+                              className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-neutral-200">Server Logs</div>
-                              <div className="text-xs text-neutral-400">Includes historical console logs (can be very large).</div>
+                              <div className="text-sm font-semibold text-body">Server Logs</div>
+                              <div className="text-xs text-muted">Includes historical console logs (can be very large).</div>
                            </div>
                         </label>
                      </div>
                      {isExporting && (
-                        <p role="status" className="text-xs text-neutral-400">
+                        <p role="status" className="text-xs text-muted">
                            Preparing the export. A large world can take several minutes. The download starts when it's ready.
                         </p>
                      )}
                   </div>
-                  <div className="px-6 py-4 bg-[#242424] border-t border-[#323232] flex justify-end gap-3">
+                  <div className="px-6 py-4 bg-surface border-t border-line flex justify-end gap-3">
                      <button
                         onClick={closeExport}
-                        className="px-4 py-2 text-[10px] font-bold text-neutral-400 hover:text-white transition-colors uppercase tracking-widest"
+                        className="px-4 py-2 text-[10px] font-bold text-muted hover:text-strong transition-colors uppercase tracking-widest"
                      >
                         Cancel
                      </button>
                      <button
                         onClick={handleExportSubmit}
                         disabled={isExporting}
-                        className="px-6 py-2 bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-60 disabled:cursor-wait font-bold rounded text-[10px] transition-all shadow-lg shadow-sky-500/15 uppercase tracking-widest flex items-center gap-2"
+                        className="px-6 py-2 bg-info-solid hover:bg-info-solid-hover text-on-solid disabled:opacity-60 disabled:cursor-wait font-bold rounded text-[10px] transition-all shadow-lg shadow-info/15 uppercase tracking-widest flex items-center gap-2"
                      >
                         {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Share className="w-3.5 h-3.5" />} {isExporting ? "Preparing…" : "Export"}
                      </button>
@@ -9426,20 +9426,20 @@ export default function App() {
 
          {/* System Update Progress Overlay Modal */}
          {updateProgressState && (
-            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 animate-in fade-in duration-200 select-none p-4">
-               <div className="bg-[#1E1E1E] border border-[#383838] rounded-2xl p-8 max-w-lg w-full shadow-2xl space-y-6 text-center animate-in zoom-in-95 duration-200">
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-overlay animate-in fade-in duration-200 select-none p-4">
+               <div className="bg-panel border border-line rounded-2xl p-8 max-w-lg w-full shadow-2xl space-y-6 text-center animate-in zoom-in-95 duration-200">
                   {/* Status Icon */}
                   <div className="flex justify-center">
                      {updateProgressState.stage === "success" ? (
-                        <div className="w-16 h-16 rounded-full bg-emerald-500/20 border-2 border-emerald-500/40 flex items-center justify-center text-emerald-400 shadow-[0_0_25px_rgba(16,185,129,0.25)] animate-in zoom-in duration-300">
+                        <div className="w-16 h-16 rounded-full bg-ok/20 border-2 border-ok/40 flex items-center justify-center text-ok shadow-[0_0_25px_rgba(16,185,129,0.25)] animate-in zoom-in duration-300">
                            <Check className="w-8 h-8" />
                         </div>
                      ) : updateProgressState.stage === "error" ? (
-                        <div className="w-16 h-16 rounded-full bg-amber-500/20 border-2 border-amber-500/40 flex items-center justify-center text-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.25)]">
+                        <div className="w-16 h-16 rounded-full bg-warn/20 border-2 border-warn/40 flex items-center justify-center text-warn shadow-[0_0_25px_rgba(245,158,11,0.25)]">
                            <AlertCircle className="w-8 h-8" />
                         </div>
                      ) : (
-                        <div className="w-16 h-16 rounded-full bg-[#3E8ED0]/20 border-2 border-[#3E8ED0]/40 flex items-center justify-center text-[#3E8ED0] shadow-[0_0_25px_rgba(62,142,208,0.25)]">
+                        <div className="w-16 h-16 rounded-full bg-accent-line/20 border-2 border-accent-line/40 flex items-center justify-center text-accent-text shadow-[0_0_25px_rgba(62,142,208,0.25)]">
                            <RefreshCw className="w-8 h-8 animate-spin" />
                         </div>
                      )}
@@ -9447,41 +9447,41 @@ export default function App() {
 
                   {/* Title and Message */}
                   <div className="space-y-2">
-                     <h3 className="text-xl font-bold text-white tracking-tight">
+                     <h3 className="text-xl font-bold text-strong tracking-tight">
                         {updateProgressState.stage === "success"
                            ? "Update Completed!"
                            : updateProgressState.stage === "error"
                            ? "Update Notice"
                            : "Updating Isopod..."}
                      </h3>
-                     <p className="text-xs text-neutral-300 leading-relaxed font-medium">
+                     <p className="text-xs text-soft leading-relaxed font-medium">
                         {updateProgressState.message}
                      </p>
                   </div>
 
                   {/* Animated Progress Bar */}
                   <div className="space-y-2 pt-2">
-                     <div className="w-full h-3.5 bg-[#141414] border border-[#333] rounded-full overflow-hidden p-0.5 relative shadow-inner">
+                     <div className="w-full h-3.5 bg-track border border-line rounded-full overflow-hidden p-0.5 relative shadow-inner">
                         <div
                            className={`h-full rounded-full transition-all duration-500 ease-out ${
                               updateProgressState.stage === "success"
-                                 ? "bg-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.5)]"
+                                 ? "bg-ok-mark shadow-[0_0_15px_rgba(16,185,129,0.5)]"
                                  : updateProgressState.stage === "error"
-                                 ? "bg-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.5)]"
-                                 : "bg-gradient-to-r from-[#3E8ED0] to-emerald-400 shadow-[0_0_15px_rgba(62,142,208,0.5)]"
+                                 ? "bg-warn-mark shadow-[0_0_15px_rgba(245,158,11,0.5)]"
+                                 : "bg-info-mark shadow-[0_0_15px_rgba(62,142,208,0.5)]"
                            }`}
                            style={{ width: `${Math.max(5, Math.min(100, updateProgressState.progress))}%` }}
                         />
                      </div>
-                     <div className="flex justify-between items-center text-[10px] text-neutral-400 px-1 font-mono">
-                        <span className="capitalize text-neutral-400">
+                     <div className="flex justify-between items-center text-[10px] text-muted px-1 font-mono">
+                        <span className="capitalize text-muted">
                            {updateProgressState.stage === "initiating" && "Step 1 of 3: Requesting update..."}
                            {updateProgressState.stage === "rebuilding" && "Step 2 of 3: Rebuilding container..."}
                            {updateProgressState.stage === "waiting_reconnect" && "Step 3 of 3: Restarting services..."}
                            {updateProgressState.stage === "success" && "Finalizing: Ready"}
                            {updateProgressState.stage === "error" && "Notice"}
                         </span>
-                        <span className="font-bold text-neutral-200">
+                        <span className="font-bold text-body">
                            {Math.round(updateProgressState.progress)}%
                         </span>
                      </div>
@@ -9491,20 +9491,20 @@ export default function App() {
                   {updateProgressState.stage === "error" && (
                      <div className="space-y-4 animate-in fade-in duration-200">
                         {updateProgressState.errorDetails && (
-                           <div className="bg-[#161616] border border-[#333] p-3 rounded-lg text-left text-[11px] text-neutral-400 font-mono leading-relaxed max-h-28 overflow-auto scrollbar-custom">
+                           <div className="bg-sunken border border-line p-3 rounded-lg text-left text-[11px] text-muted font-mono leading-relaxed max-h-28 overflow-auto scrollbar-custom">
                               {updateProgressState.errorDetails}
                            </div>
                         )}
                         <div className="flex justify-center gap-3 pt-2">
                            <button
                               onClick={() => setUpdateProgressState(null)}
-                              className="px-4 py-2 bg-[#2D2D2D] hover:bg-[#383838] text-neutral-300 rounded-lg text-xs font-semibold transition"
+                              className="px-4 py-2 bg-raised hover:bg-hover-strong text-soft rounded-lg text-xs font-semibold transition"
                            >
                               Dismiss
                            </button>
                            <button
                               onClick={() => window.location.reload()}
-                              className="px-5 py-2 bg-[#3E8ED0] hover:bg-[#347ab5] text-white rounded-lg text-xs font-bold transition shadow-lg shadow-[#3E8ED0]/20 flex items-center gap-2"
+                              className="px-5 py-2 bg-accent hover:bg-accent-hover text-on-solid rounded-lg text-xs font-bold transition shadow-lg shadow-accent-line/20 flex items-center gap-2"
                            >
                               <RefreshCw className="w-3.5 h-3.5" /> Reload Page
                            </button>
@@ -9514,7 +9514,7 @@ export default function App() {
 
                   {/* Safety note */}
                   {updateProgressState.stage !== "error" && (
-                     <p className="text-[10px] text-neutral-400 pt-2 border-t border-[#2A2A2A]">
+                     <p className="text-[10px] text-muted pt-2 border-t border-line-soft">
                         Please keep this browser window open while Isopod updates. All server instances and data remain safe.
                      </p>
                   )}
@@ -9524,17 +9524,17 @@ export default function App() {
 
          {/* Post-Update Success Toast */}
          {updateSuccessToast && (
-            <div className="fixed bottom-6 right-6 z-[90] bg-emerald-950/95 border border-emerald-500/40 text-emerald-100 px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300">
-               <div className="w-7 h-7 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+            <div className="fixed bottom-6 right-6 z-[90] bg-raised border border-ok text-ok px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300">
+               <div className="w-7 h-7 rounded-full bg-ok/20 border border-ok/40 flex items-center justify-center text-ok shrink-0">
                   <Check className="w-4 h-4" />
                </div>
                <div className="flex flex-col pr-2">
-                  <span className="text-xs font-bold text-white">System Updated</span>
-                  <span className="text-[11px] text-emerald-300/80">{updateSuccessToast}</span>
+                  <span className="text-xs font-bold text-strong">System Updated</span>
+                  <span className="text-[11px] text-ok">{updateSuccessToast}</span>
                </div>
                <button
                   onClick={() => setUpdateSuccessToast(null)}
-                  className="p-1 hover:bg-emerald-800/40 rounded text-emerald-400/60 hover:text-white transition"
+                  className="p-1 hover:bg-ok/20 rounded text-ok hover:text-strong transition"
                >
                   <X className="w-4 h-4" />
                </button>
