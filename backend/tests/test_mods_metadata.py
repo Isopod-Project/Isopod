@@ -10,6 +10,9 @@ VERSIONS = ["18w49a", "1.14", "1.20.1", "1.21.11"]
 
 
 def answer(request: httpx.Request) -> httpx.Response:
+    if request.url.path.endswith("/search"):
+        return httpx.Response(200, json={"hits": [{"project_id": "P7dR8mSH", "slug": "fabric-api", "title": "Fabric API",
+                                                   "description": "", "versions": VERSIONS, "server_side": "optional"}]})
     if request.url.path.endswith("/version"):
         return httpx.Response(200, json=[{"dependencies": [{"project_id": "P7dR8mSH"}, {"project_id": "gone"}]}])
     return httpx.Response(200, json=[{
@@ -30,6 +33,11 @@ class ModsMetadataTests(unittest.TestCase):
         self.assertTrue(unknown["unknown"])
         for meta in (known, unknown):
             self.assertNotIn("latest_version", meta)
+
+    def test_a_search_before_it_doesnt_lose_the_minecraft_versions(self):
+        asyncio.run(main.search_modrinth("fabric"))
+        [known] = asyncio.run(main.get_mods_metadata(modrinth_ids="fabric-api"))
+        self.assertEqual(known["mc_versions"], VERSIONS)
 
 
 if __name__ == "__main__":

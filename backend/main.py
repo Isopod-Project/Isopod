@@ -3142,7 +3142,10 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
             "downloads": item.get("downloads", 0),
             "url": f"https://modrinth.com/{'plugin' if plugin_loaders else 'mod'}/{item['slug']}",
             "categories": item.get("categories", []),
-            "provider": "modrinth"
+            "provider": "modrinth",
+            # As in the metadata of installed mods, which can come from here
+            "mc_versions": item.get("versions") or [],
+            "is_client_only": item.get("server_side") == "unsupported",
         }
         mod_metadata_cache[item["slug"].lower()] = meta_dict
         if "project_id" in item:
