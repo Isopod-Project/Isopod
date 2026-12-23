@@ -2354,15 +2354,16 @@ export default function App() {
    };
 
    const loaderVersionKey = (type?: string) => LOADER_VERSION_ENV[(type || "").toUpperCase()] || "LOADER_VERSION";
-   // Until its settings are loaded, go by what the server runs
-   const serverType = (configLoaded ? config.environment?.["TYPE"] : selectedId && statuses[selectedId]?.type) || "";
+   // As saved, because that's whose files the Mods tab changes. Until the settings are loaded, the status says it.
+   const savedType = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.["TYPE"] || "" : "", [originalConfig]);
+   const serverType = (configLoaded ? savedType : selectedId && statuses[selectedId]?.type) || "";
    const isPluginServer = PLUGIN_SERVER_TYPES.includes(serverType.toUpperCase());
    const modText = modTextFor(isPluginServer);
    // Only jars on disk are installed; configured, modpack and in-flight mods download on start
    const installedModCount = instanceMods.filter(m => m.source === "file").length;
    const pendingModCount = instanceMods.length - installedModCount;
    // Bedrock servers have no mods, resource pack bundling, or Java player management, and name some world settings differently
-   const editingBedrock = isBedrockType(config.environment?.["TYPE"]);
+   const editingBedrock = isBedrockType(serverType);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
    const worldEnv = editingBedrock ? { seed: "LEVEL_SEED" } : { seed: "SEED" };
@@ -2539,7 +2540,7 @@ export default function App() {
          .map(m => `${m.name} (${m.version || 'unknown'}) [${m.enabled ? 'Enabled' : 'Disabled'}]`)
          .join('\n');
       navigator.clipboard.writeText(text);
-      showAlert(modText`Copied list of ${instanceMods.length} mods to clipboard!`, "Export List");
+      showAlert(instanceMods.length === 1 ? modText`Copied a list of 1 mod to the clipboard.` : modText`Copied a list of ${instanceMods.length} mods to the clipboard.`, "Export List");
    };
 
    const filteredInstanceMods = useMemo(() => {

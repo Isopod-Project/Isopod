@@ -768,7 +768,7 @@ test.describe("Mods tab files", () => {
   test("Export List copies the mod list", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"])
     await page.getByRole("button", { name: "Export List" }).click()
-    await expect(page.getByText("Copied list of 1 mods to clipboard!")).toBeVisible()
+    await expect(page.getByText("Copied a list of 1 mod to the clipboard.")).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Apple Mod (1.0) [Enabled]")
   })
 })
