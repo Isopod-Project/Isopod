@@ -403,6 +403,11 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
         raise NoWorldError("No world folders found to back up.")
     data_dir = os.path.join(instance_path, "data")
 
+    # A Java world is a folder of its own, also if it's called worlds. Bedrock's are inside that one.
+    whole_worlds = [w for w in worlds if os.path.isfile(os.path.join(data_dir, w, "level.dat"))]
+    if "worlds" in worlds:
+        whole_worlds += [f"worlds/{name}" for name in bedrock.world_names(data_dir)]
+
     def check_cancelled() -> None:
         if cancelled and cancelled.is_set():
             raise CopyCancelled()
@@ -418,12 +423,20 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
             _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir, check)
         # Links are left out. Without its level.dat a world is lost, so this may not replace a good backup.
         archived = set(zipf.namelist())
-        for world in worlds:
-            if world != "worlds" and f"{world}/level.dat" not in archived:
+        for world in whole_worlds:
+            if f"{world}/level.dat" not in archived:
                 raise IncompleteWorldError(f"The level.dat of {world} can't be backed up. It may be a link to another file.")
 
     return _write_archive(instance_path, "backup", _data_size(instance_path, worlds, check_cancelled), fill,
                           unneeded=unchanged if skip_unchanged else None, label=label, cancelled=cancelled)
+
+
+def back_up_now(instance_path: str, keep: int) -> dict:
+    """The backup someone asked for. One at a time: two could each remove the other's as an old one."""
+    with archive_lock(instance_path):
+        backup = create_backup(instance_path)
+        prune_backups(instance_path, keep, backup["name"])
+    return backup
 
 
 def back_up_before_start(instance_path: str, keep: int, is_stopped: Callable[[str], bool],

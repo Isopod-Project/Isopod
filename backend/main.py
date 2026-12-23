@@ -4559,10 +4559,9 @@ def update_backup_settings(instance_id: str, req: BackupSettingsRequest):
 async def create_backup(instance_id: str):
     path = get_instance_path(instance_id)
     try:
-        backup = await asyncio.to_thread(backups.create_backup, path)
+        backup = await asyncio.to_thread(backups.back_up_now, path, backups.get_settings(get_instance_meta(path))["keep"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    await asyncio.to_thread(backups.prune_backups, path, backups.get_settings(get_instance_meta(path))["keep"], backup["name"])
     with contextlib.suppress(OSError):
         change_instance_meta(path, backups.settle_failure)
     return backup

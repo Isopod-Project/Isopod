@@ -384,16 +384,20 @@ def _has_level(world: str, dir_fd: Optional[int]) -> bool:
         return False
 
 
-def find_world_dirs(data_dir: str) -> List[str]:
-    """["worlds"] when data/worlds/ holds a Bedrock world, else []."""
+def world_names(data_dir: str) -> List[str]:
+    """The Bedrock worlds in data/worlds/."""
     worlds = os.path.join(data_dir, "worlds")
     try:
         with safe_files.open_folder(data_dir, worlds) as at:
-            has_world = any(e.is_dir(follow_symlinks=False) and _has_level(e.path, at)
-                            for e in os.scandir(worlds if at is None else at))
+            return [e.name for e in os.scandir(worlds if at is None else at)
+                    if e.is_dir(follow_symlinks=False) and _has_level(e.path, at)]
     except (FileNotFoundError, safe_files.UnsafePathError):
         return []
-    return ["worlds"] if has_world else []
+
+
+def find_world_dirs(data_dir: str) -> List[str]:
+    """["worlds"] when data/worlds/ holds a Bedrock world, else []."""
+    return ["worlds"] if world_names(data_dir) else []
 
 
 def parse_online_players(log: str) -> Optional[Dict[str, Optional[str]]]:

@@ -1,5 +1,6 @@
 """A server can be backed up right before each start (#218)."""
 import asyncio
+import contextlib
 import os
 import threading
 import time
@@ -103,6 +104,35 @@ class StartBackupTests(StartBackupCase):
         os.symlink("/etc/hostname", level)
         self.assertIn("level.dat", self.start(minutes=60))
         self.assertEqual(self.names(), good)
+
+    @unittest.skipIf(os.name == "nt", "needs links")
+    def test_a_java_world_called_worlds_needs_its_level_too(self):
+        data = os.path.join(self.server, "data")
+        os.rename(os.path.join(data, "world"), os.path.join(data, "worlds"))
+        self.start()
+        good = self.names()
+        self.assertEqual(len(good), 1)
+        level = os.path.join(data, "worlds", "level.dat")
+        os.remove(level)
+        os.symlink("/etc/hostname", level)
+        self.assertIn("level.dat", self.start(minutes=60))
+        self.assertEqual(self.names(), good)
+
+    def test_two_backups_at_once_leave_the_newest(self):
+        real, both = backups._prune, threading.Barrier(2)
+
+        def prune_together(*args):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both.wait(0.5)
+            real(*args)
+
+        with mock.patch.object(backups, "_prune", prune_together):
+            threads = [threading.Thread(target=backups.back_up_now, args=(self.server, 1)) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(self.names()), 1)
 
     def test_nothing_to_back_up(self):
         self.server = self.add_server("empty", world=False)
