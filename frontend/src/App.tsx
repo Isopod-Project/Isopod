@@ -82,7 +82,7 @@ interface InstanceStatus {
    public_ip?: string | null;
    // When it last ran, null if never
    last_online?: number | null;
-   containers: unknown[];
+   containers: { state?: string }[];
    startup_status?: string;
    startup_percent?: number;
    // Snapshot taken before the last update, offered for rollback until the server starts fine
@@ -4290,7 +4290,7 @@ export default function App() {
                      <div className="flex items-center justify-between text-[11px]">
                         <span className="text-faint uppercase font-bold tracking-wider">Last Activity</span>
                         <span className="text-muted">
-                           {!selectedStatus ? "Unknown" : selectedStatus.is_running ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
+                           {!selectedStatus ? "Unknown" : selectedStatus.containers?.some(c => c.state === "running") ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
                         </span>
                      </div>
                   </div>

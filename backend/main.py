@@ -406,10 +406,15 @@ def try_save_instance_meta(instance_path: str, meta: dict) -> None:
 # In the metadata: when the server was last seen running, 0 for never. Missing for servers from before #334.
 LAST_ACTIVE = "last_active"
 
+def recorded_active(meta: dict) -> Optional[float]:
+    value = meta.get(LAST_ACTIVE)
+    # Up to the year 9999. Not a boolean, and NaN isn't between anything.
+    return value if type(value) in (int, float) and 0 <= value < 253402300800 else None
+
 def record_active(path: str, at: float) -> None:
     def change(meta: dict) -> Optional[dict]:
-        recorded = meta.get(LAST_ACTIVE)
-        return {LAST_ACTIVE: at} if not isinstance(recorded, (int, float)) or at > recorded else None
+        recorded = recorded_active(meta)
+        return {LAST_ACTIVE: at} if recorded is None or at > recorded else None
     try:
         change_instance_meta(path, change)
     except OSError as e:
@@ -418,16 +423,20 @@ def record_active(path: str, at: float) -> None:
 def last_active(path: str, containers: list) -> Optional[float]:
     """When a server that's stopped last ran, or None if it never did."""
     # Docker knows about the stops that Isopod missed, as long as the container is there
-    times = [autopause.parse_started_at((c.attrs.get("State") or {}).get("FinishedAt")) or 0 for c in containers]
-    recorded = get_instance_meta(path).get(LAST_ACTIVE)
-    if isinstance(recorded, (int, float)):
-        times.append(recorded)
-    elif not any(times):
-        # Files that servers write while they run
-        data = os.path.join(path, "data")
-        for file in [os.path.join(data, "logs", "latest.log"), *glob.glob(os.path.join(glob.escape(data), "worlds", "*", "level.dat"))]:
-            with contextlib.suppress(OSError):
-                times.append(os.lstat(file).st_mtime)
+    finished = max((autopause.parse_started_at((c.attrs.get("State") or {}).get("FinishedAt")) or 0 for c in containers), default=0)
+    recorded = recorded_active(get_instance_meta(path))
+    if finished > (recorded or 0):
+        # A rename removes the container, and what it knows with it
+        record_active(path, finished)
+        return finished
+    if recorded is not None:
+        return recorded or None
+    # Files that servers write while they run
+    times = []
+    data = os.path.join(path, "data")
+    for file in [os.path.join(data, "logs", "latest.log"), *glob.glob(os.path.join(glob.escape(data), "worlds", "*", "level.dat"))]:
+        with contextlib.suppress(OSError):
+            times.append(os.lstat(file).st_mtime)
     return max(times, default=0) or None
 
 _player_change_locks: Dict[str, threading.RLock] = {}

@@ -78,14 +78,14 @@ class CrashWatchdog:
             return None
         if action != "die":
             return None
+        stopped_on_purpose = now - self._kills.pop(container_id, 0) < KILL_GRACE_SECONDS
+        out_of_memory = now - self._ooms.pop(container_id, 0) < KILL_GRACE_SECONDS
         path = self.resolve_instance(project)
         if not path:
             return None
         stopped_at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
         self.stopped(path, stopped_at)
 
-        stopped_on_purpose = now - self._kills.pop(container_id, 0) < KILL_GRACE_SECONDS
-        out_of_memory = now - self._ooms.pop(container_id, 0) < KILL_GRACE_SECONDS
         try:
             exit_code = int(attrs.get("exitCode", 0))
         except (TypeError, ValueError):

@@ -68,6 +68,9 @@ class LastActiveTests(ServerCase):
         main.record_active(self.path, 5000)
         self.containers = [self.container()]
         self.assertEqual(self.last_online(), DAY_SECONDS)
+        # A rename removes the container
+        self.containers = []
+        self.assertEqual(self.last_online(), DAY_SECONDS)
 
     def test_servers_from_before_go_by_the_files_they_wrote(self):
         self.write("logs", "latest.log", at=4000)
@@ -76,6 +79,21 @@ class LastActiveTests(ServerCase):
         self.assertEqual(self.last_online(), 4500)
         main.record_active(self.path, 4200)
         self.assertEqual(self.last_online(), 4200)
+
+    def test_a_time_that_cannot_be_right_is_ignored(self):
+        for value in ("true", "1e309", "NaN", "-5", '"5000"', "[]"):
+            with self.subTest(value=value):
+                with open(main.instance_meta_path(self.path), "w") as f:
+                    f.write('{"last_active": %s}' % value)
+                self.assertIsNone(self.last_online())
+                main.record_active(self.path, 5000)
+                self.assertEqual(self.last_online(), 5000)
+
+    def test_other_containers_are_forgotten(self):
+        watchdog = crashes.CrashWatchdog(lambda _: None, mock.Mock(), lambda _: "never", mock.Mock())
+        for action in ("kill", "oom", "die"):
+            watchdog.handle_event({"Type": "container", "Action": action, "Actor": {"ID": "x", "Attributes": {"com.docker.compose.project": "other"}}})
+        self.assertEqual((watchdog._kills, watchdog._ooms), ({}, {}))
 
     def test_a_copy_never_ran(self):
         self.write("logs", "latest.log", at=4000)
