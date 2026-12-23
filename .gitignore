@@ -17,6 +17,7 @@ dist/
 
 # Temporary Tooling / Logs
 *.txt
+!backend/requirements.txt
 *.tar
 *.ours
 *.theirs

@@ -8,8 +8,11 @@ A build only checks its own architecture, so a wrong digest for the other one wo
 """
 import argparse
 import hashlib
+import http.client
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -23,8 +26,15 @@ DOWNLOADS = {
 
 
 def fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=60) as response:
-        return response.read()
+    for wait in (2, 6, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as e:
+            # Trying again doesn't help when the file isn't there
+            if wait is None or (isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code not in (408, 429)):
+                sys.exit(f"{url} couldn't be downloaded: {e}")
+            time.sleep(wait)
 
 
 def is_program_for(data: bytes, arch: str) -> bool:

@@ -402,7 +402,7 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 ## Pinned Dependencies
 
-The image and the self-update bundles only install files whose SHA-256 is in the repository. A different file fails the build. CI checks both architectures (amd64 and arm64).
+Python packages and the downloaded Docker programs have to match a SHA-256 in the repository, or the build fails. CI checks both architectures (amd64 and arm64). Debian's packages aren't pinned: `apt` checks their signatures, and each build takes the newest security fixes.
 
 ### Python packages
 
