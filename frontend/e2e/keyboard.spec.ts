@@ -173,7 +173,7 @@ test("files are opened, selected and renamed", async ({ page }) => {
   const entry = (name: string, is_dir = false) => ({ name, is_dir, size: 1, modified: 0, ext: is_dir ? "" : ".txt" })
   await page.route("**/api/instances/alpha/files?**", route => {
     const path = new URL(route.request().url()).searchParams.get("path") || "."
-    return route.fulfill({ json: { path, items: path === "." ? [entry("world", true), entry("notes.txt")] : [entry("inside.txt")] } })
+    return route.fulfill({ json: { path, items: path === "." ? [entry("world", true), entry("empty", true), entry("notes.txt")] : path === "world" ? [entry("inside.txt")] : [] } })
   })
   await alpha(page).click()
   await aside(page).getByRole("button", { name: "Files", exact: true }).click()
@@ -181,18 +181,39 @@ test("files are opened, selected and renamed", async ({ page }) => {
   const notes = page.getByRole("group", { name: /^notes\.txt, file/ })
   await tabTo(page, world)
   await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("ArrowDown")
   await expect(notes).toBeFocused()
   await page.keyboard.press("Space")
   await expect(page.getByRole("checkbox", { name: "Select notes.txt" })).toBeChecked()
   await tabTo(page, notes.getByRole("button", { name: "Actions for notes.txt" }))
   await page.keyboard.press("Enter")
   await expect(page.getByRole("menuitem", { name: "View Content" })).toBeFocused()
+  // The list's own shortcuts wait until the menu is closed
+  for (const key of ["F2", "Delete", "ControlOrMeta+a"]) await page.keyboard.press(key)
+  await expect(page.getByRole("menuitem", { name: "View Content" })).toBeFocused()
+  await expect(page.getByRole("checkbox", { name: "Select empty" })).not.toBeChecked()
   await page.getByRole("menuitem", { name: "Rename (F2)" }).press("Enter")
   await expect(page.locator("input:focus")).toHaveValue("notes.txt")
   await page.keyboard.press("Escape")
   await tabTo(page, world)
   await page.keyboard.press("Enter")
   await expect(page.getByRole("group", { name: /^inside\.txt, file/ })).toBeFocused()
+})
+
+for (const from of ["row", "menu"]) test(`an empty folder opened from its ${from} keeps the focus in the list`, async ({ page }) => {
+  await page.route("**/api/instances/alpha/files?**", route => {
+    const path = new URL(route.request().url()).searchParams.get("path") || "."
+    return route.fulfill({ json: { path, items: path === "." ? [{ name: "empty", is_dir: true, size: 0, modified: 0, ext: "" }] : [] } })
+  })
+  await alpha(page).click()
+  await aside(page).getByRole("button", { name: "Files", exact: true }).click()
+  if (from === "row") await page.getByRole("group", { name: /^empty, folder/ }).press("Enter")
+  else {
+    await page.getByRole("button", { name: "Actions for empty" }).press("Enter")
+    await page.getByRole("menuitem", { name: "Open Folder" }).press("Enter")
+  }
+  await expect(page.getByText("Empty folder")).toBeVisible()
+  await expect(page.getByRole("region", { name: "Files in this folder" })).toBeFocused()
 })
 
 test("lists to pick from are one stop for Tab", async ({ page }) => {
