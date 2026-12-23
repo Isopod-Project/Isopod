@@ -43,6 +43,8 @@ class CrashWatchdog:
         # Gets the folder, when the crash happened, and the metadata to save if it does stop the server
         halt: Callable[[str, float, dict], None],
         container_log: Optional[Callable[[str], str]] = None,
+        # Gets the folder and when its server stopped, for whatever reason
+        stopped: Callable[[str, float], None] = lambda path, at: None,
     ):
         self.resolve_instance = resolve_instance
         self.save_meta = save_meta
@@ -51,6 +53,7 @@ class CrashWatchdog:
         # The end of a container's own output. With EXIT_ON_OOM, Java exits before the game log
         # records the error, so only the container output says it ran out of heap.
         self.container_log = container_log
+        self.stopped = stopped
         self._kills: Dict[str, float] = {}
         self._ooms: Dict[str, float] = {}
         self._crashes: Dict[str, List[float]] = {}
@@ -75,17 +78,19 @@ class CrashWatchdog:
             return None
         if action != "die":
             return None
-
         stopped_on_purpose = now - self._kills.pop(container_id, 0) < KILL_GRACE_SECONDS
         out_of_memory = now - self._ooms.pop(container_id, 0) < KILL_GRACE_SECONDS
+        path = self.resolve_instance(project)
+        if not path:
+            return None
+        stopped_at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
+        self.stopped(path, stopped_at)
+
         try:
             exit_code = int(attrs.get("exitCode", 0))
         except (TypeError, ValueError):
             exit_code = 0
         if stopped_on_purpose or (exit_code == 0 and not out_of_memory):
-            return None
-        path = self.resolve_instance(project)
-        if not path:
             return None
         # Java running out of heap exits with code 1; only the log says why (#284)
         out_of_memory = out_of_memory or heap_exhausted(path) or self._log_says_oom(container_id)
@@ -100,8 +105,7 @@ class CrashWatchdog:
             self._crashes[path] = []
             print(f"[watchdog] {name} crashed {len(history)} times within {CRASH_LOOP_WINDOW} seconds; "
                   "stopping it instead of restarting it again.")
-            crashed_at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
-            self.halt(path, crashed_at, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
+            self.halt(path, stopped_at, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
         else:
             self.save_meta(path, {"last_crash": crash})
         return crash

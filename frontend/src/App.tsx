@@ -29,7 +29,7 @@ import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./lib/playerLookup";
-import { formatBytes, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
+import { formatBytes, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
 
@@ -80,8 +80,9 @@ interface InstanceStatus {
    // Null if they couldn't be looked up, left out until they are
    bedrock_address?: string | null;
    public_ip?: string | null;
-   last_online?: number;
-   containers: unknown[];
+   // When it last ran, null if never
+   last_online?: number | null;
+   containers: { state?: string }[];
    startup_status?: string;
    startup_percent?: number;
    // Snapshot taken before the last update, offered for rollback until the server starts fine
@@ -4289,14 +4290,7 @@ export default function App() {
                      <div className="flex items-center justify-between text-[11px]">
                         <span className="text-faint uppercase font-bold tracking-wider">Last Activity</span>
                         <span className="text-muted">
-                           {selectedStatus?.last_online ? (
-                              new Date(selectedStatus.last_online * 1000).toLocaleString([], {
-                                 month: 'short',
-                                 day: 'numeric',
-                                 hour: '2-digit',
-                                 minute: '2-digit'
-                              })
-                           ) : "None"}
+                           {!selectedStatus || connectionLost ? "Unknown" : selectedStatus.containers?.some(c => c.state === "running") ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
                         </span>
                      </div>
                   </div>
