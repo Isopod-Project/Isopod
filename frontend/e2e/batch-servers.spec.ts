@@ -92,6 +92,41 @@ test.describe("Several servers at once", () => {
     await expect(message).toContainText("Charlie: No backup was made.")
   })
 
+  test("a server that was stopped before its turn isn't restarted", async ({ page }) => {
+    running = ["alpha", "bravo", "charlie", "delta"]
+    await page.reload()
+    await expect(tile(page, "Delta")).toContainText("Online")
+    const waiting: (() => void)[] = []
+    await page.route("**/api/instances/*/restart", async (route) => {
+      calls.push(`restart ${new URL(route.request().url()).pathname.split("/")[3]}`)
+      await new Promise<void>((go) => waiting.push(go))
+      await route.fulfill({ json: {} })
+    })
+    await page.keyboard.press("ControlOrMeta+a")
+    await bar(page).getByRole("button", { name: "Restart", exact: true }).click()
+    await expect.poll(() => waiting.length).toBe(3)
+    await tile(page, "Delta").click()
+    running = ["alpha", "bravo", "charlie"]
+    await panel(page).getByRole("button", { name: "Stop", exact: true }).click()
+    await expect.poll(() => calls).toContain("stop delta")
+    waiting.forEach((go) => go())
+    await expect(page.getByText("Restarted 3 servers. Skipped Delta: not running.")).toBeVisible()
+    expect(calls).not.toContain("restart delta")
+  })
+
+  test("a server that's gone isn't picked any more when another gets its name", async ({ page }) => {
+    await tile(page, "Alpha").click({ modifiers: ["ControlOrMeta"] })
+    await expect(chosen(page)).toHaveCount(1)
+    const all = servers
+    servers = all.slice(1)
+    await page.getByRole("button", { name: "Refresh" }).click()
+    await expect(tile(page, "Alpha")).toHaveCount(0)
+    servers = all
+    await page.getByRole("button", { name: "Refresh" }).click()
+    await expect(tile(page, "Alpha")).toBeVisible()
+    await expect(chosen(page)).toHaveCount(0)
+  })
+
   test("the menu of a picked server is for all of them, and moves them", async ({ page }) => {
     await tile(page, "Alpha").click({ modifiers: ["ControlOrMeta"] })
     await tile(page, "Charlie").click({ modifiers: ["ControlOrMeta"] })
@@ -103,8 +138,11 @@ test.describe("Several servers at once", () => {
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText("Moved 1 server. Skipped Charlie: already there.")).toBeVisible()
     expect(calls).toEqual(["group alpha Survival"])
-    // Another server's menu is its own
+    // Another server's menu is its own, also with this one still open
+    await tile(page, "Alpha").click({ button: "right" })
+    await expect(menu).toBeVisible()
     await tile(page, "Delta").click({ button: "right" })
+    await expect(menu).toHaveCount(0)
     await expect(page.getByRole("menu", { name: "Actions for Delta" })).toBeVisible()
   })
 

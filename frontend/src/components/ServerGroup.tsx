@@ -20,16 +20,16 @@ export function ServerGroup({ name, count, running, crashed, collapsed, onToggle
    const Chevron = collapsed ? ChevronRight : ChevronDown;
    return (
       <section aria-label={name} className={plain ? "" : "bg-raised/30 p-4 rounded-lg border border-line/40 shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-300"}>
-         <div className={`flex items-center justify-between gap-2 group/header ${collapsed ? "" : `border-b pb-2 mb-4 ${plain ? "border-line/30" : "border-line/50"}`}`}>
+         <div className={`flex flex-wrap items-center justify-between gap-2 group/header ${collapsed ? "" : `border-b pb-2 mb-4 ${plain ? "border-line/30" : "border-line/50"}`}`}>
             <button
                type="button"
                onClick={onToggle}
                aria-expanded={!collapsed}
-               className="flex-1 min-w-0 flex items-center gap-2 text-left rounded hover:text-strong"
+               className="flex-1 min-w-0 phone:basis-full flex flex-wrap items-center gap-2 text-left rounded hover:text-strong"
             >
                <Chevron className="w-4 h-4 flex-shrink-0 text-muted" />
                <Layers className={`w-4 h-4 flex-shrink-0 ${plain ? "text-muted" : "text-warn"}`} />
-               <span className={`truncate ${plain ? "font-semibold text-soft" : "font-bold text-body tracking-wide"}`} title={name}>{name}</span>
+               <span className={`min-w-0 truncate phone:max-w-[70%] ${plain ? "font-semibold text-soft" : "font-bold text-body tracking-wide"}`} title={name}>{name}</span>
                <span className="flex-shrink-0 text-[11px] text-faint font-mono bg-inset px-2 py-0.5 rounded-full border border-line-soft">
                   {count} {count === 1 ? "server" : "servers"}
                </span>

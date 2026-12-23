@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from "react";
+import { useCallback, useState, type MouseEvent } from "react";
 
 /** Which servers on the dashboard are picked to act on together (#263). That isn't the one that's open in the
  *  side panel. `visible` has their ids in the order shown: a server that isn't on screen is never picked. */
@@ -15,6 +15,8 @@ export function useServerSelection(visible: string[]) {
       ids: visible.filter(id => ids.includes(id)),
       toggle,
       clear: () => setIds([]),
+      /** Forgets servers that are gone, so a new one with the same id isn't picked */
+      keepOnly: useCallback((existing: string[]) => setIds(now => now.every(id => existing.includes(id)) ? now : now.filter(id => existing.includes(id))), []),
       selectAll: () => setIds(visible),
       /** Handles a click on a server, and returns false if that's a plain one that should open it */
       click: (e: MouseEvent, id: string): boolean => {
@@ -57,7 +59,9 @@ export const summarize = (did: string, results: BatchResult[]) => {
    const named = (outcome: BatchResult["outcome"]) => results.filter(r => r.outcome === outcome);
    const done = named("done"), skipped = named("skipped"), failed = named("failed");
    const lines = [`${did} ${done.length ? servers(done.length) : "no servers"}.`];
-   if (skipped.length) lines.push(`Skipped ${skipped.map(r => r.name).join(", ")}: ${skipped[0].reason}.`);
+   for (const reason of new Set(skipped.map(r => r.reason))) {
+      lines.push(`Skipped ${skipped.filter(r => r.reason === reason).map(r => r.name).join(", ")}: ${reason}.`);
+   }
    const notes = done.filter(r => r.reason);
    return {
       message: [lines.join(" "), ...[...failed, ...notes].map(r => `${r.name}: ${r.reason}`)].join("\n"),
