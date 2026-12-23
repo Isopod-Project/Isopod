@@ -93,6 +93,8 @@ _copies: Dict[str, List[Operation]] = {}
 _ended: Dict[str, float] = {}
 # How many times each server was asked to stop, counted when the request arrives
 _stop_requests: Dict[str, int] = {}
+# Servers that a request is stopping to start again
+_restarting: Set[str] = set()
 _changed = threading.Condition()
 
 
@@ -103,6 +105,27 @@ def _key(instance_path: str) -> str:
 def current(instance_path: str) -> Optional[Operation]:
     with _changed:
         return _active.get(_key(instance_path))
+
+
+def is_restarting(instance_path: str) -> bool:
+    with _changed:
+        return _key(instance_path) in _restarting
+
+
+@contextlib.contextmanager
+def restarting(instance_path: str) -> Iterator[None]:
+    """Mark the server as restarting, from before its stop until after its start, or raise a 409 if it is already.
+    The stop and the start are operations of their own, so Stop and Force Kill can still call them off."""
+    key = _key(instance_path)
+    with _changed:
+        if key in _restarting:
+            raise HTTPException(status_code=409, detail="This server is already restarting.")
+        _restarting.add(key)
+    try:
+        yield
+    finally:
+        with _changed:
+            _restarting.discard(key)
 
 
 def reserved_ports(exclude: Optional[str] = None) -> Set[int]:
@@ -149,12 +172,21 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (), alo
             op.raise_if_cancelled()
         if kind in ("stop", "kill"):
             _stop_requests[key] = _stop_requests.get(key, 0) + 1
+        # Stop during a restart that's still stopping: that goes on, and the server stays stopped after it
+        stopping = _active.get(key) if kind == "stop" and key in _restarting else None
+        if stopping and stopping.kind == "stop":
+            _restarting.discard(key)
+            deadline = time.monotonic() + STOP_TIMEOUT
+        else:
+            stopping = None
         while others := [o for o in [_active.get(key), *_copies.get(key, [])] if o and o.kind not in alongside]:
             left = deadline - time.monotonic()
             for other in others:
-                if other.kind not in interrupts or left <= 0:
+                if (other.kind not in interrupts and other is not stopping) or left <= 0:
                     raise HTTPException(status_code=409, detail=_BUSY[other.kind])
             for other in others:
+                if other is stopping:
+                    continue
                 other.cancel()
                 op.interrupted.add(other.kind)
             _changed.wait(left)

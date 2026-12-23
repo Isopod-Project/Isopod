@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Set, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import io
@@ -875,8 +875,11 @@ def read_instance_status(instance_id: str) -> dict:
     pending_snapshot = None
     crash = None
     backup_failure = None
+    mods_changed = False
     try:
         instance_path = get_instance_path(instance_id)
+        started_at = max((_container_started_at(c) for c in containers if c.status == "running"), default=0)
+        mods_changed = 0 < started_at < (get_instance_meta(instance_path).get("mods_changed_at") or 0)
         pending_snapshot = current_pending_snapshot(instance_path, containers, is_ready)
         crash = current_crash_state(instance_path, containers, is_running)
         backup_failure = backups.current_failure(get_instance_meta(instance_path))
@@ -891,8 +894,10 @@ def read_instance_status(instance_id: str) -> dict:
 
     try:
         operation = server_operations.current(get_instance_path(instance_id))
+        restarting = server_operations.is_restarting(get_instance_path(instance_id))
     except HTTPException:
         operation = None
+        restarting = False
     if operation and operation.kind == "start" and not is_running:
         # No container yet, for as long as the image takes to download
         is_running = True
@@ -900,9 +905,18 @@ def read_instance_status(instance_id: str) -> dict:
         startup_status = operation.detail or "Starting..."
         startup_percent = 0
     elif operation and operation.kind in ("stop", "kill") and is_running:
-        is_ready = is_paused = False
+        is_ready = is_paused = mods_changed = False
         startup_status = "Stopping..."
         startup_percent = 0
+    if restarting:
+        mods_changed = False
+        # The new container shows its own progress. Until there is one, a download may have more to say.
+        if not is_running or (operation and startup_status in ("Starting...", "Stopping...")):
+            is_running = True
+            is_ready = is_paused = False
+            crash = None
+            startup_status = "Restarting..."
+            startup_percent = 0
 
     return {
         "instance_id": instance_id,
@@ -912,6 +926,8 @@ def read_instance_status(instance_id: str) -> dict:
         "is_paused": is_paused,
         "pending_snapshot": pending_snapshot,
         "crash": crash,
+        # Mods were changed since it started, so it runs without those changes
+        "mods_changed": mods_changed,
         # The last scheduled backup's time and error if it failed; drives the Backup Failed badge
         "backup_failure": backup_failure,
         "version": version,
@@ -1052,6 +1068,9 @@ def validate_start_compose(config, path: str) -> None:
 
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
+    # Also in the moment between a restart's stop and its start
+    if server_operations.is_restarting(get_instance_path(instance_id)):
+        raise HTTPException(status_code=409, detail="This server is already restarting.")
     return await start_server(instance_id)
 
 async def start_server(instance_id: str, expected_stops: Optional[int] = None):
@@ -1174,7 +1193,8 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             
         instance_compose.write_yaml(compose_path, config)
 
-    m_ids_str = env.get("RESOURCE_PACKS_MODRINTH", "")
+    # Bedrock servers have no Java resource packs, whatever an earlier version saved (#140)
+    m_ids_str = "" if bedrock.is_bedrock(env.get("TYPE")) else env.get("RESOURCE_PACKS_MODRINTH", "")
     pack_problems: List[str] = []
     
     if m_ids_str:
@@ -1292,6 +1312,34 @@ def stop_server(instance_id: str, expected_stops: Optional[int] = None):
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
     return {"message": "Stopped"}
+
+_restarts: Set[asyncio.Task] = set()
+
+@app.post("/api/instances/{instance_id}/restart")
+async def restart_instance(instance_id: str):
+    # A task of its own, so the server also comes back when the browser that asked is gone (#383)
+    task = asyncio.create_task(restart_server(instance_id))
+    _restarts.add(task)
+    task.add_done_callback(_restarts.discard)
+    return await asyncio.shield(task)
+
+async def restart_server(instance_id: str):
+    path = get_instance_path(instance_id)
+    with server_operations.restarting(path):
+        stops = server_operations.stop_requests(path)
+        if stops is None:
+            raise HTTPException(status_code=409, detail="This server is being stopped. Try again in a moment.")
+        # Someone who stops the server meanwhile wants it to stay stopped
+        await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
+        try:
+            return await start_server(instance_id, expected_stops=stops + 1)
+        except HTTPException as e:
+            if server_operations.INTERRUPTED_HEADER in (e.headers or {}):
+                raise
+            raise HTTPException(status_code=e.status_code, detail=f"The server stopped but did not start again. {e.detail}") from e
+        except Exception as e:
+            print(f"Restarting {instance_id} failed: {e!r}")
+            raise HTTPException(status_code=500, detail=f"The server stopped but did not start again. {backups.error_text(e)}") from e
 
 @app.post("/api/instances/{instance_id}/kill")
 def kill_instance(instance_id: str):
@@ -1491,6 +1539,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     try:
         if not bedrock.is_bedrock(new_config.environment.get("TYPE")):
             sync_result = await sync_instance_mods_to_disk(instance_id, new_config.environment) or {}
+            if sync_result.get("downloaded"):
+                await asyncio.to_thread(mark_mods_changed, instance_id)
     except Exception as e:
         print(f"Error syncing mods to disk during config save: {e}")
         
@@ -3141,7 +3191,10 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
             "downloads": item.get("downloads", 0),
             "url": f"https://modrinth.com/{'plugin' if plugin_loaders else 'mod'}/{item['slug']}",
             "categories": item.get("categories", []),
-            "provider": "modrinth"
+            "provider": "modrinth",
+            # As in the metadata of installed mods, which can come from here
+            "mc_versions": item.get("versions") or [],
+            "is_client_only": item.get("server_side") == "unsupported",
         }
         mod_metadata_cache[item["slug"].lower()] = meta_dict
         if "project_id" in item:
@@ -4666,6 +4719,10 @@ def describe_update(old_env: dict, new_env: dict) -> Optional[str]:
         labels = ["plugins" if label == "mods" else label for label in labels]
     return "Before changing " + ", ".join(labels)
 
+def mark_mods_changed(instance_id: str) -> None:
+    """A server only loads its mods when it starts, so until then the dashboard says it needs a restart."""
+    try_save_instance_meta(get_instance_path(instance_id), {"mods_changed_at": time.time()})
+
 def before_changing_mods(instance_id: str) -> str:
     """The reason of a snapshot, in the words of the server's kind."""
     env = read_compose_env(get_instance_path(instance_id))
@@ -5212,8 +5269,7 @@ async def get_mods_metadata(modrinth_ids: str = "", cf_ids: str = "", modrinth_m
                                 "downloads": project.get("downloads", 0),
                                 "url": f"https://modrinth.com/mod/{project['slug']}",
                                 "provider": "modrinth",
-                                "mc_versions": project.get("game_versions", [])[:3],
-                                "latest_version": project.get("latest_version", "Unknown"),
+                                "mc_versions": project.get("game_versions") or [],
                                 "is_client_only": project.get("server_side") == "unsupported"
                             }
                             mod_metadata_cache[project["slug"]] = meta
@@ -5799,8 +5855,6 @@ def _scan_mod_files_on_disk(
                 vm = re.search(r'[-_vV](\d+(\.\d+).*)$', clean_stem)
                 if vm:
                     version_str = vm.group(1)
-                elif cached and cached.get("latest_version"):
-                    version_str = cached.get("latest_version")
                 else:
                     version_str = "-"
 
@@ -5901,7 +5955,6 @@ async def list_instance_mods(instance_id: str):
                     seen_ids.add(mid.lower())
                     cached = mod_metadata_cache.get(mid.lower())
                     name = cached.get("name", mid) if cached else mid
-                    version = cached.get("latest_version", "-") if cached else "-"
                     icon_url = cached.get("icon_url") if cached else None
                     url = safe_http_url(cached.get("url") if cached else None) or safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mid, safe='')}")
                     summary = cached.get("summary") if cached else None
@@ -5910,7 +5963,7 @@ async def list_instance_mods(instance_id: str):
                         "filename": f"{mid}.jar" if is_en else f"{mid}.jar.disabled",
                         "id": mid,
                         "name": name,
-                        "version": version,
+                        "version": "-",
                         "enabled": is_en,
                         "size": 0,
                         "modified": 0,
@@ -6154,6 +6207,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
     except Exception as e:
         print(f"Error updating compose for mod toggle: {e}")
 
+    mark_mods_changed(instance_id)
     return {"message": "Mod state updated successfully", "filename": new_filename, "enabled": req.enabled}
 
 
@@ -6237,7 +6291,16 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
     except Exception as e:
         print(f"Error removing mod from compose: {e}")
 
+    if deleted:
+        mark_mods_changed(instance_id)
     return {"message": "Mod deleted successfully", "deleted": deleted}
+
+
+@app.delete("/api/instances/{instance_id}/mods/changed")
+def dismiss_mods_changed(instance_id: str):
+    """Stop saying that the server needs a restart to load its changed mods."""
+    save_instance_meta(get_instance_path(instance_id), {"mods_changed_at": None})
+    return {"dismissed": True}
 
 
 @app.post("/api/instances/{instance_id}/mods/upload")
@@ -6284,6 +6347,7 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     finally:
         content_limits._cleanup_quietly(tmp_path)
 
+    await asyncio.to_thread(mark_mods_changed, instance_id)
     return {
         "message": f"Mod {filename} uploaded successfully",
         "filename": filename,
@@ -6622,6 +6686,8 @@ async def sync_instance_mods(instance_id: str):
     """Explicitly synchronize missing mods to data/mods on disk."""
     try:
         result = await sync_instance_mods_to_disk(instance_id)
+        if result.get("downloaded"):
+            await asyncio.to_thread(mark_mods_changed, instance_id)
         return {"message": "Mods synchronized successfully", **result}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

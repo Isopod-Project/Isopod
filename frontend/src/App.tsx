@@ -37,6 +37,7 @@ import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
+import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
@@ -109,6 +110,8 @@ interface InstanceStatus {
    // Snapshot taken before the last update, offered for rollback until the server starts fine
    pending_snapshot?: PendingSnapshot | null;
    crash?: CrashInfo | null;
+   // Mods were changed since it started, so it runs without those changes
+   mods_changed?: boolean;
    // Set while the last scheduled backup failed and none has worked since
    backup_failure?: BackupFailure | null;
    // A newer version of the Modrinth modpack this server runs
@@ -142,7 +145,6 @@ interface ModSearchHit {
    id: string;
    name?: string;
    icon_url?: string | null;
-   latest_version?: string;
    summary?: string | null;
    url?: string | null;
    // False for CurseForge mods whose author only allows downloads through the CurseForge app
@@ -447,7 +449,7 @@ export default function App() {
    const [modListView, setModListView] = useState<"list" | "search">("list");
    const [installedModsMeta, setInstalledModsMeta] = useState<any[]>([]);
    const latestModsMetaRef = useRef(0);
-   const [modMetaCache, setModMetaCache] = useState<Record<string, { name?: string; icon_url?: string; latest_version?: string }>>({});
+   const [modMetaCache, setModMetaCache] = useState<Record<string, { name?: string; icon_url?: string }>>({});
    const [isMetaLoading, setIsMetaLoading] = useState(false);
    const [instanceMods, setInstanceMods] = useState<InstanceModItem[]>([]);
    const [isInstanceModsLoading, setIsInstanceModsLoading] = useState(false);
@@ -1693,11 +1695,7 @@ export default function App() {
    const handleSaveConfig = async () => {
       if (!selectedId || !configLoaded || editPropertiesInvalid) return;
 
-      // IMPORTANT: Do NOT delete RESOURCE_PACK_ID — set it to empty string instead.
-      // The itzg image only overwrites server.properties values for env vars that are present.
-      // If we delete the env var, the old stale value (e.g. "fresh-animations") persists in server.properties.
-      // Create a copy of the environment for final processing
-      const finalEnv: Record<string, string> = { ...config.environment };
+      const finalEnv = resourcePackEnv(config.environment, editingBedrock);
 
       // Explicitly clear legacy problematic keys but KEEP internal tracking
       delete finalEnv["ISOPOD_PACK_ID"];
@@ -1705,33 +1703,6 @@ export default function App() {
       // A Server Settings field left empty is left to server.properties (#89)
       for (const field of instanceProperties?.id === selectedId ? instanceProperties.fields : []) {
          if (finalEnv[field.env] !== undefined && !finalEnv[field.env].trim()) delete finalEnv[field.env];
-      }
-
-      // Force-reset RESOURCE_PACK_ID to empty so itzg clears it from server.properties
-      finalEnv["RESOURCE_PACK_ID"] = "";
-
-      // The itzg image does NOT have a built-in RESOURCE_PACK_ID env var.
-      // Use CUSTOM_SERVER_PROPERTIES to explicitly clear the stale resource-pack-id 
-      // that was previously written to server.properties.
-      const customProps: string[] = [];
-      customProps.push("resource-pack-id=");
-
-      // Merge with any existing custom properties
-      if (finalEnv["CUSTOM_SERVER_PROPERTIES"]) {
-         const existing = finalEnv["CUSTOM_SERVER_PROPERTIES"].split("\n")
-            .filter(l => !l.trim().startsWith("resource-pack-id"));
-         customProps.push(...existing);
-      }
-      finalEnv["CUSTOM_SERVER_PROPERTIES"] = customProps.join("\n");
-
-      // Safety check for uppercase policy — only RESOURCE_PACK_ENFORCE is recognized by itzg image
-      if (finalEnv["RESOURCE_PACK_ENFORCE"] === "true") finalEnv["RESOURCE_PACK_ENFORCE"] = "TRUE";
-      // Remove REQUIRE_RESOURCE_PACK — it's not a real itzg env var and may cause conflicts
-      delete finalEnv["REQUIRE_RESOURCE_PACK"];
-
-      // Final prompt safety
-      if (finalEnv["RESOURCE_PACK_PROMPT"] && !finalEnv["RESOURCE_PACK_PROMPT"].trim().startsWith('{')) {
-         finalEnv["RESOURCE_PACK_PROMPT"] = JSON.stringify({ text: finalEnv["RESOURCE_PACK_PROMPT"] });
       }
 
       const updatedConfig = { ...config, environment: finalEnv };
@@ -1791,8 +1762,8 @@ export default function App() {
             fetchStatus(selectedId);
          } else {
             toastFor(selectedId)(saved.snapshot
-               ? "Changes saved. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
-               : "Changes saved.");
+               ? "Saved. Changes apply on next launch. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
+               : "Saved. Changes apply on next launch.");
             fetchStatus(selectedId);
          }
 
@@ -1844,29 +1815,18 @@ export default function App() {
       try {
          setStatuses((prev: Record<string, InstanceStatus>) => ({
             ...prev,
-            [id]: { ...prev[id], is_running: true, is_ready: false, startup_status: "Restarting...", startup_percent: 0 }
+            [id]: { ...prev[id], is_running: true, is_ready: false, mods_changed: false, startup_status: "Restarting...", startup_percent: 0 }
          }));
-         // We use stop then start for a clean reload of compose
-         const stopRes = await fetch(`/api/instances/${id}/stop`, { method: "POST" });
-         if (wasInterrupted(stopRes)) return;
-         if (!stopRes.ok) throw await responseError(stopRes, "Failed to stop container");
-         setStatuses((prev: Record<string, InstanceStatus>) => ({
-            ...prev,
-            [id]: { ...prev[id], is_running: true, is_ready: false, startup_status: "Starting...", startup_percent: 0 }
-         }));
-         const startRes = await fetch(`/api/instances/${id}/start`, { method: "POST" });
-         if (wasInterrupted(startRes)) return;
-         if (!startRes.ok) {
-            const err = await responseError(startRes, "Failed to start container");
-            throw new Error(`The server stopped but did not start again. ${err.message}`);
-         }
+         const res = await fetch(`/api/instances/${id}/restart`, { method: "POST" });
+         if (wasInterrupted(res)) return;
+         if (!res.ok) throw await responseError(res, "Failed to restart the server");
 
          // Modal closure already handled by handleSaveConfig if coming from there
 
          setTimeout(() => {
             fetchStatus(id);
          }, 2000);
-         const { warning } = await startRes.json().catch(() => ({}));
+         const { warning } = await res.json().catch(() => ({}));
          if (warning) await showAlert(warning, "Started with a Warning", "warning");
       } catch (e) {
          console.error("Restart failed", e);
@@ -2339,8 +2299,7 @@ export default function App() {
                   if (item.id) {
                      updated[item.id.toLowerCase()] = {
                         name: item.name,
-                        icon_url: item.icon_url,
-                        latest_version: item.latest_version
+                        icon_url: item.icon_url
                      };
                   }
                }
@@ -2387,8 +2346,7 @@ export default function App() {
                   if (item.id) {
                      updated[item.id.toLowerCase()] = {
                         name: item.name,
-                        icon_url: item.icon_url,
-                        latest_version: item.latest_version
+                        icon_url: item.icon_url
                      };
                   }
                }
@@ -2435,6 +2393,7 @@ export default function App() {
          const res = await fetch(`/api/instances/${selectedId}/mods/sync`, { method: "POST" });
          if (!res.ok) throw await responseError(res, modText`Failed to sync mods`);
          const data = await res.json();
+         fetchStatus(selectedId);
          await fetchInstanceMods(selectedId);
          const downloaded: string[] = data.downloaded || [];
          const failed = failedDownloads(data, modText);
@@ -2554,6 +2513,7 @@ export default function App() {
 
       if (toggled.length > 0) {
          applySavedEnv(selectedId, env => moveModsInEnv(env, toggled, targetEnabled));
+         fetchStatus(selectedId);
       }
 
       fetchInstanceMods(selectedId);
@@ -2597,6 +2557,7 @@ export default function App() {
          const removedKeys = new Set(removed.map(modKey));
          setSelectedModKeys(prev => prev.filter(k => !removedKeys.has(k)));
          applySavedEnv(selectedId, env => removeModsFromEnv(env, removed));
+         fetchStatus(selectedId);
          fetchInstanceMods(selectedId);
       }
       if (failed.length > 0) {
@@ -2619,6 +2580,7 @@ export default function App() {
             const errData = await res.json().catch(() => ({}));
             throw new Error(errData.detail || "Upload failed");
          }
+         fetchStatus(selectedId);
          await fetchInstanceMods(selectedId);
          toastFor(selectedId)(modText`Mod "${file.name}" uploaded.`);
       } catch (e: any) {
@@ -2942,8 +2904,7 @@ export default function App() {
    const cacheModMeta = (res: ModSearchHit) => {
       const meta = {
          name: res.name || res.id,
-         icon_url: res.icon_url || undefined,
-         latest_version: res.latest_version || "-"
+         icon_url: res.icon_url || undefined
       };
       setModMetaCache(prev => ({
          ...prev,
@@ -2959,7 +2920,7 @@ export default function App() {
          filename: `${id}.jar`,
          id,
          name: isMain ? (res.name || id) : (modMetaCache[id.toLowerCase()]?.name || id),
-         version: isMain ? (res.latest_version || "-") : "-",
+         version: "-",
          enabled: true,
          size: 0,
          modified: Date.now() / 1000,
@@ -3200,6 +3161,18 @@ export default function App() {
          if (!res.ok) throw await responseError(res, "Failed to dismiss");
       } catch (e) {
          console.error("Dismiss crash failed", e);
+         await showAlert(errorMessage(e), "Error");
+      } finally {
+         fetchStatus(id);
+      }
+   };
+
+   const handleDismissModsChanged = async (id: string) => {
+      try {
+         const res = await fetch(`/api/instances/${id}/mods/changed`, { method: "DELETE" });
+         if (!res.ok) throw await responseError(res, "Failed to dismiss");
+      } catch (e) {
+         console.error("Dismiss mod changes failed", e);
          await showAlert(errorMessage(e), "Error");
       } finally {
          fetchStatus(id);
@@ -6646,6 +6619,25 @@ export default function App() {
                                        )}
                                     </div>
 
+                                    {selectedId && selectedStatus?.mods_changed && (
+                                       <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
+                                          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                                          <span className="flex-1 min-w-48">{modText`Restart to apply mod changes. The server is still running with the mods it started with.`}</span>
+                                          <button
+                                             onClick={() => handleRestart(selectedId)}
+                                             className="px-2.5 py-1 rounded border border-warn/40 font-bold hover:bg-warn/10 transition-colors"
+                                          >
+                                             Restart
+                                          </button>
+                                          <button
+                                             onClick={() => handleDismissModsChanged(selectedId)}
+                                             className="px-2.5 py-1 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-colors"
+                                          >
+                                             Dismiss
+                                          </button>
+                                       </div>
+                                    )}
+
                                     {/* Main Content: Split Table (Left) + Action Sidebar (Right) */}
                                     <div className="flex-1 flex max-lg:flex-col-reverse overflow-hidden p-3 gap-3">
                                        {/* Left Panel: Table & Bottom Search */}
@@ -6698,7 +6690,7 @@ export default function App() {
                                                          }
 
                                                          // Resolving version
-                                                         let displayVersion = mod.version && mod.version !== "-" ? mod.version : (cached?.latest_version || meta?.latest_version || "-");
+                                                         let displayVersion = mod.version || "-";
                                                          if (displayVersion === "-") {
                                                             const vm = mod.filename.replace(/\.jar(\.disabled)?$/i, '').match(/[-_vV](\d+(\.\d+).*)$/);
                                                             if (vm) displayVersion = vm[1];

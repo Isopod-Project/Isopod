@@ -89,7 +89,8 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await page.getByRole("button", { name: "Save Changes" }).click()
     await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect.poll(() => puts.length).toBe(1)
-    expect(puts[0].environment).toMatchObject({ TYPE: "BEDROCK", VERSION: "PREVIEW" })
+    // Nothing of the resource pack settings that Java servers get (#140)
+    expect(puts[0].environment).toEqual({ TYPE: "BEDROCK", VERSION: "PREVIEW", GAMEMODE: "creative", LEVEL_SEED: "42" })
   })
 
   test("turning on cross-play for a Paper server saves the toggle and port", async ({ page }) => {
@@ -101,7 +102,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
-    expect(puts[0].environment).toMatchObject({ TYPE: "PAPER", ISOPOD_CROSSPLAY: "true", ISOPOD_BEDROCK_PORT: "19140" })
+    expect(puts[0].environment).toMatchObject({ TYPE: "PAPER", ISOPOD_CROSSPLAY: "true", ISOPOD_BEDROCK_PORT: "19140", RESOURCE_PACK_ID: "", CUSTOM_SERVER_PROPERTIES: "resource-pack-id=" })
   })
 
   test("cross-play can't be turned on for Forge, and switching to Forge turns it off", async ({ page }) => {

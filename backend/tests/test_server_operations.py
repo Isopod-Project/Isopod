@@ -1,5 +1,6 @@
 """Starting a server leaves the rest of Isopod answering, and one operation runs per server (#317, #250)."""
 import asyncio
+import io
 import os
 import stat
 import subprocess
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest import mock
@@ -216,6 +218,76 @@ class OnlineStatusTests(ServerCase):
                 self.assertEqual((status["startup_status"], status["startup_percent"]), ("Stopping...", 0))
 
 
+class ChangedModsTests(ServerCase):
+    """A running server only loads changed mods when it restarts (#106)."""
+
+    def setUp(self):
+        super().setUp()
+        self.mods = os.path.join(self.path, "data", "plugins")
+        os.makedirs(self.mods, exist_ok=True)
+        with open(os.path.join(self.mods, "a.jar"), "w"):
+            pass
+        self.enterContext(mock.patch.object(main, "take_pre_update_snapshot"))
+        self.container = mock.Mock(id="c1", short_id="c1", status="running")
+        self.container.name, self.container.image.tags = "isopod_one", ["itzg/minecraft-server"]
+        self.docker.containers.list.side_effect = lambda **kw: [self.container]
+        self.started(ago=60)
+
+    def started(self, ago, status="running"):
+        self.container.status = status
+        self.container.attrs = {"State": {"StartedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))}}
+
+    def changed(self):
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(main.subprocess, "run", return_value=done):
+            return main.read_instance_status("one")["mods_changed"]
+
+    def toggle(self, enabled=False):
+        main.toggle_instance_mod("one", main.ToggleModRequest(filename="a.jar" + ("" if not enabled else ".disabled"), enabled=enabled))
+
+    def test_from_a_change_until_the_next_start(self):
+        self.assertFalse(self.changed())
+        self.toggle()
+        self.assertTrue(self.changed())
+        with server_operations.operation(self.path, "stop"):
+            self.assertFalse(self.changed())
+        self.started(ago=60, status="exited")
+        self.assertFalse(self.changed())
+        self.started(ago=-2)
+        self.assertFalse(self.changed())
+
+    def test_a_start_in_the_same_second_counts(self):
+        main.save_instance_meta(self.path, {"mods_changed_at": main._docker_time("2026-12-23T10:00:00.1Z")})
+        self.container.attrs = {"State": {"StartedAt": "2026-12-23T10:00:00.987654321Z"}}
+        self.assertFalse(self.changed())
+
+    def test_dismissing_lasts_until_the_next_change(self):
+        self.toggle()
+        main.dismiss_mods_changed("one")
+        self.assertFalse(self.changed())
+        self.toggle(enabled=True)
+        self.assertTrue(self.changed())
+
+    def test_removing_uploading_and_downloading_count_too(self):
+        def upload():
+            jar = io.BytesIO()
+            with zipfile.ZipFile(jar, "w") as z:
+                z.writestr("plugin.yml", "name: B")
+            jar.seek(0)
+            asyncio.run(main.upload_instance_mod("one", main.UploadFile(jar, filename="b.jar")))
+
+        def sync(downloaded):
+            with mock.patch.object(main, "sync_instance_mods_to_disk", return_value={"downloaded": downloaded}):
+                asyncio.run(main.sync_instance_mods("one"))
+
+        for change in (lambda: main.delete_instance_mod("one", main.DeleteModRequest(filename="a.jar")), upload, lambda: sync(["b"])):
+            change()
+            self.assertTrue(self.changed())
+            main.dismiss_mods_changed("one")
+        sync([])
+        self.assertFalse(self.changed())
+
+
 class StatusDuringOperationTests(ServerCase):
     def test_a_start_without_a_container_shows_as_starting(self):
         with server_operations.operation(self.path, "start") as op:
@@ -237,6 +309,108 @@ class StatusDuringOperationTests(ServerCase):
                 main._compose_up(self.path, config, op)
                 self.assertEqual(run.call_args.kwargs["timeout"], timeout)
                 self.assertEqual(op.detail is not None, missing)
+
+
+class RestartTests(ServerCase):
+    """Isopod restarts a server itself, so it doesn't matter what happens to the browser (#383)."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.stopping, self.stopped = threading.Event(), threading.Event()
+        self.up = SimpleNamespace(returncode=0, stdout="", stderr="")
+        self.enterContext(mock.patch.object(server_operations, "run", side_effect=self.run_docker))
+
+    def run_docker(self, args, op, **_):
+        step = next(a for a in args if a in ("down", "up", "kill"))
+        self.calls.append(step)
+        if step == "down":
+            self.stopping.set()
+            while not self.stopped.wait(0.02):
+                op.raise_if_cancelled()
+        return self.up if step == "up" else SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    async def begin(self):
+        request = asyncio.create_task(main.restart_instance("one"))
+        self.assertTrue(await asyncio.to_thread(self.stopping.wait, 10))
+        return request
+
+    async def finish(self):
+        self.stopped.set()
+        async with asyncio.timeout(10):
+            while main._restarts:
+                await asyncio.sleep(0.02)
+
+    def test_it_goes_on_when_the_browser_is_gone(self):
+        async def scenario():
+            request = await self.begin()
+            request.cancel()
+            await asyncio.wait([request])
+            self.assertTrue(request.cancelled())
+            await self.finish()
+        asyncio.run(scenario())
+        self.assertEqual(self.calls, ["down", "up"])
+        self.assertFalse(server_operations.is_restarting(self.path))
+
+    def test_every_tab_sees_it_and_nothing_else_starts_meanwhile(self):
+        async def scenario():
+            request = await self.begin()
+            status = main.read_instance_status("one")
+            self.assertEqual((status["is_running"], status["is_ready"], status["startup_status"]), (True, False, "Restarting..."))
+            for other in (main.restart_instance, main.start_instance):
+                with self.assertRaises(HTTPException) as caught:
+                    await other("one")
+                self.assertEqual((caught.exception.status_code, caught.exception.detail), (409, "This server is already restarting."))
+            self.stopped.set()
+            return await request
+        self.assertEqual(asyncio.run(scenario()), {"message": "Started"})
+        self.assertEqual(self.calls, ["down", "up"])
+
+    def test_a_failed_start_says_that_the_server_is_stopped(self):
+        self.up = SimpleNamespace(returncode=1, stdout="", stderr="port is taken")
+        self.stopped.set()
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.restart_instance("one"))
+        self.assertRegex(caught.exception.detail, "stopped but did not start again.*port is taken")
+        self.assertFalse(server_operations.is_restarting(self.path))
+
+    def test_any_other_error_says_that_too(self):
+        self.stopped.set()
+        with mock.patch.object(main, "repair_install_settings", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.restart_instance("one"))
+        self.assertRegex(caught.exception.detail, "stopped but did not start again.*No space left")
+
+    def test_stop_while_it_is_stopping_works_and_the_server_stays_stopped(self):
+        async def scenario():
+            request = await self.begin()
+            stop = asyncio.create_task(asyncio.to_thread(main.stop_instance, "one"))
+            while server_operations.is_restarting(self.path):
+                await asyncio.sleep(0.01)
+            self.assertFalse(stop.done())
+            self.stopped.set()
+            with self.assertRaises(HTTPException) as caught:
+                await request
+            self.assertIn(server_operations.INTERRUPTED_HEADER, caught.exception.headers)
+            return await stop
+        self.assertEqual(asyncio.run(asyncio.wait_for(scenario(), 10)), {"message": "Stopped"})
+        self.assertEqual(self.calls, ["down", "down"])
+
+    def test_force_kill_calls_it_off_and_the_server_stays_stopped(self):
+        async def scenario():
+            request = await self.begin()
+            await asyncio.to_thread(main.kill_instance, "one")
+            with self.assertRaises(HTTPException) as caught:
+                await request
+            self.assertIn(server_operations.INTERRUPTED_HEADER, caught.exception.headers)
+        asyncio.run(scenario())
+        self.assertEqual(self.calls, ["down", "kill"])
+
+    def test_a_server_that_is_being_stopped_isnt_restarted(self):
+        with server_operations.operation(self.path, "stop"), self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.restart_instance("one"))
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(self.calls, [])
 
 
 class RenameTests(ServerCase):
