@@ -41,6 +41,8 @@ interface BackupsPanelProps {
    // The disk the backups are on
    disk?: Disk;
    onBackedUp: () => void;
+   // Says plugins instead of mods on a plugin server
+   modText: (strings: TemplateStringsArray) => string;
    showAlert: (message: string, title?: string) => Promise<void>;
    showConfirm: (message: string, title?: string) => Promise<boolean>;
 }
@@ -121,7 +123,7 @@ function CountInput({ id, min, value, className, onSave }: { id: string; min: nu
    );
 }
 
-export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
+export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
    const [settings, setSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [backups, setBackups] = useState<BackupItem[]>([]);
    const [snapshots, setSnapshots] = useState<BackupItem[]>([]);
@@ -430,7 +432,7 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
                   <div>
                      <h4 className="text-sm font-bold text-strong flex items-center gap-2"><History className="w-4 h-4 text-accent-text" /> Pre-update snapshots</h4>
                      <p className="text-xs text-faint">
-                        Taken automatically before you change the Minecraft version, loader, or mods. A snapshot holds the world, mods, config, and server settings, so restoring it undoes the whole update.
+                        {modText`Taken automatically before you change the Minecraft version, loader, or mods. A snapshot holds the world, mods, config, and server settings, so restoring it undoes the whole update.`}
                      </p>
                   </div>
                   <div className="shrink-0">
