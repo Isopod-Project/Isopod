@@ -7,6 +7,7 @@ import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField
 import { HelpButton } from "./components/HelpButton";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
+import { serverTypeName } from "./lib/serverTypes";
 import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
 import { useTours } from "./components/useTours";
 import { WELCOME_TOUR, type TourActions } from "./lib/tours";
@@ -706,11 +707,13 @@ export default function App() {
    };
 
    const fetchStatus = async (id: string) => {
+      const deleted = deletionsOf(id);
       try {
          const res = await fetch(`/api/instances/${id}/status`);
          // Keep the last known status when Docker is too busy to answer
          if (!res.ok) return;
          const data = await res.json();
+         if (deletionsOf(id) !== deleted) return;
          setStatuses((prev: Record<string, InstanceStatus>) => ({ ...prev, [id]: data }));
          // Piggyback on status polling so players are only asked for while the server is Online.
          // Not while it sleeps: the RCON query would wake it.
@@ -1347,6 +1350,8 @@ export default function App() {
    };
    const forgetDeleted = (id: string) => {
       deletions.current[id] = deletionsOf(id) + 1;
+      // A new server can get the same ID
+      setStatuses(({ [id]: _, ...others }) => others);
       forgetConfig(id);
    };
 
@@ -3745,6 +3750,31 @@ export default function App() {
       };
    });
 
+   const openAddInstance = () => {
+      setIsAddModalOpen(true);
+      setNewIconFile(null);
+      setNewGroup("No group");
+      setAddStep(1);
+      setAddTab("custom");
+      setNewName("");
+      const defaultVer = mcVersions.find((v: any) => v.type === 'release')?.id || "latest";
+      setSelectedAddVersion(defaultVer);
+      const initialLoader = (globalSettings.defaultLoader || "VANILLA").toUpperCase();
+      setSelectedAddLoader(initialLoader);
+      setSelectedAddLoaderVersion("latest");
+      if (initialLoader !== "VANILLA") {
+         fetchLoaderVersions(initialLoader, defaultVer === "latest" ? "" : defaultVer);
+      }
+      setNewMemory(globalSettings.defaultMemory || "1G");
+      memoryTouched.current = false;
+      setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
+      setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
+      setModalWhitelistUserDraft("");
+      setSelectedModpack(null);
+      setImportFile(null);
+      setEulaAccepted(false);
+   };
+
    return (
       <div
          className={`flex h-screen bg-surface text-body font-sans selection:bg-accent-line/40 overflow-hidden${catMode ? " cat-mode" : ""}`}
@@ -3757,30 +3787,7 @@ export default function App() {
                   <span className="text-xl font-bold tracking-tight text-strong">Isopod</span>
                </div>
                <button
-                  onClick={() => {
-                     setIsAddModalOpen(true);
-                     setNewIconFile(null);
-                     setNewGroup("No group");
-                     setAddStep(1);
-                     setAddTab("custom");
-                     setNewName("");
-                     const defaultVer = mcVersions.find((v: any) => v.type === 'release')?.id || "latest";
-                     setSelectedAddVersion(defaultVer);
-                     const initialLoader = (globalSettings.defaultLoader || "VANILLA").toUpperCase();
-                     setSelectedAddLoader(initialLoader);
-                     setSelectedAddLoaderVersion("latest");
-                     if (initialLoader !== "VANILLA") {
-                        fetchLoaderVersions(initialLoader, defaultVer === "latest" ? "" : defaultVer);
-                     }
-                     setNewMemory(globalSettings.defaultMemory || "1G");
-                     memoryTouched.current = false;
-                     setModalWhitelistEnabled(globalSettings.defaultWhitelistEnabled ?? false);
-                     setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
-                     setModalWhitelistUserDraft("");
-                     setSelectedModpack(null);
-                     setImportFile(null);
-                     setEulaAccepted(false);
-                  }}
+                  onClick={openAddInstance}
                   data-tour="add-instance"
                   className="flex items-center gap-2 hover:bg-hover-strong px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
@@ -3902,7 +3909,9 @@ export default function App() {
                ) : instances.length === 0 ? (
                   <div data-tour="server-list" className="flex flex-col items-center justify-center h-full text-faint">
                      <div className="mb-4"><IsopodLogo /></div>
-                     <p>No instances found. Create folders in your servers directory.</p>
+                     <p className="font-bold text-body">No servers yet</p>
+                     <p className="text-sm text-muted mt-1 mb-4">Create a server or import a world to get started.</p>
+                     <button onClick={openAddInstance} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Add Instance</button>
                   </div>
                ) : (
                   <div data-tour="server-list" className="space-y-8">
@@ -8186,8 +8195,10 @@ export default function App() {
                      const showProgress = isStarting || isStopping || isRestarting;
                      const pct = status?.startup_percent;
 
-                     const version = config.environment?.["VERSION"] || status?.version || "Unknown";
-                     const loader = config.environment?.["TYPE"] || "VANILLA";
+                     // Until the settings are loaded, config is another server's or empty; the status says what it knows
+                     const env = configLoaded ? config.environment || {} : null;
+                     const version = env ? env["VERSION"] || status?.version || "Unknown" : status?.version || "";
+                     const type = env ? serverTypeName(env["TYPE"] || "", env["ISOPOD_MODPACK_LOADER"]) : status?.type ? serverTypeName(status.type) : "Loading…";
 
                      return (
                         <div role="region" aria-label="Server controls" className="bg-inset border-t border-line px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
@@ -8247,8 +8258,8 @@ export default function App() {
                                  </div>
 
                                  {/* Version & Loader Pill */}
-                                 <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface border border-line text-[11px] text-soft font-mono">
-                                    <span className="text-faint font-bold uppercase">{loader}</span>
+                                 <div data-testid="server-type" className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface border border-line text-[11px] text-soft font-mono">
+                                    <span className="text-faint font-bold">{type}</span>
                                     <span className="text-soft">{version}</span>
                                  </div>
 
