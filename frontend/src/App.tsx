@@ -224,6 +224,11 @@ export default function App() {
    const [batchMenu, setBatchMenu] = useState<{ x: number; y: number } | null>(null);
    const [batchBusy, setBatchBusy] = useState<string | null>(null);
    const dashboardRef = useRef<HTMLElement>(null);
+   const keepPicked = picked.keepOnly;
+   useEffect(() => keepPicked(instances.map(i => i.id)), [instances, keepPicked]);
+   // For a batch: the last servers in it can have changed by the time it's their turn
+   const latest = useRef({ instances, statuses });
+   latest.current = { instances, statuses };
    // A server that was just selected shouldn't be in a collapsed group. A new one isn't in the list yet then.
    const [serverToReveal, setServerToReveal] = useState<string | null>(null);
    const expandGroup = collapsedGroups.expand;
@@ -677,9 +682,11 @@ export default function App() {
 
    const openServerMenu = async (id: string, x: number, y: number) => {
       if (picked.ids.length > 1 && picked.ids.includes(id)) {
+         setContextMenu(null);
          if (!batchBusy) setBatchMenu({ x, y });
          return;
       }
+      setBatchMenu(null);
       if (await selectServerRef.current(id)) setContextMenu({ x, y, instanceId: id });
    };
 
@@ -1233,7 +1240,7 @@ export default function App() {
          const progress = () => setBatchBusy(`${doing} ${servers.length} servers, ${left} to go...`);
          progress();
          const results = await runForEach(servers, async (server): Promise<BatchResult> => {
-            const reason = skip?.(server);
+            const reason = !latest.current.instances.some(i => i.id === server.id) ? "deleted meanwhile" : skip?.(server);
             try {
                if (reason) return { name: server.name, outcome: "skipped", reason };
                // Something to know about, though it worked
@@ -1268,7 +1275,7 @@ export default function App() {
             fetchStatus(id);
          }
       };
-      const isRunning = (server: Instance) => !!statuses[server.id]?.is_running;
+      const isRunning = (server: Instance) => !!latest.current.statuses[server.id]?.is_running;
       if (action === "start") return each("Starting", "Started", power("start", "Starting..."), s => isRunning(s) && "already running");
       if (action === "stop") return each("Stopping", "Stopped", power("stop", "Stopping..."), s => !isRunning(s) && "not running");
       if (action === "restart") return each("Restarting", "Restarted", power("restart", "Restarting..."), s => !isRunning(s) && "not running");
@@ -1279,8 +1286,7 @@ export default function App() {
          fetchInstances(); fetchGroups();
          return;
       }
-      const names = servers.slice(0, 10).map(s => `• ${s.name.length > 60 ? `${s.name.slice(0, 60)}…` : s.name}`);
-      if (servers.length > names.length) names.push(`and ${servers.length - names.length} more`);
+      const names = servers.map(s => `• ${s.name.length > 60 ? `${s.name.slice(0, 60)}…` : s.name}`);
       const confirmed = await showConfirm(
          `This stops these servers and removes their worlds, files and backups. You can restore them for 7 days under Settings > Deleted Servers.\n\n${names.join("\n")}`,
          `Delete ${servers.length} Servers?`, { confirmLabel: `Delete ${servers.length} servers`, destructive: true });
@@ -9349,20 +9355,6 @@ export default function App() {
                   {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
                </div>
 
-               {!consoleLayout && instances.length > 1 && (
-                  <button
-                     role="menuitem"
-                     onClick={() => {
-                        picked.toggle(contextMenu.instanceId);
-                        setContextMenu(null);
-                        if (panelCovers) setSelectedId(null); // Back to the other servers
-                     }}
-                     title="Pick several servers to start, stop, move or delete together"
-                     className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
-                  >
-                     <CheckSquare className="w-4 h-4" /> {picked.ids.includes(contextMenu.instanceId) ? "Deselect" : "Select"}
-                  </button>
-               )}
                <button
                   role="menuitem"
                   onClick={() => { handleRename(contextMenu.instanceId); setContextMenu(null); }}
@@ -9382,6 +9374,20 @@ export default function App() {
                >
                   <Image className="w-4 h-4 text-info" /> Change Icon
                </button>
+               {!consoleLayout && instances.length > 1 && (
+                  <button
+                     role="menuitem"
+                     onClick={() => {
+                        picked.toggle(contextMenu.instanceId);
+                        setContextMenu(null);
+                        if (panelCovers) setSelectedId(null); // Back to the other servers
+                     }}
+                     title="Pick several servers to start, stop, move or delete together"
+                     className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
+                  >
+                     <CheckSquare className="w-4 h-4" /> {picked.ids.includes(contextMenu.instanceId) ? "Deselect" : "Select"}
+                  </button>
+               )}
 
                <div className="h-px bg-control-strong my-1"></div>
 

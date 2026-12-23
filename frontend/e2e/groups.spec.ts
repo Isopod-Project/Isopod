@@ -45,6 +45,21 @@ test.describe("Groups on the dashboard", () => {
     expect(errors.problems).toEqual([])
   })
 
+  test("on a phone, a collapsed group's name and buttons don't cover each other", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.reload() // Without a server that's open, which would cover the dashboard
+    const survival = page.getByRole("region", { name: "Survival", exact: true })
+    await header(page, "Survival").click()
+    await expect(header(page, "Survival")).toContainText("1 crashed")
+    const parts = await survival.evaluate((region) => {
+      const boxes = [...region.querySelectorAll("button > span, button[title]")].map((e) => e.getBoundingClientRect())
+      const overlaps = boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1))
+      return { overlaps, name: boxes[0].width, fits: boxes.every((b) => b.right <= window.innerWidth) }
+    })
+    expect(parts).toMatchObject({ overlaps: false, fits: true })
+    expect(parts.name).toBeGreaterThan(40)
+  })
+
   test("a renamed group stays collapsed, and ungrouping forgets it", async ({ page }) => {
     const move = (from: string, to: string) => { servers = servers.map((s) => s.group === from ? { ...s, group: to } : s) }
     await page.route("**/api/groups/Survival/rename", (route) => {
