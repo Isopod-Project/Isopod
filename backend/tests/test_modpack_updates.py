@@ -9,6 +9,7 @@ from unittest import mock
 import yaml
 from fastapi.testclient import TestClient
 
+from backend.public_address import Address
 from backend import main, modpacks
 
 
@@ -217,7 +218,7 @@ class ModpackEndpointTests(unittest.TestCase):
         docker_client = mock.Mock()
         docker_client.containers.list.return_value = []
         with mock.patch.object(main, "get_docker_client", return_value=docker_client), \
-                mock.patch.object(main, "get_public_ip", mock.AsyncMock(return_value="203.0.113.1")):
+                mock.patch.object(main.public_address, "known", return_value=Address("203.0.113.1", "203.0.113.1")):
             data = self.client.get("/api/instances/packy/status").json()
             self.assertEqual(data["modpack_update"], {"current": "1.0.0", "latest": "2.0.0"})
             self.write_compose(env=["TYPE=FABRIC"])
