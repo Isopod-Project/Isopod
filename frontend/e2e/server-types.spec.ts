@@ -88,20 +88,20 @@ test.describe("Plugin server types in the Edit window", () => {
       await expect(page.getByText(`No ${one.toLowerCase()}s installed. Click "Download ${one}s"`)).toBeVisible()
       await expect(wrong).toHaveCount(0)
 
-      installed = ["Example", "Second"].map((name) => ({ filename: `${name}.jar`, id: name, name, version: "1", enabled: true, size: 1, modified: 0, modified_str: "", source: "file" }))
+      installed = [`Example ${other}`, "Second"].map((name) => ({ filename: `${name}.jar`, id: name, name, version: "1", enabled: true, size: 1, modified: 0, modified_str: "", source: "file" }))
       await page.getByRole("button", { name: "Check for Updates" }).click()
       await expect(page.getByText(`${one} Sync Incomplete`)).toBeVisible()
       await expect(page.getByText(`Downloaded 1 missing ${one.toLowerCase()}: a.jar.`)).toBeVisible()
-      await expect(wrong).toHaveCount(0)
       await page.getByRole("button", { name: "OK" }).click()
 
-      await page.getByText("Example", { exact: true }).click()
+      await page.getByText(`Example ${other}`, { exact: true }).click()
       await page.getByRole("button", { name: "Remove", exact: true }).click()
-      await expect(page.getByText(`This will delete the ${one.toLowerCase()} file.`)).toBeVisible()
-      await expect(wrong).toHaveCount(0)
+      await expect(page.getByText(`Are you sure you want to remove "Example ${other}"? This will delete the ${one.toLowerCase()} file.`)).toBeVisible()
       await page.getByRole("button", { name: "Cancel" }).click()
+      await expect(wrong).toHaveCount(1) // the name in the list
 
       await page.getByRole("button", { name: `Download ${one}s` }).click()
+      await expect(page.getByRole("group", { name: `${one} source` })).toBeVisible()
       await expect(page.getByRole("button", { name: `Back to ${one}s` })).toBeVisible()
       await page.getByPlaceholder(`Search for ${one.toLowerCase()}s...`).fill("x")
       await expect(page.getByText(`No ${one.toLowerCase()}s found matching your query and filters.`)).toBeVisible()
@@ -111,6 +111,41 @@ test.describe("Plugin server types in the Edit window", () => {
       const opened = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === folder)
       await page.getByRole("button", { name: "View Folder" }).click()
       await opened
+    })
+  }
+
+  test("an unsaved server type doesn't change whose files the Mods tab shows", async ({ page }) => {
+    await openEdit(page, "FABRIC", "Loaders")
+    await page.getByText("Fast server for Spigot/Bukkit plugins").click()
+    await expect(page.getByText("Unsaved Changes")).toBeVisible()
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await expect(page.getByText("Mods (0 installed)")).toBeVisible()
+    const opened = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === "data/mods")
+    await page.getByRole("button", { name: "View Folder" }).click()
+    await opened
+    await page.getByRole("button", { name: "Save Changes" }).click()
+    await page.getByRole("button", { name: "OK" }).click()
+    await expect(page.getByRole("button", { name: "Plugins", exact: true })).toBeVisible()
+  })
+
+  for (const [from, to, label] of [["PAPER", "BEDROCK", "Add-ons"], ["BEDROCK", "PAPER", "Plugins"], ["BEDROCK", "FABRIC", "Mods"]]) {
+    test(`switching from ${from} to ${to} says ${label} before its settings are loaded`, async ({ page }) => {
+      const typeOf = (url: string) => url.includes("/alpha/") ? from : to
+      let asked = false
+      await page.route("**/api/instances/*/status", (route) => route.fulfill({ json: { instance_id: "x", is_running: false, is_ready: false, containers: [], type: typeOf(route.request().url()) } }))
+      await page.route("**/api/instances/*/config", (route) => {
+        if (route.request().url().includes("/beta/")) { asked = true; return new Promise(() => {}) } // never answers
+        return route.fulfill({ json: { image: "itzg/minecraft-server", environment: { TYPE: from } } })
+      })
+      await page.goto("/")
+      await page.getByText("Alpha Server").first().click()
+      await page.getByRole("button", { name: "Edit" }).first().click()
+      await expect(page.getByRole("button", { name: from === "BEDROCK" ? "Add-ons" : "Plugins", exact: true })).toBeVisible()
+      await page.keyboard.press("Escape")
+      await page.getByText("Beta Server").first().click()
+      await page.getByRole("button", { name: "Edit" }).first().click()
+      await expect.poll(() => asked).toBe(true)
+      await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible()
     })
   }
 })
