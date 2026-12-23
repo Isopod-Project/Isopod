@@ -3562,7 +3562,12 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
                                 if dep_key in pack_deps:
                                     env.append(f"ISOPOD_MODPACK_LOADER={loader_type}")
                                     break
-                            excludes = modpacks.client_excludes(index_data)
+                            try:
+                                pack_mods = await modpacks.build_mod_list(client, index_data)
+                            except Exception as e:
+                                print(f"Error looking up the modpack's mods: {e}")
+                                pack_mods = []
+                            excludes = modpacks.client_excludes(index_data, pack_mods)
                             if excludes:
                                 exclude_str = ",".join(excludes)
                                 env.append(f"MODRINTH_EXCLUDE_FILES={exclude_str}")
@@ -3570,7 +3575,8 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
 
                             # Save the pack's mod list now so the Mods tab can show it before first start
                             try:
-                                await modpacks.save_from_index(client, path, req.modrinth_id, vdata["id"], index_data)
+                                if pack_mods:
+                                    modpacks.save(path, req.modrinth_id, vdata["id"], pack_mods)
                             except Exception as e:
                                 print(f"Error saving modpack mod list: {e}")
         except content_limits.ContentLimitError as e:

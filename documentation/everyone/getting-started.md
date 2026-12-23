@@ -269,7 +269,7 @@ A modpack is made for players, so some of its mods only work on a client and can
 | | Modrinth | CurseForge |
 |---|---|---|
 | **Installed from** | The pack file (`.mrpack`) your players use | The pack your players use. If its author also publishes a separate server pack, Isopod doesn't use that yet |
-| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names | Well-known client-only mods, from a fixed list |
+| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names. If the pack marks none, also the mods that Modrinth lists as not for servers. A mod that another mod in the pack needs is kept | Well-known client-only mods, from a fixed list |
 | **Configs** | The pack's shared files (`overrides`), then its files for servers (`server-overrides`), which win. Both are applied again on an update | The configs in the pack |
 
 The server image has a list of client-only mods of its own, so it can leave out a few more. In the **Mods** tab, a mod that's left out is either missing or shown as turned off.
@@ -292,7 +292,7 @@ To update:
 3. Keep **Create backup before updating** ticked. It saves the worlds, the `mods`, `config`, and `plugins` folders, `server.properties`, and the Docker settings, so you can roll back with **Restore previous state** in the side panel or from the **Backups** tab.
 4. If the server is running, keep **Restart the server now** ticked to install the new version straight away. Otherwise it installs the next time the server starts.
 
-Isopod sets the pack version, the Minecraft version, and the Java version for you. Client-only mods in the new version are excluded, and mods you removed or disabled stay that way.
+Isopod sets the pack version, the Minecraft version, and the Java version for you. Client-only mods in the new version are excluded, and mods you removed or disabled stay that way. A mod that's already installed isn't left out just because Modrinth lists it as not for servers.
 
 - A pack on a release version is only offered newer releases, and a pack on a beta isn't offered alphas. You can still pick those versions from the list.
 - Worlds can't be moved to an older Minecraft version safely. To undo an update that changed the Minecraft version, restore the backup.

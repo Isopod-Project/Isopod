@@ -117,6 +117,24 @@ class ClientOnlyTests(unittest.TestCase):
             self.assertEqual(modpacks.is_client_only_mod(name), client_only, name)
 
 
+    def test_modrinth_says_which_mods_are_not_for_servers_if_the_pack_does_not(self):
+        def mod(name, side, *requires):
+            return {"filename": f"{name}.jar", "project_id": name, "server_side": side, "requires": list(requires)}
+        mods = [mod("barista", "unsupported"), mod("lanterns", "required", "gear"), mod("gear", "unsupported", "gearlib"), mod("gearlib", "unsupported"),
+                mod("embeddium", "unsupported"), mod("needs-embeddium", "required", "embeddium"),
+                mod("konkrete", "optional"), mod("needs-konkrete", "optional", "konkrete"), mod("unknown", None)]
+        index = {"files": [cdn_file(m["project_id"], "v1", m["filename"], server="required") for m in mods]}
+        self.assertEqual(modpacks.client_excludes(index, mods), ["barista.jar", "embeddium.jar"])
+        # Without Modrinth's answer only the names say something
+        self.assertEqual(modpacks.client_excludes(index), ["embeddium.jar", "konkrete.jar"])
+        # A server that already runs with it keeps it when the pack is updated, unless it was turned off
+        self.assertEqual(modpacks.merge_excludes(index, [], [{"filename": "barista-0.jar", "project_id": "barista"}], mods), ["embeddium.jar"])
+        self.assertIn("barista.jar", modpacks.merge_excludes(index, ["barista-0.jar"], [{"filename": "barista-0.jar", "project_id": "barista"}], mods))
+        # A pack that marks its client-only mods itself knows better
+        index["files"].append(cdn_file("hud", "v1", "hud.jar", server="unsupported"))
+        self.assertEqual(modpacks.client_excludes(index, mods), ["embeddium.jar", "hud.jar"])
+
+
 class ImageTests(unittest.TestCase):
     def test_java_tag_follows_the_minecraft_version(self):
         pinned = main.server_hardening.java_image
