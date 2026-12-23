@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, History, Power, RefreshCw, RotateCcw, Skull } from "lucide-react";
+import { AlertCircle, ArrowLeft, Check, Copy, History, Power, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
+import { COPY_FAILED, copyText } from "../lib/clipboard";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "../lib/crash";
 import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
@@ -250,6 +251,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
    const [data, setData] = useState<CrashReportData | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
+   const [copied, setCopied] = useState(false);
 
    const load = useCallback(async () => {
       setIsLoading(true);
@@ -269,11 +271,26 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
    useEffect(() => { load(); }, [load]);
 
    const report = data?.report;
+   const logs = [
+      report && `${report.name}\n\n${report.text.trimEnd()}`,
+      data?.log_tail && `Last log lines:\n\n${data.log_tail.trimEnd()}`,
+   ].filter(Boolean).join("\n\n");
+
+   const copyLogs = async () => {
+      try {
+         await copyText(`${logs}\n`);
+         setCopied(true);
+         setTimeout(() => setCopied(false), 2000);
+      } catch (e) {
+         console.error("Failed to copy the crash report", e);
+         showAlert(COPY_FAILED, "Couldn't Copy");
+      }
+   };
 
    return (
       <div className="flex flex-col h-full bg-inset overflow-hidden">
-         <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-line-soft bg-surface">
-            <div className="flex items-center gap-3">
+         <div className="flex items-center justify-between gap-3 px-5 py-3 phone:gap-2 phone:px-3 phone:py-2 border-b border-line-soft bg-surface">
+            <div className="flex items-center gap-3 phone:gap-2">
                <button type="button" onClick={onBack} className="flex items-center gap-1.5 text-xs text-muted hover:text-strong transition-colors">
                   <ArrowLeft className="w-4 h-4" /> Console
                </button>
@@ -283,9 +300,16 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
                   <HelpButton topic="crash-report" />
                </div>
             </div>
-            <button type="button" onClick={load} className="flex items-center gap-1.5 text-xs text-muted hover:text-strong transition-colors">
-               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} /> Refresh
-            </button>
+            <div className="flex items-center gap-2.5">
+               <button type="button" onClick={copyLogs} disabled={!logs} title="Copy the crash report and the last log lines" className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none">
+                  {copied ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span className="phone:sr-only">{copied ? "Copied" : "Copy logs"}</span>
+               </button>
+               <button type="button" onClick={load} title="Load the newest crash report" className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors">
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                  <span className="phone:sr-only">Refresh</span>
+               </button>
+            </div>
          </div>
 
          <div className="flex-1 overflow-auto p-5 space-y-4 scrollbar-custom">
