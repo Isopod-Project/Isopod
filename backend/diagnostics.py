@@ -225,32 +225,37 @@ SECRET_NAME = r"(?:password|passwd|passphrase|secret|token|api[-_. ]?key|credent
 SECRET_NAME_RE = re.compile(SECRET_NAME, re.I)
 # Colours, which could also split what the rules look for
 _ANSI = re.compile(r"\x1b\[[0-9;]{0,40}[A-Za-z]")
+# Quotes, also in JSON that's in a string itself
+_QUOTE = r"""(?:\\{0,3}["'])"""
+_VALUE = rf"""("(?:\\.|[^"\\\n]){{0,1000}}"|'(?:\\.|[^'\\\n]){{0,1000}}'|\\{{1,3}}"[^"\n]{{0,1000}}"|\\{{1,3}}'[^'\n]{{0,1000}}'|[^\s,;&}}\]]+)"""
+# Servers write these logs, so nothing here may take long on a line made for that: each repeat has a limit.
 _RULES = [
     # Cookies are logins, whatever they're called
-    (re.compile(r"(?i)(cookie[\"']?\s{0,3}[:=]\s{0,3})[^\r\n]+"), rf"\1{HIDDEN}"),
-    (re.compile(r"(?i)(isopod_(?:session|device)[\"']?\s{0,3}[:=]\s{0,3})[^\s;,]+"), rf"\1{HIDDEN}"),
-    # {"name": "RCON_PASSWORD", "value": "..."}
-    (re.compile(rf"""(?i)({SECRET_NAME}[\w.-]{{0,40}}["']\s{{0,3}},\s{{0,40}}["']value["']\s{{0,3}}:\s{{0,3}})("[^"\n]{{0,1000}}"|'[^'\n]{{0,1000}}'|[^\s,;&}}\]]+)"""), rf"\1{HIDDEN}"),
-    # name=value, name: value, "name": "value". Servers write these logs, so nothing here may take
-    # long on a line made for that: each repeat has a limit.
-    (re.compile(rf"""(?i)({SECRET_NAME}[\w.-]{{0,40}}["']?\s{{0,3}}[:=]\s{{0,3}})("[^"\n]{{0,1000}}"|'[^'\n]{{0,1000}}'|[^\s,;&}}\]]+)"""), rf"\1{HIDDEN}"),
+    (re.compile(rf"(?i)(cookie{_QUOTE}?\s{{0,3}}[:=]\s{{0,3}})[^\r\n]+"), rf"\1{HIDDEN}"),
+    (re.compile(rf"(?i)(isopod_(?:session|device){_QUOTE}?\s{{0,3}}[:=]\s{{0,3}})[^\s;,]+"), rf"\1{HIDDEN}"),
+    # {"name": "RCON_PASSWORD", "value": "..."}, maybe on two lines that each start with Docker's time
+    (re.compile(rf"(?i)({SECRET_NAME}[\w.-]{{0,40}}{_QUOTE}\s{{0,3}},[\s\dTZ:.-]{{0,80}}{_QUOTE}value{_QUOTE}\s{{0,3}}:\s{{0,3}}){_VALUE}"), rf"\1{HIDDEN}"),
+    # name=value, name: value, "name": "value"
+    (re.compile(rf"(?i)({SECRET_NAME}[\w.-]{{0,40}}{_QUOTE}?\s{{0,3}}[:=]\s{{0,3}}){_VALUE}"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)(setup code: )\S+"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)\b(bearer|basic) [\w.+/=~-]{8,}"), rf"\1 {HIDDEN}"),
     (re.compile(r"(?i)(discord(?:app)?\.com/api/webhooks/)\S+"), rf"\1{HIDDEN}"),
     # Logins in addresses
     (re.compile(r"(://)[^\s/@:]{1,200}:[^\s/@]{1,200}@"), rf"\1{HIDDEN}@"),
 ]
-# Bedrock's versions, such as 1.21.50.10, look the same. They stay unless there's a port or slash.
+# Bedrock's versions, such as 1.21.50.10, look the same. They stay unless something says it's an address.
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 _VERSION = re.compile(r"1\.(?:1[4-9]|2\d)\.")
-_BEFORE_VERSION = re.compile(r"(?:version[:=]?\s?|v|-)$", re.I)
+_BEFORE_VERSION = re.compile(r"(?:version[:=]?\s?|\bv|[a-z]-)$", re.I)
+_BEFORE_ADDRESS = re.compile(r"(?:/|\b(?:ips?|addr|address|host|client|remote)[\"']?\s?[:=]?\s?[\"']?)$", re.I)
 _IPV6 = re.compile(r"(?<![\w:.])(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}(?![\w:])", re.I)
 
 
 def _hide_ipv4(match: re.Match) -> str:
     text, start, end = match.string, match.start(), match.end()
-    if text[start - 1:start] != "/" and not re.match(r":\d", text[end:end + 2]) \
-            and (_VERSION.match(match.group(0)) or _BEFORE_VERSION.search(text[max(0, start - 10):start])):
+    before = text[max(0, start - 14):start]
+    if not _BEFORE_ADDRESS.search(before) and not re.match(r":\d", text[end:end + 2]) \
+            and (_VERSION.match(match.group(0)) or _BEFORE_VERSION.search(before)):
         return match.group(0)
     return _hide_address(match)
 
@@ -279,12 +284,17 @@ def secret_values(env: Dict[str, object]) -> List[str]:
             if SECRET_NAME_RE.search(str(name)) and str(value or "").lower() not in ("", "true", "false")]
 
 
+_ESCAPED = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))")
+
+
 def secrets_in_properties(text: str) -> List[str]:
     """Only Minecraft's own settings: a server could fill the file with thousands of others."""
     lines = (line.split("=", 1) for line in text.splitlines() if "=" in line)
     found = {name.strip(): value.strip() for name, value in lines}
-    return [found[name] for name in ("rcon.password", "management-server-secret", "management-server-tls-keystore-password")
-            if found.get(name)]
+    values = [found[name] for name in ("rcon.password", "management-server-secret", "management-server-tls-keystore-password")
+              if found.get(name)]
+    # Java writes some characters with a backslash
+    return values + [_ESCAPED.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value) for value in values]
 
 
 def host_facts(info: dict) -> dict:
@@ -327,6 +337,15 @@ names and chat messages have not. Look through the files before you post them so
 """
 
 
+def _redact_values(value, secrets: List[str]):
+    """Like redact, for each text in a report, which has to stay valid JSON."""
+    if isinstance(value, dict):
+        return {key: _redact_values(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_values(item, secrets) for item in value]
+    return redact(value, secrets) if isinstance(value, str) else value
+
+
 def write_bundle(out, report: dict, servers: Iterable[tuple], secrets: Iterable[str]) -> None:
     """Zip it all up. `servers` has each server's id, output and crash report, read one at a time."""
     secrets = list(secrets)
@@ -335,7 +354,7 @@ def write_bundle(out, report: dict, servers: Iterable[tuple], secrets: Iterable[
             if text:
                 zipf.writestr(name, redact(text, secrets))
         zipf.writestr("README.txt", README)
-        add("diagnostics.json", json.dumps(report, indent=2, ensure_ascii=False))
+        zipf.writestr("diagnostics.json", json.dumps(_redact_values(report, secrets), indent=2, ensure_ascii=False))
         add("isopod.log", own_log())
         add("dockerd.log", _tail(DOCKERD_LOG + ".1") + _tail(DOCKERD_LOG))
         for server_id, output, crash_report in servers:
