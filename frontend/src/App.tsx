@@ -1934,7 +1934,7 @@ export default function App() {
          window.open(`${base}/download?path=${encodeURIComponent(path)}`, "_blank");
       } else {
          const paths = names.map(n => currentFilePath === "." ? n : `${currentFilePath}/${n}`);
-         window.open(`${base}/download?paths=${encodeURIComponent(paths.join(","))}`, "_blank");
+         window.open(`${base}/download?${new URLSearchParams(paths.map(p => ["paths", p]))}`, "_blank");
       }
    };
 

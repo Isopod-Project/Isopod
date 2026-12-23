@@ -10,9 +10,8 @@ import asyncio
 import contextlib
 import functools
 import urllib.parse
-from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends
+from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -20,7 +19,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -129,26 +128,8 @@ class UpdateInfo(BaseModel):
     failed_version: Optional[str] = None
 
 
-class AuthorizationMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        inst_user = request.headers.get("X-Instance-User")
-        inst_id = request.headers.get("X-Instance-Id")
-        if inst_user and inst_id:
-            try:
-                access = check_instance_user_access(inst_id, inst_user)
-                if not access.get("permitted", True):
-                    return JSONResponse(
-                        status_code=403,
-                        content={"detail": access.get("reason", "Access denied"), "access": access}
-                    )
-            except Exception as e:
-                print(f"Error in AuthorizationMiddleware: {e}")
-        response = await call_next(request)
-        return response
-
 # Added first so it runs last, only for requests that are allowed
 app.add_middleware(disk_space.ImportSpaceMiddleware)
-app.add_middleware(AuthorizationMiddleware)
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 
@@ -269,6 +250,7 @@ class CreateInstanceRequest(BaseModel):
 
 EULA_REQUIRED = "You must accept the Minecraft EULA to create a server."
 # A MEMORY value itzg accepts, as in 4G or 3072M (#284)
+MEMORY_INVALID = "RAM must be a size like 4G or 3072M."
 MEMORY_RE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,2})?[MmGg]")
 
 
@@ -3223,7 +3205,7 @@ async def _create_instance(req):
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
     if req.memory and not MEMORY_RE.fullmatch(req.memory.strip()):
-        raise HTTPException(status_code=400, detail="RAM must be a size like 4G or 3072M.")
+        raise HTTPException(status_code=400, detail=MEMORY_INVALID)
     try:
         properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
     except ValueError as e:
@@ -3879,7 +3861,6 @@ async def prepare_export(request: Request, path: str, parts: exports.Parts) -> B
     """Write the export in a thread, and stop if the client goes away."""
     cancelled = threading.Event()
 
-    # Request.is_disconnected can't see past AuthorizationMiddleware, but waiting for the message can
     async def watch() -> None:
         while (await request.receive())["type"] != "http.disconnect":
             pass
@@ -3988,6 +3969,9 @@ async def import_instance(
             raise ValueError
     except ValueError:
         raise HTTPException(status_code=400, detail="Server settings must be a JSON object.")
+    memory = memory.strip() if isinstance(memory, str) else ""
+    if memory and not MEMORY_RE.fullmatch(memory):
+        raise HTTPException(status_code=400, detail=MEMORY_INVALID)
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
@@ -6802,16 +6786,12 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
         uploaded.append(filename)
     return {"success": True, "uploaded": uploaded}
 
-def core_download_files(base_path: str, background_tasks: BackgroundTasks, path: str = ".", paths: Optional[str] = None):
+def core_download_files(base_path: str, background_tasks: BackgroundTasks, path: str = ".", paths: Optional[List[str]] = None):
     if paths:
-        path_list = [p.strip() for p in paths.split(",") if p.strip()]
-        if not path_list:
-            raise HTTPException(status_code=400, detail="No paths specified")
-        
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
         tmp.close()
         with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for p in path_list:
+            for p in paths:
                 item_target = get_safe_target_path(base_path, p)
                 if not os.path.exists(item_target):
                     continue
@@ -6879,7 +6859,7 @@ def instance_download_files(
     instance_id: str,
     background_tasks: BackgroundTasks,
     path: str = ".",
-    paths: Optional[str] = None
+    paths: Annotated[Optional[List[str]], Query()] = None
 ):
     base_path = get_instance_path(instance_id)
     return core_download_files(base_path, background_tasks, path, paths)
@@ -6923,7 +6903,7 @@ def global_upload_files(
 def global_download_files(
     background_tasks: BackgroundTasks,
     path: str = ".",
-    paths: Optional[str] = None
+    paths: Annotated[Optional[List[str]], Query()] = None
 ):
     base_path = os.path.abspath(SERVERS_DIR)
     return core_download_files(base_path, background_tasks, path, paths)

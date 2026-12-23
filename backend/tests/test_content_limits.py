@@ -151,6 +151,19 @@ class ArchiveAndSharedBudgetTests(unittest.TestCase):
             with self.assertRaises(bedrock_addons.AddonError):
                 bedrock_addons.unpack_addon(mcaddon, work, "combo.mcaddon")
 
+    def test_import_refuses_a_bad_memory_value_before_creating_anything(self):
+        servers_dir = os.path.join(self.tmp.name, "servers")
+        os.makedirs(servers_dir, exist_ok=True)
+        archive = _make_zip_bytes({"world/level.dat": b"ok"})
+        with mock.patch.object(main, "SERVERS_DIR", servers_dir):
+            for memory in ("lots", "4 G", "-1G", "4G\nEVIL: 1"):
+                with self.subTest(memory=memory), self.assertRaises(main.HTTPException) as ctx:
+                    asyncio.run(main.import_instance(
+                        file=_upload("world.zip", archive), name="World", memory=memory, eula_accepted="true"))
+                self.assertEqual(ctx.exception.status_code, 400)
+                self.assertEqual(ctx.exception.detail, main.MEMORY_INVALID)
+        self.assertEqual(os.listdir(servers_dir), [])
+
     def test_import_instance_rejects_over_budget_fixtures_and_cleans_up(self):
         servers_dir = os.path.join(self.tmp.name, "servers")
         os.makedirs(servers_dir, exist_ok=True)

@@ -87,6 +87,11 @@ LABEL name="Isopod"
 LABEL title="Isopod"
 
 EXPOSE 8000
+
+# Isopod can take minutes to start: the Docker inside it, or a new version's first start
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5m --retries=3 \
+    CMD ["curl", "--noproxy", "*", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8000/api/health"]
+
 ENV SERVERS_DIR=/servers
 
 ENTRYPOINT ["/entrypoint.sh"]

@@ -379,7 +379,7 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
   - `require_saved` refuses to copy the worlds of a running server that doesn't confirm that they're saved.
 - `POST /api/instances/{id}/export` prepares an export and returns a `download` path that works once, for 5 minutes. `GET /api/instances/{id}/export` does both in one request, for scripts. Both take `world`, `mods`, `configs`, `plugins` and `logs`.
 - The export is a temporary file without a name (`backend/exports.py`), so the system removes it when the download ends or Isopod stops. Closing the connection while it's being prepared calls it off.
-- `Request.is_disconnected()` never returns true behind `AuthorizationMiddleware`. Wait for the `http.disconnect` message instead, as `prepare_export` does.
+- Don't add a `BaseHTTPMiddleware`: `Request.is_disconnected()` never returns true behind one. Write a plain ASGI middleware, like those in `backend/security.py`.
 
 ---
 
