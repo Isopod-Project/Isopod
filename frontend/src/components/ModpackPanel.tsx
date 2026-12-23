@@ -1,3 +1,4 @@
+import { DialogPanel } from "./DialogPanel";
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, ChevronRight, ExternalLink, Package, RefreshCw } from "lucide-react";
 import { HelpButton } from "./HelpButton";
@@ -94,8 +95,8 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
    const minecraftChanges = !!current && !!target.minecraft_version && target.minecraft_version !== current.minecraft_version;
 
    return (
-      <div role="dialog" aria-label="Confirm modpack update" className="fixed inset-0 z-[1500] flex items-center justify-center bg-overlay backdrop-blur-sm p-4">
-         <div className="w-full max-w-lg bg-raised border border-line rounded-lg shadow-2xl overflow-hidden">
+      <div className="fixed inset-0 z-[1500] flex items-center justify-center bg-overlay backdrop-blur-sm p-4">
+         <DialogPanel label="Confirm modpack update" onEscape={() => { if (!isUpdating) onCancel(); }} className="w-full max-w-lg bg-raised border border-line rounded-lg shadow-2xl overflow-hidden">
             <div className="px-6 py-5 flex flex-col gap-4 text-sm text-soft">
                <h3 className="text-lg font-bold text-strong">{isOlder ? "Switch to an older version?" : "Update this modpack?"}</h3>
                <div className="bg-inset border border-line rounded p-3">
@@ -144,7 +145,7 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
                   {isUpdating ? "Updating..." : isOlder ? "Switch Version" : "Update"}
                </button>
             </div>
-         </div>
+         </DialogPanel>
       </div>
    );
 }

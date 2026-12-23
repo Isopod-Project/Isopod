@@ -1,3 +1,4 @@
+import { useLayer } from "../lib/layers";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Compass, X } from "lucide-react";
 import type { Tour, TourActions, TourContext, TourOffer, TourStep } from "../lib/tours";
@@ -110,7 +111,9 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
       if (rect) nextRef.current?.focus({ preventScroll: true });
    }, [index, rect !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
-   // Escape closes, arrows move, and Tab stays inside the step card
+   useLayer(cardRef, { alwaysOnTop: true });
+
+   // Escape closes and arrows move
    useEffect(() => {
       const onKey = (e: KeyboardEvent) => {
          if (e.key === "Escape") {
@@ -123,21 +126,6 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          } else if (e.key === "ArrowLeft") {
             e.preventDefault();
             go(-1);
-         } else if (e.key === "Tab" && cardRef.current) {
-            const focusable = Array.from(cardRef.current.querySelectorAll<HTMLElement>("button:not([disabled])"));
-            if (focusable.length === 0) return;
-            const first = focusable[0], last = focusable[focusable.length - 1];
-            const active = document.activeElement;
-            if (!cardRef.current.contains(active)) {
-               e.preventDefault();
-               first.focus();
-            } else if (e.shiftKey && active === first) {
-               e.preventDefault();
-               last.focus();
-            } else if (!e.shiftKey && active === last) {
-               e.preventDefault();
-               first.focus();
-            }
          }
       };
       // Capture phase, so dashboard shortcuts and modals underneath don't also react
@@ -192,6 +180,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          <div
             ref={cardRef}
             role="dialog"
+            tabIndex={-1}
             aria-modal="true"
             aria-labelledby={titleId}
             aria-describedby={bodyId}

@@ -1,11 +1,17 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
 import { ServerTile } from "./components/ServerTile";
+import { DialogPanel } from "./components/DialogPanel";
+import { Menu } from "./components/Menu";
+import { Switch } from "./components/Switch";
+import { Choices } from "./components/Choices";
+import { choice } from "./lib/choices";
+import { escapeTaken, isOnTop } from "./lib/layers";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { remember, remembered } from "./lib/storage";
@@ -640,10 +646,20 @@ export default function App() {
       return () => window.removeEventListener('click', handleClick);
    }, []);
 
-   const handleContextMenu = async (e: React.MouseEvent, id: string) => {
-      e.preventDefault();
-      const { clientX: x, clientY: y } = e;
+   const openServerMenu = async (id: string, x: number, y: number) => {
       if (await selectServerRef.current(id)) setContextMenu({ x, y, instanceId: id });
+   };
+
+   const handleContextMenu = (e: React.MouseEvent, id: string) => {
+      e.preventDefault();
+      openServerMenu(id, e.clientX, e.clientY);
+   };
+
+   // For the visible menu buttons, so nobody needs a right click
+   const openServerMenuBelow = (e: React.MouseEvent, id: string) => {
+      e.stopPropagation(); // A click anywhere else closes the menu
+      const { left, bottom } = e.currentTarget.getBoundingClientRect();
+      openServerMenu(id, left, bottom);
    };
 
    const handleRename = async (id: string) => {
@@ -876,6 +892,7 @@ export default function App() {
    // Edit window still opens over it with every tab; while it's open, it owns the editor.
    const consoleLayout = globalSettings.layout === "console";
    const embeddedEditor = consoleLayout && !isEditModalOpen && !!selectedId && instances.some(i => i.id === selectedId);
+   const EditorFrame = embeddedEditor ? "div" as unknown as typeof DialogPanel : DialogPanel;
    // The editor's tabs are on screen, in the Edit window or on the main page
    const editorOpen = isEditModalOpen || embeddedEditor;
    const [editorSlot, setEditorSlot] = useState<HTMLDivElement | null>(null);
@@ -2204,6 +2221,20 @@ export default function App() {
       }
    };
 
+   const openFileMenu = (file: any, x: number, y: number) => {
+      if (!selectedFileNames.includes(file.name)) setSelectedFileNames([file.name]);
+      setFileContextMenu({ x, y, target: file });
+   };
+
+   // Opening a folder from the keyboard replaces the row that had the focus
+   const focusFileList = useRef(false);
+   const fileListRef = useRef<HTMLDivElement>(null);
+   useEffect(() => {
+      if (!focusFileList.current || isFilesLoading) return;
+      focusFileList.current = false;
+      (document.querySelector<HTMLElement>("[data-file-row]") ?? fileListRef.current)?.focus();
+   }, [fileList, isFilesLoading]);
+
    useEffect(() => {
       const handleGlobalClick = () => {
          setFileContextMenu(null);
@@ -2224,7 +2255,7 @@ export default function App() {
             return;
          }
 
-         if (editTab !== "files") return;
+         if (editTab !== "files" || !isOnTop(fileListRef.current)) return;
 
          if (e.key === 'Escape') {
             setFileContextMenu(null);
@@ -2644,25 +2675,25 @@ export default function App() {
       setModSelectionAnchor(key);
    };
 
-   const handleModRowContextMenu = (e: React.MouseEvent, mod: InstanceModItem) => {
-      e.preventDefault();
+   const openModMenu = (mod: InstanceModItem, x: number, y: number) => {
       const key = modKey(mod);
       if (!selectedModKeys.includes(key)) {
          setSelectedModKeys([key]);
          setModSelectionAnchor(key);
       }
-      setModContextMenu({ x: e.clientX, y: e.clientY });
+      setModContextMenu({ x, y });
    };
 
    useEffect(() => {
       clearModSelection();
    }, [selectedId]);
 
+   const modListRef = useRef<HTMLDivElement>(null);
    useEffect(() => {
       if (!editorOpen || editTab !== "mods" || editingBedrock || modListView !== "list" || dialog) return;
       const handleKeyDown = (e: KeyboardEvent) => {
          const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-         if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+         if (tag === 'input' || tag === 'textarea' || tag === 'select' || !isOnTop(modListRef.current)) return;
          if (e.key === 'Escape') {
             clearModSelection();
          } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
@@ -3091,15 +3122,18 @@ export default function App() {
          if (e.key !== 'Escape') return;
          if (tours.active) return; // The tour closes itself and leaves what's under it open
          if (dialog) { dialog.onResult(null); return; }
-         if (fileConflictModal || updateProgressState) return;
+         if (escapeTaken(e)) return;
+         if (fileConflictModal) { fileConflictModal.onResolve("cancel"); return; }
+         if (updateProgressState) { if (updateProgressState.stage === "error") setUpdateProgressState(null); return; }
          if (deleteTarget) { if (!deletingServer.current) setDeleteTarget(null); return; }
          if (contextMenu) { setContextMenu(null); return; }
          if (modContextMenu) { setModContextMenu(null); return; }
+         if (fileContextMenu) { setFileContextMenu(null); return; }
          if (isExportModalOpen) { if (!isExporting) closeExport(); return; }
          if (isSettingsModalOpen) { closeSettings(); return; }
          if (isVersionModalOpen) { setIsVersionModalOpen(false); return; }
          if (isEditModalOpen) {
-            if (fileContextMenu || inlineEditing || (editTab === "mods" && selectedModKeys.length > 0)) return;
+            if (inlineEditing || (editTab === "mods" && selectedModKeys.length > 0)) return;
             closeEditModal();
             return;
          }
@@ -3980,6 +4014,8 @@ export default function App() {
                                        players={playerLists[inst.id]}
                                        onSelect={() => setSelectedId(inst.id)}
                                        onContextMenu={(e) => handleContextMenu(e, inst.id)}
+                                       onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
+                                       menuOpen={contextMenu?.instanceId === inst.id}
                                     />
                                  ))}
                               </div>
@@ -4005,7 +4041,7 @@ export default function App() {
                                     </span>
                                  </div>
 
-                                 <div className="flex items-center gap-2 opacity-0 group-hover/header:opacity-100 transition-opacity duration-200">
+                                 <div className="flex items-center gap-2 opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100 pointer-coarse:opacity-100 transition-opacity duration-200">
                                     <button
                                        onClick={(e) => { e.stopPropagation(); handleRenameGroup(groupName); }}
                                        className="p-1 hover:bg-accent-line/20 rounded text-muted hover:text-info text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
@@ -4036,6 +4072,8 @@ export default function App() {
                                        players={playerLists[inst.id]}
                                        onSelect={() => setSelectedId(inst.id)}
                                        onContextMenu={(e) => handleContextMenu(e, inst.id)}
+                                       onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
+                                       menuOpen={contextMenu?.instanceId === inst.id}
                                     />
                                  ))}
                               </div>
@@ -4053,13 +4091,26 @@ export default function App() {
                <>
                   <div className="p-6 flex flex-col items-center border-b border-line relative group">
                      <button
+                        type="button"
+                        onClick={(e) => openServerMenuBelow(e, selectedInstance.id)}
+                        title="More actions"
+                        aria-label={`More actions for ${selectedInstance.name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={contextMenu?.instanceId === selectedInstance.id}
+                        className="absolute top-4 left-4 p-1 rounded-full bg-panel border border-line text-muted hover:text-strong hover:bg-hover transition shadow-lg"
+                     >
+                        <MoreVertical className="w-3.5 h-3.5" />
+                     </button>
+                     <button
                         onClick={() => selectServer(null)}
                         title="Close"
-                        className="absolute top-4 right-4 p-1 rounded-full bg-panel border border-line text-faint hover:text-strong hover:bg-hover transition opacity-0 group-hover:opacity-100 shadow-lg"
+                        className="absolute top-4 right-4 p-1 rounded-full bg-panel border border-line text-faint hover:text-strong hover:bg-hover transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 shadow-lg"
                      >
                         <X className="w-3.5 h-3.5" />
                      </button>
-                     <div
+                     <button
+                        type="button"
+                        aria-label="Change icon"
                         onClick={() => {
                            setPendingIconId(selectedInstance.id);
                            iconInputRef.current?.click();
@@ -4078,7 +4129,7 @@ export default function App() {
                         )}
 
                         {/* Premium hover overlay */}
-                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
                            <Pencil className="w-6 h-6 text-on-solid drop-shadow-md animate-in zoom-in-50 duration-200" />
                         </div>
 
@@ -4090,7 +4141,7 @@ export default function App() {
                               <span className={`relative inline-flex rounded-full h-3 w-3 ${selectedStatus.is_paused ? 'bg-info-mark' : selectedStatus?.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped'}`}></span>
                            </span>
                         )}
-                     </div>
+                     </button>
                      <h2 className="w-full min-w-0 text-lg font-bold text-center leading-tight mb-1 [overflow-wrap:anywhere]" title={selectedInstance.name}>{selectedInstance.name}</h2>
                      <p className="text-xs text-muted text-center">
                         {connectionLost ? 'Unknown' : !selectedStatus?.is_running
@@ -4342,25 +4393,27 @@ export default function App() {
 
          {isAddModalOpen && (
             <div className="absolute inset-0 z-[100] flex items-center justify-center bg-overlay p-6">
-               <div className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+               <DialogPanel label="Add Instance" className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
 
                   {/* Top Bar: Name, Icon, Group, Port */}
                   <div className="px-6 py-5 border-b border-line bg-raised flex items-center gap-6">
-                     <div
+                     <button
+                        type="button"
+                        aria-label="Choose an icon"
                         onClick={() => newIconInputRef.current?.click()}
                         title="Click to choose an icon"
                         className="w-16 h-16 bg-bar rounded flex items-center justify-center shadow-inner relative group border border-line-strong cursor-pointer"
                      >
                         {(newIconPreview || selectedModpack?.icon_url) ? <img src={newIconPreview || selectedModpack.icon_url} className="w-full h-full object-cover rounded" /> : <Gamepad2 className="w-8 h-8 text-faint" />}
-                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer rounded">
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 flex items-center justify-center transition-opacity cursor-pointer rounded">
                            <Edit className="w-4 h-4 text-on-solid" />
                         </div>
-                     </div>
+                     </button>
                      <div className="flex-1 space-y-3">
                         <div className="flex items-center gap-4">
                            <div className="flex-1">
                               <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Instance Name</label>
-                              <input
+                              <input aria-label="Instance Name"
                                  autoFocus
                                  required={!nameOptional}
                                  maxLength={100}
@@ -4433,6 +4486,7 @@ export default function App() {
                            ].map((tab) => (
                               <button
                                  key={tab.id}
+                                 aria-current={settingsTab === tab.id ? "page" : undefined}
                                  onClick={() => {
                                     setAddTab(tab.id as any);
                                     // The import would be called what the modpack is called
@@ -4514,7 +4568,7 @@ export default function App() {
                                                    onChange={(e) => setVersionSearch(e.target.value)}
                                                 />
                                              </div>
-                                             <button onClick={fetchMcVersions} className="p-1.5 bg-control hover:bg-hover-strong rounded text-muted transition-colors">
+                                             <button onClick={fetchMcVersions} aria-label="Refresh versions" className="p-1.5 bg-control hover:bg-hover-strong rounded text-muted transition-colors">
                                                 <RefreshCw className={`w-3.5 h-3.5 ${isVersionsLoading ? 'animate-spin' : ''}`} />
                                              </button>
                                           </div>
@@ -4526,7 +4580,7 @@ export default function App() {
                                              <div className="text-right">Released</div>
                                              <div className="text-right">Type</div>
                                           </div>
-                                          <div className="flex-1 overflow-auto relative">
+                                          <Choices label="Minecraft version" className="flex-1 overflow-auto relative">
                                              {isVersionsLoading ? (
                                                 <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                    <div className="flex flex-col items-center gap-3">
@@ -4561,7 +4615,7 @@ export default function App() {
                                                    .map((v: any) => (
                                                       <div
                                                          key={v.id}
-                                                         onClick={() => setSelectedAddVersion(v.id)}
+                                                         {...choice(selectedAddVersion === v.id, () => setSelectedAddVersion(v.id))}
                                                          className={`grid grid-cols-3 px-4 py-2 text-sm font-mono cursor-pointer border-b border-line-soft last:border-0 transition-all ${selectedAddVersion === v.id ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                       >
                                                          <div className="flex items-center gap-2">
@@ -4573,7 +4627,7 @@ export default function App() {
                                                       </div>
                                                    ))
                                              )}
-                                          </div>
+                                          </Choices>
                                        </div>
                                     </div>
                                     )}
@@ -4590,6 +4644,7 @@ export default function App() {
                                                 <button
                                                    key={l}
                                                    onClick={() => selectAddLoader(l)}
+                                                   aria-pressed={(selectedAddLoader || '').toUpperCase() === l}
                                                    className={`px-3 py-1 rounded text-[11px] font-bold transition-all flex-shrink-0 ${(selectedAddLoader || '').toUpperCase() === l ? 'bg-accent text-on-solid shadow-md' : 'text-faint hover:text-strong'}`}
                                                 >
                                                    {l}
@@ -4635,9 +4690,9 @@ export default function App() {
                                                          </div>
                                                       </div>
                                                    ) : (
-                                                      <div className="divide-y divide-line-soft">
+                                                      <Choices label="Loader version" className="divide-y divide-line-soft">
                                                          <div
-                                                            onClick={() => setSelectedAddLoaderVersion("latest")}
+                                                            {...choice(selectedAddLoaderVersion === 'latest', () => setSelectedAddLoaderVersion("latest"))}
                                                             className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${selectedAddLoaderVersion === 'latest' ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                          >
                                                             <div className="font-bold italic">Latest Recommended</div>
@@ -4646,7 +4701,7 @@ export default function App() {
                                                          {loaderVersions.map((lv) => (
                                                             <div
                                                                key={lv.id}
-                                                               onClick={() => setSelectedAddLoaderVersion(lv.id)}
+                                                               {...choice(selectedAddLoaderVersion === lv.id, () => setSelectedAddLoaderVersion(lv.id))}
                                                                className={`grid grid-cols-2 px-4 py-2 text-sm font-mono cursor-pointer transition-all ${selectedAddLoaderVersion === lv.id ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                             >
                                                                <div>{lv.id}</div>
@@ -4657,7 +4712,7 @@ export default function App() {
                                                                </div>
                                                             </div>
                                                          ))}
-                                                      </div>
+                                                      </Choices>
                                                    )}
                                                 </div>
                                              </>
@@ -4712,7 +4767,7 @@ export default function App() {
                                        <div className="flex gap-3 w-full">
                                           <div className="flex-1 relative">
                                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint" />
-                                             <input
+                                             <input aria-label="Search modpacks"
                                                 type="text"
                                                 placeholder={`Search ${addTab} modpacks...`}
                                                 value={searchModpacks}
@@ -4783,7 +4838,10 @@ export default function App() {
                                                 </div>
                                                 <div className="flex-1 min-w-0">
                                                    <div className="flex items-center justify-between mb-0.5">
-                                                      <h5 className="font-bold text-body truncate text-sm">{pack.name || 'Unknown'}</h5>
+                                                      <h5 className="min-w-0 text-sm">
+                                                               {/* The click goes on to the card */}
+                                                               <button type="button" aria-pressed={selectedModpack?.id === pack.id} className="block max-w-full font-bold text-body truncate text-left">{pack.name || 'Unknown'}</button>
+                                                            </h5>
                                                       <span className="text-[11px] font-mono text-faint bg-sunken px-1.5 py-0.5 rounded italic">By {pack.author || 'Unknown'}</span>
                                                    </div>
                                                    <p className="text-[11px] text-muted line-clamp-1 leading-relaxed">{pack.summary || 'No description provided.'}</p>
@@ -4800,7 +4858,7 @@ export default function App() {
                                                             </div>
                                                          ) : (
                                                             <div className="flex flex-col gap-1.5">
-                                                               <select
+                                                               <select aria-label="Modpack version"
                                                                   value={selectedModpackVersion}
                                                                   onChange={(e) => setSelectedModpackVersion(e.target.value)}
                                                                   className="w-full bg-sunken border border-accent-line/40 rounded p-1.5 text-xs text-body focus:outline-none focus:border-accent-line font-medium"
@@ -4872,7 +4930,7 @@ export default function App() {
                                     <div className="grid grid-cols-2 gap-8">
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
-                                          <select
+                                          <select aria-label="Level Type"
                                              value={newLevelType}
                                              onChange={(e) => setNewLevelType(e.target.value)}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
@@ -4892,7 +4950,7 @@ export default function App() {
                                        </div>
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Difficulty</label>
-                                          <select
+                                          <select aria-label="Difficulty"
                                              value={newDifficulty}
                                              onChange={(e) => setNewDifficulty(e.target.value)}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
@@ -4908,7 +4966,7 @@ export default function App() {
                                     <div className="grid grid-cols-2 gap-8">
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Game Mode</label>
-                                          <select
+                                          <select aria-label="Game Mode"
                                              value={newGamemode}
                                              onChange={(e) => setNewGamemode(e.target.value)}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
@@ -4923,7 +4981,11 @@ export default function App() {
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
                                           <button
-                                             onClick={() => setNewGenerateStructures(!newGenerateStructures)}
+                                             type="button"
+                                 role="switch"
+                                 aria-checked={newGenerateStructures}
+                                 aria-label="Generate Structures"
+                                 onClick={() => setNewGenerateStructures(!newGenerateStructures)}
                                              className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${newGenerateStructures ? 'bg-ok/5 border-ok/20 text-ok' : 'bg-danger/5 border-danger/20 text-danger'}`}
                                           >
                                              <span className="text-sm font-bold uppercase tracking-wider">{newGenerateStructures ? 'Enabled' : 'Disabled'}</span>
@@ -4974,13 +5036,7 @@ export default function App() {
                                              <p className="text-xs text-muted">{addingBedrock ? "Restrict access to specified Xbox gamertags." : "Restrict access to specified Minecraft usernames."}</p>
                                           </div>
                                        </div>
-                                       <button
-                                          type="button"
-                                          onClick={() => setModalWhitelistEnabled(!modalWhitelistEnabled)}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${modalWhitelistEnabled ? 'bg-warn-solid' : 'bg-switch-off'}`}
-                                       >
-                                          <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${modalWhitelistEnabled ? 'left-7' : 'left-1'}`} />
-                                       </button>
+                                       <Switch label={addingBedrock ? "Allowlist" : "Server Whitelist"} checked={modalWhitelistEnabled} onChange={setModalWhitelistEnabled} color="bg-warn-solid" />
                                     </div>
 
                                     <div className="space-y-3 pt-2 border-t border-line">
@@ -4993,7 +5049,7 @@ export default function App() {
                                           </span>
                                        </div>
                                           <div className="flex gap-2">
-                                             <input
+                                             <input aria-label="Player to add"
                                                 type="text"
                                                 value={modalWhitelistUserDraft}
                                                 onChange={(e) => setModalWhitelistUserDraft(e.target.value)}
@@ -5043,6 +5099,7 @@ export default function App() {
                                                       <span>{u}</span>
                                                       <button
                                                          type="button"
+                                                         aria-label={`Remove ${u}`}
                                                          onClick={() => setModalWhitelistUsers(modalWhitelistUsers.filter(x => x !== u))}
                                                          className="text-faint hover:text-danger ml-0.5"
                                                       >
@@ -5166,7 +5223,7 @@ export default function App() {
                      </div>
                   </div>
 
-               </div>
+               </DialogPanel>
             </div>
          )}
 
@@ -5176,7 +5233,7 @@ export default function App() {
                className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-overlay p-6"}
                data-testid={embeddedEditor ? "console-view" : undefined}
             >
-               <div className={embeddedEditor
+               <EditorFrame {...(embeddedEditor ? {} : { label: isGlobalBrowser ? "All Files" : `Editing: ${selectedInstance?.name}` })} className={embeddedEditor
                   ? "bg-surface border border-line rounded-lg w-full h-full flex flex-col overflow-hidden"
                   : "bg-surface border border-line rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
                   {embeddedEditor ? (
@@ -5278,6 +5335,7 @@ export default function App() {
                            {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("logs")}
+                              aria-current={editTab === "logs" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Terminal className="w-4 h-4" />
@@ -5285,6 +5343,7 @@ export default function App() {
                            </button>
                            <button
                               onClick={() => setEditTab("version")}
+                              aria-current={editTab === "version" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "version" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Database className="w-4 h-4" />
@@ -5293,6 +5352,7 @@ export default function App() {
                            {!editingBedrock && (
                            <button
                               onClick={() => setEditTab("loader")}
+                              aria-current={editTab === "loader" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "loader" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Cpu className="w-4 h-4" />
@@ -5305,6 +5365,7 @@ export default function App() {
                                  setEditTab("files");
                                  fetchFileList(isGlobalBrowser ? null : (selectedInstance?.id || null));
                               }}
+                              aria-current={editTab === "files" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "files" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Folder className="w-4 h-4" />
@@ -5313,6 +5374,7 @@ export default function App() {
                            {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("world")}
+                              aria-current={editTab === "world" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "world" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Globe className="w-4 h-4" />
@@ -5320,6 +5382,7 @@ export default function App() {
                            </button>
                            <button
                               onClick={() => setEditTab("properties")}
+                              aria-current={editTab === "properties" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
@@ -5327,6 +5390,7 @@ export default function App() {
                            </button>
                            <button
                               onClick={() => setEditTab("backups")}
+                              aria-current={editTab === "backups" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "backups" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Archive className="w-4 h-4" />
@@ -5334,6 +5398,7 @@ export default function App() {
                            </button>
                            <button
                               onClick={() => setEditTab("mods")}
+                              aria-current={editTab === "mods" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Box className="w-4 h-4" />
@@ -5342,6 +5407,7 @@ export default function App() {
                            {!!config.environment?.["MODRINTH_MODPACK"] && (
                            <button
                               onClick={() => setEditTab("modpack")}
+                              aria-current={editTab === "modpack" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "modpack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Package className="w-4 h-4" />
@@ -5350,6 +5416,7 @@ export default function App() {
                            )}
                            <button
                               onClick={() => setEditTab("resource-pack")}
+                              aria-current={editTab === "resource-pack" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "resource-pack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Layers className="w-4 h-4" />
@@ -5357,6 +5424,7 @@ export default function App() {
                            </button>
                            <button
                               onClick={() => setEditTab("config")}
+                              aria-current={editTab === "config" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "config" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
@@ -5368,6 +5436,7 @@ export default function App() {
                                  setEditTab("users");
                                  if (!editingBedrock) banList.refresh();
                               }}
+                              aria-current={editTab === "users" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "users" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Users className="w-4 h-4" />
@@ -5729,16 +5798,7 @@ export default function App() {
                                              <span className="text-[11px] text-faint font-medium">Access Restriction</span>
                                           </div>
                                        </div>
-                                       <button
-                                          type="button"
-                                          onClick={() => setUsersWhitelistOn(on => !on)}
-                                          aria-label={editingBedrock ? "Toggle Allowlist" : "Toggle Whitelist"}
-                                          className={`w-12 h-6 rounded-full transition-all relative outline-none focus:ring-2 focus:ring-accent-line/40 ${usersWhitelistOn ? 'bg-warn-solid shadow-md shadow-warn/25' : 'bg-switch-off border border-line-strong'
-                                             }`}
-                                       >
-                                          <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all shadow ${usersWhitelistOn ? 'left-7' : 'left-1'
-                                             }`} />
-                                       </button>
+                                       <Switch label={editingBedrock ? "Allowlist" : "Whitelist"} checked={usersWhitelistOn} onChange={setUsersWhitelistOn} color="bg-warn-solid" />
                                        <span className={`px-2.5 py-0.5 rounded text-[11px] font-bold border transition-all ${usersWhitelistOn
                                              ? 'bg-warn/20 border-warn/50 text-warn'
                                              : 'bg-control border-line-strong text-faint'
@@ -5838,14 +5898,14 @@ export default function App() {
                                                    <Users className="w-3 h-3 text-faint" />
                                                 )}
                                              </div>
-                                             <input
+                                             <input aria-label="Player to add"
                                                 type="text"
                                                 value={userSearchText}
                                                 onFocus={() => setIsUserSearchFocused(true)}
                                                 onBlur={() => setTimeout(() => setIsUserSearchFocused(false), 200)}
                                                 onChange={(e) => setUserSearchText(e.target.value)}
                                                 onKeyDown={(e) => {
-                                                   if (e.key === 'Tab' && userSearchSuggestions.length > 0) {
+                                                   if (e.key === 'Tab' && !e.shiftKey && userSearchSuggestions.length > 0 && userSearchText !== userSearchSuggestions[0].name) {
                                                       e.preventDefault();
                                                       const first = userSearchSuggestions[0];
                                                       setUserSearchText(first.name);
@@ -6214,7 +6274,7 @@ export default function App() {
                                           <span className="text-xs font-bold text-muted uppercase tracking-widest">Available Versions</span>
                                           <div className="text-[11px] bg-ok/10 text-ok px-2 py-0.5 rounded border border-ok/20">Official Manifest</div>
                                        </div>
-                                       <div className="overflow-auto flex-1">
+                                       <Choices label="Minecraft version" className="overflow-auto flex-1">
                                           {mcVersions.length === 0 && versionsError && !isVersionsLoading ? (
                                              <VersionsError message={versionsError} retry={fetchMcVersions} />
                                           ) : mcVersions.length === 0 ? (
@@ -6223,7 +6283,7 @@ export default function App() {
                                              mcVersions.slice(0, 50).map((v: any) => (
                                                 <div
                                                    key={v.id}
-                                                   onClick={() => handleVersionClick(v.id)}
+                                                   {...choice(config.environment["VERSION"] === v.id, () => handleVersionClick(v.id))}
                                                    className={`px-4 py-2.5 flex items-center justify-between cursor-pointer border-b border-line-soft transition-colors ${config.environment["VERSION"] === v.id ? 'bg-accent-line/20 text-accent-text' : 'hover:bg-hover-soft'}`}
                                                 >
                                                    <span className="font-mono text-sm">{v.id}</span>
@@ -6233,7 +6293,7 @@ export default function App() {
                                                 </div>
                                              ))
                                           )}
-                                       </div>
+                                       </Choices>
                                     </div>
                                     <p className="text-xs text-faint mt-2">Showing the 50 most recent versions from Mojang manifest.</p>
                                     </>)}
@@ -6252,7 +6312,7 @@ export default function App() {
                                     <p className="text-muted text-sm">Choose what runs this server: a mod loader, or a server for plugins. Vanilla has neither.</p>
                                  </div>
 
-                                 <div className="grid grid-cols-2 gap-4">
+                                 <Choices label="Mod loader" className="grid grid-cols-2 gap-4">
                                     {[
                                        { id: "VANILLA", name: "Vanilla", icon: Gamepad2, desc: "Standard Minecraft experience" },
                                        { id: "FABRIC", name: "Fabric", icon: Cpu, desc: "Lightweight and modular" },
@@ -6265,12 +6325,12 @@ export default function App() {
                                     ].map((l) => (
                                        <div
                                           key={l.id}
-                                          onClick={() => setConfig(prev => {
+                                          {...choice(config.environment["TYPE"] === l.id, () => setConfig(prev => {
                                              const environment: Record<string, string> = { ...prev.environment, TYPE: l.id };
                                              // Geyser can't run on every server type
                                              if (environment[CROSSPLAY_ENV] === "true" && !supportsCrossplay(l.id)) environment[CROSSPLAY_ENV] = "false";
                                              return { ...prev, environment };
-                                          })}
+                                          }))}
                                           className={`p-4 rounded-lg border-2 cursor-pointer transition-all ${config.environment["TYPE"] === l.id ? 'border-accent-line bg-accent-line/10' : 'border-line hover:border-line-strong bg-surface'}`}
                                        >
                                           <div className="flex items-center gap-3 mb-2">
@@ -6280,7 +6340,7 @@ export default function App() {
                                           <p className="text-xs text-faint leading-tight">{l.desc}</p>
                                        </div>
                                     ))}
-                                 </div>
+                                 </Choices>
 
                                  <CrossplayCard
                                     environment={config.environment}
@@ -6318,13 +6378,13 @@ export default function App() {
                                                    </div>
                                                 </div>
                                              ) : (
-                                                <div className="divide-y divide-line-soft">
+                                                <Choices label="Loader version" className="divide-y divide-line-soft">
                                                    <div
-                                                      onClick={() => setConfig(prev => {
+                                                      {...choice(["", "latest"].includes((config.environment[loaderVersionKey(config.environment["TYPE"])] || "").toLowerCase()), () => setConfig(prev => {
                                                          const environment = { ...prev.environment };
                                                          delete environment[loaderVersionKey(environment["TYPE"])];
                                                          return { ...prev, environment };
-                                                      })}
+                                                      }))}
                                                       className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${(!config.environment[loaderVersionKey(config.environment["TYPE"])] || config.environment[loaderVersionKey(config.environment["TYPE"])] === 'latest') ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                    >
                                                       <div className="font-bold italic">Latest Recommended</div>
@@ -6333,10 +6393,10 @@ export default function App() {
                                                    {loaderVersions.map((lv) => (
                                                       <div
                                                          key={lv.id}
-                                                         onClick={() => setConfig(prev => ({
+                                                         {...choice(config.environment[loaderVersionKey(config.environment["TYPE"])] === lv.id, () => setConfig(prev => ({
                                                             ...prev,
                                                             environment: { ...prev.environment, [loaderVersionKey(prev.environment["TYPE"])]: lv.id }
-                                                         }))}
+                                                         })))}
                                                          className={`grid grid-cols-2 px-4 py-2 text-sm font-mono cursor-pointer transition-all ${config.environment[loaderVersionKey(config.environment["TYPE"])] === lv.id ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                       >
                                                          <div>{lv.id}</div>
@@ -6347,7 +6407,7 @@ export default function App() {
                                                          </div>
                                                       </div>
                                                    ))}
-                                                </div>
+                                                </Choices>
                                              )}
                                           </div>
                                        </div>
@@ -6452,7 +6512,7 @@ export default function App() {
                                     <div className="grid grid-cols-2 gap-8">
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
-                                          <select
+                                          <select aria-label="Level Type"
                                              value={config.environment["LEVEL_TYPE"] || "DEFAULT"}
                                              onChange={(e) => setConfig(prev => ({
                                                 ...prev,
@@ -6551,6 +6611,7 @@ export default function App() {
                                        <div className="flex-1 flex flex-col min-w-0 bg-panel border border-line-soft rounded">
                                           {/* Table Container */}
                                           <div
+                                             ref={modListRef}
                                              className="flex-1 overflow-auto scrollbar-custom"
                                              onClick={(e) => { if (e.target === e.currentTarget) clearModSelection(); }}
                                           >
@@ -6606,7 +6667,7 @@ export default function App() {
                                                             <tr
                                                                key={mod.filename || mod.id}
                                                                onClick={(e) => handleModRowClick(e, mod)}
-                                                               onContextMenu={(e) => handleModRowContextMenu(e, mod)}
+                                                               onContextMenu={(e) => { e.preventDefault(); openModMenu(mod, e.clientX, e.clientY); }}
                                                                onDoubleClick={() => toggleMods([mod], !mod.enabled)}
                                                                aria-selected={isSelected}
                                                                className={`cursor-pointer transition-colors text-xs ${
@@ -6620,6 +6681,7 @@ export default function App() {
                                                                   <input
                                                                      type="checkbox"
                                                                      checked={mod.enabled}
+                                                                           aria-label={`Enable ${displayName}`}
                                                                      onChange={(e) => toggleMods([mod], e.target.checked)}
                                                                      className="rounded border-line-strong bg-inset accent-accent-line w-4 h-4 cursor-pointer"
                                                                   />
@@ -6639,14 +6701,30 @@ export default function App() {
                                                                {/* Name (Clean name ONLY) */}
                                                                <td className="px-3 py-2 min-w-0">
                                                                   <div className="flex items-center gap-1.5 min-w-0">
-                                                                     <span className={`font-semibold truncate ${isSelected ? 'text-strong' : mod.enabled ? 'text-body' : 'text-muted'}`} title={displayName}>
+                                                                     {/* The click goes on to the row */}
+                                                             <button type="button" aria-pressed={isSelected} className={`font-semibold truncate text-left ${isSelected ? 'text-strong' : mod.enabled ? 'text-body' : 'text-muted'}`} title={displayName}>
                                                                         {displayName}
-                                                                     </span>
+                                                                     </button>
                                                                      {mod.source === "pending" && (
                                                                         <span className="text-[11px] font-bold text-warn bg-warn/10 px-1.5 py-0.5 rounded border border-warn/20 whitespace-nowrap">
                                                                            Pending
                                                                         </span>
                                                                      )}
+                                                                     <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                           e.stopPropagation();
+                                                                           const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                                                                           openModMenu(mod, left, bottom);
+                                                                        }}
+                                                                        onDoubleClick={(e) => e.stopPropagation()}
+                                                                        aria-label={`Actions for ${displayName}`}
+                                                                        aria-haspopup="menu"
+                                                                        title="More actions"
+                                                                        className="ml-auto shrink-0 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
+                                                                     >
+                                                                        <MoreVertical className="w-3.5 h-3.5" />
+                                                                     </button>
                                                                   </div>
                                                                </td>
 
@@ -6677,7 +6755,7 @@ export default function App() {
                                           <div className="px-3 py-2 border-t border-line-soft bg-surface flex items-center gap-2">
                                              <span className="text-xs font-semibold text-muted">Search</span>
                                              <div className="relative flex-1 max-w-sm">
-                                                <input
+                                                <input aria-label={modText`Search installed mods`}
                                                    type="text"
                                                    value={modFilterQuery}
                                                    onChange={(e) => setModFilterQuery(e.target.value)}
@@ -6686,6 +6764,7 @@ export default function App() {
                                                 />
                                                 {modFilterQuery && (
                                                    <button
+                                                      aria-label="Clear filter"
                                                       onClick={() => setModFilterQuery("")}
                                                       className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-strong text-xs font-bold"
                                                    >
@@ -6845,7 +6924,7 @@ export default function App() {
                                        <div className="flex items-center gap-3">
                                           <div className="flex-1 relative group">
                                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint group-focus-within:text-accent-text transition-colors" />
-                                             <input
+                                             <input aria-label={modText`Search mods`}
                                                 type="text"
                                                 className="w-full bg-inset border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm transition-all"
                                                 placeholder={modText`Search for mods...`}
@@ -6855,7 +6934,7 @@ export default function App() {
                                              />
                                           </div>
 
-                                          <select
+                                          <select aria-label="Minecraft version"
                                              className="bg-inset border border-line px-3 py-2 rounded text-xs focus:outline-none focus:border-accent-line"
                                              value={modSearchVersion}
                                              onChange={(e) => setModSearchVersion(e.target.value)}
@@ -6866,7 +6945,7 @@ export default function App() {
                                              ))}
                                           </select>
 
-                                          <select
+                                          <select aria-label="Loader"
                                              className="bg-inset border border-line px-3 py-2 rounded text-xs focus:outline-none focus:border-accent-line"
                                              value={modSearchLoader}
                                              onChange={(e) => setModSearchLoader(e.target.value)}
@@ -7048,8 +7127,9 @@ export default function App() {
                                                             </td>
                                                             <td className="px-4 py-3 text-right">
                                                                <div className="flex justify-end gap-2 items-center">
-                                                                  <a href={pack.url} target="_blank" rel="noopener noreferrer" className="p-1.5 hover:text-strong text-faint"><ExternalLink className="w-4 h-4" /></a>
+                                                                  <a href={pack.url} target="_blank" rel="noopener noreferrer" aria-label={`Open the page of ${pack.name}`} className="p-1.5 hover:text-strong text-faint"><ExternalLink className="w-4 h-4" /></a>
                                                                   <button
+                                                                     aria-label={`Remove ${pack.name}`}
                                                                      onClick={() => {
                                                                         const envKey = pack.provider === 'modrinth' ? 'RESOURCE_PACKS_MODRINTH' : 'RESOURCE_PACKS_CF';
                                                                         const current = (config.environment[envKey] || "").split(',').map(s => s.trim()).filter(Boolean);
@@ -7133,6 +7213,7 @@ export default function App() {
                                  <div className="flex flex-col h-full overflow-hidden">
                                     <div className="p-4 border-b border-line bg-surface flex items-center gap-4 shadow-sm">
                                        <button
+                                          aria-label="Close search"
                                           onClick={() => setResourcePackListView("list")}
                                           className="p-2 hover:bg-hover rounded-full transition-colors text-muted hover:text-strong"
                                        >
@@ -7307,7 +7388,7 @@ export default function App() {
                                     </h3>
                                     {/* Breadcrumbs with Drop Targets */}
                                     <div className="flex items-center gap-1 text-xs text-muted mt-1 flex-wrap">
-                                       <span
+                                       <button type="button"
                                           onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, ".")}
                                           onDragOver={(e) => {
                                              e.preventDefault();
@@ -7332,14 +7413,15 @@ export default function App() {
                                           className={`px-1.5 py-0.5 rounded cursor-pointer transition ${dragTargetFolder === "." ? 'bg-accent text-on-solid font-bold ring-2 ring-accent-line' : 'hover:bg-hover hover:text-strong'}`}
                                        >
                                           {isGlobalBrowser ? "isopod" : "root"}
-                                       </span>
+                                       </button>
                                        {currentFilePath !== "." && currentFilePath.split('/').map((seg, i, arr) => {
                                           const segPath = arr.slice(0, i + 1).join('/');
                                           const isLast = i === arr.length - 1;
                                           return (
                                              <React.Fragment key={i}>
                                                 <ChevronRight className="w-3.5 h-3.5 text-faint" />
-                                                <span
+                                                <button type="button"
+                                                   aria-current={isLast ? "location" : undefined}
                                                    onClick={() => !isLast && fetchFileList(isGlobalBrowser ? null : selectedId, segPath)}
                                                    onDragOver={(e) => {
                                                       e.preventDefault();
@@ -7364,7 +7446,7 @@ export default function App() {
                                                    className={`px-1.5 py-0.5 rounded transition break-all ${isLast ? 'text-body font-semibold cursor-default' : 'cursor-pointer hover:bg-hover hover:text-strong'} ${dragTargetFolder === segPath ? 'bg-accent text-on-solid font-bold ring-2 ring-accent-line' : ''}`}
                                                 >
                                                    {seg}
-                                                </span>
+                                                </button>
                                              </React.Fragment>
                                           );
                                        })}
@@ -7524,6 +7606,7 @@ export default function App() {
                                        <div className="col-span-1 flex items-center">
                                           <input
                                              type="checkbox"
+                                             aria-label="Select all"
                                              checked={fileList.length > 0 && selectedFileNames.length === fileList.length}
                                              onChange={(e) => {
                                                 if (e.target.checked) {
@@ -7542,6 +7625,11 @@ export default function App() {
 
                                     {/* Table Body */}
                                     <div
+                                       ref={fileListRef}
+                                       // Takes the focus when an opened folder has nothing else that can
+                                       tabIndex={-1}
+                                       role="region"
+                                       aria-label="Files in this folder"
                                        className="flex-1 overflow-auto max-h-[calc(85vh-250px)] scrollbar-custom"
                                        onClick={(e) => {
                                           if (e.target === e.currentTarget) {
@@ -7560,7 +7648,7 @@ export default function App() {
                                                 )}
                                              </div>
                                              <div className="col-span-6 flex items-center gap-2">
-                                                <input
+                                                <input aria-label={inlineEditing.type === "new_folder" ? "Folder name" : "File name"}
                                                    type="text"
                                                    autoFocus
                                                    placeholder={inlineEditing.type === "new_folder" ? "Folder name..." : "File name..."}
@@ -7627,6 +7715,15 @@ export default function App() {
                                              const isEditingThis = inlineEditing?.type === "rename" && inlineEditing?.targetName === file.name;
                                              const folderFullPath = currentFilePath === "." ? file.name : `${currentFilePath}/${file.name}`;
                                              const isDropTarget = file.is_dir && dragTargetFolder === folderFullPath;
+                                             const open = () => {
+                                                const instanceId = isGlobalBrowser ? null : selectedId;
+                                                if (file.is_dir) {
+                                                   setSelectedFileNames([]);
+                                                   fetchFileList(instanceId, folderFullPath);
+                                                } else if (isText) {
+                                                   handleOpenFile(instanceId, folderFullPath, file.name);
+                                                }
+                                             };
                                              const isCut = fileClipboard?.action === "cut" && fileClipboard.sourceDir === currentFilePath && fileClipboard.files.includes(file.name);
 
                                              return (
@@ -7683,23 +7780,28 @@ export default function App() {
                                                          setSelectedFileNames([file.name]);
                                                       }
                                                    }}
-                                                   onDoubleClick={() => {
-                                                      const newPath = currentFilePath === "." ? file.name : `${currentFilePath}/${file.name}`;
-                                                      const instanceId = isGlobalBrowser ? null : selectedId;
-                                                      if (file.is_dir) {
-                                                         setSelectedFileNames([]);
-                                                         fetchFileList(instanceId, newPath);
-                                                      } else if (isText) {
-                                                         handleOpenFile(instanceId, newPath, file.name);
-                                                      }
+                                                   onDoubleClick={open}
+                                                   tabIndex={isEditingThis ? undefined : 0}
+                                                   onKeyDown={(e) => {
+                                                      if (e.target !== e.currentTarget) return;
+                                                      if (e.key === "Enter") {
+                                                         if (file.is_dir) focusFileList.current = true;
+                                                         open();
+                                                      } else if (e.key === " ") {
+                                                         setSelectedFileNames(prev => isSelected ? prev.filter(n => n !== file.name) : [...prev, file.name]);
+                                                      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                                                         const row = e.key === "ArrowDown" ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+                                                         (row as HTMLElement | null)?.focus();
+                                                      } else return;
+                                                      e.preventDefault();
                                                    }}
+                                                   role="group"
+                                                   aria-label={`${file.name}, ${file.is_dir ? "folder" : "file"}${isSelected ? ", selected" : ""}`}
+                                                   data-file-row
                                                    onContextMenu={(e) => {
                                                       e.preventDefault();
                                                       e.stopPropagation();
-                                                      if (!selectedFileNames.includes(file.name)) {
-                                                         setSelectedFileNames([file.name]);
-                                                      }
-                                                      setFileContextMenu({ x: e.clientX, y: e.clientY, target: file });
+                                                      openFileMenu(file, e.clientX, e.clientY);
                                                    }}
                                                    className={`grid grid-cols-12 px-4 py-2.5 border-b border-line-soft transition-colors cursor-pointer group items-center ${
                                                       isDropTarget
@@ -7716,6 +7818,7 @@ export default function App() {
                                                    >
                                                       <input
                                                          type="checkbox"
+                                                         aria-label={`Select ${file.name}`}
                                                          checked={isSelected}
                                                          onChange={(e) => {
                                                             if (e.target.checked) {
@@ -7737,7 +7840,7 @@ export default function App() {
                                                       )}
 
                                                       {isEditingThis ? (
-                                                         <input
+                                                         <input aria-label="New name"
                                                             type="text"
                                                             autoFocus
                                                             value={inlineEditing.value}
@@ -7766,16 +7869,16 @@ export default function App() {
                                                       )}
 
                                                       {isText && !isEditingThis && (
-                                                         <span
+                                                         <button type="button" aria-label={`View ${file.name}`}
                                                             onClick={(e) => {
                                                                e.stopPropagation();
                                                                const instanceId = isGlobalBrowser ? null : selectedId;
                                                                handleOpenFile(instanceId, folderFullPath, file.name);
                                                             }}
-                                                            className="bg-accent-line/10 text-[11px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-accent hover:text-on-solid"
+                                                            className="bg-accent-line/10 text-[11px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block group-focus-within:block shrink-0 cursor-pointer hover:bg-accent hover:text-on-solid"
                                                          >
                                                             VIEW
-                                                         </span>
+                                                         </button>
                                                       )}
                                                    </div>
 
@@ -7787,16 +7890,33 @@ export default function App() {
                                                    {/* Modified column */}
                                                    <div className="col-span-3 text-xs text-faint flex items-center justify-between pr-2">
                                                       <span>{new Date(file.modified * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>
-                                                      <button
-                                                         onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            handleDownloadFilesOrFolders([file.name]);
-                                                         }}
-                                                         className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
-                                                         title="Download"
-                                                      >
-                                                         <Download className="w-3.5 h-3.5" />
-                                                      </button>
+                                                      <div className="flex items-center gap-1">
+                                                         <button
+                                                            onClick={(e) => {
+                                                               e.stopPropagation();
+                                                               handleDownloadFilesOrFolders([file.name]);
+                                                            }}
+                                                            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
+                                                            title="Download"
+                                                            aria-label={`Download ${file.name}`}
+                                                         >
+                                                            <Download className="w-3.5 h-3.5" />
+                                                         </button>
+                                                         <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                               e.stopPropagation();
+                                                               const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                                                               openFileMenu(file, left, bottom);
+                                                            }}
+                                                            aria-label={`Actions for ${file.name}`}
+                                                            aria-haspopup="menu"
+                                                            title="More actions"
+                                                            className="p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
+                                                         >
+                                                            <MoreVertical className="w-3.5 h-3.5" />
+                                                         </button>
+                                                      </div>
                                                    </div>
                                                 </div>
                                              );
@@ -7808,22 +7928,23 @@ export default function App() {
 
                               {/* Right-Click Context Menu */}
                               {fileContextMenu && (
-                                 <div
-                                    className="fixed z-50 bg-surface border border-line rounded-lg shadow-2xl py-1 text-xs text-body min-w-[170px] animate-in fade-in zoom-in-95 duration-100"
-                                    style={{
-                                       top: Math.min(fileContextMenu.y, window.innerHeight - 250),
-                                       left: Math.min(fileContextMenu.x, window.innerWidth - 190)
-                                    }}
-                                    onClick={(e) => e.stopPropagation()}
-                                 >
+                                 <Menu
+                                       label={fileContextMenu.target ? `Actions for ${fileContextMenu.target.name}` : "File actions"}
+                                       x={fileContextMenu.x}
+                                       y={fileContextMenu.y}
+                                       onClose={() => setFileContextMenu(null)}
+                                       className="bg-surface border border-line rounded-lg shadow-2xl py-1 text-xs text-body min-w-[170px] animate-in fade-in zoom-in-95 duration-100"
+                                    >
                                     {fileContextMenu.target ? (
                                        <>
                                           {fileContextMenu.target.is_dir ? (
                                              <button
+                                                role="menuitem"
                                                 onClick={() => {
                                                    const newPath = currentFilePath === "." ? fileContextMenu.target.name : `${currentFilePath}/${fileContextMenu.target.name}`;
                                                    const instanceId = isGlobalBrowser ? null : selectedId;
                                                    setSelectedFileNames([]);
+                                                   focusFileList.current = true;
                                                    fetchFileList(instanceId, newPath);
                                                    setFileContextMenu(null);
                                                 }}
@@ -7833,6 +7954,7 @@ export default function App() {
                                              </button>
                                           ) : (
                                              <button
+                                                role="menuitem"
                                                 onClick={() => {
                                                    const newPath = currentFilePath === "." ? fileContextMenu.target.name : `${currentFilePath}/${fileContextMenu.target.name}`;
                                                    const instanceId = isGlobalBrowser ? null : selectedId;
@@ -7846,6 +7968,7 @@ export default function App() {
                                           )}
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 const targets = selectedFileNames.includes(fileContextMenu.target.name)
                                                    ? selectedFileNames
@@ -7861,6 +7984,7 @@ export default function App() {
                                           <div className="h-[1px] bg-control my-1" />
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 setInlineEditing({
                                                    type: "rename",
@@ -7875,6 +7999,7 @@ export default function App() {
                                           </button>
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 const targets = selectedFileNames.includes(fileContextMenu.target.name)
                                                    ? selectedFileNames
@@ -7893,6 +8018,7 @@ export default function App() {
                                           </button>
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 const targets = selectedFileNames.includes(fileContextMenu.target.name)
                                                    ? selectedFileNames
@@ -7913,6 +8039,7 @@ export default function App() {
                                           <div className="h-[1px] bg-control my-1" />
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 const targets = selectedFileNames.includes(fileContextMenu.target.name)
                                                    ? selectedFileNames
@@ -7928,6 +8055,7 @@ export default function App() {
                                     ) : (
                                        <>
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 setInlineEditing({ type: "new_file", value: "" });
                                                 setFileContextMenu(null);
@@ -7938,6 +8066,7 @@ export default function App() {
                                           </button>
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 setInlineEditing({ type: "new_folder", value: "" });
                                                 setFileContextMenu(null);
@@ -7948,6 +8077,7 @@ export default function App() {
                                           </button>
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 fileUploadInputRef.current?.click();
                                                 setFileContextMenu(null);
@@ -7959,6 +8089,7 @@ export default function App() {
 
                                           {fileClipboard && (
                                              <button
+                                                role="menuitem"
                                                 onClick={() => {
                                                    handlePasteClipboard();
                                                    setFileContextMenu(null);
@@ -7972,6 +8103,7 @@ export default function App() {
                                           <div className="h-[1px] bg-control my-1" />
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 setSelectedFileNames(fileList.map(f => f.name));
                                                 setFileContextMenu(null);
@@ -7982,6 +8114,7 @@ export default function App() {
                                           </button>
 
                                           <button
+                                             role="menuitem"
                                              onClick={() => {
                                                 fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath);
                                                 setFileContextMenu(null);
@@ -7992,18 +8125,18 @@ export default function App() {
                                           </button>
                                        </>
                                     )}
-                                 </div>
+                                 </Menu>
                               )}
 
                               {/* Conflict Modal */}
                               {fileConflictModal && (
                                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay animate-in fade-in duration-200">
-                                    <div className="bg-surface border border-line rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
+                                    <DialogPanel role="alertdialog" labelledBy="file-conflict-title" describedBy="file-conflict-message" className="bg-surface border border-line rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
                                        <div className="flex items-center gap-3 text-warn">
                                           <AlertCircle className="w-6 h-6 shrink-0" />
-                                          <h4 className="text-lg font-bold text-strong">{fileConflictModal.title}</h4>
+                                          <h4 id="file-conflict-title" className="text-lg font-bold text-strong">{fileConflictModal.title}</h4>
                                        </div>
-                                       <p className="text-xs text-soft whitespace-pre-line leading-relaxed">
+                                       <p id="file-conflict-message" className="text-xs text-soft whitespace-pre-line leading-relaxed">
                                           {fileConflictModal.message}
                                        </p>
                                        <div className="flex justify-end gap-2 pt-2">
@@ -8026,7 +8159,7 @@ export default function App() {
                                              Overwrite
                                           </button>
                                        </div>
-                                    </div>
+                                    </DialogPanel>
                                  </div>
                               )}
                            </div>
@@ -8137,7 +8270,7 @@ export default function App() {
                                        <div className="p-4 space-y-3">
                                           {Object.entries(config.environment).map(([k, v]) => (
                                              <div key={k} className="flex gap-2">
-                                                <input
+                                                <input aria-label="Variable name"
                                                    type="text"
                                                    readOnly
                                                    value={k}
@@ -8301,18 +8434,18 @@ export default function App() {
                         </div>
                      );
                   })()}
-               </div>
+               </EditorFrame>
             </div>
          )}
          {isVersionModalOpen && (
             <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-overlay p-6">
-               <div className="bg-panel border border-line rounded-xl shadow-2xl w-full max-w-2xl max-h-full flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+               <DialogPanel labelledBy="version-dialog-title" className="bg-panel border border-line rounded-xl shadow-2xl w-full max-w-2xl max-h-full flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
                   <div className="shrink-0 p-6 border-b border-line flex justify-between items-center bg-surface">
                      <div className="flex items-center gap-3">
                         <Database className="w-6 h-6 text-accent-text" />
-                        <h3 className="text-xl font-bold text-strong">Change Minecraft Version</h3>
+                        <h3 id="version-dialog-title" className="text-xl font-bold text-strong">Change Minecraft Version</h3>
                      </div>
-                     <button onClick={() => setIsVersionModalOpen(false)} className="text-faint hover:text-strong transition">
+                     <button onClick={() => setIsVersionModalOpen(false)} aria-label="Close" className="text-faint hover:text-strong transition">
                         <X className="w-6 h-6" />
                      </button>
                   </div>
@@ -8335,7 +8468,7 @@ export default function App() {
                      </div>
 
                      <div className="space-y-4">
-                        <div className="flex items-center gap-3 p-4 rounded-lg bg-surface border border-line hover:border-accent-line/40 transition-colors cursor-pointer group" onClick={() => setUpdateLoader(!updateLoader)}>
+                        <button type="button" role="checkbox" aria-checked={updateLoader} className="w-full text-left flex items-center gap-3 p-4 rounded-lg bg-surface border border-line hover:border-accent-line/40 transition-colors cursor-pointer group" onClick={() => setUpdateLoader(!updateLoader)}>
                            <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${updateLoader ? 'bg-accent border-accent-line' : 'border-line-strong group-hover:border-line-strong'}`}>
                               {updateLoader && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
@@ -8343,9 +8476,9 @@ export default function App() {
                               <p className="text-sm font-bold text-body">{isPluginServer ? "Automatically update the server software" : "Automatically update the mod loader"}</p>
                               <p className="text-xs text-faint">Pick the latest recommended {isPluginServer ? "build" : "loader"} for {pendingVersion}</p>
                            </div>
-                        </div>
+                        </button>
 
-                        <div className="flex items-center gap-3 p-4 rounded-lg bg-surface border border-line hover:border-accent-line/40 transition-colors cursor-pointer group" onClick={() => setUpdateMods(!updateMods)}>
+                        <button type="button" role="checkbox" aria-checked={updateMods} className="w-full text-left flex items-center gap-3 p-4 rounded-lg bg-surface border border-line hover:border-accent-line/40 transition-colors cursor-pointer group" onClick={() => setUpdateMods(!updateMods)}>
                            <div className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${updateMods ? 'bg-accent border-accent-line' : 'border-line-strong group-hover:border-line-strong'}`}>
                               {updateMods && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
@@ -8353,7 +8486,7 @@ export default function App() {
                               <p className="text-sm font-bold text-body">{modText`Disable incompatible mods`}</p>
                               <p className="text-xs text-faint">{modText`Check compatibility and keep only working mods.`}</p>
                            </div>
-                        </div>
+                        </button>
                      </div>
 
                      {isCheckingCompatibility ? (
@@ -8435,7 +8568,7 @@ export default function App() {
                         {compatibilityUnknown && !isCheckingCompatibility ? "Continue anyway" : `Change to ${pendingVersion}`}
                      </button>
                   </div>
-               </div>
+               </DialogPanel>
             </div>
          )}
 
@@ -8451,7 +8584,7 @@ export default function App() {
 
          {isSettingsModalOpen && (
             <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-overlay p-6">
-               <div className="bg-surface border border-line rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-body">
+               <DialogPanel labelledBy="settings-title" className="bg-surface border border-line rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-body">
                   {/* Header */}
                   <div className="px-6 py-5 border-b border-line bg-raised flex justify-between items-center">
                      <div className="flex items-center gap-3">
@@ -8459,7 +8592,7 @@ export default function App() {
                            <Settings className="w-6 h-6" />
                         </div>
                         <div>
-                           <h2 className="text-xl font-bold text-strong">Application Settings</h2>
+                           <h2 id="settings-title" className="text-xl font-bold text-strong">Application Settings</h2>
                            <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5">Global Configuration & Defaults</p>
                         </div>
                      </div>
@@ -8486,6 +8619,7 @@ export default function App() {
                         ].map((tab) => (
                            <button
                               key={tab.id}
+                              aria-current={settingsTab === tab.id ? "page" : undefined}
                               onClick={() => setSettingsTab(tab.id)}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
@@ -8505,6 +8639,7 @@ export default function App() {
                         ].map((tab) => (
                            <button
                               key={tab.id}
+                              aria-current={settingsTab === tab.id ? "page" : undefined}
                               onClick={() => {
                                  setSettingsTab(tab.id);
                                  if (tab.id === "updates") checkSystemUpdates();
@@ -8557,24 +8692,14 @@ export default function App() {
                                        <span className="font-bold text-sm">Automatic Refresh</span>
                                        <span className="text-xs text-faint">Auto-update instance statuses every 5 seconds.</span>
                                     </div>
-                                    <button
-                                       onClick={() => setGlobalSettings({ ...globalSettings, autoRefresh: !globalSettings.autoRefresh })}
-                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.autoRefresh ? 'bg-ok-solid' : 'bg-switch-off'}`}
-                                    >
-                                       <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.autoRefresh ? 'left-7' : 'left-1'}`} />
-                                    </button>
+                                    <Switch label="Automatic Refresh" checked={globalSettings.autoRefresh} onChange={autoRefresh => setGlobalSettings({ ...globalSettings, autoRefresh })} color="bg-ok-solid" />
                                  </div>
                                  <div className="flex items-center justify-between p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
                                        <span className="font-bold text-sm">Show Snapshots</span>
                                        <span className="text-xs text-faint">Show Minecraft snapshots in version selection by default.</span>
                                     </div>
-                                    <button
-                                       onClick={() => setGlobalSettings({ ...globalSettings, showSnapshots: !globalSettings.showSnapshots })}
-                                       className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.showSnapshots ? 'bg-accent' : 'bg-switch-off'}`}
-                                    >
-                                       <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.showSnapshots ? 'left-7' : 'left-1'}`} />
-                                    </button>
+                                    <Switch label="Show Snapshots" checked={globalSettings.showSnapshots} onChange={showSnapshots => setGlobalSettings({ ...globalSettings, showSnapshots })} />
                                  </div>
                                  <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
                                     <label htmlFor="backups-path" className="font-bold text-sm">Backup Folder</label>
@@ -8651,6 +8776,7 @@ export default function App() {
                                  {['English', 'Spanish', 'French', 'German', 'Russian', 'Chinese', 'Japanese'].map((lang) => (
                                     <button
                                        key={lang}
+                                       aria-pressed={globalSettings.language === lang}
                                        onClick={() => setGlobalSettings({ ...globalSettings, language: lang })}
                                        className={`flex items-center justify-between p-4 rounded-lg border transition-all ${globalSettings.language === lang ? 'border-accent-line bg-accent-line/10 text-strong' : 'border-line bg-surface text-muted hover:border-line-strong'}`}
                                     >
@@ -8697,7 +8823,7 @@ export default function App() {
                               <div className="space-y-6">
                                  <div className="flex flex-col gap-2">
                                     <label className="text-[11px] font-bold text-faint uppercase tracking-widest">Default Port Range Start</label>
-                                    <input
+                                    <input aria-label="Default Port Range Start"
                                        type="number"
                                        value={globalSettings.defaultPort}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, defaultPort: e.target.value })}
@@ -8710,6 +8836,7 @@ export default function App() {
                                        {['VANILLA', 'FABRIC', 'FORGE', 'QUILT', 'NEOFORGE'].map((loader) => (
                                           <button
                                              key={loader}
+                                             aria-pressed={globalSettings.defaultLoader === loader}
                                              onClick={() => setGlobalSettings({ ...globalSettings, defaultLoader: loader })}
                                              className={`py-2 rounded-md border text-[11px] font-bold transition-all ${globalSettings.defaultLoader === loader ? 'border-accent-line bg-accent text-on-solid' : 'border-line bg-surface text-faint hover:border-line-strong'}`}
                                           >
@@ -8733,6 +8860,7 @@ export default function App() {
                                           {['1G', '2G', '4G', '6G', '8G'].map(m => (
                                              <button
                                                 key={m}
+                                                aria-pressed={globalSettings.defaultMemory === m}
                                                 type="button"
                                                 onClick={() => setGlobalSettings({ ...globalSettings, defaultMemory: m })}
                                                 className={`px-4 py-1.5 rounded-md text-[11px] font-bold transition-all ${globalSettings.defaultMemory === m ? 'bg-accent text-on-solid' : 'text-faint hover:text-strong'}`}
@@ -8751,12 +8879,7 @@ export default function App() {
                                           <span className="font-bold text-sm text-body">Default Whitelist</span>
                                           <span className="text-xs text-faint">Enable whitelist by default for new servers.</span>
                                        </div>
-                                       <button
-                                          onClick={() => setGlobalSettings({ ...globalSettings, defaultWhitelistEnabled: !globalSettings.defaultWhitelistEnabled })}
-                                          className={`w-12 h-6 rounded-full transition-all relative ${globalSettings.defaultWhitelistEnabled ? 'bg-warn-solid' : 'bg-switch-off'}`}
-                                       >
-                                          <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${globalSettings.defaultWhitelistEnabled ? 'left-7' : 'left-1'}`} />
-                                       </button>
+                                       <Switch label="Default Whitelist" checked={globalSettings.defaultWhitelistEnabled} onChange={defaultWhitelistEnabled => setGlobalSettings({ ...globalSettings, defaultWhitelistEnabled })} color="bg-warn-solid" />
                                     </div>
 
                                     <div className="space-y-3 pt-2 border-t border-line">
@@ -8807,18 +8930,19 @@ export default function App() {
                                                 {newWhitelistUser.length >= 1 && (
                                                    <div className="absolute top-full left-0 right-0 mt-1 bg-panel border border-line rounded-lg shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-1 duration-200">
                                                       {seenPlayers.filter(p => p.name.toLowerCase().includes(newWhitelistUser.toLowerCase())).slice(0, 5).map(p => (
-                                                         <div
+                                                         <button
+                                                            type="button"
                                                             key={p.uuid}
                                                             onClick={() => {
                                                                setNewWhitelistUser(p.name);
                                                                setWhitelistPreview(p);
                                                             }}
-                                                            className="flex items-center gap-3 px-4 py-2.5 hover:bg-hover cursor-pointer border-b border-line-soft last:border-0 group"
+                                                            className="w-full text-left flex items-center gap-3 px-4 py-2.5 hover:bg-hover cursor-pointer border-b border-line-soft last:border-0 group"
                                                          >
                                                             <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { showFallbackAvatar(e.currentTarget, p.name, 16); }} />
                                                             <span className="text-sm font-medium text-soft group-hover:text-strong truncate min-w-0" title={p.name}>{p.name}</span>
                                                             <span className="text-[11px] text-faint font-mono ml-auto shrink-0">RECENT</span>
-                                                         </div>
+                                                         </button>
                                                       ))}
                                                    </div>
                                                 )}
@@ -8850,13 +8974,14 @@ export default function App() {
                                                       <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { showFallbackAvatar(e.currentTarget, user, 16); }} />
                                                       <span className="text-soft font-medium truncate min-w-0" title={user}>{user}</span>
                                                       <button
+                                                         aria-label={`Remove ${user}`}
                                                          onClick={() => {
                                                             setGlobalSettings({
                                                                ...globalSettings,
                                                                defaultWhitelistUsers: globalSettings.defaultWhitelistUsers.filter(u => u !== user)
                                                             });
                                                          }}
-                                                         className="text-faint hover:text-danger opacity-0 group-hover:opacity-100 transition-all"
+                                                         className="text-faint hover:text-danger opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-all"
                                                       >
                                                          <X className="w-3 h-3 text-danger" />
                                                       </button>
@@ -8889,7 +9014,7 @@ export default function App() {
                               <div className="space-y-4">
                                  <div className="flex flex-col gap-2">
                                     <label className="text-[11px] font-bold text-faint uppercase tracking-widest">Docker Socket Path</label>
-                                    <input
+                                    <input aria-label="Docker Socket Path"
                                        type="text"
                                        value={globalSettings.dockerSocket || "/var/run/docker.sock"}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, dockerSocket: e.target.value })}
@@ -8917,6 +9042,7 @@ export default function App() {
                                     <p className="text-sm text-faint">Manage Isopod application updates.</p>
                                  </div>
                                  <button
+                                    aria-label="Check for updates"
                                     onClick={() => checkSystemUpdates(true)}
                                     disabled={isCheckingUpdates}
                                     className="p-2 hover:bg-hover rounded-lg transition-colors text-accent-text disabled:opacity-50"
@@ -9042,23 +9168,22 @@ export default function App() {
                         </button>
                      </div>
                   </div>
-               </div>
+               </DialogPanel>
             </div>
          )}
          {modContextMenu && editorOpen && editTab === "mods" && (
-            <div
-               role="menu"
-               className="fixed z-[1000] w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-raised border border-line rounded-lg shadow-2xl py-1 text-xs text-body animate-in fade-in zoom-in duration-150"
-               style={{
-                  top: Math.min(modContextMenu.y, Math.max(8, window.innerHeight - 250)),
-                  left: Math.min(modContextMenu.x, Math.max(8, window.innerWidth - 228))
-               }}
-               onClick={(e) => e.stopPropagation()}
+            <Menu
+               label={modText`Mod actions`}
+               x={modContextMenu.x}
+               y={modContextMenu.y}
+               onClose={() => setModContextMenu(null)}
+               className="w-[220px] bg-raised border border-line rounded-lg shadow-2xl py-1 text-xs text-body animate-in fade-in zoom-in duration-150"
             >
                <div className="px-3 py-1.5 text-[11px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1">
                   {selectedMods.length} {selectedMods.length === 1 ? modText`mod` : modText`mods`} selected
                </div>
                <button
+                  role="menuitem"
                   disabled={selectedDisabledMods.length === 0}
                   onClick={() => { setModContextMenu(null); toggleMods(selectedDisabledMods, true); }}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedDisabledMods.length > 0
@@ -9068,6 +9193,7 @@ export default function App() {
                   <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Enable (${selectedDisabledMods.length})` : "Enable"}
                </button>
                <button
+                  role="menuitem"
                   disabled={selectedEnabledMods.length === 0}
                   onClick={() => { setModContextMenu(null); toggleMods(selectedEnabledMods, false); }}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedEnabledMods.length > 0
@@ -9077,6 +9203,7 @@ export default function App() {
                   <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Disable (${selectedEnabledMods.length})` : "Disable"}
                </button>
                <button
+                  role="menuitem"
                   disabled={selectedMods.length === 0}
                   onClick={() => { setModContextMenu(null); deleteMods(selectedMods); }}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedMods.length > 0
@@ -9087,6 +9214,7 @@ export default function App() {
                </button>
                <div className="h-px bg-control-strong my-1" />
                <button
+                  role="menuitem"
                   disabled={!selectedModHomepage}
                   onClick={() => {
                      openModHomepage(selectedModHomepage);
@@ -9099,28 +9227,30 @@ export default function App() {
                >
                   <ExternalLink className="w-3.5 h-3.5" /> View Homepage
                </button>
-            </div>
+            </Menu>
          )}
          {contextMenu && (
-            <div
-               className="fixed z-[1000] w-[220px] bg-raised border border-line rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
-               style={{
-                  top: contextMenu.y + 400 > window.innerHeight ? contextMenu.y - 400 : contextMenu.y,
-                  left: contextMenu.x + 220 > window.innerWidth ? contextMenu.x - 220 : contextMenu.x
-               }}
-               onClick={(e) => e.stopPropagation()}
+            <Menu
+               key={contextMenu.instanceId}
+               label={`Actions for ${instances.find(i => i.id === contextMenu.instanceId)?.name || "server"}`}
+               x={contextMenu.x}
+               y={contextMenu.y}
+               onClose={() => setContextMenu(null)}
+               className="w-[220px] bg-raised border border-line rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
             >
                <div className="px-3 py-1.5 text-[11px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1 truncate">
                   {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
                </div>
 
                <button
+                  role="menuitem"
                   onClick={() => { handleRename(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Pencil className="w-4 h-4" /> Rename
                </button>
                <button
+                  role="menuitem"
                   onClick={(e) => {
                      e.stopPropagation();
                      setPendingIconId(contextMenu.instanceId);
@@ -9139,6 +9269,7 @@ export default function App() {
                   return (
                      <>
                         <button
+                           role="menuitem"
                            disabled={isRunning}
                            onClick={(e) => { handleStart(contextMenu.instanceId, e as any); setContextMenu(null); }}
                            className={`w-full flex items-center justify-between px-3 py-2 text-sm transition-colors text-left ${isRunning
@@ -9152,6 +9283,7 @@ export default function App() {
                            <ChevronRight className="w-3.5 h-3.5 opacity-50" />
                         </button>
                         <button
+                           role="menuitem"
                            disabled={!isRunning}
                            onClick={() => { handleRestart(contextMenu.instanceId); setContextMenu(null); }}
                            className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors text-left ${!isRunning
@@ -9163,6 +9295,7 @@ export default function App() {
                            <RotateCcw className="w-4 h-4" /> Restart
                         </button>
                         <button
+                           role="menuitem"
                            disabled={!isRunning}
                            onClick={(e) => { handleStop(contextMenu.instanceId, e as any); setContextMenu(null); }}
                            className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors text-left ${!isRunning
@@ -9174,6 +9307,7 @@ export default function App() {
                            <Square className="w-4 h-4" /> Stop
                         </button>
                         <button
+                           role="menuitem"
                            disabled={!isRunning}
                            onClick={(e) => { handleKill(contextMenu.instanceId, e as any); setContextMenu(null); }}
                            className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors text-left ${!isRunning
@@ -9191,18 +9325,21 @@ export default function App() {
                <div className="h-px bg-control-strong my-1"></div>
 
                <button
+                  role="menuitem"
                   onClick={() => { setSelectedId(contextMenu.instanceId); openEditModal(); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <List className="w-4 h-4" /> Edit...
                </button>
                <button
+                  role="menuitem"
                   onClick={() => { handleChangeGroup(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Tag className="w-4 h-4 text-info" /> Change Group...
                </button>
                <button
+                  role="menuitem"
                   onClick={() => {
                      setIsGlobalBrowser(false);
                      setIsEditModalOpen(true);
@@ -9215,6 +9352,7 @@ export default function App() {
                   <Folder className="w-4 h-4" /> Files
                </button>
                <button
+                  role="menuitem"
                   onClick={() => { handleExport(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center justify-between px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
@@ -9224,22 +9362,24 @@ export default function App() {
                   <ChevronRight className="w-3.5 h-3.5 opacity-50" />
                </button>
                <button
+                  role="menuitem"
                   onClick={() => { handleDuplicate(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Copy className="w-4 h-4" /> Duplicate
                </button>
                <button
+                  role="menuitem"
                   onClick={() => { setDeleteTarget(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-danger hover:bg-danger-solid-hover hover:text-on-solid transition-colors text-left"
                >
                   <Trash2 className="w-4 h-4" /> Delete
                </button>
-            </div>
+            </Menu>
          )}
          {dialog && (
             <div onMouseDown={onBackdrop(() => dialog.onResult(null))} className="fixed inset-0 z-[2000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200">
-               <div role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-message" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
+               <DialogPanel key={`${dialog.title}\n${dialog.message}`} role="alertdialog" labelledBy="dialog-title" describedBy="dialog-message" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
                   <div className="px-6 py-4 border-b border-line bg-surface flex items-center gap-3 shrink-0">
                      {dialog.type === 'alert' && (dialog.kind === "info"
                         ? <Info className="w-5 h-5 text-accent-text" />
@@ -9308,16 +9448,16 @@ export default function App() {
                         {dialog.confirmLabel || "OK"}
                      </button>
                   </div>
-               </div>
+               </DialogPanel>
             </div>
          )}
          {isExportModalOpen && (
             <div onMouseDown={onBackdrop(() => { if (!isExporting) closeExport(); })} className="fixed inset-0 z-[1000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200">
-               <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-200">
+               <DialogPanel labelledBy="export-title" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in duration-200">
                   <div className="px-6 py-4 border-b border-line bg-surface flex items-center justify-between">
                      <div className="flex items-center gap-2">
                         <Share className="w-5 h-5 text-info" />
-                        <h3 className="font-bold text-strong tracking-wide uppercase text-[11px] tracking-widest">Export Instance</h3>
+                        <h3 id="export-title" className="font-bold text-strong tracking-wide uppercase text-[11px] tracking-widest">Export Instance</h3>
                      </div>
                      <button
                         onClick={closeExport}
@@ -9424,7 +9564,7 @@ export default function App() {
                         {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Share className="w-3.5 h-3.5" />} {isExporting ? "Preparing…" : "Export"}
                      </button>
                   </div>
-               </div>
+               </DialogPanel>
             </div>
          )}
          <input
@@ -9448,7 +9588,7 @@ export default function App() {
          {/* System Update Progress Overlay Modal */}
          {updateProgressState && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center bg-overlay animate-in fade-in duration-200 select-none p-4">
-               <div className="bg-panel border border-line rounded-2xl p-8 max-w-lg w-full shadow-2xl space-y-6 text-center animate-in zoom-in-95 duration-200">
+               <DialogPanel labelledBy="update-title" className="bg-panel border border-line rounded-2xl p-8 max-w-lg w-full shadow-2xl space-y-6 text-center animate-in zoom-in-95 duration-200">
                   {/* Status Icon */}
                   <div className="flex justify-center">
                      {updateProgressState.stage === "success" ? (
@@ -9468,7 +9608,7 @@ export default function App() {
 
                   {/* Title and Message */}
                   <div className="space-y-2">
-                     <h3 className="text-xl font-bold text-strong tracking-tight">
+                     <h3 id="update-title" className="text-xl font-bold text-strong tracking-tight">
                         {updateProgressState.stage === "success"
                            ? "Update Completed!"
                            : updateProgressState.stage === "error"
@@ -9539,7 +9679,7 @@ export default function App() {
                         Please keep this browser window open while Isopod updates. All server instances and data remain safe.
                      </p>
                   )}
-               </div>
+               </DialogPanel>
             </div>
          )}
 

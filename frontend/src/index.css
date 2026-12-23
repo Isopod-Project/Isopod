@@ -160,6 +160,20 @@ body {
     cursor: not-allowed !important;
 }
 
+/* The item the keyboard is on (#330). Outside any layer, so it wins from `outline-none`. */
+:focus-visible {
+    outline: 2px solid var(--color-accent-text);
+    outline-offset: 2px;
+}
+/* Inside the edge, where a list or a scrolling box would cut the line off */
+:is(input, select, textarea, [role="menuitem"], [role="radio"], [role="tab"], [data-file-row], td button, nav button):focus-visible {
+    outline-offset: -2px;
+}
+/* A window or menu gets the focus so Tab starts inside it; it isn't something to press */
+[tabindex="-1"]:is([role="dialog"], [role="alertdialog"], [role="menu"]):focus-visible {
+    outline: none;
+}
+
 @keyframes slideInFromTop {
   from {
     transform: translateY(-8px);

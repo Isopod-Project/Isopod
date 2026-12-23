@@ -29,7 +29,7 @@ test.describe("Instance actions report failures", () => {
     )
     await page.goto("/")
     await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
-    await page.getByRole("button", { name: "Duplicate" }).click()
+    await page.getByRole("menuitem", { name: "Duplicate" }).click()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText(/An instance with that name already exists/)).toBeVisible()
   })

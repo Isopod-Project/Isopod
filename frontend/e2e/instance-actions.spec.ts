@@ -288,7 +288,7 @@ test.describe("Instance context menu", () => {
 
   test("Rename sends the new name", async ({ page }) => {
     const renames = recordPosts(page, "**/api/instances/alpha/rename")
-    await menu(page).getByRole("button", { name: "Rename" }).click()
+    await menu(page).getByRole("menuitem", { name: "Rename" }).click()
     const input = page.locator("#dialog-input")
     await expect(input).toHaveValue("Alpha Server")
     await input.fill("Renamed Server")
@@ -301,7 +301,7 @@ test.describe("Instance context menu", () => {
     await page.route("**/api/instances/alpha/rename", (route) =>
       route.fulfill({ status: 400, json: { detail: "Instance with that name already exists" } }),
     )
-    await menu(page).getByRole("button", { name: "Rename" }).click()
+    await menu(page).getByRole("menuitem", { name: "Rename" }).click()
     await page.locator("#dialog-input").fill("Beta Server")
     await page.locator("#dialog-input").press("Enter")
     await expect(page.getByText("Instance with that name already exists")).toBeVisible()
@@ -309,7 +309,7 @@ test.describe("Instance context menu", () => {
 
   test("Rename with the same name sends nothing", async ({ page }) => {
     const renames = recordPosts(page, "**/api/instances/alpha/rename")
-    await menu(page).getByRole("button", { name: "Rename" }).click()
+    await menu(page).getByRole("menuitem", { name: "Rename" }).click()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.locator("#dialog-input")).toHaveCount(0)
     expect(renames).toEqual([])
@@ -317,7 +317,7 @@ test.describe("Instance context menu", () => {
 
   test("Change Group moves the server to the chosen group", async ({ page }) => {
     const moves = recordPosts(page, "**/api/instances/alpha/group")
-    await menu(page).getByRole("button", { name: "Change Group..." }).click()
+    await menu(page).getByRole("menuitem", { name: "Change Group..." }).click()
     await page.locator("#dialog-select").selectOption("Survival")
     await page.getByRole("button", { name: "OK" }).click()
     await expect.poll(() => moves).toEqual([{ group: "Survival" }])
@@ -325,7 +325,7 @@ test.describe("Instance context menu", () => {
 
   test("Change Group can create a new group", async ({ page }) => {
     const moves = recordPosts(page, "**/api/instances/alpha/group")
-    await menu(page).getByRole("button", { name: "Change Group..." }).click()
+    await menu(page).getByRole("menuitem", { name: "Change Group..." }).click()
     await page.locator("#dialog-select").selectOption("+ New Group...")
     await page.getByRole("button", { name: "OK" }).click()
     await page.locator("#dialog-input").fill("Creative")
@@ -335,45 +335,45 @@ test.describe("Instance context menu", () => {
 
   test("Change Icon asks for an image", async ({ page }) => {
     const chooser = page.waitForEvent("filechooser")
-    await menu(page).getByRole("button", { name: "Change Icon" }).click()
+    await menu(page).getByRole("menuitem", { name: "Change Icon" }).click()
     expect((await chooser).isMultiple()).toBe(false)
   })
 
   test("Start starts the server; Restart, Stop and Force Kill are disabled while it is offline", async ({ page }) => {
     const starts = recordPosts(page, "**/api/instances/alpha/start")
-    await expect(menu(page).getByRole("button", { name: "Restart" })).toBeDisabled()
-    await expect(menu(page).getByRole("button", { name: "Stop" })).toBeDisabled()
-    await expect(menu(page).getByRole("button", { name: "Force Kill" })).toBeDisabled()
-    await menu(page).getByRole("button", { name: "Start", exact: true }).click()
+    await expect(menu(page).getByRole("menuitem", { name: "Restart" })).toBeDisabled()
+    await expect(menu(page).getByRole("menuitem", { name: "Stop" })).toBeDisabled()
+    await expect(menu(page).getByRole("menuitem", { name: "Force Kill" })).toBeDisabled()
+    await menu(page).getByRole("menuitem", { name: "Start", exact: true }).click()
     await expect.poll(() => starts.length).toBe(1)
     await expect(menu(page)).toBeHidden()
   })
 
   test("Edit... opens the Edit window", async ({ page }) => {
-    await menu(page).getByRole("button", { name: "Edit..." }).click()
+    await menu(page).getByRole("menuitem", { name: "Edit..." }).click()
     await expect(page.getByRole("heading", { name: "Editing: Alpha Server" })).toBeVisible()
   })
 
   test("Files opens the instance's files", async ({ page }) => {
-    await menu(page).getByRole("button", { name: "Files", exact: true }).click()
+    await menu(page).getByRole("menuitem", { name: "Files", exact: true }).click()
     await expect(page.getByTitle("New Folder")).toBeVisible()
   })
 
   test("Export... opens the Export window", async ({ page }) => {
-    await menu(page).getByRole("button", { name: "Export..." }).click()
+    await menu(page).getByRole("menuitem", { name: "Export..." }).click()
     await expect(page.getByText("Export Instance")).toBeVisible()
   })
 
   test("Duplicate suggests a name and creates the copy", async ({ page }) => {
     const copies = recordPosts(page, "**/api/instances/alpha/duplicate")
-    await menu(page).getByRole("button", { name: "Duplicate" }).click()
+    await menu(page).getByRole("menuitem", { name: "Duplicate" }).click()
     await expect(page.locator("#dialog-input")).toHaveValue("Copy of Alpha Server")
     await page.getByRole("button", { name: "OK" }).click()
     await expect.poll(() => copies).toEqual([{ name: "Copy of Alpha Server" }])
   })
 
   test("Delete asks before deleting", async ({ page }) => {
-    await menu(page).getByRole("button", { name: "Delete" }).click()
+    await menu(page).getByRole("menuitem", { name: "Delete" }).click()
     await expect(page.getByRole("heading", { name: "Delete Alpha Server?" })).toBeVisible()
   })
 })
@@ -393,18 +393,18 @@ test.describe("Instance context menu on a running server", () => {
   test("Restart, Stop and Force Kill are offered, Start is disabled", async ({ page }) => {
     const stops = recordPosts(page, "**/api/instances/alpha/stop")
     const menu = page.locator(".z-\\[1000\\]").filter({ hasText: "Rename" })
-    await expect(menu.getByRole("button", { name: "Start", exact: true })).toBeDisabled()
-    await expect(menu.getByRole("button", { name: "Restart" })).toBeEnabled()
-    await expect(menu.getByRole("button", { name: "Force Kill" })).toBeEnabled()
-    await menu.getByRole("button", { name: "Stop" }).click()
+    await expect(menu.getByRole("menuitem", { name: "Start", exact: true })).toBeDisabled()
+    await expect(menu.getByRole("menuitem", { name: "Restart" })).toBeEnabled()
+    await expect(menu.getByRole("menuitem", { name: "Force Kill" })).toBeEnabled()
+    await menu.getByRole("menuitem", { name: "Stop" }).click()
     await expect.poll(() => stops.length).toBe(1)
   })
 
   test("Rename asks to stop the server first", async ({ page }) => {
     const renames = recordPosts(page, "**/api/instances/alpha/rename")
     const menu = page.locator(".z-\\[1000\\]").filter({ hasText: "Rename" })
-    await expect(menu.getByRole("button", { name: "Stop" })).toBeEnabled()
-    await menu.getByRole("button", { name: "Rename" }).click()
+    await expect(menu.getByRole("menuitem", { name: "Stop" })).toBeEnabled()
+    await menu.getByRole("menuitem", { name: "Rename" }).click()
     await expect(page.getByText("Stop the server before renaming it.")).toBeVisible()
     await expect(page.locator("#dialog-input")).toHaveCount(0)
     expect(renames).toEqual([])

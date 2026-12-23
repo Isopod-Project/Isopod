@@ -102,7 +102,7 @@ test.describe("Mod homepage URL validation and window isolation (#220)", () => {
     // Disabled valid HTTP mod via right-click context menu
     await row(page, "Disabled Good Mod").click({ button: "right" })
     const menu = page.getByRole("menu")
-    const menuButton = menu.getByRole("button", { name: "View Homepage" })
+    const menuButton = menu.getByRole("menuitem", { name: "View Homepage" })
     await expect(menuButton).toBeEnabled()
     await menuButton.click()
 
@@ -116,7 +116,7 @@ test.describe("Mod homepage URL validation and window isolation (#220)", () => {
       await row(page, modName).click()
       await expect(page.getByRole("button", { name: "View Homepage" })).toBeDisabled()
       await row(page, modName).click({ button: "right" })
-      await expect(page.getByRole("menu").getByRole("button", { name: "View Homepage" })).toBeDisabled()
+      await expect(page.getByRole("menu").getByRole("menuitem", { name: "View Homepage" })).toBeDisabled()
       await page.keyboard.press("Escape")
     }
 

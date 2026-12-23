@@ -143,9 +143,9 @@ test.describe("Custom instance: world settings", () => {
     await selectWith(page, "FLAT").selectOption("FLAT")
     await selectWith(page, "hard").selectOption("hard")
     await selectWith(page, "creative").selectOption("creative")
-    const structures = page.getByRole("button", { name: "Enabled" })
+    const structures = page.getByRole("switch", { name: "Generate Structures" })
     await structures.click()
-    await expect(page.getByRole("button", { name: "Disabled" })).toBeVisible()
+    await expect(structures).not.toBeChecked()
 
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
@@ -164,7 +164,7 @@ test.describe("Custom instance: world settings", () => {
     await expect(page.getByText("No players added yet. The whitelist is off, so anyone can join.")).toBeVisible()
     await expect(page.getByText(/blocked until added/)).toHaveCount(0)
 
-    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch").click()
     await expect(page.getByText("No players added yet. Everyone will be blocked until added to the whitelist.")).toBeVisible()
   })
 
@@ -183,7 +183,7 @@ test.describe("Custom instance: world settings", () => {
     await expect(page.getByText("Allowed Players (1)")).toBeVisible()
 
     await expect(page.getByText("Whitelist inactive (players saved to server roster)")).toBeVisible()
-    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch").click()
     await expect(page.getByText("Whitelist active")).toBeVisible()
 
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
