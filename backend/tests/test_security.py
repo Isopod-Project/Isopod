@@ -100,6 +100,7 @@ class PublicAddressTests(unittest.TestCase):
         for scheme, origin, host, public, secure in (
                 ("https", None, "x", None, True), ("http", None, "isopod.example.com", None, False),
                 ("http", self.PUBLIC, "isopod:8000", self.PUBLIC, True),  # the proxy rewrote Host
+                ("http", self.PUBLIC + "/", "isopod:8000", self.PUBLIC, True),
                 ("http", None, "isopod.example.com", self.PUBLIC, True), ("http", None, "isopod.example.com:443", self.PUBLIC, True),
                 ("http", "http://192.168.1.5:8000", "192.168.1.5:8000", self.PUBLIC, False),
                 ("http", "http://isopod.example.com", "isopod.example.com", self.PUBLIC, False),

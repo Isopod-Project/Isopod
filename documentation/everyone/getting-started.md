@@ -128,7 +128,7 @@ Caddy renews certificates by itself. To use another certificate, set `ISOPOD_TLS
 
 If port 443 or 80 is taken, set `ISOPOD_HTTPS_PORT` and `ISOPOD_HTTP_PORT`, and put the HTTPS port in the address too: `ISOPOD_PUBLIC_URL=https://isopod.home.arpa:8443`.
 
-**With your own reverse proxy.** Set `ISOPOD_PUBLIC_URL` to the address you open. Isopod needs it to mark its cookies as HTTPS-only and to refuse requests from other websites. It ignores `X-Forwarded-*` headers, so there's no list of trusted proxies to keep. The proxy has to serve Isopod at the root of a host name, let large uploads through, and pass the console on without buffering. For nginx:
+**With your own reverse proxy.** Set `ISOPOD_PUBLIC_URL` to the address you open, and `ISOPOD_BIND=127.0.0.1` so nobody can go around the proxy over plain HTTP. If the proxy runs on another machine, bind Isopod to an address only the proxy can reach, or let only the proxy through your firewall. Isopod needs it to mark its cookies as HTTPS-only and to refuse requests from other websites. It ignores `X-Forwarded-*` headers, so there's no list of trusted proxies to keep. The proxy has to serve Isopod at the root of a host name, let large uploads through, and pass the console on without buffering. For nginx:
 
 ```nginx
 location / {
@@ -210,7 +210,7 @@ docker compose up -d --build
 
 These commands also apply changes to the Compose file, such as the log size limit on Isopod's own container. **Update Now** doesn't. Servers made by older versions get their log limit the next time you start them.
 
-Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
+Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. If you use the [Caddy setup](#https), use the same `-f` files as when you started it, including `-f docker/isopod-compose.https.yml`, or Caddy can lose its connection to Isopod. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
 
 ## 🦀 Features at a Glance
 - **Instance Creation**: Quickly spin up new Minecraft servers. Pick a **Group** in the Add Instance window (or **+ New Group...**) to file the new server under it; right-click a server and choose **Move to Folder** to change it later. Custom server icons accept valid PNG, JPEG, WebP, GIF, BMP, or ICO images up to 5 MB (up to 4096×4096 pixels) and are converted to a 64×64 PNG for both the dashboard and Minecraft; invalid uploads are rejected while keeping the previous icon.

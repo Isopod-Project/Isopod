@@ -4,12 +4,13 @@
     python scripts/test_https.py [--image isopod:backend-test]
 
 Starts Isopod and Caddy as a Compose project of its own, on free ports, and removes both afterwards. Needs the
-Isopod image and Docker Compose 2.24 or newer. Isopod runs this checkout's backend, without its inner Docker, which logging in doesn't need.
+Isopod image and Docker Compose 2.24.4 or newer. Isopod runs this checkout's backend, without its inner Docker, which logging in doesn't need.
 """
 import argparse
 import http.client
 import json
 import os
+import secrets
 import socket
 import ssl
 import subprocess
@@ -19,9 +20,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROJECT = "isopod-https-test"
 NAME = "isopod.test"
-LOGIN = {"username": "tester", "password": "https-test-only"}
+LOGIN = {"username": "tester", "password": secrets.token_urlsafe(16)}
 
 
 def free_port() -> int:
@@ -73,6 +73,7 @@ def check(what: str, ok: bool, detail="") -> None:
 
 
 def run(base: str, image: str) -> None:
+    project = f"isopod-https-test-{secrets.token_hex(4)}"
     https_port, http_port, direct_port = free_port(), free_port(), free_port()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         override = Path(tmp) / "test.yml"
@@ -81,39 +82,46 @@ def run(base: str, image: str) -> None:
   isopod:
     image: {image}
     build: !reset null
-    container_name: {PROJECT}
+    container_name: {project}
     restart: "no"
     entrypoint: !override [uvicorn, backend.main:app, --host, 0.0.0.0, --port, "8000"]
     volumes: !override ["{(ROOT / 'backend').as_posix()}:/app/backend:ro"]
     ports: !override ["127.0.0.1:{direct_port}:8000"]
     devices: !reset []
+    cap_add: !reset []
+    security_opt: !override ["no-new-privileges:true"]
     environment:
       SERVERS_DIR: /tmp/servers
       ISOPOD_DOCKER_MODE: dind
       DOCKER_HOST: tcp://127.0.0.1:1
   caddy:
-    container_name: {PROJECT}-caddy
+    container_name: {project}-caddy
     restart: "no"
+    ports: !override ["127.0.0.1:{https_port}:{https_port}", "127.0.0.1:{http_port}:80"]
 """, encoding="utf-8")
         env = {**os.environ, "ISOPOD_PUBLIC_URL": f"https://{NAME}:{https_port}", "ISOPOD_HTTPS_PORT": str(https_port),
                "ISOPOD_HTTP_PORT": str(http_port), "ISOPOD_PORT": str(direct_port), "ISOPOD_BIND": "127.0.0.1", "ISOPOD_TLS": "internal"}
         files = [arg for f in (ROOT / base, ROOT / "docker" / "isopod-compose.https.yml", override) for arg in ("-f", str(f))]
 
         def compose(*args: str, fail: bool = True) -> str:
-            result = subprocess.run(["docker", "compose", "-p", PROJECT, *files, *args], env=env, capture_output=True, text=True, errors="replace")
+            result = subprocess.run(["docker", "compose", "-p", project, *files, *args], env=env, capture_output=True, text=True, errors="replace")
             if fail and result.returncode:
                 raise SystemExit(f"docker compose {args[0]} failed:\n{result.stderr}{result.stdout}")
             return result.stdout
         try:
             configured = json.loads(compose("config", "--format", "json"))
             check("Compose accepts the overlay", configured["services"]["isopod"].get("network_mode") is None, configured)
+            isopod, caddy = configured["services"]["isopod"], configured["services"]["caddy"]
+            check("the test is only reachable from this machine, without extra rights",
+                  all(p.get("host_ip") == "127.0.0.1" for p in isopod["ports"] + caddy["ports"])
+                  and not any(isopod.get(k) for k in ("cap_add", "devices", "privileged")), configured)
             compose("up", "-d", "--no-build")
             walk(compose, https_port, http_port, direct_port)
         except BaseException:
             print(compose("logs", "--tail", "40", fail=False), file=sys.stderr)
             raise
         finally:
-            compose("down", "-v", "--timeout", "2", fail=False)
+            compose("down", "-v", "--timeout", "2")
 
 
 def walk(compose, https_port: int, http_port: int, direct_port: int) -> None:

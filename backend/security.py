@@ -21,11 +21,15 @@ from starlette.responses import JSONResponse
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
+def normalize_origin(origin: str) -> str:
+    return origin.strip().rstrip("/").lower()
+
+
 def parse_origins(value: Optional[str]) -> List[str]:
     """Split the env var into normalized origins ("scheme://host[:port]", no trailing slash)."""
     origins = []
     for raw in (value or "").split(","):
-        origin = raw.strip().rstrip("/").lower()
+        origin = normalize_origin(raw)
         if origin and origin not in origins:
             origins.append(origin)
     return origins
@@ -37,7 +41,7 @@ def allowed_origins_from_env() -> List[str]:
 
 def public_origin_from_env() -> Optional[str]:
     """The https:// address people open when a proxy adds HTTPS (ISOPOD_PUBLIC_URL), as an origin (#229)."""
-    value = (os.getenv("ISOPOD_PUBLIC_URL") or "").strip().rstrip("/").lower()
+    value = normalize_origin(os.getenv("ISOPOD_PUBLIC_URL") or "")
     if not value:
         return None
     try:
@@ -60,7 +64,7 @@ def came_over_https(scheme: str, origin: Optional[str], host: Optional[str], pub
         return False
     # A proxy can rewrite Host, but not Origin, which browsers send with every POST
     if origin:
-        return origin.strip().lower() == public_origin
+        return normalize_origin(origin) == public_origin
     return is_public_host(host, public_origin)
 
 
@@ -81,7 +85,7 @@ def header(scope, name: bytes) -> Optional[str]:
 
 def is_origin_allowed(origin: str, host: Optional[str], allowed: Iterable[str]) -> bool:
     """Same-origin (the Origin's host:port matches the Host header) or listed in `allowed`."""
-    origin = origin.strip().rstrip("/").lower()
+    origin = normalize_origin(origin)
     if origin in allowed:
         return True
     if not host:
@@ -118,7 +122,7 @@ class OriginGuardMiddleware:
     def _allows(self, origin: str, host: Optional[str]) -> bool:
         if is_public_host(host, self.public_origin):
             # The scheme is known here, so http://name is another site than https://name
-            return origin.strip().rstrip("/").lower() in self.allowed
+            return normalize_origin(origin) in self.allowed
         return is_origin_allowed(origin, host, self.allowed)
 
     async def __call__(self, scope, receive, send):

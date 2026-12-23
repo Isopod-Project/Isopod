@@ -319,7 +319,7 @@ Isopod itself serves plain HTTP. A proxy adds HTTPS, for example Caddy with `doc
 - **Origin check:** the public address is always allowed as an origin. For requests sent to it, `http://` pages of the same name are refused.
 - **What it doesn't do:** HTTPS hides passwords and sessions from the network. It doesn't limit who can reach the login page or what a logged-in user can do to the host.
 
-`python scripts/test_https.py` starts Isopod and Caddy in throwaway containers with both Compose files, and checks the certificate, setup, login, logout, cookies, origin check and faked headers. CI runs it too.
+`python scripts/test_https.py` (Docker Compose 2.24.4 or newer) starts Isopod and Caddy in throwaway containers with both Compose files, and checks the certificate, setup, login, logout, cookies, origin check and faked headers. CI runs it too.
 
 ---
 
