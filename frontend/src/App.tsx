@@ -143,7 +143,6 @@ interface ModSearchHit {
    id: string;
    name?: string;
    icon_url?: string | null;
-   latest_version?: string;
    summary?: string | null;
    url?: string | null;
    // False for CurseForge mods whose author only allows downloads through the CurseForge app
@@ -448,7 +447,7 @@ export default function App() {
    const [modListView, setModListView] = useState<"list" | "search">("list");
    const [installedModsMeta, setInstalledModsMeta] = useState<any[]>([]);
    const latestModsMetaRef = useRef(0);
-   const [modMetaCache, setModMetaCache] = useState<Record<string, { name?: string; icon_url?: string; latest_version?: string }>>({});
+   const [modMetaCache, setModMetaCache] = useState<Record<string, { name?: string; icon_url?: string }>>({});
    const [isMetaLoading, setIsMetaLoading] = useState(false);
    const [instanceMods, setInstanceMods] = useState<InstanceModItem[]>([]);
    const [isInstanceModsLoading, setIsInstanceModsLoading] = useState(false);
@@ -2308,8 +2307,7 @@ export default function App() {
                   if (item.id) {
                      updated[item.id.toLowerCase()] = {
                         name: item.name,
-                        icon_url: item.icon_url,
-                        latest_version: item.latest_version
+                        icon_url: item.icon_url
                      };
                   }
                }
@@ -2356,8 +2354,7 @@ export default function App() {
                   if (item.id) {
                      updated[item.id.toLowerCase()] = {
                         name: item.name,
-                        icon_url: item.icon_url,
-                        latest_version: item.latest_version
+                        icon_url: item.icon_url
                      };
                   }
                }
@@ -2911,8 +2908,7 @@ export default function App() {
    const cacheModMeta = (res: ModSearchHit) => {
       const meta = {
          name: res.name || res.id,
-         icon_url: res.icon_url || undefined,
-         latest_version: res.latest_version || "-"
+         icon_url: res.icon_url || undefined
       };
       setModMetaCache(prev => ({
          ...prev,
@@ -2928,7 +2924,7 @@ export default function App() {
          filename: `${id}.jar`,
          id,
          name: isMain ? (res.name || id) : (modMetaCache[id.toLowerCase()]?.name || id),
-         version: isMain ? (res.latest_version || "-") : "-",
+         version: "-",
          enabled: true,
          size: 0,
          modified: Date.now() / 1000,
@@ -6667,7 +6663,7 @@ export default function App() {
                                                          }
 
                                                          // Resolving version
-                                                         let displayVersion = mod.version && mod.version !== "-" ? mod.version : (cached?.latest_version || meta?.latest_version || "-");
+                                                         let displayVersion = mod.version || "-";
                                                          if (displayVersion === "-") {
                                                             const vm = mod.filename.replace(/\.jar(\.disabled)?$/i, '').match(/[-_vV](\d+(\.\d+).*)$/);
                                                             if (vm) displayVersion = vm[1];

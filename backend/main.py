@@ -5216,8 +5216,7 @@ async def get_mods_metadata(modrinth_ids: str = "", cf_ids: str = "", modrinth_m
                                 "downloads": project.get("downloads", 0),
                                 "url": f"https://modrinth.com/mod/{project['slug']}",
                                 "provider": "modrinth",
-                                "mc_versions": project.get("game_versions", [])[:3],
-                                "latest_version": project.get("latest_version", "Unknown"),
+                                "mc_versions": project.get("game_versions") or [],
                                 "is_client_only": project.get("server_side") == "unsupported"
                             }
                             mod_metadata_cache[project["slug"]] = meta
@@ -5803,8 +5802,6 @@ def _scan_mod_files_on_disk(
                 vm = re.search(r'[-_vV](\d+(\.\d+).*)$', clean_stem)
                 if vm:
                     version_str = vm.group(1)
-                elif cached and cached.get("latest_version"):
-                    version_str = cached.get("latest_version")
                 else:
                     version_str = "-"
 
@@ -5905,7 +5902,6 @@ async def list_instance_mods(instance_id: str):
                     seen_ids.add(mid.lower())
                     cached = mod_metadata_cache.get(mid.lower())
                     name = cached.get("name", mid) if cached else mid
-                    version = cached.get("latest_version", "-") if cached else "-"
                     icon_url = cached.get("icon_url") if cached else None
                     url = safe_http_url(cached.get("url") if cached else None) or safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mid, safe='')}")
                     summary = cached.get("summary") if cached else None
@@ -5914,7 +5910,7 @@ async def list_instance_mods(instance_id: str):
                         "filename": f"{mid}.jar" if is_en else f"{mid}.jar.disabled",
                         "id": mid,
                         "name": name,
-                        "version": version,
+                        "version": "-",
                         "enabled": is_en,
                         "size": 0,
                         "modified": 0,
