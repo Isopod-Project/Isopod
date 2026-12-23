@@ -108,6 +108,23 @@ test.describe("Modpack updates", () => {
     await expect(banner).toContainText("Changes in 2.0.0")
   })
 
+  test("every version can be reached in a small window", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await routeInstance(page)
+    const versions = Array.from({ length: 12 }, (_, i) => version(`v${i}`, `0.${i}.0`, "1.20.1", "2025-12-01T00:00:00Z"))
+    const latest = { ...NEW, changelog: "A long line of changes.\n".repeat(40) }
+    for (const update of [true, false]) {
+      await page.route("**/api/instances/alpha/modpack/status*", (route) => route.fulfill({
+        json: { ...STATUS, latest, update_available: update, versions: [latest, OLD, ...versions] },
+      }))
+      await openModpackTab(page)
+      const list = page.getByRole("list").filter({ hasText: "0.11.0" })
+      expect((await list.boundingBox())!.height).toBeGreaterThan(400)
+      await list.getByRole("listitem").last().getByRole("button").last().click()
+      await expect(confirmDialog(page)).toBeVisible()
+    }
+  })
+
   test("changelogs open from the version list", async ({ page }) => {
     await routeInstance(page)
     await openModpackTab(page)

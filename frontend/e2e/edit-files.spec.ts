@@ -57,6 +57,68 @@ test.describe("Files tab", () => {
     await expect(row(page, "server.properties")).toBeVisible()
   })
 
+  test("a folder that can't be loaded shows an error instead of the old files", async ({ page, errors }) => {
+    errors.expect(/500/, /Failed to fetch files/)
+    await page.route("**/api/instances/alpha/files?path=world", (route) =>
+      route.fulfill({ status: 500, json: { detail: "The disk didn't answer." } }), { times: 1 })
+    await row(page, "world").dblclick()
+    const alert = page.getByRole("alert")
+    await expect(alert).toContainText("Couldn't load this folder")
+    await expect(alert).toContainText("The disk didn't answer.")
+    await expect(row(page, "server.properties")).toHaveCount(0)
+    await expect(page.getByText("Empty folder")).toHaveCount(0)
+    await page.getByRole("button", { name: "Retry" }).click()
+    await expect(row(page, "level.dat")).toBeVisible()
+    await expect(alert).toHaveCount(0)
+  })
+
+  test("an upload that ends after another folder was opened doesn't go back", async ({ page }) => {
+    let finish = () => {}
+    const waiting = new Promise<void>((done) => { finish = done })
+    await page.route("**/api/instances/alpha/files/upload", async (route) => {
+      await waiting
+      await route.fulfill({ json: { ok: true } })
+    })
+    await row(page, "world").dblclick()
+    await expect(row(page, "level.dat")).toBeVisible()
+    const uploaded = page.waitForResponse("**/api/instances/alpha/files/upload")
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "big.txt", mimeType: "text/plain", buffer: Buffer.from("x") })
+    await page.getByText("root", { exact: true }).click()
+    await expect(row(page, "server.properties")).toBeVisible()
+    const refreshed = page.waitForRequest("**/api/instances/alpha/files?path=*")
+    finish()
+    await uploaded
+    expect((await refreshed).url()).toMatch(/path=\.$/)
+    await expect(row(page, "server.properties")).toBeVisible()
+  })
+
+  test("an upload that ends while another server's files load doesn't show the old ones", async ({ page }) => {
+    let finishUpload = () => {}
+    let finishList = () => {}
+    await page.route("**/api/instances/alpha/files/upload", async (route) => {
+      await new Promise<void>((done) => { finishUpload = done })
+      await route.fulfill({ json: { ok: true } })
+    })
+    await page.route("**/api/instances/beta/files?**", async (route) => {
+      await new Promise<void>((done) => { finishList = done })
+      await route.fulfill({ json: { path: ".", items: [file("beta.txt")] } })
+    })
+    const uploaded = page.waitForResponse("**/api/instances/alpha/files/upload")
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "big.txt", mimeType: "text/plain", buffer: Buffer.from("x") })
+    await page.keyboard.press("Escape")
+    await page.getByRole("main").getByText("Beta Server").click()
+    const asked = page.waitForRequest("**/api/instances/beta/files?**")
+    await page.locator("aside").getByRole("button", { name: "Folder" }).click()
+    await asked
+    finishUpload()
+    await uploaded
+    await page.waitForTimeout(300)
+    await expect(page.getByText("Scanning directory...")).toBeVisible()
+    await expect(row(page, "server.properties")).toHaveCount(0)
+    finishList()
+    await expect(row(page, "beta.txt")).toBeVisible()
+  })
+
   test("double-clicking a text file shows its content, and the viewer closes", async ({ page }) => {
     await row(page, "server.properties").dblclick()
     await expect(page.getByText("motd=Hello from the test")).toBeVisible()

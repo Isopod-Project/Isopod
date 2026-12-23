@@ -226,6 +226,58 @@ test.describe("Versions tab", () => {
     expect(env).toMatchObject({ VERSION: "1.21.1", MODRINTH_PROJECTS: "sodium" })
   })
 
+  test("a failed check isn't shown as all clear, and continuing keeps the mods", async ({ page, errors }) => {
+    errors.expect(/502/, /Compatibility check failed/)
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ status: 502, json: { detail: "Modrinth is down." } }))
+    await page.getByText("1.21.1", { exact: true }).click()
+    const alert = page.getByRole("alert")
+    await expect(alert).toContainText("Couldn't check mod compatibility")
+    await expect(alert).toContainText("Modrinth is down.")
+    await expect(page.getByText(/No mods detected|verified compatible/)).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Continue anyway" }).click()
+    const env = await saveAndConfirm(page)
+    expect(env).toMatchObject({ VERSION: "1.21.1", MODRINTH_PROJECTS: "sodium" })
+  })
+
+  test("Check again repeats a failed check", async ({ page, errors }) => {
+    errors.expect(/502/, /Compatibility check failed/)
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ status: 502, json: { detail: "no" } }), { times: 1 })
+    await page.getByText("1.21.1", { exact: true }).click()
+    await page.getByRole("button", { name: "Check again" }).click()
+    await expect(page.getByText("1 Mods verified compatible.")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toBeVisible()
+    await expect(page.getByRole("alert")).toHaveCount(0)
+  })
+
+  test("mods that couldn't be checked are named and kept as they are", async ({ page }) => {
+    await openEdit(page, { ...ENV, MODRINTH_PROJECTS: "sodium:AAAAAAAA,oldmod,lithium:BBBBBBBB" })
+    await page.getByRole("button", { name: "Versions", exact: true }).click()
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ json: {
+      compatible: [{ id: "sodium", provider: "modrinth" }],
+      incompatible: [{ id: "oldmod", provider: "modrinth" }],
+      unchecked: [{ id: "lithium", provider: "modrinth" }],
+    } }))
+    await page.getByText("1.21.1", { exact: true }).click()
+    await expect(page.getByRole("alert")).toContainText("Couldn't check 1 of your mods")
+    await expect(page.getByRole("alert")).toContainText("lithium")
+    await page.getByRole("button", { name: "Continue anyway" }).click()
+    const env = await saveAndConfirm(page)
+    expect(env.MODRINTH_PROJECTS).toBe("sodium,lithium:BBBBBBBB")
+  })
+
+  test("the buttons stay in view with hundreds of unchecked mods", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ json: {
+      compatible: [], incompatible: [], unchecked: Array.from({ length: 300 }, (_, i) => ({ id: `some-long-mod-${i}`, provider: "modrinth" })),
+    } }))
+    await page.getByText("1.21.1", { exact: true }).click()
+    await expect(page.getByRole("alert")).toContainText("some-long-mod-299")
+    await expect(page.getByRole("button", { name: "Continue anyway" })).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole("heading", { name: "Change Minecraft Version" })).toBeInViewport({ ratio: 1 })
+  })
+
   test("Cancel leaves the version alone", async ({ page }) => {
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Cancel" }).click()
@@ -411,10 +463,16 @@ test.describe("Configuration tab", () => {
 })
 
 test.describe("Resource Packs tab", () => {
+  let searches: (string | null)[]
   const PACK = { id: "faithful", name: "Faithful 32x", author: "Faithful", summary: "Textures", downloads: 10, provider: "modrinth" }
 
   test.beforeEach(async ({ page }) => {
-    await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [PACK] }))
+    searches = []
+    await page.route("**/api/mods/search/modrinth?**", (route) => {
+      const params = new URL(route.request().url()).searchParams
+      if (params.get("class_type") === "resourcepack") searches.push(params.get("q"))
+      return route.fulfill({ json: [PACK] })
+    })
     await page.route("**/api/mods/metadata?**", (route) => route.fulfill({ json: [] }))
     await openEdit(page)
     await page.getByRole("button", { name: "Resource Packs", exact: true }).click()
@@ -427,9 +485,95 @@ test.describe("Resource Packs tab", () => {
     await expect(page.getByText("Faithful 32x")).toBeVisible()
     await page.getByRole("button", { name: "Add", exact: true }).click()
     await expect(page.getByText("Added", { exact: true })).toBeVisible()
+    // Adding one doesn't search again for something else
+    await page.waitForTimeout(700)
+    expect(searches.at(-1)).toBe("faithful")
 
     const env = await saveAndConfirm(page)
     expect(env.RESOURCE_PACKS_MODRINTH).toBe("faithful")
+  })
+
+  test("mods are searched only once the mod search is open", async ({ page, errors }) => {
+    errors.expect(/status of 502/, /Mod search failed/)
+    const searches: string[] = []
+    await page.route("**/api/mods/search/modrinth?**", (route) => {
+      if (route.request().url().includes("class_type=resourcepack")) return route.fulfill({ json: [] })
+      searches.push(route.request().url())
+      return route.fulfill({ status: 502, json: { detail: "Modrinth didn't answer." } })
+    })
+    await openEdit(page)
+    await page.waitForTimeout(700)
+    expect(searches).toEqual([])
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await page.getByRole("button", { name: "Download Mods" }).click()
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toBeVisible()
+    expect(searches).toHaveLength(1)
+  })
+
+  test("leaving the mod search drops a search that's waiting or running", async ({ page, errors }) => {
+    errors.expect(/status of 502/, /Mod search failed/)
+    const searches: URLSearchParams[] = []
+    let answer = () => {}
+    const slow = new Promise<void>((resolve) => { answer = resolve })
+    await page.route("**/api/mods/search/modrinth?**", async (route) => {
+      const params = new URL(route.request().url()).searchParams
+      if (params.get("class_type")) return route.fulfill({ json: [] })
+      searches.push(params)
+      if (params.get("q") !== "slow") return route.fulfill({ json: [] })
+      await slow
+      return route.fulfill({ status: 502, json: { detail: "Modrinth didn't answer." } }).catch(() => {})
+    })
+    const searchBox = page.getByPlaceholder("Search for mods...")
+    const versions = page.getByRole("button", { name: "Versions", exact: true })
+    const mods = page.getByRole("button", { name: "Mods", exact: true })
+    await openEdit(page)
+    await mods.click()
+    await page.getByRole("button", { name: "Download Mods" }).click()
+    await expect.poll(() => searches.length).toBe(1)
+
+    // Changing the loader right after typing searches once, for both
+    await searchBox.fill("sodium")
+    await page.locator("select").filter({ hasText: "Any Loader" }).selectOption("QUILT")
+    await page.waitForTimeout(800)
+    expect(searches.slice(1).map((s) => [s.get("q"), s.get("loader")])).toEqual([["sodium", "QUILT"]])
+
+    // Still waiting for the typing to stop
+    await searchBox.fill("never")
+    await versions.click()
+    await page.waitForTimeout(800)
+    expect(searches).toHaveLength(2)
+
+    // Reopened: it's searched now. Then leave one that's running.
+    await mods.click()
+    await expect.poll(() => searches.at(-1)?.get("q")).toBe("never")
+    await searchBox.fill("slow")
+    await expect.poll(() => searches.at(-1)?.get("q")).toBe("slow")
+    await versions.click()
+    const failed = page.waitForResponse((r) => r.status() === 502)
+    answer()
+    await failed
+    await page.waitForTimeout(200)
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toHaveCount(0)
+  })
+
+  test("a failed resource pack search says so and can be retried", async ({ page, errors }) => {
+    errors.expect(/502/, /Resource pack search failed/)
+    let fails = true
+    await page.route("**/api/mods/search/modrinth?*class_type=resourcepack*", (route) => fails
+      ? route.fulfill({ status: 502, json: { detail: "Modrinth is down." } })
+      : route.fulfill({ json: [PACK] }))
+    await page.getByRole("button", { name: "Add Packs" }).click()
+    await page.getByPlaceholder("Search for textures, packs, assets...").fill("faithful")
+    const alert = page.getByRole("alert")
+    await expect(alert).toContainText("Couldn't load resource packs")
+    await expect(alert).toContainText("Modrinth is down.")
+    await expect(page.getByText(/No packs found|Search for a pack above/)).toHaveCount(0)
+    fails = false
+    await page.getByRole("button", { name: "Retry" }).click()
+    await expect(page.getByText("Faithful 32x")).toBeVisible()
+    await expect(alert).toHaveCount(0)
   })
 
   test("Required makes players accept the pack, with the install message", async ({ page }) => {
