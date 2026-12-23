@@ -204,7 +204,7 @@ test.describe("in Console view", () => {
     await page.keyboard.press("Enter")
   }
 
-  test("a rename keeps them, on top of what it changed itself", async ({ page }) => {
+  test("a rename keeps them, on top of what it changed itself", async ({ page, errors }) => {
     await message(page).fill("alpha's")
     await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock: false, current: {}, fields: ["Message", "Difficulty"].map((label) => (
       { key: label.toLowerCase(), env: label === "Message" ? "MOTD" : "DIFFICULTY", label, type: "text", default: "", help: "", options: null, min: null, max: null, max_length: 512 })) } }))
@@ -218,8 +218,11 @@ test.describe("in Console view", () => {
     })
     await page.route("**/api/instances/omega/config", (route) => route.request().method() === "PUT" ? route.fallback()
       : route.fulfill({ json: { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, MOTD: "Omega", SERVER_NAME: "Omega" } } }))
+    errors.expect(/500/, /Failed to fetch config/)
+    await page.route("**/api/instances/omega/config", (route) => route.fulfill({ status: 500, json: { detail: "Busy." } }), { times: 1 })
     await rename(page, "Alpha Server", "Omega")
     await expect(server(page, "Omega")).toHaveAttribute("aria-current", "true")
+    await page.getByRole("button", { name: "Try again" }).click()
     await expect(page.getByLabel("Difficulty")).toHaveValue("hard")
     await expect(message(page)).toHaveValue("Omega")
     await consoleView(page).getByRole("button", { name: "Save Changes" }).click()
@@ -245,7 +248,16 @@ test.describe("in Console view", () => {
     await expect(message(page)).toHaveValue("mine")
   })
 
-  test("a new server with a deleted one's name doesn't get its settings", async ({ page }) => {
+  test("a new server with a deleted one's name gets nothing of it", async ({ page }) => {
+    const releaseDependencies = await hold(page, "**/api/mods/dependencies**", ["fabric-api"])
+    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await consoleView(page).getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
+    await page.getByRole("button", { name: "Add with Deps" }).first().click()
+    const releaseMods = await hold(page, "**/api/instances/alpha/mods", [{ id: "chunky", name: "Chunky", filename: "chunky.jar", enabled: true, source: "file" }])
+    const asked = page.waitForRequest("**/api/instances/alpha/mods")
+    await settings(page)
+    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await asked
     let list = MOCK_INSTANCES
     const fresh = { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, MOTD: "new" } }
     await page.route("**/api/instances/alpha", (route) => { list = [MOCK_INSTANCES[1]]; return route.fulfill({ json: { message: "deleted" } }) })
@@ -257,7 +269,7 @@ test.describe("in Console view", () => {
     await aside(page).getByRole("button", { name: "Delete" }).click()
     await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
     await expect(page.getByRole("main").getByText("Alpha Server")).toHaveCount(0)
-    await page.route("**/api/instances/alpha/config", (route) => route.fulfill({ json: fresh }))
+    await page.route("**/api/instances/alpha/config", (route) => route.request().method() === "PUT" ? route.fallback() : route.fulfill({ json: fresh }))
     await page.getByRole("button", { name: "Add Instance" }).click()
     await page.getByPlaceholder("e.g. My Modded World").fill("Alpha Server")
     await page.getByRole("button", { name: /Next/ }).click()
@@ -267,6 +279,17 @@ test.describe("in Console view", () => {
     await settings(page)
     await expect(message(page)).toHaveValue("new")
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
+    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await page.getByRole("button", { name: "Back to Mods" }).click()
+    const none = page.getByText(/No mods installed/)
+    await expect(none).toBeVisible()
+    const late = Promise.all([page.waitForResponse("**/api/instances/alpha/mods"), page.waitForResponse("**/api/mods/dependencies**")])
+    releaseDependencies()
+    releaseMods()
+    for (const response of await late) await response.finished()
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200))) // time for anything wrong to show up
+    await expect(none).toBeVisible()
+    expect(puts).toEqual([])
   })
 
   test("Update keeps them", async ({ page }) => {

@@ -350,6 +350,10 @@ export default function App() {
    selectedIdRef.current = selectedId;
    const originalConfigRef = useRef<any>(null);
    originalConfigRef.current = originalConfig;
+   const changesAfterRename = useRef<{ id: string; apply: (loaded: any) => any } | null>(null);
+   // Goes up when a server is deleted. A new one can get the same id, and must not get what was meant for the old one.
+   const deletions = useRef<Record<string, number>>({});
+   const deletionsOf = (id: string | null) => deletions.current[id || ""] || 0;
    const configRef = useRef(config);
    configRef.current = config;
    // selectServer as it is now, for what took a while, such as an import
@@ -643,8 +647,8 @@ export default function App() {
                const data = await res.json();
                // Not if another server was selected in the meantime
                if (selectedIdRef.current === id) {
-                  await reloadKeepingChanges(id, data.id);
-                  if (selectedIdRef.current === id) setSelectedId(data.id);
+                  reloadAfterRename(id, data.id);
+                  setSelectedId(data.id);
                }
             } else {
                throw await responseError(res, "Failed to rename instance");
@@ -1296,7 +1300,7 @@ export default function App() {
       try {
          const res = await fetch(`/api/instances/${id}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" });
          if (!res.ok) throw await responseError(res, "Failed to delete instance");
-         forgetConfig(id); // A new server can get the same id
+         forgetDeleted(id);
          setSelectedId(null);
       } catch (err) {
          console.error(err);
@@ -1305,7 +1309,7 @@ export default function App() {
          setDeleteTarget(null);
          if (gone) {
             // Not after the message is closed: it would still be there behind it
-            forgetConfig(id);
+            forgetDeleted(id);
             setSelectedId(null);
             fetchInstances();
          }
@@ -1325,36 +1329,40 @@ export default function App() {
          setOriginalConfig(null);
       }
       latestConfigRequest.current++;
+      changesAfterRename.current = null;
       setSavedUsers(null);
    };
+   const forgetDeleted = (id: string) => {
+      deletions.current[id] = deletionsOf(id) + 1;
+      forgetConfig(id);
+   };
 
-   // A rename changes the server's saved settings, such as its MOTD. Unsaved changes go on top of the new ones.
-   const reloadKeepingChanges = async (id: string, newId: string) => {
+   // A rename changes the server's saved settings, such as its MOTD, so they're loaded again. Unsaved changes
+   // go on top of the new ones, whenever those have loaded.
+   const reloadAfterRename = (id: string, newId: string) => {
       if (configForRef.current !== id) return;
-      const res = await fetch(`/api/instances/${newId}/config`).catch(() => null);
-      const answer = res?.ok ? await res.json().catch(() => null) : null;
-      if (configForRef.current !== id || selectedIdRef.current !== id) return;
-      if (!answer) {
-         forgetConfig(id);
-         return;
-      }
-      const fresh = { ...answer, environment: answer.environment || {} };
-      const before = JSON.parse(originalConfigRef.current);
-      const { environment: mine, ...rest } = configRef.current;
+      const { environment: was, ...restBefore } = JSON.parse(originalConfigRef.current);
+      const { environment: mine, ...rest } = configRef.current as { environment: Record<string, string> } & Record<string, unknown>;
       const changed = (a: Record<string, unknown>, b: Record<string, unknown>) =>
          [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
-      const next = { ...fresh, environment: { ...fresh.environment } };
-      const { environment: was, ...restBefore } = before;
-      for (const key of changed(restBefore, rest)) next[key] = (rest as Record<string, unknown>)[key];
-      for (const key of changed(was, mine)) {
-         if (key in mine) next.environment[key] = mine[key];
-         else delete next.environment[key];
+      const settings = changed(restBefore, rest);
+      const env = changed(was, mine);
+      forgetConfig(id);
+      if (settings.length || env.length) {
+         changesAfterRename.current = {
+            id: newId,
+            apply: (loaded) => {
+               const next = { ...loaded, environment: { ...loaded.environment } };
+               for (const key of settings) next[key] = rest[key];
+               for (const key of env) {
+                  if (key in mine) next.environment[key] = mine[key];
+                  else delete next.environment[key];
+               }
+               return next;
+            },
+         };
       }
-      latestConfigRequest.current++;
-      configForRef.current = newId;
-      setConfigFor(newId);
-      setConfig(next);
-      setOriginalConfig(JSON.stringify(fresh));
+      if (newId === id) fetchConfig(id);
    };
 
    const fetchConfig = async (id: string) => {
@@ -1385,7 +1393,9 @@ export default function App() {
          if (request !== latestConfigRequest.current) return selectedIdRef.current === id ? data : null;
          configForRef.current = id;
          setConfigFor(id);
-         setConfig(data);
+         const renamed = changesAfterRename.current?.id === id ? changesAfterRename.current : null;
+         changesAfterRename.current = null;
+         setConfig(renamed ? renamed.apply(data) : data);
          setOriginalConfig(JSON.stringify(data));
          return data;
       } catch (e) {
@@ -2293,12 +2303,13 @@ export default function App() {
    const fetchInstanceMods = async (instId?: string, forceReset = false) => {
       const id = instId || selectedId;
       if (!id || selectedIdRef.current !== id) return;
+      const deleted = deletionsOf(id);
       setIsInstanceModsLoading(true);
       try {
          const res = await fetch(`/api/instances/${id}/mods`);
          if (res.ok) {
             const data: InstanceModItem[] = await res.json();
-            if (selectedIdRef.current !== id) return;
+            if (selectedIdRef.current !== id || deletionsOf(id) !== deleted) return;
             setInstanceMods(prev => {
                if (forceReset) return data;
                const pending = prev.filter(m => m.source === "pending");
@@ -2852,9 +2863,10 @@ export default function App() {
    };
 
    // Adds mods to the instance's saved config and downloads them now. Other unsaved edits stay unsaved.
-   const installModsNow = async (ids: string[], res: ModSearchHit, provider: ModProvider) => {
+   const installModsNow = async (ids: string[], res: ModSearchHit, provider: ModProvider, deleted = deletionsOf(selectedId)) => {
       if (!selectedId || !configLoaded) return;
       const id = selectedId;
+      if (deletionsOf(id) !== deleted) return;
       const wanted = new Set(ids.map(x => x.toLowerCase()));
       const keys = MOD_ENV_KEYS[provider];
       const addIds = (env: Record<string, string>) => {
@@ -2881,6 +2893,7 @@ export default function App() {
             if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
             saved = await res.json();
          }
+         if (deletionsOf(id) !== deleted) return;
          const putRes = await fetch(`/api/instances/${id}/config`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
@@ -2906,6 +2919,7 @@ export default function App() {
    };
 
    const addWithDependencies = async (res: any, provider: ModProvider = "modrinth") => {
+      const deleted = deletionsOf(selectedId);
       cacheModMeta(res);
       let toAdd = [res.id];
       try {
@@ -2925,7 +2939,7 @@ export default function App() {
          const install = await showConfirm(`Couldn't look up what ${res.name || res.id} needs: ${errorMessage(e)}\n\nInstall it without its dependencies?`, "Dependencies Unavailable");
          if (!install) return;
       }
-      return installModsNow(toAdd, res, provider);
+      return installModsNow(toAdd, res, provider, deleted);
    };
 
    const countUnsavedChanges = () => {
