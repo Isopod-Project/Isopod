@@ -21,7 +21,7 @@ import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdat
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { crashLabel, crashSummary, type CrashInfo } from "./lib/crash";
-import { ResourceTotals, InstanceResources, type ResourceUsage } from "./components/ResourceUsage";
+import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
 import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
@@ -141,6 +141,7 @@ export default function App() {
    const [instances, setInstances] = useState<Instance[]>([]);
    const [statuses, setStatuses] = useState<Record<string, InstanceStatus>>({});
    const [resourceUsage, setResourceUsage] = useState<ResourceUsage | null>(null);
+   const [diskSpace, setDiskSpace] = useState<DiskSpace | null>(null);
    // Online players per instance, only kept while that server is Online
    const [playerLists, setPlayerLists] = useState<Record<string, PlayerList>>({});
    const [loading, setLoading] = useState(true);
@@ -600,6 +601,7 @@ export default function App() {
             }
          }
          fetchResourceUsage();
+         void fetchDiskSpace();
          setConnectionLost(false);
       } catch (e) {
          console.error(e);
@@ -659,6 +661,21 @@ export default function App() {
          setResourceUsage(await res.json());
       } catch (e) {
          console.error(e);
+      }
+   };
+
+   const fetchDiskSpace = async (): Promise<DiskSpace | null> => {
+      try {
+         const res = await fetch("/api/system/disk");
+         const data = res.ok ? await res.json() : null;
+         // Old numbers would be misleading, so they go when new ones can't be read
+         const space = Array.isArray(data?.disks) ? data as DiskSpace : null;
+         setDiskSpace(space);
+         return space;
+      } catch (e) {
+         console.error(e);
+         setDiskSpace(null);
+         return null;
       }
    };
 
@@ -876,6 +893,13 @@ export default function App() {
          if (addTab === 'import') {
             if (!importFile) {
                await showAlert("Please select a ZIP file first.", "Error");
+               setIsCreating(false);
+               return;
+            }
+            // Checked before the upload, which can take long. The unpacked size is checked after it.
+            const space = await fetchDiskSpace();
+            if (space && importFile.size > space.max_upload) {
+               await showAlert(`This file is ${formatBytes(importFile.size)}, and Isopod has room to import up to ${formatBytes(space.max_upload)}. Free up some disk space and try again.`, "Not Enough Disk Space");
                setIsCreating(false);
                return;
             }
@@ -3006,6 +3030,7 @@ export default function App() {
       const interval = setInterval(() => {
          instances.forEach((inst: Instance) => fetchStatus(inst.id));
          fetchResourceUsage();
+         void fetchDiskSpace();
       }, 5000);
       return () => clearInterval(interval);
    }, [instances, globalSettings.autoRefresh]);
@@ -3467,7 +3492,7 @@ export default function App() {
                   iconClassName="text-neutral-300"
                />
                <div className="ml-auto flex items-center gap-4">
-                  <ResourceTotals usage={resourceUsage} />
+                  <ResourceTotals usage={resourceUsage} disk={diskSpace?.disks[0]} />
                   <div className="flex flex-col items-end">
                      <span className="text-[9px] font-black text-neutral-500 uppercase tracking-tighter leading-none mb-0.5">Version</span>
                      <span className="text-[11px] font-mono font-bold text-neutral-400 leading-none">{updateInfo?.current_version || "..."}</span>
@@ -3522,10 +3547,13 @@ export default function App() {
             ) : (
             <main className={`flex-1 overflow-auto p-6 ${catMode ? "bg-transparent" : "bg-[#2B2B2B]"}`}>
                {resourceUsage?.memory_check?.overcommitted && (
-                  <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200">{resourceUsage.memory_check.message}</div>
+                  <div role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200 message-warning">{resourceUsage.memory_check.message}</div>
                )}
+               {diskSpace?.disks.filter(d => d.low).map(d => (
+                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-200 message-warning">{d.message}</div>
+               ))}
                {connectionLost && instances.length > 0 && (
-                  <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 text-sm">
+                  <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 message-warning text-sm">
                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
                      <span className="flex-1">Lost connection to Isopod. Server statuses are unknown until it's back. Retrying automatically…</span>
                      <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-xs">Retry</button>
@@ -3868,6 +3896,7 @@ export default function App() {
                      {selectedStatus?.is_running && (
                         <InstanceResources usage={resourceUsage?.instances[selectedInstance.id]} />
                      )}
+                     <InstanceDisk key={`disk-${selectedInstance.id}`} instanceId={selectedInstance.id} disks={diskSpace?.disks || []} />
 
                      {selectedStatus?.is_ready && (
                         <OnlinePlayers
@@ -6062,6 +6091,7 @@ export default function App() {
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
                               failure={selectedStatus?.backup_failure}
+                              disk={diskSpace?.disks.find(d => d.name === "backups") || diskSpace?.disks[0]}
                               onBackedUp={() => fetchStatus(selectedId)}
                               showAlert={showAlert}
                               showConfirm={showConfirm}

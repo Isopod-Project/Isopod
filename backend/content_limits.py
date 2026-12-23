@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional, Tuple, TypeVar
 
 import httpx
 
-from . import safe_files
+from . import disk_space, safe_files
 
 T = TypeVar("T")
 
@@ -289,8 +289,11 @@ def extract_zip_member(
     info: zipfile.ZipInfo,
     target_path: str,
     budget: ArchiveBudget,
+    check: Callable[[], None] = lambda: None,
 ) -> int:
-    """Stream-extract one zip member to target_path while enforcing actual decompressed byte budgets."""
+    """Stream-extract one zip member to target_path while enforcing actual decompressed byte budgets.
+    `check` is called all the time and can raise an error to stop."""
+    check()
     budget.check_deadline()
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     member_bytes = 0
@@ -301,6 +304,7 @@ def extract_zip_member(
                 break
             member_bytes += len(chunk)
             budget.consume_bytes(len(chunk), member_bytes, info.filename)
+            check()
             out.write(chunk)
     return member_bytes
 
@@ -325,15 +329,23 @@ def extract_zip_archive(
                     f"{budget.label} contains a symbolic link ({info.filename}).",
                     status_code=400,
                 )
-        for info in infos:
-            budget.check_deadline()
-            target_file = safe_extract_target(extract_root, info.filename)
-            if target_file is None:
-                continue
-            if info.is_dir():
-                os.makedirs(target_file, exist_ok=True)
-            else:
-                extract_zip_member(zipf, info, target_file, budget)
+        what = f"this {budget.label.lower()}"
+        try:
+            disk_space.require(extract_root, sum(info.file_size for info in infos), what)
+            # Small files take more room than their size, and other work may be using the disk too
+            with disk_space.guard(extract_root, what) as check:
+                for info in infos:
+                    budget.check_deadline()
+                    target_file = safe_extract_target(extract_root, info.filename)
+                    if target_file is None:
+                        continue
+                    if info.is_dir():
+                        check()
+                        os.makedirs(target_file, exist_ok=True)
+                    else:
+                        extract_zip_member(zipf, info, target_file, budget, check)
+        except disk_space.NotEnoughSpace as e:
+            raise ContentLimitError(str(e), status_code=507) from e
 
 
 def _check_ico_entry_sizes(img: Any, dim_limit: int, pixel_limit: int, label: str) -> None:
@@ -519,8 +531,10 @@ async def save_upload_bounded(
     *,
     max_bytes: int,
     label: str = "Upload",
+    check: Callable[[], None] = lambda: None,
 ) -> int:
-    """Stream an UploadFile to dest_path atomically with a hard byte budget and cleanup on failure."""
+    """Stream an UploadFile to dest_path atomically with a hard byte budget and cleanup on failure.
+    `check` is called all the time and can raise an error to stop."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
     if os.path.islink(dest_path):
         raise ContentLimitError(f"Refusing to overwrite symlinked path for {label.lower()}.", status_code=400)
@@ -538,6 +552,7 @@ async def save_upload_bounded(
                         f"{label} exceeds the {format_limit(max_bytes)} upload limit.",
                         status_code=413,
                     )
+                check()
                 out.write(chunk)
         os.replace(tmp_path, dest_path)
         tmp_path = None

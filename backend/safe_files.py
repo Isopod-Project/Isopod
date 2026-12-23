@@ -275,7 +275,8 @@ def file_id(path: str) -> Optional[FileId]:
     return st.st_dev, st.st_ino
 
 
-def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: str, never: Container[FileId] = ()) -> bool:
+def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: str, never: Container[FileId] = (),
+         check: Callable[[], None] = lambda: None) -> bool:
     try:
         try:
             src = open_source()
@@ -298,15 +299,19 @@ def _zip(zipf: zipfile.ZipFile, open_source: Callable[[], BinaryIO], arcname: st
         info.external_attr = (st.st_mode & 0xFFFF) << 16
         info.file_size = st.st_size
         with zipf.open(info, "w", force_zip64=st.st_size > 1 << 30) as out:
-            shutil.copyfileobj(src, out, 1 << 20)
+            while chunk := src.read(1 << 20):
+                check()
+                out.write(chunk)
     return True
 
 
-def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str, never: Container[FileId] = ()) -> bool:
+def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str, never: Container[FileId] = (),
+             check: Callable[[], None] = lambda: None) -> bool:
     """Add a file to zipf. Returns False, adding nothing, for a link out of root, a special file,
     or one that's gone: a running server deletes temporary files while they're being archived.
-    The files in `never` are left out under any name."""
-    return _zip(zipf, lambda: open_inside(root, path), arcname, never)
+    The files in `never` are left out under any name. `check` is called all the time and can raise an
+    error to stop."""
+    return _zip(zipf, lambda: open_inside(root, path), arcname, never, check)
 
 
 def _tree_files(root: str, folder: str, arc_root: str, skip: Iterable[str]) -> Iterator[Tuple[Callable[[], BinaryIO], str]]:
@@ -327,13 +332,39 @@ def _tree_files(root: str, folder: str, arc_root: str, skip: Iterable[str]) -> I
             yield source, os.path.normpath(os.path.join(prefix, rel, name))
 
 
-def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip: Iterable[str] = ()) -> None:
-    """Add folder's files to zipf under their path from arc_root, leaving out links that lead outside root."""
+def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip: Iterable[str] = (),
+             check: Callable[[], None] = lambda: None) -> None:
+    """Add folder's files to zipf under their path from arc_root, leaving out links that lead outside root.
+    `check` is called all the time and can raise an error to stop."""
     try:
         for source, arcname in _tree_files(root, folder, arc_root, skip):
-            _zip(zipf, source, arcname)
+            _zip(zipf, source, arcname, check=check)
     except UnsafePathError as e:
         print(f"Left {os.path.basename(folder)} out of the archive: {e}")
+
+
+def tree_size(root: str, folder: str, skip: Iterable[str] = (), check: Callable[[], None] = lambda: None) -> int:
+    """The size of folder's files together. Names in skip are left out at every level, and links count for nothing.
+    `check` is called all the time and can raise an error to stop."""
+    skip = set(skip)
+    total = 0
+    try:
+        for _rel, dirs, files, entry, at in walk(root, folder):
+            check()
+            dirs[:] = [name for name in dirs if name not in skip]
+            for name in files:
+                check()
+                if name in skip:
+                    continue
+                try:
+                    st = os.stat(entry(name), dir_fd=at, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+    except UnsafePathError:
+        pass
+    return total
 
 
 def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], arc_root: str, skip: Iterable[str] = ()) -> bool:

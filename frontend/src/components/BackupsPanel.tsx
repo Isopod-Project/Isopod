@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Download, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import type { Disk } from "./ResourceUsage";
 
 interface BackupSettings {
    enabled: boolean;
@@ -37,6 +38,8 @@ interface BackupsPanelProps {
    isRunning: boolean;
    // From the server's status, which is polled. The tab reloads when it changes.
    failure?: BackupFailure | null;
+   // The disk the backups are on
+   disk?: Disk;
    onBackedUp: () => void;
    showAlert: (message: string, title?: string) => Promise<void>;
    showConfirm: (message: string, title?: string) => Promise<boolean>;
@@ -118,7 +121,7 @@ function CountInput({ id, min, value, className, onSave }: { id: string; min: nu
    );
 }
 
-export function BackupsPanel({ instanceId, isRunning, failure, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
+export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
    const [settings, setSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [backups, setBackups] = useState<BackupItem[]>([]);
    const [snapshots, setSnapshots] = useState<BackupItem[]>([]);
@@ -316,6 +319,7 @@ export function BackupsPanel({ instanceId, isRunning, failure, onBackedUp, showA
                {location && (
                   <p className="text-xs text-neutral-500 mt-2">
                      Saved to <span className="font-mono text-neutral-400 break-all">{location}</span>
+                     {disk && <span className={disk.low ? "text-amber-400 message-warning" : ""}> · {formatSize(disk.free)} free on this disk</span>}
                   </p>
                )}
             </div>

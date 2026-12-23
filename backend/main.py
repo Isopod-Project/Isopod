@@ -38,6 +38,7 @@ from . import memory_advice
 from . import curseforge_key
 from . import curseforge_installs
 from . import crashes
+from . import disk_space
 from . import rollback
 from . import bedrock
 from . import bedrock_users
@@ -68,6 +69,10 @@ load_dotenv()
 # FastAPI's /docs, /redoc and /openapi.json are off: they sit outside /api, so they'd show the whole
 # API to anyone who can reach the port, and nothing in Isopod uses them (#290).
 app = FastAPI(title="Isopod Backend", docs_url=None, redoc_url=None, openapi_url=None)
+
+@app.exception_handler(disk_space.NotEnoughSpace)
+async def not_enough_space(request: Request, error: disk_space.NotEnoughSpace):
+    return JSONResponse({"detail": str(error)}, status_code=507)
 
 ISOPOD_VERSION = "v0.5.0"
 GITHUB_REPO = os.getenv("GITHUB_REPO", "Isopod-Project/Isopod")
@@ -140,6 +145,8 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         return response
 
+# Added first so it runs last, only for requests that are allowed
+app.add_middleware(disk_space.ImportSpaceMiddleware)
 app.add_middleware(AuthorizationMiddleware)
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
@@ -438,6 +445,23 @@ def read_resource_usage() -> dict:
     allocated = {inst.id: server_memory.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
 
+@app.get("/api/system/disk")
+async def get_disk_space():
+    """Free space for servers and backups. Apart from /api/resources, so it works without Docker."""
+    return await shared_docker_check(read_disk_space, threads=_disk_threads, slow=DISK_SLOW)
+
+def read_disk_space() -> dict:
+    return disk_space.overview(SERVERS_DIR, backups.backup_root())
+
+@app.get("/api/instances/{instance_id}/disk")
+async def get_instance_disk_use(instance_id: str):
+    """What one server takes up. Asked for the selected server only, because measuring reads its whole folder."""
+    return await shared_docker_check(read_instance_disk_use, instance_id, threads=_disk_threads, slow=DISK_SLOW)
+
+def read_instance_disk_use(instance_id: str) -> dict:
+    path = get_instance_path(instance_id)
+    return {"server": disk_space.folder_size(path, (backups.BACKUPS_DIR_NAME,)), "backups": backups.archives_size(path)}
+
 @app.get("/api/system/memory-check")
 def check_server_memory(memory: Optional[str] = None, instance_id: Optional[str] = None):
     if memory is not None and not MEMORY_RE.fullmatch(memory.strip()):
@@ -561,8 +585,13 @@ async def get_instance_status(instance_id: str):
 STATUS_TIMEOUT = 10
 _status_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="server-status")
 _docker_checks: Dict[tuple, Tuple[asyncio.Future, float]] = {}
+# Apart from those, so a network disk that hangs doesn't hold up server statuses. A server that takes
+# longer than the time limit to measure is still measured, for the next request.
+_disk_threads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="disk-space")
+DISK_SLOW = "Reading the disk is taking too long."
 
-async def shared_docker_check(func, *args):
+async def shared_docker_check(func, *args, threads: ThreadPoolExecutor = _status_threads,
+                              slow: str = "Docker didn't answer in time while checking server status."):
     """Run a check in a thread. Requests that arrive during the same check share its answer.
 
     They also share its deadline. Browsers open only 6 connections, so if each new request waited
@@ -572,7 +601,7 @@ async def shared_docker_check(func, *args):
     key = (func.__name__, *args)
     check, deadline = _docker_checks.get(key, (None, 0))
     if check is None or check.get_loop() is not loop:
-        check, deadline = loop.run_in_executor(_status_threads, func, *args), loop.time() + STATUS_TIMEOUT
+        check, deadline = loop.run_in_executor(threads, func, *args), loop.time() + STATUS_TIMEOUT
         _docker_checks[key] = check, deadline
 
         def forget(done: asyncio.Future):
@@ -585,7 +614,7 @@ async def shared_docker_check(func, *args):
     try:
         return await asyncio.wait_for(asyncio.shield(check), max(deadline - loop.time(), 0))
     except TimeoutError as e:
-        raise HTTPException(status_code=504, detail="Docker didn't answer in time while checking server status.") from e
+        raise HTTPException(status_code=504, detail=slow) from e
 
 def instance_containers(instance_id: str, every_project: bool = False) -> list:
     """A server's containers, running or not, from the first of its possible projects that has any.
@@ -3764,11 +3793,15 @@ def _copy_instance(old_path: str, copy_path: str) -> None:
         if cancelled.is_set():
             raise backups.CopyCancelled()
     try:
-        with server_operations.copying(old_path, cancelled), backups.saving_paused(old_path, cancelled) as is_saved:
-            backups.require_saved(old_path, is_saved, is_instance_idle)
+        with server_operations.copying(old_path, cancelled):
             markers = [name for name in os.listdir(old_path) if name.startswith(trash.MARKER_PREFIX)]
-            safe_files.copy_tree(old_path, copy_path, skip=(backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers), check=check)
-    except HTTPException:
+            skip = (backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers)
+            disk_space.require(SERVERS_DIR, safe_files.tree_size(old_path, old_path, skip, check), "the copy")
+            with backups.saving_paused(old_path, cancelled) as is_saved, \
+                    disk_space.guard(SERVERS_DIR, "the copy") as check_space:
+                backups.require_saved(old_path, is_saved, is_instance_idle)
+                safe_files.copy_tree(old_path, copy_path, skip=skip, check=lambda: (check(), check_space()))
+    except (HTTPException, disk_space.NotEnoughSpace):
         raise
     except backups.CopyCancelled:
         raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so it wasn't duplicated.")
@@ -3936,17 +3969,22 @@ async def import_instance(
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
     # Stream uploaded zip with a hard size budget before creating the instance folder (#222)
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
-    os.close(tmp_fd)
-    target_path = None
+    tmp_path = target_path = None
     try:
         try:
-            await content_limits.save_upload_bounded(
-                file,
-                tmp_path,
-                max_bytes=content_limits.MAX_IMPORT_ARCHIVE_BYTES,
-                label="Import archive",
-            )
+            disk_space.require(tempfile.gettempdir(), file.size or 0, "this import archive")
+            with disk_space.guard(tempfile.gettempdir(), "this import archive") as check:
+                tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+                os.close(tmp_fd)
+                await content_limits.save_upload_bounded(
+                    file,
+                    tmp_path,
+                    max_bytes=content_limits.MAX_IMPORT_ARCHIVE_BYTES,
+                    label="Import archive",
+                    check=check,
+                )
+        except disk_space.NotEnoughSpace as e:
+            raise HTTPException(status_code=507, detail=str(e))
         except content_limits.ContentLimitError as e:
             raise HTTPException(status_code=e.status_code, detail=str(e))
 
@@ -4131,7 +4169,7 @@ async def import_instance(
             raise
         raise HTTPException(status_code=500, detail=f"Extraction failed: {str(e)}")
     finally:
-        if os.path.exists(tmp_path):
+        if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
 
 def find_mc_container(instance_id: str):
@@ -4445,8 +4483,8 @@ def take_pre_update_snapshot(path: str, reason: str, fresh: bool = False, reques
         except Exception as e:
             skip_hint = "To update without one, untick the backup option." if requested else "To skip snapshots, set Snapshots to keep to 0 in the Backups tab."
             raise HTTPException(
-                status_code=500,
-                detail=f"Couldn't take a snapshot before the change, so nothing was changed: {e}. {skip_hint}",
+                status_code=507 if isinstance(e, disk_space.NotEnoughSpace) else 500,
+                detail=f"Couldn't take a snapshot before the change, so nothing was changed: {str(e).rstrip('.')}. {skip_hint}",
             )
         backups.prune_snapshots(path, max(keep, 1) if requested else keep)
     # 'changed' is when this change happened; the offer stays until the server starts fine after it.

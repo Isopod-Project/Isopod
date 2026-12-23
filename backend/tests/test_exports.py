@@ -15,7 +15,7 @@ from unittest import mock
 import uvicorn
 from fastapi import HTTPException
 
-from backend import backups, exports, main, server_operations
+from backend import backups, disk_space, exports, main, server_operations
 
 
 class ExportCase(unittest.TestCase):
@@ -127,7 +127,7 @@ class SavingTests(ExportCase):
             for name, copy in self.copies():
                 with self.subTest(name):
                     self.commands.clear()
-                    with self.assertRaises((OSError, HTTPException)):
+                    with self.assertRaises((OSError, HTTPException, disk_space.NotEnoughSpace)):
                         copy()
                     self.assertEqual(self.commands[-1], "save-on")
 

@@ -20,6 +20,11 @@ const MOCK_SETTINGS = {
   defaultWhitelistUsers: [],
 }
 
+export const MOCK_DISK = {
+  disks: [{ name: "servers", total: 500 * 1024 ** 3, free: 200 * 1024 ** 3, low: false, message: "" }],
+  max_upload: 100 * 1024 ** 3,
+}
+
 function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/game-ports")
     return query.get("bedrock_server") === "true" ? { port: 19132, min: 1, max: 65535 } : { port: 25565, min: 1, max: 65535 }
@@ -40,6 +45,8 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
       instances: {},
       total: { cpu_percent: 12.5, memory_used: 3 * 1024 ** 3, memory_allocated: 0, host_memory: 16 * 1024 ** 3, host_cpus: 8 },
     }
+  if (path === "/api/system/disk") return MOCK_DISK
+  if (/^\/api\/instances\/[^/]+\/disk$/.test(path)) return { server: 2 * 1024 ** 3, backups: 512 * 1024 ** 2 }
   if (path.endsWith("/status")) return { instance_id: "alpha", is_running: false, is_ready: false, containers: [] }
   if (path.endsWith("/players")) return { available: false, online: 0, max: 0, players: [] }
   if (path.endsWith("/users")) return { whitelist: [], ops: [], banned: [] }
