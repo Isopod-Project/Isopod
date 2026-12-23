@@ -669,7 +669,8 @@ export default function App() {
    }, []);
 
    const openServerMenu = async (id: string, x: number, y: number) => {
-      if (await selectServerRef.current(id)) setContextMenu({ x, y, instanceId: id });
+      // Selecting it on a phone would open the panel, over the servers
+      if (window.matchMedia(PHONE).matches || await selectServerRef.current(id)) setContextMenu({ x, y, instanceId: id });
    };
 
    const handleContextMenu = (e: React.MouseEvent, id: string) => {
@@ -3141,8 +3142,8 @@ export default function App() {
    // The Logs tab shows either the live console or the latest crash report
    const [logView, setLogView] = useState<"console" | "crash">("console");
 
-   const openEditModal = () => {
-      if (!selectedId) return;
+   const openEditModal = (id = selectedId) => {
+      if (!id) return;
       setIsGlobalBrowser(false);
       setIsEditModalOpen(true);
       setEditTab("logs");
@@ -4313,7 +4314,7 @@ export default function App() {
                      <div className="h-px bg-control my-2"></div>
 
                      <button
-                        onClick={openEditModal}
+                        onClick={() => openEditModal()}
                         data-tour="server-edit"
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
@@ -4511,7 +4512,7 @@ export default function App() {
                         {addStep === 1 ? (
                            <>
                               {addTab === "custom" && (
-                                 <div className="flex flex-col h-full overflow-hidden phone:overflow-y-auto">
+                                 <div className="flex flex-col h-full overflow-y-auto">
                                     {/* Top Half: Minecraft Version Selection */}
                                     {isBedrockType(selectedAddLoader) ? (
                                     <div className="flex-1 flex flex-col p-4 overflow-auto border-b border-line">
@@ -4525,7 +4526,7 @@ export default function App() {
                                        />
                                     </div>
                                     ) : (
-                                    <div className="flex-1 phone:min-h-60 flex flex-col p-4 overflow-hidden border-b border-line">
+                                    <div className="flex-1 min-h-60 flex flex-col p-4 overflow-hidden border-b border-line">
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Layers className="w-4 h-4 text-accent-text" />
@@ -4620,7 +4621,7 @@ export default function App() {
                                     )}
 
                                     {/* Bottom Half: Mod Loader selection */}
-                                    <div className="flex-1 phone:min-h-60 flex flex-col p-4 bg-sunken overflow-hidden">
+                                    <div className="flex-1 min-h-60 flex flex-col p-4 bg-sunken overflow-hidden">
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Cpu className="w-4 h-4 text-accent-text" />
@@ -4655,7 +4656,7 @@ export default function App() {
                                                 <div className="w-12 h-12 rounded-full border border-line-strong flex items-center justify-center">
                                                    <Box className="w-6 h-6" />
                                                 </div>
-                                                Vanilla does not require a mod loader.
+                                                <p>Vanilla does not require a mod loader.</p>
                                              </div>
                                           ) : isBedrockType(selectedAddLoader) ? (
                                              <div role="note" className="flex flex-col items-center justify-center h-full text-muted text-xs gap-3 p-4 md:p-8 text-center">
@@ -6199,7 +6200,7 @@ export default function App() {
                                  )}
 
                                  {/* Save Panel */}
-                                 <div className="flex justify-end gap-3 pt-4 border-t border-line">
+                                 <div className="flex flex-wrap justify-end gap-3 pt-4 border-t border-line">
                                     <button
                                        type="button"
                                        onClick={() => fetchInstanceUsers(selectedInstance?.id || "")}
@@ -7098,7 +7099,7 @@ export default function App() {
 
                                     <div className="flex-1 overflow-x-auto p-4">
                                        <div className="bg-surface border border-line rounded-lg overflow-x-auto scrollbar-custom">
-                                          <table className="w-full text-left border-collapse min-w-[700px]">
+                                          <table className="w-full text-left border-collapse min-w-[480px]">
                                              <thead>
                                                 <tr className="bg-raised border-b border-line text-[11px] font-bold text-faint uppercase tracking-widest">
                                                    <th className="px-4 py-2 w-16">Image</th>
@@ -8388,7 +8389,7 @@ export default function App() {
                               </div>
 
                               {/* Right: Quick Action Controls */}
-                              <div className="flex items-center gap-2 ml-auto">
+                              <div className="flex flex-wrap justify-end items-center gap-2 ml-auto whitespace-nowrap">
                                  {editTab !== "logs" && (
                                     <button
                                        onClick={() => setEditTab("logs")}
@@ -9327,7 +9328,7 @@ export default function App() {
 
                <button
                   role="menuitem"
-                  onClick={() => { setSelectedId(contextMenu.instanceId); openEditModal(); setContextMenu(null); }}
+                  onClick={async () => { if (await selectServer(contextMenu.instanceId)) openEditModal(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <List className="w-4 h-4" /> Edit...
@@ -9341,12 +9342,13 @@ export default function App() {
                </button>
                <button
                   role="menuitem"
-                  onClick={() => {
+                  onClick={async () => {
+                     setContextMenu(null);
+                     if (!(await selectServer(contextMenu.instanceId))) return;
                      setIsGlobalBrowser(false);
                      setIsEditModalOpen(true);
                      setEditTab("files");
                      fetchFileList(contextMenu.instanceId);
-                     setContextMenu(null);
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >

@@ -109,12 +109,12 @@ export function InstanceResources({ usage }: { usage: InstanceUsage | undefined 
                 10-30% above it. Shown as two numbers rather than a bar so that isn't read as
                 going over a limit. */}
             <div
-               className="flex justify-between text-[11px] text-muted font-mono"
+               className="flex justify-between gap-2 text-[11px] text-muted font-mono"
                title={"Total RAM the server is using. The heap is the memory set aside for Minecraft's world data;" +
                   " Java needs extra memory on top of it, so using more than the heap is normal."}
             >
                <span className="flex items-center gap-1"><MemoryStick className="w-3 h-3" /> RAM</span>
-               <span>
+               <span className="text-right">
                   {formatBytes(usage.memory_used)} used
                   {usage.memory_allocated ? <span className="text-faint"> · {formatBytes(usage.memory_allocated)} heap</span> : null}
                </span>
