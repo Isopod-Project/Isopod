@@ -221,6 +221,8 @@ Set `ISOPOD_TEST_DOCKER=1` to add the Modrinth modpack first-boot test. It needs
 
 Set `ISOPOD_TEST_CURSEFORGE=1` and provide a valid `CURSEFORGE_API_KEY` from the CurseForge developer console to add live CurseForge checks. They exercise Fabric API search and download and verify the generated configuration for an All the Mods 9 release. CurseForge modpack boot remains out of scope while [#182](https://github.com/Isopod-Project/Isopod/issues/182) is open. It tracks invalid exclusion slugs, a broken retry after a truncated installer cache, and JVM options that prevent Java 8 packs from starting.
 
+`backend.tests.live_pack_overrides` also needs `ISOPOD_TEST_DOCKER=1`. It installs and then updates a small made-up pack with the installer in the server image, and checks that `server-overrides/` wins over `overrides/` both times (#241). Isopod relies on the image for that, so run it when the image's pinned version changes.
+
 Use `ISOPOD_TEST_DOCKER=1 python -m unittest -v backend.tests.live_mod_installs` on POSIX shells, or set `$env:ISOPOD_TEST_DOCKER = '1'` before the Python command in PowerShell. Set the CurseForge opt-in flag the same way and provide the key in your environment.
 
 The live cases depend on external providers and run separately from normal test discovery. They cover a single Fabric mod and pack, with no player joins or dependency-heavy installations. The dashboard's visible sync error is checked in `frontend/e2e/action-errors.spec.ts` using a mocked API response. That browser check verifies the dialog text and the live suite verifies the backend response and disk state.
