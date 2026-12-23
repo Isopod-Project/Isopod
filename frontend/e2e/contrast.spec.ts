@@ -56,6 +56,8 @@ async function unreadable(page: Page, screen: string) {
 }
 
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).first()
+// The side panel has a button with that name too
+const filesTab = (page: Page) => page.getByRole("button", { name: "Files", exact: true }).last()
 
 for (const theme of ["Dark", "Light"]) {
   test.describe(`${theme} theme`, () => {
@@ -85,7 +87,7 @@ for (const theme of ["Dark", "Light"]) {
       await page.locator("aside").getByRole("button", { name: "Edit" }).click()
       const found: string[] = []
       for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Plugins", "Resource Packs", "Configuration", "User Management", "Console"]) {
-        await button(page, name).last().click() // Files is in the side panel too
+        await (name === "Files" ? filesTab(page) : button(page, name)).click()
         await expect(page.getByText(/^Loading/)).toHaveCount(0)
         found.push(...await unreadable(page, name))
       }
@@ -147,7 +149,7 @@ for (const theme of ["Dark", "Light"]) {
         found.push(...await unreadable(page, `hovered ${name}`))
       }
       await aside.getByRole("button", { name: "Edit" }).click()
-      await button(page, "Files").last().click()
+      await filesTab(page).click()
       const file = page.locator("div.grid.grid-cols-12").filter({ hasText: "server.properties" })
       await file.click()
       await file.getByText("VIEW").hover()
