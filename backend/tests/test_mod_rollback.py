@@ -165,6 +165,15 @@ class SuggestTests(unittest.TestCase):
         self.assertTrue(s["group"][0]["modrinth"])
         self.assertTrue(any("pinned" in n for n in s["notes"]))
 
+    def test_a_modrinth_mod_with_another_project_name_is_pinned_too(self):
+        snap = self.inst.snapshot("snapshot-1.zip", {"LetMeDespawn-1.jar": fabric_jar("letmedespawn", "1")})
+        self.inst.install({"LetMeDespawn-2.jar": fabric_jar("letmedespawn", "2")})
+        env, records = {**ENV, "MODRINTH_PROJECTS": "lmd"}, {"lmd": {"file": "LetMeDespawn-2.jar", "mod_id": "letmedespawn"}}
+        records_without_id = {"lmd": {"file": "LetMeDespawn-1.jar", "mod_id": "letmedespawn-1"}}
+        for known in (records, records_without_id):
+            [s] = rollback.suggest(["letmedespawn"], self.inst.current(), [snap], env, {}, known)
+            self.assertTrue(s["group"][0]["modrinth"])
+
     def test_no_snapshot_means_no_guess(self):
         self.inst.install({"a-2.jar": fabric_jar("a", "2")})
         [s] = rollback.suggest(["a"], self.inst.current(), [], ENV)

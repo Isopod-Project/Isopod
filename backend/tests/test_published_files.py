@@ -5,6 +5,7 @@ Run from the repo root: python -m unittest discover backend/tests
 import asyncio
 import hashlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ from unittest import mock
 import httpx
 import yaml
 
-from backend import main, resource_packs, server_operations
+from backend import main, resource_packs, rollback, server_operations
 from backend.published_files import MismatchError, PublishedFile
 
 JAR = b"the real jar" * 100
@@ -75,7 +76,8 @@ class ServerCase(unittest.TestCase):
         os.makedirs(self.mods)
         self.compose = os.path.join(self.path, "docker-compose.yml")
         self.write_env(TYPE="FABRIC", VERSION="1.21")
-        self.api, self.files = {}, {}
+        self.api, self.files, self.asked = {}, {}, []
+        self.published = {}  # Project IDs by the SHA-1 of their files
         factory = httpx.AsyncClient
         self.enterContext(mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: factory(
             transport=httpx.MockTransport(self.answer), **kw)))
@@ -89,6 +91,14 @@ class ServerCase(unittest.TestCase):
         if request.url.host == "cdn.test":
             content = self.files[request.url.path]
             return httpx.Response(200, stream=content) if isinstance(content, Broken) else httpx.Response(200, content=content)
+        self.asked.append(request.url.path)
+        if request.url.path == "/v2/projects":
+            return httpx.Response(200, json=[{"id": self.api[m][0]["project_id"], "slug": m} for m in json.loads(request.url.params["ids"])
+                                             if m in self.api and "project_id" in self.api[m][0]])
+        if request.url.path == "/v2/version_files":
+            if self.published is None:
+                return httpx.Response(503)
+            return httpx.Response(200, json={h: {"project_id": self.published[h]} for h in json.loads(request.content)["hashes"] if h in self.published})
         name = request.url.path.split("/")[3]
         return httpx.Response(200, json=self.api[name]) if name in self.api else httpx.Response(404, json={})
 
@@ -116,6 +126,185 @@ class ModTests(ServerCase):
         for name, reason in (("changed", "doesn't match the hash Modrinth"), ("shorter", "50 bytes"), ("dropped", "connection to Modrinth"),
                              ("nohash", "can't be checked"), ("missing", "doesn't have it")):
             self.assertIn(reason, result["reasons"][name])
+
+    def lmd(self):
+        """A mod whose file is called nothing like its project (#390)"""
+        jar = io.BytesIO()
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("fabric.mod.json", '{"id": "letmedespawn", "name": "Let Me Despawn", "version": "1.0"}')
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="other,lmd", CURSEFORGE_FILES="")
+        self.modrinth("lmd", jar.getvalue(), jar.getvalue(), filename="LetMeDespawn-1.0.jar")
+        self.modrinth("other", JAR)
+        return jar.getvalue()
+
+    def env(self, *names):
+        with open(self.compose) as f:
+            env = dict(item.split("=", 1) for item in yaml.safe_load(f)["services"]["mc"]["environment"])
+        return [env.get(name) for name in names]
+
+    def listed(self):
+        return sorted((m["id"], m["filename"], m["enabled"]) for m in asyncio.run(main.list_instance_mods("one")))
+
+    def resync(self):
+        return asyncio.run(main.sync_instance_mods_to_disk("one"))["downloaded"]
+
+    def test_a_mod_is_found_by_the_project_it_came_from(self):
+        self.lmd()
+        self.assertEqual(self.resync(), ["other", "lmd"])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar", True), ("other", "other.jar", True)])
+
+        main.toggle_instance_mod("one", main.ToggleModRequest(filename="LetMeDespawn-1.0.jar", mod_id="lmd", enabled=False))
+        self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", "lmd"])
+        self.assertEqual(self.resync(), [])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar.disabled", False), ("other", "other.jar", True)])
+
+        # The server can replace it with a newer version
+        os.rename(os.path.join(self.mods, "LetMeDespawn-1.0.jar.disabled"), os.path.join(self.mods, "LetMeDespawn-2.0.jar.disabled"))
+        self.assertIn(("lmd", "LetMeDespawn-2.0.jar.disabled", False), self.listed())
+        self.assertEqual(self.resync(), [])
+
+        main.delete_instance_mod("one", main.DeleteModRequest(filename="LetMeDespawn-2.0.jar.disabled", mod_id="lmd"))
+        self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", ""])
+        self.assertEqual(self.listed(), [("other", "other.jar", True)])
+        self.assertEqual(set(main.modrinth_installed_files(self.path)), {"other"})
+
+    def test_a_mod_keeps_its_file_when_the_settings_get_its_short_name(self):
+        jar = self.lmd()
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="AbCd1234")
+        for name, version in (("AbCd1234", "1.0"), ("lmd", "2.0")):  # A newer one came out in between
+            self.modrinth(name, jar, jar, filename=f"LetMeDespawn-{version}.jar")
+            self.api[name][0]["project_id"] = "AbCd1234"
+        self.assertEqual(self.resync(), ["AbCd1234"])
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="lmd")
+        with open(os.path.join(self.mods, "lmd-addon-1.jar"), "wb") as f:  # Another mod
+            f.write(JAR)
+        self.assertEqual(self.resync(), [])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar", True), ("lmd-addon-1", "lmd-addon-1.jar", True)])
+        self.assertEqual(set(main.modrinth_installed_files(self.path)), {"lmd"})
+
+    def test_a_mod_turned_off_before_is_not_downloaded_again(self):
+        jar = self.lmd()
+        with open(os.path.join(self.mods, "LetMeDespawn-1.0.jar.disabled"), "wb") as f:
+            f.write(jar)
+        self.assertEqual(self.resync(), ["other"])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar.disabled", False), ("other", "other.jar", True)])
+
+    def test_an_older_file_from_before_is_not_joined_by_a_newer_one(self):
+        jar = self.lmd()
+        self.modrinth("lmd", b"newer", b"newer", filename="LetMeDespawn-2.0.jar")
+        self.api["lmd"][0]["project_id"] = "AbCd1234"
+        self.published = {sha(jar, "sha1"): "AbCd1234"}
+        for name in ("LetMeDespawn-1.0.jar", "LetMeDespawn-1.0.jar.disabled"):
+            with self.subTest(name):
+                main.record_cf_file(self.path, "lmd", None, "modrinth_files")
+                for old in os.listdir(self.mods):
+                    os.remove(os.path.join(self.mods, old))
+                with open(os.path.join(self.mods, name), "wb") as f:
+                    f.write(jar)
+                self.assertEqual(self.resync(), ["other"])
+                self.assertIn(("lmd", name, name.endswith(".jar")), self.listed())
+
+    def test_opening_the_list_links_the_files_from_before(self):
+        jar = self.lmd()
+        self.api["lmd"][0]["project_id"] = "AbCd1234"
+        with open(os.path.join(self.mods, "LetMeDespawn-1.0.jar"), "wb") as f:
+            f.write(jar)
+        waiting = ("other", "other.jar", True)
+        self.published = None
+        for _ in range(2):  # Asked once, also if Modrinth can't say
+            self.assertEqual(self.listed(), [("letmedespawn", "LetMeDespawn-1.0.jar", True), ("lmd", "lmd.jar", True), waiting])
+        self.assertEqual(self.asked, ["/v2/version_files"])
+        self.published = {sha(jar, "sha1"): "AbCd1234"}
+        main._links_looked_up.clear()
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar", True), waiting])
+        main.toggle_instance_mod("one", main.ToggleModRequest(filename="LetMeDespawn-1.0.jar", mod_id="lmd", enabled=False))
+        self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", "lmd"])
+
+    def test_a_name_that_says_little_is_looked_up_too(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="worldedit")
+        self.modrinth("worldedit", JAR)
+        self.api["worldedit"][0]["project_id"] = "AbCd1234"
+        file = "worldedit-bukkit-7.3.10-dist.jar"
+        with open(os.path.join(self.mods, file), "wb") as f:
+            f.write(JAR)
+        self.assertEqual(self.listed(), [("worldedit-bukkit-7.3.10-dist", file, True)])
+        self.published = {sha(JAR, "sha1"): "AbCd1234"}
+        main._links_looked_up.clear()
+
+        async def twice():
+            return await asyncio.gather(*(main.list_instance_mods("one") for _ in range(2)))
+        self.asked.clear()
+        for mods in asyncio.run(twice()):
+            self.assertEqual([m["id"] for m in mods], ["worldedit"])
+        self.assertEqual(self.asked, ["/v2/version_files", "/v2/projects"])
+        # One that began before the other's answer and comes for its own after it
+        main.record_cf_file(self.path, "worldedit", None, "modrinth_files")
+        link = main.link_listed_mods
+
+        async def late(*args):
+            await link(*args)
+            await link(*args)
+        with mock.patch.object(main, "link_listed_mods", new=late):
+            self.assertEqual(self.listed(), [("worldedit", file, True)])
+        # The same file again after it was removed
+        main.record_cf_file(self.path, "worldedit", None, "modrinth_files")
+        self.assertEqual(self.listed(), [("worldedit", file, True)])
+
+    def test_a_fork_is_not_the_project_whose_file_is_there(self):
+        jar = self.lmd()
+        self.resync()
+        with open(os.path.join(self.mods, "MyFork-1.jar.disabled"), "wb") as f:
+            f.write(jar)
+        self.assertEqual(self.listed(), [("letmedespawn", "MyFork-1.jar.disabled", False), ("lmd", "LetMeDespawn-1.0.jar", True), ("other", "other.jar", True)])
+
+    def test_names_decide_when_modrinth_cannot_say_whose_a_file_is(self):
+        self.modrinth("somemod", JAR)
+        with open(os.path.join(self.mods, "my-somemod.jar"), "wb") as f:
+            f.write(JAR)
+        self.published = None
+        self.assertEqual(self.sync("somemod")["downloaded"], [])
+        self.assertEqual(self.sync("somemod", "one", "two")["downloaded"], [])
+        self.assertEqual(self.asked.count("/v2/version_files"), 2)  # Once each time
+        self.published = {}
+        self.assertEqual(self.sync("somemod")["downloaded"], ["somemod"])
+
+    def test_a_file_is_not_given_a_project_whose_own_file_is_there(self):
+        for file, record in (("a-1.jar", "alpha"), ("b-1.jar", "beta")):
+            open(os.path.join(self.mods, file), "w").close()
+            main.record_cf_file(self.path, record, {"file": file, "mod_id": "shared"}, "modrinth_files")
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="alpha")
+        self.assertEqual(self.listed(), [("alpha", "a-1.jar", True), ("b-1", "b-1.jar", True)])
+
+        for recorded in (True, False):
+            main.record_cf_file(self.path, "create", {"file": "create-1.jar", "mod_id": "create"} if recorded else None, "modrinth_files")
+            self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="create")
+            for file in ("create-1.jar", "create-2fa-1.jar"):
+                open(os.path.join(self.mods, file), "w").close()
+            self.assertEqual([m[0] for m in self.listed()][-2:], ["create", "create-2fa-1"])
+
+    def test_mods_with_similar_names_stay_apart(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="create,create-stuff")
+        for name in ("create-fabric-1.jar", "create-stuff-1.jar", "create-addon-1.jar"):
+            open(os.path.join(self.mods, name), "w").close()
+        self.assertEqual(self.listed(), [("create", "create-fabric-1.jar", True), ("create-addon-1", "create-addon-1.jar", True),
+                                         ("create-stuff", "create-stuff-1.jar", True)])
+
+    def test_projects_with_the_same_or_no_id_in_their_jars_stay_apart(self):
+        records = {"alpha": {"file": "a-1.jar", "mod_id": "shared"}, "beta": {"file": "b-1.jar", "mod_id": "shared"},
+                   "lmd": {"file": "LetMeDespawn-1.0.jar", "mod_id": "letmedespawn-1.0"},
+                   "some": {"file": "Some Mod-1.jar", "mod_id": "some-mod-1"}}
+        for file, jar_id, project in (("a-2.jar", "shared", "alpha"), ("b-2.jar.disabled", "shared", "beta"), ("c-1.jar", "shared", None),
+                                      ("LetMeDespawn-2.0.jar", "LetMeDespawn-2.0", "lmd"), ("LetMeDespawn-2.0.jar", None, "lmd"), ("LetMeSpawn-2.0.jar", "LetMeSpawn-2.0", None), ("LetMeDespawn-2fa-1.jar", "letmedespawn-2fa-1", None),
+                                      ("Some Mod-2.jar", "some-mod-2", "some"),
+                                      ("[1.20.1] Some Mod.jar", "[1.20.1]-some-mod", "some"), ("[1.20.1] Bravo.jar", "[1.20.1]-bravo", None),
+                                      ("1.20.1.jar", "1.20.1", None)):
+            self.assertEqual(rollback.project_for_file(file, jar_id, records), project, file)
+
+    def test_a_mod_that_is_not_configured_keeps_its_own_id(self):
+        self.lmd()
+        self.resync()
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="other")
+        self.assertIn(("letmedespawn", "LetMeDespawn-1.0.jar", True), self.listed())
 
     def test_a_failed_download_keeps_the_file_that_was_there(self):
         # The name on disk doesn't show it's the same mod, so it's downloaded again

@@ -9,7 +9,7 @@ from unittest import mock
 
 import httpx
 
-from backend import main
+from backend import main, rollback
 
 
 def cf_client(files_by_project, projects=None):
@@ -225,13 +225,16 @@ class ProjectForFileTest(unittest.TestCase):
     records = {"238222": {"file": "jei-1.20.1-forge-15.2.0.jar", "mod_id": "jei"}}
 
     def test_matches_recorded_file_even_when_disabled(self):
-        self.assertEqual(main.cf_project_for_file("jei-1.20.1-forge-15.2.0.jar.disabled", None, self.records), "238222")
+        self.assertEqual(rollback.project_for_file("jei-1.20.1-forge-15.2.0.jar.disabled", None, self.records), "238222")
 
     def test_matches_a_newer_file_by_jar_mod_id(self):
-        self.assertEqual(main.cf_project_for_file("jei-1.20.1-forge-15.3.0.jar", "jei", self.records), "238222")
+        self.assertEqual(rollback.project_for_file("jei-1.20.1-forge-15.3.0.jar", "jei", self.records), "238222")
+
+    def test_a_recorded_file_without_a_version_keeps_its_id(self):
+        self.assertEqual(rollback.project_for_file("jei-2.jar", "jei", {"238222": {"file": "jei.jar", "mod_id": "jei"}}), "238222")
 
     def test_unrelated_file_has_no_project(self):
-        self.assertIsNone(main.cf_project_for_file("create-0.5.jar", "create", self.records))
+        self.assertIsNone(rollback.project_for_file("create-0.5.jar", "create", self.records))
 
 
 if __name__ == "__main__":
