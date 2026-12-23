@@ -42,9 +42,10 @@ test("a server can be selected, started and edited", async ({ page }) => {
     started = true
     return route.fulfill({ json: { status: "started" } })
   })
-  await page.route("**/api/instances/alpha/**", route => {
+  await page.route("**/api/instances/alpha/**", async route => {
     if (route.request().method() !== "PUT") return route.fallback()
     saved.push(route.request().postData() ?? "")
+    await new Promise(done => setTimeout(done, 500))
     return route.fulfill({ json: { status: "updated" } })
   })
 
@@ -87,6 +88,8 @@ test("a server can be selected, started and edited", async ({ page }) => {
   await page.keyboard.press("Enter")
   await expect.poll(() => saved.join()).toContain("4G")
   await expect(question).toHaveCount(0)
+  // Until it's saved, Escape asks about the changes
+  await expect(page.getByText("Changes saved")).toBeVisible()
 
   await page.keyboard.press("Escape")
   await expect(window).toBeHidden()
