@@ -79,9 +79,12 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
          <span className="w-full min-w-0 min-h-[2.5em] flex items-center justify-center text-xs font-medium leading-tight">
             <span className="min-w-0 text-center line-clamp-2 [overflow-wrap:anywhere]" title={name}>{name}</span>
          </span>
-         {crashed
-            ? <CrashBadge crash={status.crash} />
-            : <span className={`mt-1 text-[11px] font-bold ${look.text}`} data-testid="tile-status">{look.word}</span>}
+         {/* As high for a word as for the badge */}
+         <span className="mt-1 h-5 w-full flex items-center justify-center">
+            {crashed
+               ? <CrashBadge crash={status.crash} />
+               : <span className={`text-[11px] font-bold ${look.text}`} data-testid="tile-status">{look.word}</span>}
+         </span>
          {what && <span className="mt-0.5 w-full text-[11px] text-muted text-center truncate" title={what} data-testid="tile-type">{what}</span>}
          {running && (memoryUsed !== undefined || players?.available) && (
             <span className="mt-0.5 flex flex-wrap items-center justify-center gap-x-2">
