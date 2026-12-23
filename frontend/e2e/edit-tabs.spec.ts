@@ -1,5 +1,5 @@
 import { test, expect, MOCK_INSTANCES, routeServerProperties, consoleStream } from "./fixtures"
-import type { Page } from "@playwright/test"
+import type { Page, Route } from "@playwright/test"
 
 const LOGS = [
   "[12:00:00] [Server thread/INFO]: Starting minecraft server version 1.21.1",
@@ -555,8 +555,22 @@ test.describe("Resource Packs tab", () => {
     expect(searches).toHaveLength(1)
   })
 
-  test("a server on the latest version searches for the newest release and its own server type", async ({ page }) => {
+  // Paper can be behind Minecraft (#371). Without an answer it's Minecraft's newest release.
+  for (const [answered, answer, version] of [
+    ["the version its software runs", { json: { version: "1.20.4" } }, "1.20.4"],
+    ["the newest release if nobody knows what it runs", { json: { version: null } }, "1.21.1"],
+    ["the newest release if asking fails", { status: 500, json: { detail: "no" } }, "1.21.1"],
+  ] as const) test(`a server on the latest version searches for ${answered}`, async ({ page, errors }) => {
+    if ("status" in answer) errors.expect(/status of 500/)
     const searches: URLSearchParams[] = []
+    const loaders: (string | null)[] = []
+    let release = () => {}
+    const asked = new Promise<void>((resolve) => { release = resolve })
+    await page.route("**/api/meta/latest?**", async (route) => {
+      loaders.push(new URL(route.request().url()).searchParams.get("loader"))
+      await asked
+      return route.fulfill(answer)
+    })
     await page.route("**/api/mods/search/modrinth?**", (route) => {
       searches.push(new URL(route.request().url()).searchParams)
       return route.fulfill({ json: [] })
@@ -564,11 +578,66 @@ test.describe("Resource Packs tab", () => {
     await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST" })
     await page.getByRole("button", { name: "Plugins", exact: true }).click()
     await page.getByRole("button", { name: /^Download (Mods|Plugins)$/ }).click()
-    await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue("1.21.1")
+    await expect(page.getByText("Finding out which version this server runs...")).toBeVisible()
+    await expect(page.getByTestId("mod-searching")).toBeVisible()
+    expect(searches.filter((s) => !s.get("class_type"))).toEqual([])
+    release()
+    await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue(version)
     const loader = page.locator("select").filter({ hasText: "Any Loader" })
     await expect(loader).toHaveValue("PAPER")
     await expect(loader.locator("option:checked")).toHaveText("Paper")
-    await expect.poll(() => searches.filter((s) => !s.get("class_type")).map((s) => [s.get("mc_version"), s.get("loader")])).toContainEqual(["1.21.1", "PAPER"])
+    const mods = () => searches.filter((s) => !s.get("class_type")).map((s) => [s.get("mc_version"), s.get("loader")])
+    await expect.poll(mods).toEqual([[version, "PAPER"]])
+    expect(new Set(loaders)).toEqual(new Set(["PAPER"]))
+  })
+
+  test.describe("adding a plugin", () => {
+    let checks: Record<string, unknown>[]
+
+    async function addWith(page: Page, button: string, answer: Parameters<Route["fulfill"]>[0]) {
+      checks = []
+      await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [
+        { id: "worldedit", name: "WorldEdit", author: "sk89q", summary: "Edits", downloads: 10, provider: "modrinth", server_side: "required" },
+      ] }))
+      await page.route("**/api/mods/dependencies?**", (route) => route.fulfill({ json: ["some-lib"] }))
+      await page.route("**/api/mods/check-compatibility", (route) => {
+        checks.push(route.request().postDataJSON())
+        return route.fulfill(answer)
+      })
+      await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST", MODRINTH_PROJECTS: "" })
+      await page.getByRole("button", { name: "Plugins", exact: true }).click()
+      await page.getByRole("button", { name: "Download Plugins" }).click()
+      await page.getByRole("button", { name: button, exact: true }).first().click()
+      await expect.poll(() => checks.length).toBe(1)
+    }
+
+    // The server stops at every start if a plugin in its settings has no file for it (#371)
+    test("that has no file for the server's version says so and adds nothing", async ({ page }) => {
+      await addWith(page, "Add", { json: { compatible: [], incompatible: [{ id: "worldedit" }], unchecked: [], mc_version: "26.3" } })
+      expect(checks[0]).toMatchObject({ mc_version: "LATEST", loader: "PAPER", modrinth_ids: ["worldedit"] })
+      await expect(page.getByText("Plugin Doesn't Fit")).toBeVisible()
+      await expect(page.getByText("WorldEdit has no file for Paper 26.3, and the server can't start without one. Nothing was added.")).toBeVisible()
+      await page.getByRole("button", { name: "OK" }).click()
+      await expect(page.getByText("Installing...")).toHaveCount(0)
+      expect(configPuts).toEqual([])
+    })
+
+    test("whose dependency has no file adds neither", async ({ page }) => {
+      await addWith(page, "Add with Deps", { json: { compatible: [{ id: "worldedit" }], incompatible: [{ id: "some-lib" }], unchecked: [], mc_version: "26.3" } })
+      expect(checks[0]).toMatchObject({ modrinth_ids: ["worldedit", "some-lib"] })
+      await expect(page.getByText(/^some-lib has no file for Paper 26\.3/)).toBeVisible()
+      expect(configPuts).toEqual([])
+    })
+
+    for (const [when, answer] of [
+      ["nobody could check it", { json: { compatible: [], incompatible: [], unchecked: [{ id: "worldedit" }], mc_version: "26.3" } }],
+      ["the check fails", { status: 502, json: { detail: "no" } }],
+    ] as const) test(`goes ahead if ${when}`, async ({ page, errors }) => {
+      if ("status" in answer) errors.expect(/status of 502/)
+      await addWith(page, "Add", answer)
+      await expect.poll(() => configPuts.length).toBe(1)
+      expect(configPuts[0].environment.MODRINTH_PROJECTS).toBe("worldedit")
+    })
   })
 
   test("leaving the mod search drops a search that's waiting or running", async ({ page, errors }) => {
