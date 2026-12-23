@@ -14,7 +14,7 @@ async function openFiles(page: Page) {
   await page.route("**/api/instances/alpha/file/content?**", (route) => route.fulfill({ json: { content: "motd=Hi" } }))
   await page.goto("/")
   await page.getByRole("main").getByText(LONG, { exact: true }).click()
-  await page.locator("aside").getByRole("button", { name: "Folder" }).click()
+  await page.locator("aside").getByRole("button", { name: "Files", exact: true }).click()
 }
 
 // The element's box sits inside the box, and the text is clipped rather than spilling.

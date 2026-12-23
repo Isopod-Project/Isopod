@@ -173,7 +173,7 @@ test.describe("Edit window dismissal", () => {
   })
 
   test("Escape in a new-folder name cancels the name, not the window", async ({ page }) => {
-    await page.getByRole("button", { name: "Files", exact: true }).click()
+    await page.getByRole("button", { name: "Files", exact: true }).last().click()
     await page.getByTitle("New Folder").click()
     const name = page.getByPlaceholder("Folder name...")
     await expect(name).toBeVisible()

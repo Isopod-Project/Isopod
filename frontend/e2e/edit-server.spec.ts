@@ -41,7 +41,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/")
 })
 
-test("Folder loads the server it was opened for, not the one edited before", async ({ page }) => {
+test("Files loads the server it was opened for, not the one edited before", async ({ page }) => {
   await select(page, "Alpha Server")
   await aside(page).getByRole("button", { name: "Edit" }).click()
   await tab(page, "Versions")
@@ -49,7 +49,7 @@ test("Folder loads the server it was opened for, not the one edited before", asy
   await page.keyboard.press("Escape")
 
   await select(page, "Beta Server")
-  await aside(page).getByRole("button", { name: "Folder" }).click()
+  await aside(page).getByRole("button", { name: "Files", exact: true }).click()
   await expect(title(page, "Beta Server")).toBeVisible()
   await tab(page, "Versions")
   await expect(version(page)).toHaveValue("1.21.1")
@@ -152,8 +152,8 @@ test.describe("in Console view", () => {
     await message(page).fill("changed")
   })
 
-  test("changes are kept in the Edit window and in Folders", async ({ page }) => {
-    await aside(page).getByRole("button", { name: "Folder" }).click()
+  test("changes are kept in the Edit window and in All Files", async ({ page }) => {
+    await aside(page).getByRole("button", { name: "Files", exact: true }).click()
     await tab(page, "Server Settings")
     await expect(message(page)).toHaveValue("changed")
     await expect(page.getByText("Unsaved Changes")).toBeVisible()
@@ -166,9 +166,9 @@ test.describe("in Console view", () => {
     await settings(page)
     await expect(message(page)).toHaveValue("alpha's")
     await message(page).fill("again")
-    // Folders isn't about a server, so it has none of its tabs and nothing to discard
-    await page.locator("header").getByRole("button", { name: "Folders" }).click()
-    await expect(page.getByRole("heading", { name: "Global Folders" }).first()).toBeVisible()
+    // All Files isn't about a server, so it has none of its tabs and nothing to discard
+    await page.locator("header").getByRole("button", { name: "All Files" }).click()
+    await expect(page.getByRole("heading", { name: "All Files" }).first()).toBeVisible()
     await expect(page.getByRole("button", { name: "Versions", exact: true })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Configuration", exact: true })).toHaveCount(0)
     await page.keyboard.press("Escape")

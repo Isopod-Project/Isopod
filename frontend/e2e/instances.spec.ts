@@ -78,3 +78,20 @@ test.describe("Instance name layout", () => {
     }
   }
 })
+
+test("Ungroup asks first, and removes only the group (#109)", async ({ page }) => {
+  await page.route("**/api/groups", (route) => route.fulfill({ json: ["No group", "Survival"] }))
+  await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, group: "Survival" })) }))
+  const deleted: string[] = []
+  await page.route("**/api/groups/*", (route) => {
+    deleted.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
+    return route.fulfill({ json: {} })
+  })
+  await page.goto("/")
+  await page.getByRole("main").getByText("Survival", { exact: true }).hover()
+  await page.getByTitle("Ungroup").click()
+  await expect(page.getByText('Ungroup the servers in "Survival"? The group goes away, and its servers stay.')).toBeVisible()
+  expect(deleted).toEqual([])
+  await page.getByRole("button", { name: "OK" }).click()
+  await expect.poll(() => deleted).toEqual(["DELETE /api/groups/Survival"])
+})
