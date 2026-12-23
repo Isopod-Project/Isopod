@@ -149,7 +149,7 @@ class RedactTests(unittest.TestCase):
         self.assertNotIn("1.18", diagnostics.redact("version\n1.18.123.123"))
         self.assertNotIn("1.18", diagnostics.redact("ip=1.18.123.123-1.18.123.124"))
         self.assertEqual(diagnostics._redact_values({"mc_version": "1.21.50.10", "ip": "1.21.50.10"}, []), {"mc_version": "1.21.50.10", "ip": "<public address>"})
-        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Version: 1.21.50.10", '"version": "1.21.50.10"', "::1", "fe80::1", "Foo::bar", "abc::add", "dec::feed", "aa:bb:cc:dd:ee:ff", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
+        for text in ("Version 1.21.50.10", "OpenJDK 64-Bit Server VM 25.0.1.1+2-LTS", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Version: 1.21.50.10", '"version": "1.21.50.10"', "::1", "fe80::1", "Foo::bar", "abc::add", "dec::feed", "aa:bb:cc:dd:ee:ff", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
             self.assertEqual(diagnostics.redact(text), text)
 
     def test_a_password_java_wrote_with_backslashes(self):
@@ -159,9 +159,11 @@ class RedactTests(unittest.TestCase):
         self.assertEqual(diagnostics.redact("a\U0001F600b", ["a\U0001F600b"]), "<hidden>")
 
     def test_a_line_made_to_be_slow_is_not(self):
+        # Something that takes the square of the length would still need minutes for this
+        length = diagnostics.TAIL_BYTES // 4
         started = time.monotonic()
         for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: ", "cookie", "secret\", ", "secret\\\\\\\"", "\\\\\\", "ip ", "isopod_session", "token=\\\"", "token=\\\"a\n", "/l ", "::", "a::", "2600::1 "):
-            diagnostics.redact(part * (diagnostics.TAIL_BYTES // len(part)))
+            diagnostics.redact(part * (length // len(part)))
         self.assertLess(time.monotonic() - started, 20)
 
 
