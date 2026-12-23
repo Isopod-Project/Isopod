@@ -134,7 +134,6 @@ test.describe("Edit window saving", () => {
     await page.getByRole("button", { name: "Keep editing" }).click()
 
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
     expect(savedUsers).toMatchObject({ whitelist_enabled: true })
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
 

@@ -4,6 +4,7 @@ import { RefreshCw, Trash2 } from "lucide-react";
 type Props = {
    id: string;
    name: string;
+   onExport: () => void;
    onCancel: () => void;
    onDelete: (permanent: boolean) => Promise<void>;
 };
@@ -11,7 +12,7 @@ type Props = {
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /** Asks before a server is deleted, and says what goes with it (#323). */
-export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
+export function DeleteServerDialog({ id, name, onExport, onCancel, onDelete }: Props) {
    const [permanent, setPermanent] = useState(false);
    const [deleting, setDeleting] = useState(false);
    // null until it's known
@@ -53,7 +54,7 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
             <div className="p-6 space-y-4 text-sm text-soft">
                <p>
                   {permanent
-                     ? <>This removes {what}. <strong className="text-danger text-danger">It can't be undone.</strong></>
+                     ? <>This removes {what}. <strong className="text-danger">It can't be undone.</strong></>
                      : <>This stops the server and removes {what}. You can restore it for 7 days under Settings &gt; Deleted Servers.</>}
                </p>
                <label className="flex items-start gap-3 cursor-pointer">
@@ -61,13 +62,16 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
                   <span>Delete permanently now, to free up the space</span>
                </label>
                {permanent && countFailed && (
-                  <p role="alert" className="text-danger text-danger">
+                  <p role="alert" className="text-danger">
                      Couldn't count its backups. Check that the backup folder is connected.{" "}
                      <button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)}>Try again</button>
                   </p>
                )}
             </div>
             <div className="px-6 py-4 border-t border-line bg-surface flex justify-end gap-3">
+               <button type="button" onClick={onExport} disabled={deleting} className="mr-auto px-4 py-2 rounded text-sm font-bold text-muted hover:text-strong border border-line-strong disabled:opacity-50">
+                  Export first
+               </button>
                <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-muted hover:text-strong disabled:opacity-50">
                   Cancel
                </button>

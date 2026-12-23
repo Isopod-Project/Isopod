@@ -1,9 +1,10 @@
 import { useCallback, useState } from "react";
+import type { ShowAlert, ShowConfirm, ShowPrompt } from "../lib/dialogs";
 
 export interface PlayerDialogs {
-   showAlert: (message: string, title?: string) => Promise<void>;
-   showConfirm: (message: string, title?: string) => Promise<boolean>;
-   showPrompt: (message: string, defaultValue?: string, title?: string) => Promise<string | null>;
+   showAlert: ShowAlert;
+   showConfirm: ShowConfirm;
+   showPrompt: ShowPrompt;
    showSelect: (message: string, options: string[], title?: string, defaultValue?: string) => Promise<string | null>;
 }
 
@@ -44,6 +45,7 @@ export function usePlayerActions(instanceId: string, dialogs: PlayerDialogs, onD
             await showAlert(
                body.live_sync.summary || body.message || "Permissions were saved, but live sync is still pending.",
                body.live_sync.status === "pending_retry" ? "Saved — Live Sync Failed" : "Saved — Restart Required",
+               "warning",
             );
          }
       } catch (e) {
@@ -54,28 +56,28 @@ export function usePlayerActions(instanceId: string, dialogs: PlayerDialogs, onD
    };
 
    const kick = async (name: string) => {
-      const reason = await showPrompt(`Kick ${name}? They can rejoin straight away. Add a reason (optional):`, "", "Kick player");
+      const reason = await showPrompt(`Kick ${name}? They can rejoin straight away. Add a reason (optional):`, "", "Kick player", { confirmLabel: "Kick", destructive: true });
       if (reason !== null) await run(name, "kick", { reason });
    };
 
    const ban = async (name: string) => {
-      const reason = await showPrompt(`Ban ${name}? They'll be kicked and can't rejoin until unbanned. Add a reason (optional):`, "", "Ban player");
+      const reason = await showPrompt(`Ban ${name}? They'll be kicked and can't rejoin until unbanned. Add a reason (optional):`, "", "Ban player", { confirmLabel: "Ban", destructive: true });
       if (reason !== null) await run(name, "ban", { reason });
    };
 
    const unban = async (name: string) => {
-      if (await showConfirm(`Unban ${name}? They'll be able to join again.`, "Unban player")) await run(name, "pardon");
+      if (await showConfirm(`Unban ${name}? They'll be able to join again.`, "Unban player", { confirmLabel: "Unban" })) await run(name, "pardon");
    };
 
    const message = async (name: string) => {
-      const text = await showPrompt(`Private message to ${name}:`, "", "Message player");
+      const text = await showPrompt(`Private message to ${name}:`, "", "Message player", { confirmLabel: "Send" });
       if (text?.trim()) await run(name, "message", { message: text });
    };
 
    const teleport = async (name: string, online: string[]) => {
       const others = online.filter((p) => p.toLowerCase() !== name.toLowerCase());
       if (others.length === 0) {
-         await showAlert("Teleporting needs another online player to send them to.", "Teleport");
+         await showAlert("Teleporting needs another online player to send them to.", "Teleport", "info");
          return;
       }
       const target = await showSelect(`Teleport ${name} to:`, others, "Teleport player", others[0]);
@@ -83,7 +85,7 @@ export function usePlayerActions(instanceId: string, dialogs: PlayerDialogs, onD
    };
 
    const toggleOp = async (name: string, isOp: boolean) => {
-      if (!isOp && !(await showConfirm(`Give ${name} operator permissions? Operators can run every server command.`, "Make operator"))) return;
+      if (!isOp && !(await showConfirm(`Give ${name} operator permissions? Operators can run every server command.`, "Make operator", { confirmLabel: "Make operator" }))) return;
       await run(name, isOp ? "deop" : "op");
    };
 

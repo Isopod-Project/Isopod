@@ -466,3 +466,11 @@ Docker publishes no digests for the CLI archives, so the script writes down what
 - **Dev Tooling**: Uvicorn (Auto-reload), Node.js 26
 
 The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Before raising the runtime again, verify bundle wheels for both amd64 and arm64 and run the backend compatibility workflow. Runtime changes also require raising `docker/image-rev` so existing images cannot load bundles for an incompatible Python ABI.
+
+## Messages and questions in the dashboard
+
+`App.tsx` has one dialog and one short message, and passes them to the panels (types in `frontend/src/lib/dialogs.ts`):
+
+- `showToast(message)` for what worked, such as a save. It never needs a click. Don't use a dialog for that.
+- `showAlert(message, title, kind)` for a failure (`"error"`, the default), something that only partly worked (`"warning"`), or a note (`"info"`). A second alert replaces the first.
+- `showConfirm(message, title, { confirmLabel, destructive })`: always name the action on the button. `destructive` is for what loses something: the button is red, and **Cancel** has the focus.

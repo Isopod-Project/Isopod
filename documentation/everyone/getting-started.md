@@ -383,7 +383,7 @@ Before you change a server's Minecraft version, server type, loader version, mod
 - If a snapshot can't be taken (for example, the disk is full), the change is not made and Isopod tells you why.
 
 ## 🗑️ Deleting a Server
-**Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it.
+**Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it, and **Export first** opens the export window instead.
 - **Changed your mind?** A deleted server is kept for 7 days with its worlds and backups. Click **Restore** under **Settings → Deleted Servers**. If another server uses its name or port by then, the restored one gets a new one.
 - **Need the space?** Deleted servers still take up disk space. Click **Remove** in the same place, or tick **Delete permanently now** when you delete a server.
 - If some files can't be removed, Isopod says which ones and why, and you can try again from the same list.

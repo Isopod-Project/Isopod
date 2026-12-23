@@ -248,7 +248,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
 }
 
 /** The corner card that offers a tour when the dashboard opens. It doesn't block anything, and sits
- *  bottom-left so it doesn't cover the post-update toast in the bottom-right corner. */
+ *  bottom-left, out of the way of the buttons in the bottom-right corner. */
 export function TourOfferCard({ offer, onStart, onDismiss }: { offer: TourOffer; onStart: () => void; onDismiss: () => void }) {
    const welcome = offer.kind === "welcome";
    return (

@@ -140,7 +140,7 @@ for (const theme of ["Dark", "Light"]) {
       await page.evaluate(() => localStorage.setItem("isopod_just_updated", "1"))
       await page.reload()
       await stopFading(page)
-      await expect(page.getByText("System Updated")).toBeVisible()
+      await expect(page.getByText("Isopod was updated to the latest version.")).toBeVisible()
       const found = await unreadable(page, "updated")
       await page.getByRole("main").getByText("Alpha Server").click()
       const aside = page.locator("aside").last()

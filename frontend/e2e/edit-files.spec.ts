@@ -164,7 +164,8 @@ test.describe("Files tab", () => {
     await row(page, "server.properties").click({ modifiers: ["ControlOrMeta"] })
     await page.getByTitle("Delete selected items").click()
     await expect(page.getByText("Are you sure you want to delete 2 items?")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click()
+    await expect(page.getByRole("status").getByText("Deleted 2 items.")).toBeVisible()
     await expect.poll(() => posts.filter((p) => p.action === "delete")).toHaveLength(1)
     const { paths } = posts.find((p) => p.action === "delete")!.body as { paths: string[] }
     expect(paths.sort()).toEqual(["eula.txt", "server.properties"])
@@ -206,6 +207,18 @@ test.describe("Files tab", () => {
       action: "copy",
       body: { source_paths: ["eula.txt"], destination_dir: "world", collision_strategy: "fail" },
     })
+  })
+
+  test("a folder that can't be moved into itself isn't reported as moved", async ({ page }) => {
+    await page.route("**/api/instances/alpha/files/move", (route) => route.fulfill({ json: { success: true, moved: [] } }))
+    await row(page, "world").click()
+    await page.getByTitle("Cut selected items").click()
+    await row(page, "world").dblclick()
+    await expect(row(page, "level.dat")).toBeVisible()
+    await page.getByTitle(/^Paste 1 items/).click()
+    await expect(page.getByRole("alertdialog")).toContainText("Moved 0 of 1 item.")
+    await page.getByRole("button", { name: "OK" }).click()
+    await expect(page.getByTitle(/^Paste 1 items/)).toBeEnabled()
   })
 
   test("Cut and paste moves the file", async ({ page }) => {

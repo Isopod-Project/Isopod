@@ -36,11 +36,10 @@ test.describe("Restore previous state after an update", () => {
 
     await card.getByRole("button", { name: "Restore previous state" }).click()
     await expect(page.getByText(/The server will be stopped first/)).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Restore", exact: true }).click()
     await expect(page.getByText("Restored the previous state. Start the server when you're ready.")).toBeVisible()
     expect(calls).toEqual(["stop", `restore ${PENDING.name}`])
 
-    await page.getByRole("button", { name: "OK" }).click()
     await expect(card).toHaveCount(0)
   })
 

@@ -100,7 +100,7 @@ test.describe("Mods tab multi-selection", () => {
 
     await page.getByRole("button", { name: "Remove (2)" }).click()
     await expect(page.getByText("Are you sure you want to remove 2 mods?")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
 
     await expect(row(page, "Apple Mod")).toHaveCount(0)
     await expect(row(page, "Damson Mod")).toHaveCount(0)

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Download, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { Disk } from "./ResourceUsage";
+import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 interface BackupSettings {
    enabled: boolean;
@@ -43,8 +44,9 @@ interface BackupsPanelProps {
    onBackedUp: () => void;
    // Says plugins instead of mods on a plugin server
    modText: (strings: TemplateStringsArray) => string;
-   showAlert: (message: string, title?: string) => Promise<void>;
-   showConfirm: (message: string, title?: string) => Promise<boolean>;
+   showAlert: ShowAlert;
+   showConfirm: ShowConfirm;
+   showToast: ShowToast;
 }
 
 const INTERVAL_PRESETS = [
@@ -123,7 +125,7 @@ function CountInput({ id, min, value, className, onSave }: { id: string; min: nu
    );
 }
 
-export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
+export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm, showToast }: BackupsPanelProps) {
    const [settings, setSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [backups, setBackups] = useState<BackupItem[]>([]);
    const [snapshots, setSnapshots] = useState<BackupItem[]>([]);
@@ -219,6 +221,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Backup failed"));
+         showToast("Backup created.");
          onBackedUp();
          await fetchBackups();
       } catch (e) {
@@ -234,13 +237,14 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
             ? `Restore ${name}? This puts the world, mods, config, and server settings back to how they were before the update. Everything since then is lost.`
             : `Restore ${name}? This reverts the world to this backup. Everything since then is lost, so consider backing up first.`,
          isSnapshot ? "Restore Snapshot" : "Restore Backup",
+         { confirmLabel: "Restore", destructive: true },
       );
       if (!confirmed) return;
       setBusyName(name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}/restore`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         await showAlert(`Restored ${name}.`, "Backups");
+         showToast(`Restored ${name}.`);
       } catch (e) {
          await showAlert((e as Error).message, "Restore Error");
       } finally {
@@ -249,12 +253,13 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
    };
 
    const deleteBackup = async (name: string) => {
-      const confirmed = await showConfirm(`Delete ${name}? This cannot be undone.`, "Delete Backup");
+      const confirmed = await showConfirm(`Delete ${name}? This cannot be undone.`, "Delete Backup", { confirmLabel: "Delete", destructive: true });
       if (!confirmed) return;
       setBusyName(name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}`, { method: "DELETE" });
          if (!res.ok) throw new Error(await errorDetail(res, "Delete failed"));
+         showToast(`Deleted ${name}.`);
          await fetchBackups();
       } catch (e) {
          await showAlert((e as Error).message, "Backup Error");

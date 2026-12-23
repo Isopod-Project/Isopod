@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { AlertCircle, Box, FlaskConical, Image as ImageIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { BEDROCK_ADDON_EXTENSIONS, BEDROCK_ADDONS_NOTE, BEDROCK_RESOURCE_PACK_EXTENSIONS, BEDROCK_RESOURCE_PACKS_NOTE } from "../lib/bedrock";
+import type { ShowAlert, ShowConfirm } from "../lib/dialogs";
 
 // Matches bedrock_addons.list_addons in backend/bedrock_addons.py
 interface Addon {
@@ -23,8 +24,8 @@ interface BedrockAddonsPanelProps {
    // Which packs the tab lists: behavior packs in Add-ons, resource packs in Resource Packs
    kind: PackKind;
    isRunning: boolean;
-   showAlert: (message: string, title?: string) => Promise<void>;
-   showConfirm: (message: string, title?: string) => Promise<boolean>;
+   showAlert: ShowAlert;
+   showConfirm: ShowConfirm;
    // Resource Packs only: whether players must accept the packs (texturepack-required), kept in the Edit window's config
    packRequired?: boolean;
    onPackRequiredChange?: (required: boolean) => void;
@@ -142,7 +143,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
 
    const remove = async (addon: Addon) => {
       if (!addon.uuid) return;
-      const confirmed = await showConfirm(`Remove ${addon.name}? Its files are deleted and the world stops using it.`, kind === "resource" ? "Remove Resource Pack" : "Remove Add-on");
+      const confirmed = await showConfirm(`Remove ${addon.name}? Its files are deleted and the world stops using it.`, kind === "resource" ? "Remove Resource Pack" : "Remove Add-on", { confirmLabel: "Remove", destructive: true });
       if (!confirmed) return;
       setBusyId(addon.uuid);
       try {
