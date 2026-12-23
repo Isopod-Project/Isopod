@@ -224,10 +224,13 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
 /** Red badge for an instance tile. Recovered crashes don't get one. */
 export function CrashBadge({ crash }: { crash?: CrashInfo | null }) {
    if (!crash || crash.state === "recovered") return null;
+   // A tile has room for one short line
+   const label = crash.state === "restarting" ? "Crashed, restarting"
+      : crash.state === "halted" && crash.oom_killed ? "Out of memory" : crashLabel(crash);
    return (
-      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1.5 py-0.5" title={crashSummary(crash)}>
-         <Skull className="w-3 h-3" />
-         {crashLabel(crash)}
+      <span className="h-5 max-w-full min-w-0 flex items-center gap-1 text-[11px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1" title={crashSummary(crash)}>
+         <Skull className="w-3 h-3 shrink-0" />
+         <span className="truncate" data-testid="crash-label">{label}</span>
       </span>
    );
 }
