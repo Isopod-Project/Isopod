@@ -27,7 +27,9 @@ services:
         max-file: "3"
     network_mode: bridge
     ports:
-      - "8000:8000"
+      # Port and address of the dashboard: set ISOPOD_PORT and ISOPOD_BIND in .env (by default, port
+      # 8000 on every address)
+      - "${ISOPOD_BIND:+${ISOPOD_BIND}:}${ISOPOD_PORT:-8000}:8000"
       - "25565-25585:25565-25585"
       # Bedrock servers and Java cross-play (Geyser): TCP for NetherNet signaling, UDP for gameplay
       - "19132-19152:19132-19152/tcp"

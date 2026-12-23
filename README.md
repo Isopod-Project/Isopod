@@ -72,7 +72,7 @@ less install-linux.sh
 sudo bash install-linux.sh
 ```
 
-Open the dashboard at `http://localhost:8000`. Run the installer again to update. See the [installation guide](documentation/everyone/getting-started.md#-installation) for options.
+Open the dashboard at `http://localhost:8000`. Run the installer again to update. Use `--port` or `--bind` to [change its port or address](documentation/everyone/getting-started.md#change-the-port-or-address). See the [installation guide](documentation/everyone/getting-started.md#-installation) for options.
 
 ### Manual installation
 
@@ -81,7 +81,7 @@ Open the dashboard at `http://localhost:8000`. Run the installer again to update
 3. From the cloned directory on Linux, start the application with `docker compose up -d --build`. Minecraft servers run on the host Docker daemon and stay up when the dashboard stops. If you already run Isopod with Docker-in-Docker, follow the [migration guide](documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) first.
    - On macOS, first run `echo "COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml" > .env` once, then start with plain `docker compose up -d --build`. See [Running on macOS](documentation/everyone/getting-started.md#-running-on-macos).
    - On Windows, `scripts\start-isopod.ps1` starts the Docker-in-Docker setup and opens the dashboard in your default browser.
-4. Access the dashboard at `http://localhost:8000`.
+4. Access the dashboard at `http://localhost:8000`. To use another port, or only listen on one address, set `ISOPOD_PORT` and `ISOPOD_BIND` in `.env`. See [Change the port or address](documentation/everyone/getting-started.md#change-the-port-or-address).
 
 ### CurseForge (optional)
 CurseForge modpack search and installs use the official CurseForge API, which needs a key from [console.curseforge.com](https://console.curseforge.com). Put it in a `.env` file next to the compose file, in single quotes because keys contain `$`:
