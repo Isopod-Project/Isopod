@@ -31,7 +31,7 @@ class HandOverTests(unittest.TestCase):
     def hand_over(self, records, *enabled):
         return image_mods.hand_over(self.data, self.mods, records, enabled, lambda path: "letmedespawn")
 
-    LMD = {"lmd": {"file": "LetMeDespawn-1.jar", "mod_id": "letmedespawn", "project": "AbCd1234"}}
+    LMD = {"lmd": {"file": "LetMeDespawn-1.jar", "mod_id": "letmedespawn", "project": "AbCd1234", "sha1": image_mods.hashlib.sha1(b"").hexdigest()}}
 
     def test_a_recorded_file_that_is_on_goes_on_the_list(self):
         self.files("LetMeDespawn-1.jar", "mine.jar")
@@ -49,6 +49,24 @@ class HandOverTests(unittest.TestCase):
             self.files(*files)
             self.hand_over(records, *enabled)
             self.assertFalse(os.path.exists(self.manifest), files)
+
+    def test_the_user_s_own_file_under_the_same_name_does_not(self):
+        self.files()
+        with open(os.path.join(self.mods, "LetMeDespawn-1.jar"), "w") as f:
+            f.write("mine")
+        self.hand_over(self.LMD, "lmd")
+        self.hand_over({"lmd": {**self.LMD["lmd"], "sha1": None}}, "lmd")
+        self.assertFalse(os.path.exists(self.manifest))
+
+    def test_a_huge_list_is_left_alone(self):
+        self.files("LetMeDespawn-1.jar", "x.jar")
+        self.image_has(*["plugins/x.jar"] * 100_000)
+        with self.assertRaises(ValueError):
+            self.hand_over(self.LMD, "lmd")
+        self.image_has(*["plugins/x.jar"] * 1000)
+        asked = []
+        image_mods.hand_over(self.data, self.mods, self.LMD, ["lmd"], lambda path: asked.append(path))
+        self.assertEqual((len(asked), self.listed()), (1, ["plugins/x.jar", "plugins/LetMeDespawn-1.jar"]))
 
     def test_a_version_the_image_got_is_known_after_it_was_off(self):
         self.files("LetMeDespawn-2.jar.disabled", "LetMeDespawn-9-fork.jar")

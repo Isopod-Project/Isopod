@@ -250,6 +250,29 @@ class ModTests(ServerCase):
         main.record_cf_file(self.path, "worldedit", None, "modrinth_files")
         self.assertEqual(self.listed(), [("worldedit", file, True)])
 
+    def test_a_file_with_a_clear_name_gets_a_record_too(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="chunky")
+        self.modrinth("chunky", JAR)
+        self.api["chunky"][0]["project_id"] = "AbCd1234"
+        self.published = {sha(JAR, "sha1"): "AbCd1234"}
+        with open(os.path.join(self.mods, "Chunky-Paper-1.4.jar"), "wb") as f:
+            f.write(JAR)
+        for look in (self.listed, self.resync):
+            with self.subTest(look.__name__):
+                main.record_cf_file(self.path, "chunky", None, "modrinth_files")
+                look()
+                self.assertEqual({k: r["file"] for k, r in main.modrinth_installed_files(self.path).items()}, {"chunky": "Chunky-Paper-1.4.jar"})
+                self.assertEqual(main.modrinth_installed_files(self.path)["chunky"]["sha1"], sha(JAR, "sha1"))
+        self.assertEqual(os.listdir(self.mods), ["Chunky-Paper-1.4.jar"])
+
+    def test_a_start_hands_over_the_mods_it_starts_with(self):
+        self.lmd()
+        self.resync()
+        config = {"services": {"mc": {"environment": ["TYPE=FABRIC", "MODRINTH_PROJECTS=lmd"]}}}
+        main.hand_over_mods(self.path, config)  # The saved settings have "other" too
+        with open(os.path.join(self.path, "data", ".modrinth-manifest.json")) as f:
+            self.assertEqual(json.load(f)["files"], ["mods/LetMeDespawn-1.0.jar"])
+
     def test_a_fork_is_not_the_project_whose_file_is_there(self):
         jar = self.lmd()
         self.resync()
