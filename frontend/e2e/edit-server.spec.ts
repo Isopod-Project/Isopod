@@ -133,22 +133,208 @@ test("a new server can be edited right after it was created", async ({ page }) =
   await expect(version(page)).toHaveValue("1.19.2")
 })
 
-test("changes from Console view are kept in the Edit window", async ({ page }) => {
-  await page.route("**/api/settings", (route) => route.fulfill({ json: { ...MOCK_SETTINGS, layout: "console" } }))
-  await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock: false, current: {}, fields: [
-    { key: "motd", env: "MOTD", label: "Message", type: "text", default: "", help: "", options: null, min: null, max: null, max_length: 512 },
-  ] } }))
-  await page.reload()
+test.describe("in Console view", () => {
+  const consoleView = (page: Page) => page.getByTestId("console-view")
+  const servers = (page: Page) => page.getByRole("navigation", { name: "Servers" })
+  const server = (page: Page, name: string) => servers(page).getByRole("button", { name, exact: true })
+  const discard = (page: Page) => page.getByRole("button", { name: "Discard", exact: true })
+  const message = (page: Page) => page.getByLabel("Message")
+  const settings = (page: Page) => consoleView(page).getByRole("tab", { name: "Server Settings" }).click()
+
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/settings", (route) => route.fulfill({ json: { ...MOCK_SETTINGS, layout: "console" } }))
+    await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock: false, current: {}, fields: [
+      { key: "motd", env: "MOTD", label: "Message", type: "text", default: "", help: "", options: null, min: null, max: null, max_length: 512 },
+    ] } }))
+    await page.reload()
+    await select(page, "Alpha Server")
+    await settings(page)
+    await message(page).fill("changed")
+  })
+
+  test("changes are kept in the Edit window and in Folders", async ({ page }) => {
+    await aside(page).getByRole("button", { name: "Folder" }).click()
+    await tab(page, "Server Settings")
+    await expect(message(page)).toHaveValue("changed")
+    await expect(page.getByText("Unsaved Changes")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await page.getByRole("button", { name: "Keep editing" }).click()
+    await expect(message(page)).toHaveValue("changed")
+    await page.keyboard.press("Escape")
+    await discard(page).click()
+
+    await settings(page)
+    await expect(message(page)).toHaveValue("alpha's")
+    await message(page).fill("again")
+    // Folders isn't about a server, so it has none of its tabs and nothing to discard
+    await page.locator("header").getByRole("button", { name: "Folders" }).click()
+    await expect(page.getByRole("heading", { name: "Global Folders" }).first()).toBeVisible()
+    await expect(page.getByRole("button", { name: "Versions", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Configuration", exact: true })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await settings(page)
+    await expect(message(page)).toHaveValue("again")
+  })
+
+  test("discarded changes don't come back", async ({ page }) => {
+    await server(page, "All servers").click()
+    await discard(page).click()
+    await expect(servers(page)).toHaveCount(0)
+    await select(page, "Alpha Server")
+    await settings(page)
+    await expect(message(page)).toHaveValue("alpha's")
+  })
+
+  test("a right-click on another server asks first too", async ({ page }) => {
+    await server(page, "Beta Server").click({ button: "right" })
+    await page.getByRole("button", { name: "Keep editing" }).click()
+    await expect(server(page, "Alpha Server")).toHaveAttribute("aria-current", "true")
+    await expect(message(page)).toHaveValue("changed")
+    await server(page, "Beta Server").click({ button: "right" })
+    await discard(page).click()
+    await expect(server(page, "Beta Server")).toHaveAttribute("aria-current", "true")
+    await settings(page)
+    await expect(message(page)).toHaveValue("beta's")
+  })
+
+  test("Update keeps them", async ({ page }) => {
+    let checks = 0
+    await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
+    await page.route("**/api/meta/versions", (route) => route.fulfill({ json: { versions: [{ id: "1.21.1", type: "release" }, { id: "1.20.4", type: "release" }] } }))
+    await page.route("**/api/instances/*/status", (route) => route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], version: "1.20.4" } }))
+    await page.reload()
+    await select(page, "Alpha Server")
+    await settings(page)
+    await message(page).fill("changed")
+    await page.route("**/api/mods/check-compatibility", (route) => { checks++; return route.fulfill({ json: { compatible: [], incompatible: [], unchecked: [] } }) })
+    await aside(page).getByRole("button", { name: "Update to 1.21.1" }).click()
+    await page.getByRole("button", { name: "Change to 1.21.1" }).click()
+    await expect(version(page)).toHaveValue("1.21.1")
+    await tab(page, "Server Settings")
+    await expect(message(page)).toHaveValue("changed")
+    expect(checks).toBe(1)
+  })
+})
+
+test("mods installed with late dependencies go to the server they were added to", async ({ page }) => {
+  const release = await hold(page, "**/api/mods/dependencies**", ["fabric-api"])
   await select(page, "Alpha Server")
-  await page.getByTestId("console-view").getByRole("tab", { name: "Server Settings" }).click()
-  await page.getByLabel("Message").fill("changed")
-  await aside(page).getByRole("button", { name: "Folder" }).click()
-  await tab(page, "Server Settings")
-  await expect(page.getByLabel("Message")).toHaveValue("changed")
-  await expect(page.getByText("Unsaved Changes")).toBeVisible()
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await tab(page, "Mods")
+  await page.getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
+  await page.getByRole("button", { name: "Add with Deps" }).first().click()
+  await page.keyboard.press("Escape")
+  if (await title(page, "Alpha Server").isVisible()) await page.keyboard.press("Escape")
+  await expect(title(page, "Alpha Server")).toHaveCount(0)
+
+  await select(page, "Beta Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await tab(page, "Mods")
+  await expect(page.getByText(/No mods installed/)).toBeVisible()
+  // Nothing may be asked of Beta that would hide a wrong row again
+  const asked: string[] = []
+  page.on("request", (request) => { if (request.url().endsWith("/beta/mods")) asked.push(request.url()) })
+  release()
+  await expect.poll(() => puts.length).toBe(1)
+  expect(puts[0]).toMatchObject({ id: "alpha", environment: { TYPE: "PAPER", MOTD: "alpha's", MODRINTH_PROJECTS: "lithium,fabric-api" } })
+  await expect(page.getByText(/No mods installed/)).toBeVisible()
+  await expect(page.getByText("Installing...")).toHaveCount(0)
+  await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
+  expect(asked).toEqual([])
+})
+
+test("late resource packs of the server before are ignored", async ({ page }) => {
+  await page.route("**/api/instances/alpha/config", (route) => route.fulfill({ json: { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, RESOURCE_PACKS_MODRINTH: "faithful" } } }))
+  const release = await hold(page, "**/api/mods/metadata?modrinth_ids=faithful**", [{ id: "faithful", name: "Faithful 32x", provider: "modrinth" }])
+  await select(page, "Alpha Server")
+  const asked = page.waitForRequest("**/api/mods/metadata?modrinth_ids=faithful**")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await asked
+  await page.keyboard.press("Escape")
+  await select(page, "Beta Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await tab(page, "Resource Packs")
+  await expect(page.getByText("Resource Packs (0 selected)")).toBeVisible()
+  const late = page.waitForResponse("**/api/mods/metadata?modrinth_ids=faithful**")
+  release()
+  await (await late).finished()
+  await tab(page, "Versions")
+  await tab(page, "Resource Packs")
+  await expect(page.getByText("Resource Packs (0 selected)")).toBeVisible()
+  await expect(page.getByText("Faithful 32x")).toHaveCount(0)
+})
+
+test("users of one server can't be saved into another", async ({ page }) => {
+  const player = (name: string) => ({ name, uuid: "", level: 0, is_op: false, whitelisted: true, active: true })
+  const saved: string[] = []
+  let releaseSave = () => {}
+  const saving = new Promise<void>((resolve) => { releaseSave = resolve })
+  await page.route("**/api/instances/*/users", async (route) => {
+    if (route.request().method() === "PUT") {
+      saved.push(idOf(route))
+      await saving
+      return route.fulfill({ json: { message: "Alpha's users are saved." } })
+    }
+    return route.fulfill({ json: [player("Alex")] })
+  })
+  const releaseBeta = await hold(page, "**/api/instances/beta/users", [player("Bea")])
+  const save = page.getByRole("button", { name: "Save User Configuration" })
+  await select(page, "Alpha Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await tab(page, "User Management")
+  await expect(page.getByText("Alex", { exact: true })).toBeVisible()
+  await save.click()
+  await page.keyboard.press("Escape")
+  await expect(title(page, "Alpha Server")).toHaveCount(0)
+
+  await select(page, "Beta Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await tab(page, "User Management")
+  releaseSave()
+  await expect(page.getByText("Alpha's users are saved.")).toBeVisible()
+  await page.getByRole("button", { name: "OK" }).click()
+  await expect(save.locator(".animate-spin")).toHaveCount(0) // done saving
+  await expect(save).toBeDisabled()
+  await expect(page.getByText("Alex", { exact: true })).toHaveCount(0)
+  releaseBeta()
+  await expect(page.getByText("Bea", { exact: true })).toBeVisible()
+  await expect(save).toBeEnabled()
+  expect(saved).toEqual(["alpha"])
 })
 
 // #362
+test("Add with Deps leaves no unsaved changes, and keeps those there were", async ({ page }) => {
+  await page.route("**/api/mods/dependencies**", (route) => route.fulfill({ json: ["P7dR8mSH"] }))
+  await page.route("**/api/mods/metadata?modrinth_ids=lithium,P7dR8mSH**", (route) => route.fulfill({ json: [
+    { id: "lithium", requested_id: "lithium", name: "Lithium", provider: "modrinth" }, { id: "fabric-api", requested_id: "P7dR8mSH", name: "Fabric API", provider: "modrinth" }] }))
+  const add = async () => {
+    const shortNames = page.waitForResponse("**/api/mods/metadata?modrinth_ids=lithium,fabric-api&**")
+    await tab(page, "Mods")
+    await page.getByRole("button", { name: "Download Mods" }).first().click()
+    await page.getByRole("button", { name: "Add with Deps" }).first().click()
+    await shortNames
+  }
+  await select(page, "Beta Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await add()
+  await tab(page, "Versions")
+  await expect(version(page)).toHaveValue("1.21.1")
+  await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
+  expect(puts).toHaveLength(1)
+
+  await page.reload()
+  await select(page, "Beta Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await tab(page, "Versions")
+  await version(page).fill("1.21")
+  await add()
+  await tab(page, "Versions")
+  await expect(version(page)).toHaveValue("1.21")
+  await expect(page.getByText("Unsaved Changes")).toBeVisible()
+  // The change isn't saved along with the mods
+  expect(puts[1]).toMatchObject({ id: "beta", environment: { VERSION: "1.21.1", MODRINTH_PROJECTS: "lithium,P7dR8mSH" } })
+})
+
 test("Modrinth's shorter names for installed mods aren't unsaved changes, and own changes stay", async ({ page }) => {
   await page.route("**/api/instances/beta/config", (route) => route.fulfill({ json: { ...CONFIGS.beta, environment: {
     ...CONFIGS.beta.environment, MODRINTH_PROJECTS: "AANobbMI,sodium,P7dR8mSH", RESOURCE_PACKS_MODRINTH: "w0TnApzs" } } }))
