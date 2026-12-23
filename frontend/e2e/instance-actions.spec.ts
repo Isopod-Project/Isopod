@@ -108,7 +108,7 @@ test.describe("Sidebar actions on a stopped server", () => {
       return route.fulfill({ json: { download: "/api/instances/alpha/export/token" } })
     })
     await page.route("**/api/instances/alpha/export/token", (route) =>
-      route.fulfill({ body: "PK", headers: { "Content-Disposition": 'attachment; filename="alpha.zip"' } }))
+      route.fulfill({ body: "PK", headers: { "Content-Disposition": 'attachment; filename="Alpha Server.zip"' } }))
     await sidebar(page).getByRole("button", { name: "Export" }).click()
     await expect(page.getByText("Export Instance")).toBeVisible()
     await page.getByText("Mods", { exact: true }).click()
@@ -125,7 +125,7 @@ test.describe("Sidebar actions on a stopped server", () => {
     await expect(page.getByText(/Preparing the export/)).toBeVisible()
     const download = page.waitForEvent("download")
     ready()
-    expect((await download).suggestedFilename()).toBe("alpha.zip")
+    expect((await download).suggestedFilename()).toBe("Alpha Server.zip")
     await expect(page.getByText("Export Instance")).toBeHidden()
   })
 

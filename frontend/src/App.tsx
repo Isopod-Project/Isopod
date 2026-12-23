@@ -762,8 +762,6 @@ export default function App() {
       const file = e.target.files?.[0];
       if (!file) return;
       setImportFile(file);
-      const baseName = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " ");
-      setNewName(baseName);
       e.target.value = '';
    };
 
@@ -923,6 +921,9 @@ export default function App() {
       }
    };
 
+   // An import has a name already: the one in the export, or the file's
+   const nameOptional = addTab === "import";
+   const nameMissing = !nameOptional && !newName.trim();
    const addingBedrock = addTab === "custom" && isBedrockType(selectedAddLoader);
    const newPropertyFields = useServerPropertyFields(addingBedrock);
    // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
@@ -986,7 +987,7 @@ export default function App() {
             }
             const formData = new FormData();
             formData.append("file", importFile);
-            if (newName) formData.append("name", newName);
+            if (newName.trim()) formData.append("name", newName);
             if (newPort) formData.append("port", newPort);
             if (newDifficulty) formData.append("difficulty", newDifficulty);
             if (newGamemode) formData.append("gamemode", newGamemode);
@@ -1256,7 +1257,7 @@ export default function App() {
          if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't export the server.");
          const link = document.createElement("a");
          link.href = data.download;
-         link.download = `${exportInstanceId}.zip`;
+         link.download = `${instances.find(i => i.id === exportInstanceId)?.name || exportInstanceId}.zip`;
          document.body.appendChild(link);
          link.click();
          link.remove();
@@ -4339,12 +4340,13 @@ export default function App() {
                               <label className="block text-[10px] font-bold text-faint uppercase tracking-widest mb-1">Instance Name</label>
                               <input
                                  autoFocus
-                                 required
+                                 required={!nameOptional}
+                                 maxLength={100}
                                  type="text"
                                  value={newName}
                                  onChange={(e) => setNewName(e.target.value)}
                                  className="w-full bg-inset border border-line px-3 py-1.5 rounded text-lg font-bold text-strong focus:outline-none focus:border-accent-line"
-                                 placeholder="e.g. My Modded World"
+                                 placeholder={nameOptional ? "Leave empty to keep the name it has" : "e.g. My Modded World"}
                               />
                            </div>
                            <div className="w-32">
@@ -4411,6 +4413,8 @@ export default function App() {
                                  key={tab.id}
                                  onClick={() => {
                                     setAddTab(tab.id as any);
+                                    // The import would be called what the modpack is called
+                                    if (tab.id === "import" && newName === selectedModpack?.name) setNewName("");
                                     if (tab.id === 'modrinth' || tab.id === 'curseforge') {
                                        handleModpackSearch("", tab.id);
                                     }
@@ -5120,8 +5124,8 @@ export default function App() {
                         {addStep === 1 ? (
                            <button
                               onClick={() => setAddStep(2)}
-                              disabled={!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
-                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${!newName || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-accent hover:bg-accent-hover text-on-solid shadow-accent-line/10'
+                              disabled={nameMissing || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion))}
+                              className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${nameMissing || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-accent hover:bg-accent-hover text-on-solid shadow-accent-line/10'
                                  }`}
                            >
                               Next <ChevronRight className="w-4 h-4" />
@@ -5129,9 +5133,9 @@ export default function App() {
                         ) : (
                            <button
                               onClick={handleAddInstance}
-                              disabled={isCreating || !newName || !eulaAccepted || newPropertiesInvalid}
+                              disabled={isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid}
                               title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
-                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || !newName || !eulaAccepted || newPropertiesInvalid ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-ok-solid hover:bg-ok-solid-hover text-on-solid shadow-ok/10'
+                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-ok-solid hover:bg-ok-solid-hover text-on-solid shadow-ok/10'
                                  }`}
                            >
                               {isCreating ? "Creating..." : "Create Instance"}

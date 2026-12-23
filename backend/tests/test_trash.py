@@ -68,7 +68,7 @@ class DeleteTests(TrashCase):
                 # A new server with this name doesn't get the old one's backups
                 self.assertEqual(backups.list_backups(os.path.join(self.servers, "two")), [])
 
-                self.assertEqual(main.restore_deleted_server(entry["token"]), {"id": "two", "moved_ports": []})
+                self.assertEqual(main.restore_deleted_server(entry["token"]), {"id": "two", "name": "Two", "moved_ports": []})
                 self.assertEqual(self.ids(), ["one", "two"])
                 self.assertEqual(self.deleted(), [])
                 self.assertEqual(len(backups.list_backups(os.path.join(self.servers, "two"))), 1)
@@ -80,7 +80,7 @@ class DeleteTests(TrashCase):
         main.delete_instance("one")
         self.add("one", 25565)
         [entry] = self.deleted()
-        self.assertEqual(main.restore_deleted_server(entry["token"]), {"id": "one-1", "moved_ports": [[25565, 25566]]})
+        self.assertEqual(main.restore_deleted_server(entry["token"]), {"id": "one-1", "name": "One 1", "moved_ports": [[25565, 25566]]})
         self.assertEqual(self.compose("one-1")["container_name"], "isopod_one-1")
         self.assertEqual(self.compose("one-1")["ports"], ["25566:25565"])
         self.assertEqual(self.compose("one")["ports"], ["25565:25565"])
@@ -233,7 +233,7 @@ class CrashTests(TrashCase):
         with mock.patch.object(shutil, "move", move):
             main.rename_instance("two", main.RenameInstanceRequest(name="other"))
         thread.join(10)
-        self.assertEqual(restored, [{"id": "two", "moved_ports": [[25570, 25571]]}])
+        self.assertEqual(restored, [{"id": "two", "name": "Two", "moved_ports": [[25570, 25571]]}])
         self.assertEqual((self.saved("other"), self.saved("two")), (1, 2))
 
     def test_a_backup_folder_that_is_not_connected(self):
@@ -484,7 +484,7 @@ class PlaceTests(TrashCase):
         self.assertIn("Every port from 25565 to 25585 is used", error.exception.detail)
         self.assertTrue(self.deleted()[0]["restorable"])
         shutil.rmtree(os.path.join(self.servers, "s25570"))
-        self.assertEqual(main.restore_deleted_server(entry["token"]), {"id": "one", "moved_ports": [[25565, 25570]]})
+        self.assertEqual(main.restore_deleted_server(entry["token"]), {"id": "one", "name": "One", "moved_ports": [[25565, 25570]]})
 
     def test_a_server_that_is_being_created_keeps_its_name(self):
         main.delete_instance("one")

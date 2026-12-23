@@ -177,19 +177,20 @@ class PreparedExports:
     def __init__(self) -> None:
         self._waiting: Dict[str, tuple] = {}
 
-    def add(self, instance: str, file: BinaryIO) -> str:
+    def add(self, instance: str, file: BinaryIO, filename: str) -> str:
         token = secrets.token_urlsafe(16)
         timer = asyncio.get_running_loop().call_later(DOWNLOAD_WAIT, self._expire, token)
-        self._waiting[token] = (instance, file, timer)
+        self._waiting[token] = (instance, file, filename, timer)
         return token
 
-    def take(self, instance: str, token: str) -> BinaryIO | None:
+    def take(self, instance: str, token: str) -> tuple[BinaryIO, str] | None:
+        """The file and what to call it. The server can have another name by now."""
         found = self._waiting.get(token)
         if not found or found[0] != instance:
             return None
         del self._waiting[token]
-        found[2].cancel()
-        return found[1]
+        found[3].cancel()
+        return found[1], found[2]
 
     def _expire(self, token: str) -> None:
         self._waiting.pop(token)[1].close()

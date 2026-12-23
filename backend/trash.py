@@ -215,7 +215,7 @@ def _give_back(servers_dir: str, token: str, entry: dict, wait: float = 0) -> Op
     return home and os.path.basename(home)
 
 
-def put(servers_dir: str, instance_path: str) -> str:
+def put(servers_dir: str, instance_path: str, name: Optional[str] = None) -> str:
     """Move a stopped server here and return its token.
 
     If that fails, the server is where it was. The caller holds its archive lock."""
@@ -229,7 +229,7 @@ def put(servers_dir: str, instance_path: str) -> str:
         # Only what Isopod made. The folder is the user's, and can hold anything else.
         archives = backups.archives_in(stored)
     kept = os.path.join(os.path.dirname(stored), _BACKUPS_PREFIX + token) if archives else None
-    entry = {"id": server_id, "deleted_at": time.time(), "backups": sum(backups.count_archives(instance_path)), "backups_path": kept}
+    entry = {"id": server_id, "name": name, "deleted_at": time.time(), "backups": sum(backups.count_archives(instance_path)), "backups_path": kept}
     with _claim(token):
         try:
             os.makedirs(folder)
@@ -282,7 +282,7 @@ def entries(servers_dir: str) -> List[dict]:
             if not here and not entry["removing"] and (token in _busy or not kept):
                 continue
             found.append({
-                "token": token, "id": entry["id"], "deleted_at": entry["deleted_at"], "backups": entry["backups"],
+                "token": token, "id": entry["id"], "name": entry.get("name"), "deleted_at": entry["deleted_at"], "backups": entry["backups"],
                 "removed_at": entry["deleted_at"] + KEEP_DAYS * 86400,
                 "size": _size(os.path.join(folder, "server")) + (_size(kept) if kept else 0),
                 "restorable": not entry["removing"],

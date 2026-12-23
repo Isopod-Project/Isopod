@@ -9,6 +9,7 @@ import tempfile
 import asyncio
 import contextlib
 import functools
+import unicodedata
 import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -302,6 +303,50 @@ def new_instance_dir(name: str) -> Tuple[str, str]:
         slug = f"{base_slug}-{counter}"
         counter += 1
 
+MAX_SERVER_NAME = 100
+# After the name in the message of a new server
+MOTD_SUFFIX = " Hosted by Isopod"
+# They'd make the text around a name read backwards
+_BIDI_CONTROLS = set("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+def clean_server_name(value: Any) -> str:
+    """A server name as it was typed, without characters that can't be shown. Empty if nothing is left."""
+    if not isinstance(value, str):
+        return ""
+    kinds = ((c, unicodedata.category(c)) for c in value if c not in _BIDI_CONTROLS)
+    return "".join(" " if kind in ("Cc", "Zl", "Zp") else c for c, kind in kinds if kind != "Cs").strip()
+
+def typed_server_name(value: str) -> str:
+    name = clean_server_name(value)
+    if len(name) > MAX_SERVER_NAME:
+        raise HTTPException(status_code=400, detail=f"A server name can have at most {MAX_SERVER_NAME} characters.")
+    return name
+
+def name_from_id(instance_id: str) -> str:
+    """What servers without a stored name are called: those from before Isopod kept it (#332)."""
+    return instance_id.replace("-", " ").title()
+
+def server_name(instance_path: str, meta: Optional[dict] = None) -> str:
+    stored = clean_server_name((get_instance_meta(instance_path) if meta is None else meta).get("name"))
+    return stored[:MAX_SERVER_NAME] or name_from_id(os.path.basename(instance_path))
+
+def add_number(name: str, number: str) -> str:
+    """name with a number after it. The end of a long name goes, not the number."""
+    return f"{name[:MAX_SERVER_NAME - len(number) - 1].rstrip()} {number}" if number else name[:MAX_SERVER_NAME]
+
+def numbered_name(name: str, base_slug: str, slug: str) -> str:
+    """A server's name, with the number its ID got if the plain one is taken."""
+    return add_number(name, slug[len(base_slug) + 1:])
+
+def unused_name(name: str) -> str:
+    """name, with a number if another server is called that."""
+    used = {instance.name for instance in list_instances()}
+    result, counter = name, 1
+    while result in used:
+        result = add_number(name, str(counter))
+        counter += 1
+    return result
+
 # An ID, slug, or version number that's safe to put in a URL path: no slashes, no "..".
 URL_SEGMENT_RE = re.compile(r"[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*")
 
@@ -394,7 +439,7 @@ def list_instances():
                 meta = get_instance_meta(entry.path)
                 instances.append(Instance(
                     id=entry.name,
-                    name=entry.name.replace("-", " ").title(),
+                    name=server_name(entry.path, meta),
                     path=entry.path,
                     has_compose=has_compose,
                     status="Valid",
@@ -3213,6 +3258,7 @@ async def _create_instance(req):
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
     cf_file_id = (cf_numeric_id(req.modpack_version, "file")
                   if req.cf_id is not None and req.modpack_version is not None else None)
+    req.name = typed_server_name(req.name)
     slug = generate_slug(req.name)
     path = instance_dir(slug)
     if path is None:
@@ -3223,7 +3269,18 @@ async def _create_instance(req):
                 raise HTTPException(status_code=400, detail="Instance with similar name already exists")
             os.makedirs(path)
     await asyncio.to_thread(reserve_name)
+    try:
+        await asyncio.to_thread(save_instance_meta, path, {"name": req.name, "group": req.group or "No group"})
+        return await _set_up_new_instance(req, slug, path, properties, cf_project_id, cf_file_id)
+    except BaseException:
+        # Without a Compose file it isn't listed, and would only keep others from having the name.
+        # With one it's a server, and by now perhaps another one in the same place.
+        if not os.path.exists(os.path.join(path, "docker-compose.yml")):
+            await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
+        raise
 
+
+async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_project_id, cf_file_id) -> dict:
     # Check default whitelist settings if not passed in request
     settings = get_settings()
     w_enabled = req.whitelist_enabled if req.whitelist_enabled is not None else settings.get("defaultWhitelistEnabled", False)
@@ -3236,7 +3293,6 @@ async def _create_instance(req):
         )
         service["environment"] = apply_env_overrides(service["environment"], properties)
         instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
-        save_instance_meta(path, {"group": req.group or "No group"})
         return {"id": slug, "message": "Instance created"}
 
     # Generate the docker-compose template using itzg/minecraft-server
@@ -3251,7 +3307,7 @@ async def _create_instance(req):
                     f"TYPE={req.template.upper()}",
                     f"VERSION={req.version or 'latest'}",
                     f"MEMORY={(req.memory or '1G').strip()}",
-                    f"MOTD={req.name} Hosted by Isopod",
+                    f"MOTD={req.name}{MOTD_SUFFIX}",
                     "ENABLE_RCON=true",
                     f"SEED={req.seed or ''}",
                     f"LEVEL_TYPE={req.level_type or 'DEFAULT'}",
@@ -3352,10 +3408,8 @@ async def _create_instance(req):
                             except Exception as e:
                                 print(f"Error saving modpack mod list: {e}")
         except content_limits.ContentLimitError as e:
-            shutil.rmtree(path, ignore_errors=True)
             raise HTTPException(status_code=e.status_code, detail=str(e))
         except (zipfile.BadZipFile, json.JSONDecodeError) as e:
-            shutil.rmtree(path, ignore_errors=True)
             raise HTTPException(status_code=400, detail=f"Invalid .mrpack modpack archive: {e}")
         except Exception as e:
             print(f"Error fetching Modrinth version details: {e}")
@@ -3405,7 +3459,6 @@ async def _create_instance(req):
                                  mc_version = ver
                                  break
         except HTTPException:
-            shutil.rmtree(path, ignore_errors=True)
             raise
         except Exception as e:
             print(f"Error fetching CurseForge version details: {e}")
@@ -3454,8 +3507,6 @@ async def _create_instance(req):
         except Exception as e:
             print(f"Error initializing users.json and whitelist.json: {e}")
 
-    # Save metadata
-    save_instance_meta(path, {"group": req.group or "No group"})
 
     # Download Icon if provided. Only from the mod sites' image CDNs, so a request can't
     # point the server at an internal address.
@@ -3551,7 +3602,7 @@ def _delete_instance(instance_id: str, path: str, operation: server_operations.O
         raise HTTPException(status_code=500, detail="Couldn't remove the server's container, so the server wasn't deleted. Try again.")
 
     try:
-        return trash.put(SERVERS_DIR, path)
+        return trash.put(SERVERS_DIR, path, server_name(path))
     except trash.TrashError as e:
         raise HTTPException(status_code=500, detail=f"{e} The server is stopped.")
     except OSError as e:
@@ -3560,7 +3611,8 @@ def _delete_instance(instance_id: str, path: str, operation: server_operations.O
 
 @app.get("/api/trash")
 def list_deleted_servers():
-    return {"days": trash.KEEP_DAYS, "servers": trash.entries(SERVERS_DIR)}
+    servers = [{**entry, "name": entry["name"] or name_from_id(entry["id"])} for entry in trash.entries(SERVERS_DIR)]
+    return {"days": trash.KEEP_DAYS, "servers": servers}
 
 @app.delete("/api/trash/{token}")
 def remove_deleted_server(token: str):
@@ -3581,10 +3633,21 @@ def restore_deleted_server(token: str):
                 moved_ports.extend(_fit_in_again(folder, slug))
             except ValueError as e:
                 raise trash.TrashError(f"{e} Delete a server or change its port, then restore this one.") from e
-            os.rename(folder, path)
-            return slug
+            # Before it's back, so that nobody renames it in between
+            name = get_instance_meta(folder).get("name")
+            new_name = numbered_name(clean_server_name(name), old_id, slug) if name else name
+            if new_name != name:
+                save_instance_meta(folder, {"name": new_name})
+            try:
+                os.rename(folder, path)
+            except OSError:
+                if new_name != name:
+                    try_save_instance_meta(folder, {"name": name})
+                raise
+        return slug
     try:
-        return {"id": trash.restore(SERVERS_DIR, token, place), "moved_ports": moved_ports}
+        restored = trash.restore(SERVERS_DIR, token, place)
+        return {"id": restored, "name": server_name(os.path.join(SERVERS_DIR, restored)), "moved_ports": moved_ports}
     except trash.TrashError as e:
         raise _trash_error(e)
     except OSError as e:
@@ -3694,16 +3757,46 @@ def _move_instance(old_path: str, new_path: str) -> None:
         except Exception as e:
             print(f"Failed to move backups for renamed instance: {e}")
 
+def _name_in_motd(service: dict, name: str) -> None:
+    """Put a new or copied server's name where players see it, unless that text was changed by hand."""
+    def renamed(key: str, value: Any) -> Any:
+        return f"{name}{MOTD_SUFFIX}" if key in ("MOTD", "SERVER_NAME") and str(value).endswith(MOTD_SUFFIX) else value
+    env = service.get("environment")
+    if isinstance(env, list):
+        for i, item in enumerate(env):
+            key, equals, value = str(item).partition("=")
+            if equals:
+                env[i] = f"{key}={renamed(key, value)}"
+    elif isinstance(env, dict):
+        for key in env:
+            env[key] = renamed(key, env[key])
+
 def _rename_instance(old_path: str, req: RenameInstanceRequest):
+    req.name = typed_server_name(req.name)
     new_slug = generate_slug(req.name)
     new_path = instance_dir(new_slug)
     if new_path is None:
         raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
-    if os.path.exists(new_path):
+    # Only capitals or punctuation changed: the folder stays
+    moves = os.path.basename(old_path) != new_slug
+    if moves and os.path.exists(new_path):
         raise HTTPException(status_code=400, detail="Instance with that name already exists")
-    # Until the backups are at the new name too, so that a server that gets the old one doesn't mix them up
-    with _backups_held(old_path, new_path):
-        _move_instance(old_path, new_path)
+    old_name = get_instance_meta(old_path).get("name")
+    try:
+        # First, so that a full disk stops the rename before anything has moved
+        save_instance_meta(old_path, {"name": req.name})
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Couldn't save the new name: {e.strerror or e}") from e
+    try:
+        if moves:
+            # Until the backups are at the new name too, so that a server that gets the old one doesn't mix them up
+            with _backups_held(old_path, new_path):
+                _move_instance(old_path, new_path)
+        else:
+            remove_stopped_containers(old_path)
+    except Exception:
+        try_save_instance_meta(old_path, {"name": old_name})
+        raise
     # Update docker-compose.yml
     compose_path = os.path.join(new_path, "docker-compose.yml")
     if os.path.exists(compose_path):
@@ -3718,17 +3811,7 @@ def _rename_instance(old_path: str, req: RenameInstanceRequest):
                 service = services[service_name]
                 service["container_name"] = f"isopod_{new_slug}"
                 
-                # Update MOTD in environment if it exists
-                env = service.get("environment", [])
-                if isinstance(env, list):
-                    for i, item in enumerate(env):
-                        for key in ("MOTD", "SERVER_NAME"):
-                            if item.startswith(f"{key}="):
-                                env[i] = f"{key}={req.name} Hosted by Isopod"
-                elif isinstance(env, dict):
-                    for key in ("MOTD", "SERVER_NAME"):
-                        if key in env:
-                            env[key] = f"{req.name} Hosted by Isopod"
+                _name_in_motd(service, req.name)
             
             instance_compose.write_yaml(compose_path, config)
         except Exception as e:
@@ -3769,8 +3852,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     old_path = get_instance_path(instance_id)
 
     # Use provided name or default to "Copy of <original>"
-    original_display_name = instance_id.replace('-', ' ').title()
-    new_display_name = req.name or f"Copy of {original_display_name}"
+    new_display_name = typed_server_name(req.name or "") or f"Copy of {server_name(old_path)}"[:MAX_SERVER_NAME]
     # Refuses a bad name before the work starts
     new_instance_dir(new_display_name)
 
@@ -3780,6 +3862,7 @@ def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
         _copy_instance(old_path, copy_path)
         with _publishing:
             new_slug, new_path = new_instance_dir(new_display_name)
+            new_display_name = numbered_name(new_display_name, generate_slug(new_display_name), new_slug)
             try:
                 _set_up_copy(copy_path, new_slug, new_display_name)
                 os.rename(copy_path, new_path)
@@ -3839,20 +3922,11 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
             bedrock.reassign_ports(service, used_ports)
             sync_bedrock_port_env(service)
 
-            # Update MOTD in environment
-            env = service.get("environment", [])
-            if isinstance(env, list):
-                for i, item in enumerate(env):
-                    for key in ("MOTD", "SERVER_NAME"):
-                        if item.startswith(f"{key}="):
-                            env[i] = f"{key}={display_name} Hosted by Isopod"
-            elif isinstance(env, dict):
-                for key in ("MOTD", "SERVER_NAME"):
-                    if key in env:
-                        env[key] = f"{display_name} Hosted by Isopod"
+            _name_in_motd(service, display_name)
 
         instance_compose.write_yaml(compose_path, config)
 
+    save_instance_meta(path, {"name": display_name})
     # Backups stay with the original, and so does how they went
     if backups.last_scheduled(get_instance_meta(path)):
         try_save_instance_meta(path, {backups.STATUS_KEY: None})
@@ -3903,6 +3977,10 @@ async def prepare_export(request: Request, path: str, parts: exports.Parts) -> B
 
 prepared_exports = exports.PreparedExports()
 
+def export_filename(path: str) -> str:
+    """The server's name, without what a file name can't have on Windows."""
+    return re.sub(r'[<>:"/\\|?*]+', "_", server_name(path)).rstrip(". ") + ".zip"
+
 def export_parts(world: bool = True, mods: bool = True, configs: bool = True, plugins: bool = True, logs: bool = True) -> exports.Parts:
     return exports.Parts(world, mods, configs, plugins, logs)
 
@@ -3910,22 +3988,23 @@ def export_parts(world: bool = True, mods: bool = True, configs: bool = True, pl
 async def start_export(instance_id: str, request: Request, parts: exports.Parts = Depends(export_parts)):
     """Prepare an export. The answer comes when it's ready and says where to download it, once."""
     path = get_instance_path(instance_id)
-    name = os.path.basename(path)
+    name, filename = os.path.basename(path), export_filename(path)
     file = await prepare_export(request, path, parts)
-    return {"download": f"/api/instances/{name}/export/{prepared_exports.add(name, file)}"}
+    return {"download": f"/api/instances/{name}/export/{prepared_exports.add(name, file, filename)}"}
 
 @app.get("/api/instances/{instance_id}/export/{token}")
 async def download_export(instance_id: str, token: str):
-    file = prepared_exports.take(instance_id, token)
-    if file is None:
+    prepared = prepared_exports.take(instance_id, token)
+    if prepared is None:
         raise HTTPException(status_code=404, detail="This export was already downloaded or has expired. Export the server again.")
-    return exports.ExportDownload(file, f"{instance_id}.zip")
+    return exports.ExportDownload(*prepared)
 
 @app.get("/api/instances/{instance_id}/export")
 async def export_instance(instance_id: str, request: Request, parts: exports.Parts = Depends(export_parts)):
     """Prepare and download an export in one request, for scripts."""
     path = get_instance_path(instance_id)
-    return exports.ExportDownload(await prepare_export(request, path, parts), f"{os.path.basename(path)}.zip")
+    filename = export_filename(path)
+    return exports.ExportDownload(await prepare_export(request, path, parts), filename)
 
 def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
     low, high = port_limits(bedrock_server)
@@ -3996,7 +4075,8 @@ async def import_instance(
             raise HTTPException(status_code=e.status_code, detail=str(e))
 
         # Generate a unique slug for the new instance
-        base_name = name if name else file.filename.rsplit('.', 1)[0]
+        typed_name = typed_server_name(name) if isinstance(name, str) else ""
+        base_name = typed_name or clean_server_name(file.filename.rsplit('.', 1)[0])[:MAX_SERVER_NAME]
 
         def reserve_name() -> Tuple[str, str]:
             with _publishing:
@@ -4004,6 +4084,7 @@ async def import_instance(
                 os.makedirs(path)
                 return slug, path
         new_slug, target_path = await asyncio.to_thread(reserve_name)
+        new_name = numbered_name(base_name, generate_slug(base_name), new_slug)
 
         port_val = None
         if isinstance(port, str) and port:
@@ -4070,6 +4151,9 @@ async def import_instance(
             if os.path.exists(temp_extract_dir):
                 await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
 
+            # Without a typed name, an export keeps its own
+            exported_name = clean_server_name(get_instance_meta(target_path).get("name"))[:MAX_SERVER_NAME]
+
             service = config["services"]["mc"]
             check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
             def publish() -> None:
@@ -4096,6 +4180,9 @@ async def import_instance(
                         raise HTTPException(status_code=400, detail=str(e))
                     env.update(props)
                     service["environment"] = [f"{k}={v}" for k, v in env.items()]
+                    # Nobody else can take the name between here and the Compose file, which lists the server
+                    save_instance_meta(target_path, {
+                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name})
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)
@@ -4111,6 +4198,7 @@ async def import_instance(
             if os.path.exists(temp_extract_dir):
                 await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
                                 
+            save_instance_meta(target_path, {"name": new_name, "group": "No group"})
             # Generate the default docker-compose.yml for this single player world
             check_import_port(port_val, False)
             def publish() -> None:
@@ -4132,7 +4220,7 @@ async def import_instance(
                                     "TYPE=VANILLA",
                                     "VERSION=latest",
                                     f"MEMORY={memory or '2G'}",
-                                    f"MOTD={base_name} Hosted by Isopod",
+                                    f"MOTD={new_name}{MOTD_SUFFIX}",
                                     "ENABLE_RCON=true",
                                             f"SEED={seed or ''}",
                                     f"LEVEL_TYPE={level_type or 'DEFAULT'}",
@@ -4155,8 +4243,6 @@ async def import_instance(
                     service["environment"] = apply_env_overrides(service["environment"], props)
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
             await asyncio.to_thread(publish)
-                
-            save_instance_meta(target_path, {"group": "No group"})
 
         # Server exports bring their own meta; an explicit group from the import form wins
         if group and group != "No group":

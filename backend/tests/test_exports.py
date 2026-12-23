@@ -383,7 +383,7 @@ class RequestTests(ExportCase):
             token = (await self.start())["download"].rsplit("/", 1)[1]
             headers, body = await self.send(await main.download_export("one", token))
             self.assertEqual(int(headers[b"content-length"]), len(body))
-            self.assertIn(b"one.zip", headers[b"content-disposition"])
+            self.assertIn(b"One.zip", headers[b"content-disposition"])
             self.assertIn("data/survival/level.dat", zipfile.ZipFile(io.BytesIO(body)).namelist())
             with self.assertRaises(HTTPException) as again:
                 await main.download_export("one", token)

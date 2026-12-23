@@ -284,10 +284,21 @@ test.describe("Modrinth modpacks", () => {
 })
 
 test.describe("Import archive", () => {
+  test("a modpack's name isn't given to an import", async ({ page }) => {
+    await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [{ id: "fabulously", name: "Fabulously Optimized", author: "robotkoer", downloads: 5000000, description: "A pack" }] }))
+    await page.route("**/api/mods/modrinth/fabulously/versions", (route) => route.fulfill({ json: [] }))
+    await openAdd(page)
+    await page.getByRole("button", { name: "Modrinth", exact: true }).click()
+    await page.getByText("Fabulously Optimized").click()
+    await expect(page.getByPlaceholder("e.g. My Modded World")).toHaveValue("Fabulously Optimized")
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await expect(page.getByPlaceholder("Leave empty to keep the name it has")).toHaveValue("")
+  })
+
   test("Clear removes the chosen file and disables Next", async ({ page }) => {
     await openAdd(page)
     await page.getByRole("button", { name: "Import", exact: true }).click()
-    await page.getByPlaceholder("e.g. My Modded World").fill("Imported")
+    await page.getByPlaceholder("Leave empty to keep the name it has").fill("Imported")
     await page.locator('input[type="file"][accept=".zip"]').setInputFiles({ name: "world.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
     await expect(page.getByText("world.zip")).toBeVisible()
     await expect(page.getByRole("button", { name: /Next/ })).toBeEnabled()
