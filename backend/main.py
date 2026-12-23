@@ -4725,19 +4725,16 @@ def current_pending_snapshot(path: str, containers, is_ready: bool) -> Optional[
 
 def _docker_time(value: Optional[str]) -> float:
     try:
-        # Docker says the year 1 for never
-        return max(0, datetime.strptime((value or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+        # Docker says the year 1 for never, and nanoseconds
+        whole = datetime.strptime((value or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        fraction = re.match(r"\.\d{1,6}", value[19:])
+        return max(0, whole + float(fraction.group(0) if fraction else 0))
     except ValueError:
         return 0
 
 def _safe_logs(container) -> str:
     """The end of what a container printed since its last start. Docker keeps what it printed before that too."""
-    started = (container.attrs.get("State") or {}).get("StartedAt") or ""
-    since = _docker_time(started)
-    if since:
-        # A server that restarts itself can do that within the same second
-        fraction = re.match(r"\.\d{1,6}", started[19:])
-        since += float(fraction.group(0)) if fraction else 0
+    since = _container_started_at(container)
     try:
         return container.logs(tail=200, **({"since": since} if since else {})).decode("utf-8", errors="replace")
     except Exception:
