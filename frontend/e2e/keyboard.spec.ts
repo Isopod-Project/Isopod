@@ -192,6 +192,11 @@ test("files are opened, selected and renamed", async ({ page }) => {
   for (const key of ["F2", "Delete", "ControlOrMeta+a"]) await page.keyboard.press(key)
   await expect(page.getByRole("menuitem", { name: "View Content" })).toBeFocused()
   await expect(page.getByRole("checkbox", { name: "Select empty" })).not.toBeChecked()
+  // Escape only closes the menu
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("menu")).toHaveCount(0)
+  await expect(notes.getByRole("button", { name: "Actions for notes.txt" })).toBeFocused()
+  await page.keyboard.press("Enter")
   await page.getByRole("menuitem", { name: "Rename (F2)" }).press("Enter")
   await expect(page.locator("input:focus")).toHaveValue("notes.txt")
   await page.keyboard.press("Escape")

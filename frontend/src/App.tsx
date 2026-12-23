@@ -3127,11 +3127,12 @@ export default function App() {
          if (deleteTarget) { if (!deletingServer.current) setDeleteTarget(null); return; }
          if (contextMenu) { setContextMenu(null); return; }
          if (modContextMenu) { setModContextMenu(null); return; }
+         if (fileContextMenu) { setFileContextMenu(null); return; }
          if (isExportModalOpen) { if (!isExporting) closeExport(); return; }
          if (isSettingsModalOpen) { closeSettings(); return; }
          if (isVersionModalOpen) { setIsVersionModalOpen(false); return; }
          if (isEditModalOpen) {
-            if (fileContextMenu || inlineEditing || (editTab === "mods" && selectedModKeys.length > 0)) return;
+            if (inlineEditing || (editTab === "mods" && selectedModKeys.length > 0)) return;
             closeEditModal();
             return;
          }
