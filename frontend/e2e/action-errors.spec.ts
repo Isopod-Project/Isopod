@@ -88,13 +88,13 @@ test.describe("Instance actions report failures", () => {
 
     test("check for updates shows a warning when a mod fails to sync", async ({ page }) => {
       await page.route("**/api/instances/alpha/mods/sync", (route) =>
-        route.fulfill({ json: { message: "ok", downloaded: ["sodium"], failed: ["lithium"] } }),
+        route.fulfill({ json: { message: "ok", downloaded: ["sodium"], failed: ["lithium"], reasons: { lithium: "The download was changed." } } }),
       )
       await page.getByRole("button", { name: "Mods", exact: true }).click()
       await page.getByRole("button", { name: "Check for Updates" }).click()
       await expect(page.getByText("Mod Sync Incomplete", { exact: true })).toBeVisible()
       await expect(page.getByText("Downloaded 1 missing mod: sodium.")).toBeVisible()
-      await expect(page.getByText("Could not download: lithium.")).toBeVisible()
+      await expect(page.getByText("lithium: The download was changed.")).toBeVisible()
     })
   })
 })

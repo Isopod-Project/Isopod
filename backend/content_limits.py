@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional, Tuple, TypeVar
 import httpx
 
 from . import disk_space, safe_files
+from .published_files import PublishedFile
 
 T = TypeVar("T")
 
@@ -614,8 +615,10 @@ async def stream_download_to_file(
     follow_redirects: bool = True,
     headers: Optional[dict] = None,
     label: str = "Download",
+    published: Optional[PublishedFile] = None,
 ) -> int:
-    """Download an HTTP response to dest_path atomically, deleting partial files on any error."""
+    """Download an HTTP response to dest_path atomically, deleting partial files on any error.
+    With `published`, a download that isn't that file raises MismatchError and dest_path stays as it was."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
     if os.path.islink(dest_path):
         raise ContentLimitError(f"Refusing to overwrite symlinked path for {label.lower()}.", status_code=400)
@@ -623,6 +626,7 @@ async def stream_download_to_file(
     effective_deadline = DEFAULT_DOWNLOAD_DEADLINE if deadline_seconds is None else deadline_seconds
     deadline = time.monotonic() + effective_deadline
     total = 0
+    checker = published.checker() if published else None
     kwargs: dict = {"follow_redirects": follow_redirects}
     if headers is not None:
         kwargs["headers"] = headers
@@ -649,7 +653,11 @@ async def stream_download_to_file(
                             f"{label} exceeds the {format_limit(max_bytes)} download limit.",
                             status_code=413,
                         )
+                    if checker:
+                        checker.update(chunk)
                     out.write(chunk)
+        if checker:
+            checker.finish()
         os.replace(tmp_path, dest_path)
         tmp_path = None
         return total

@@ -79,12 +79,6 @@ class DownloadBudgetTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 413)
                 self.assertFalse(os.path.exists(stream_path))
 
-                # resource_packs.download_file returns False and leaves no partial file
-                rp_path = os.path.join(self.tmp.name, "pack.zip")
-                ok = await resource_packs.download_file(client, "https://example.test/too-big-stream", rp_path, max_bytes=250)
-                self.assertFalse(ok)
-                self.assertFalse(os.path.exists(rp_path))
-
         asyncio.run(run())
         # Only the valid file exists; no leftover .part files
         self.assertEqual(os.listdir(self.tmp.name), ["ok.bin"])
@@ -603,18 +597,13 @@ class TimeoutSafetyAndHardeningRegressionTests(unittest.TestCase):
         pack1_bytes = _make_zip_bytes({"assets/a.txt": b"A" * 600})
         pack2_bytes = _make_zip_bytes({"assets/b.txt": b"B" * 600})
 
-        async def fake_url(client, provider, mid, mc_version):
-            return f"https://example.test/{mid}.zip"
-
-        async def fake_dl(client, url, dest_path, **kwargs):
+        async def fake_dl(client, mid, mc_version, dest_path):
             with open(dest_path, "wb") as out:
-                out.write(pack1_bytes if "pack1" in url else pack2_bytes)
-            return True
+                out.write(pack1_bytes if mid == "pack1" else pack2_bytes)
 
         with mock.patch.object(main, "SERVERS_DIR", self.tmp.name), \
              mock.patch.object(main, "get_instance_path", return_value=inst_dir), \
-             mock.patch.object(main.rp, "get_latest_version_url", side_effect=fake_url), \
-             mock.patch.object(main.rp, "download_file", side_effect=fake_dl), \
+             mock.patch.object(main.rp, "download_pack", side_effect=fake_dl), \
              mock.patch.object(content_limits, "RESOURCE_PACK_MAX_EXPANDED_BYTES", 800):
             with self.assertRaises(main.HTTPException) as ctx:
                 asyncio.run(main.start_instance("srv"))

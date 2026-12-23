@@ -263,6 +263,11 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 - `GET /api/mods/dependencies?provider=curseforge&project_id=&mc_version=&loader=` walks the `relationType` 3 (required) dependencies of each chosen file, breadth first, up to 50 projects. itzg only warns about missing CurseForge dependencies, so Isopod adds them to `CURSEFORGE_FILES` itself.
 - `POST /api/mods/check-compatibility` also takes `curseforge_ids`. Entries that aren't numeric IDs (hand-written slugs or URLs) count as compatible and are left alone. Mods that nobody could check, for example because Modrinth or CurseForge didn't answer, come back in `unchecked`. Never treat those as incompatible: the dashboard removes incompatible mods.
 
+**Checking downloads** (`backend/published_files.py`): mods and resource packs are downloaded to a temporary file next to their place, and moved there only if the size and the strongest published hash match. Pass `published=PublishedFile.modrinth(file)` or `.curseforge(file)` to `content_limits.stream_download_to_file` for any new kind of download.
+- Modrinth publishes a SHA-512 for every file, so a file without a hash is refused. CurseForge has SHA-1 or MD5, and none at all for some files; then the size has to match. With neither, the file is refused.
+- `POST /api/instances/{id}/mods/sync` and saving the config return `{downloaded, failed, reasons}`, where `reasons` maps each failed name to a sentence for the user.
+- If a server's resource pack can't be downloaded, the server still starts, with the bundle from before. The start answers with a `warning`, and the next start tries again.
+
 **Not covered yet:** CurseForge resource packs. Resource pack search uses Modrinth only.
 
 ---

@@ -45,6 +45,7 @@ from . import bedrock_users
 from . import bedrock_addons
 from . import user_sync
 from . import content_limits
+from .published_files import MismatchError, PublishedFile
 from . import console_stream
 from . import security
 from . import autopause
@@ -1063,6 +1064,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     
     m_ids_str = env.get("RESOURCE_PACKS_MODRINTH", "")
     pack_list_key = f"{m_ids_str}|{mc_version}"
+    pack_problems: List[str] = []
     
     if m_ids_str:
         cache_dir = os.path.join(SERVERS_DIR, ".cache", "resource_packs")
@@ -1084,13 +1086,15 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
                 async with httpx.AsyncClient(timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE, follow_redirects=True) as client:
                     downloaded_zips = []
                     for mid in m_ids:
-                        url = await rp.get_latest_version_url(client, "modrinth", mid, mc_version)
-                        if url:
-                            z_path = os.path.join(cache_dir, f"{mid}.zip")
-                            if await rp.download_file(client, url, z_path, raise_on_limit=True):
-                                downloaded_zips.append(z_path)
+                        z_path = os.path.join(cache_dir, f"{mid}.zip")
+                        try:
+                            await rp.download_pack(client, mid, mc_version, z_path)
+                            downloaded_zips.append(z_path)
+                        except rp.PackError as e:
+                            pack_problems.append(f"{mid}: {e}")
 
-                    if downloaded_zips:
+                    # Without one of them, players keep the bundle from before until a start where all of them work
+                    if downloaded_zips and not pack_problems:
                         bundle_path = os.path.join(cache_dir, f"bundle_{cache_key}.zip")
                         rp_budget = content_limits.ArchiveBudget(
                             max_members=content_limits.RESOURCE_PACK_MAX_MEMBERS,
@@ -1117,10 +1121,13 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
                                 set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
                                 # Update cache key
                                 with open(hash_file, "w") as f: f.write(pack_list_key)
+                        else:
+                            pack_problems.append("mcpacks.dev didn't take the upload that makes them available to players.")
             except content_limits.ContentLimitError as e:
                 raise HTTPException(status_code=e.status_code, detail=f"Resource pack bundling failed: {e}")
             except Exception as e:
                 print(f"Bundling failed during start: {e}")
+                pack_problems.append(str(e) or type(e).__name__)
 
     # Sync whitelist/allowlist and operator files from users.json before starting so removed
     # operators stay removed even if a running server failed live deop and rewrote disk files on stop (#224).
@@ -1139,6 +1146,9 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     # The fresh container boots from the reconciled files and environment, clearing pending live sync.
     # A change saved while it was starting came too late for that, so it stays pending.
     save_instance_meta(path, {user_sync.META_KEY: None}, only_if={user_sync.META_KEY: pending_users})
+    if pack_problems:
+        return {"message": "Started", "warning": "The server started, but its resource packs weren't updated. Isopod tries again "
+                                                 "at the next start.\n" + "\n".join(pack_problems)}
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
@@ -6182,7 +6192,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     """
     Download missing configured mod jar files for an instance directly into data/mods/ 
     so they exist immediately when configured/saved rather than waiting for server boot.
-    Returns the mod ids it downloaded and the ones it could not.
+    Returns the mod ids it downloaded and the ones it could not, with the reasons.
     """
     path = get_instance_path(instance_id)
     mods_dir = get_instance_mods_dir(instance_id)
@@ -6190,7 +6200,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     if env is None:
         compose_path = os.path.join(path, "docker-compose.yml")
         if not os.path.exists(compose_path):
-            return {"downloaded": [], "failed": []}
+            return {"downloaded": [], "failed": [], "reasons": {}}
         with open(compose_path, "r") as f:
             cdata = instance_compose.read_yaml(f) or {}
         env_raw = cdata.get("services", {}).get("mc", {}).get("environment", {})
@@ -6253,7 +6263,12 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
     m_enabled = [x.strip() for x in env.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
-    downloaded, failed = [], []
+    downloaded, reasons = [], {}
+
+    def why(e: Exception, source: str) -> str:
+        if isinstance(e, (content_limits.ContentLimitError, MismatchError, HTTPException)):
+            return e.detail if isinstance(e, HTTPException) else str(e)
+        return f"The connection to {source} failed." if isinstance(e, httpx.HTTPError) else f"Something went wrong ({type(e).__name__})."
 
     async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
         # 1. Modrinth
@@ -6270,7 +6285,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     res = await client.get(f"https://api.modrinth.com/v2/version/{url_segment(pin, 'version ID')}")
                     versions = [res.json()] if res.status_code == 200 else []
                     if not versions:
-                        failed.append(mid)
+                        reasons[mid] = f"Modrinth didn't give the pinned version {pin} ({res.status_code})."
                         continue
                 params = {}
                 if mod_loaders:
@@ -6284,14 +6299,14 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         versions = res.json()
 
                 if not versions and mod_loaders:
-                    res_fb = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version", params={"loaders": json.dumps(mod_loaders)})
-                    if res_fb.status_code == 200:
-                        versions = res_fb.json()
+                    res = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version", params={"loaders": json.dumps(mod_loaders)})
+                    if res.status_code == 200:
+                        versions = res.json()
 
                 if not versions:
-                    res_fb = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version")
-                    if res_fb.status_code == 200:
-                        versions = res_fb.json()
+                    res = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version")
+                    if res.status_code == 200:
+                        versions = res.json()
 
                 if versions and isinstance(versions, list) and len(versions) > 0:
                     chosen = versions[0]
@@ -6304,28 +6319,28 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         # The file name comes from Modrinth, so it must land directly inside the mods folder (#221)
                         dest_path = mod_file_path(mods_dir, target_fname)
                         if not dest_path or os.path.isdir(dest_path):
-                            failed.append(mid)
+                            reasons[mid] = "Its file name can't be used in the mods folder."
                             continue
-                        try:
-                            size = await content_limits.stream_download_to_file(
-                                client,
-                                primary["url"],
-                                dest_path,
-                                max_bytes=content_limits.MAX_MOD_JAR_BYTES,
-                                deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
-                                follow_redirects=True,
-                                label=f"Modrinth mod {mid}",
-                            )
-                            existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
-                            existing_ids.add(mid.lower())
-                            downloaded.append(mid)
-                            print(f"Synced Modrinth mod {mid} -> {target_fname} ({size} bytes)")
-                            continue
-                        except content_limits.ContentLimitError as e:
-                            print(f"Modrinth mod {mid} rejected: {e}")
-                failed.append(mid)
+                        size = await content_limits.stream_download_to_file(
+                            client,
+                            primary["url"],
+                            dest_path,
+                            max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                            follow_redirects=True,
+                            label="The download",
+                            published=PublishedFile.modrinth(primary),
+                        )
+                        existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
+                        existing_ids.add(mid.lower())
+                        downloaded.append(mid)
+                        print(f"Synced Modrinth mod {mid} -> {target_fname} ({size} bytes)")
+                        continue
+                reasons[mid] = ("Modrinth has no file for it." if res.status_code == 200 else
+                                "Modrinth doesn't have it." if res.status_code == 404 else
+                                f"Modrinth answered with an error ({res.status_code}).")
             except Exception as e:
-                failed.append(mid)
+                reasons[mid] = why(e, "Modrinth")
                 print(f"Error syncing Modrinth mod {mid}: {e}")
 
         # 2. CurseForge. Only project IDs, which is what Isopod adds; the server resolves anything else itself.
@@ -6343,13 +6358,12 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
             if rec.get("file") and rec["file"].lower().replace(".jar", "") in existing_stems:
                 continue
             if not cf_api_key():
-                failed.append(label)
+                reasons[label] = CF_KEY_MISSING
                 continue
             try:
                 res = await client.get(f"{CF_API_BASE}/mods/{cid}", headers=cf_api_headers())
                 if res.status_code != 200:
-                    failed.append(label)
-                    continue
+                    raise cf_status_error(res.status_code)
                 project = cf_project_meta(res.json().get("data") or {})
                 label = project["name"]
                 # A jar the user uploaded themselves
@@ -6361,8 +6375,14 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                 if file_name and cid in c_disabled:
                     file_name += ".disabled"
                 dest_path = mod_file_path(mods_dir, file_name) if file_name else None
-                if not file or not file.get("downloadUrl") or not dest_path or os.path.isdir(dest_path):
-                    failed.append(label)
+                if not file:
+                    reasons[label] = f"CurseForge has no file for Minecraft {mc_version} on this kind of server."
+                    continue
+                if not file.get("downloadUrl"):
+                    reasons[label] = "Its author only allows downloads through the CurseForge app."
+                    continue
+                if not dest_path or os.path.isdir(dest_path):
+                    reasons[label] = "Its file name can't be used in the mods folder."
                     continue
                 size = await content_limits.stream_download_to_file(
                     client,
@@ -6371,7 +6391,8 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     max_bytes=content_limits.MAX_MOD_JAR_BYTES,
                     deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
                     follow_redirects=True,
-                    label=f"CurseForge mod {cid}",
+                    label="The download",
+                    published=PublishedFile.curseforge(file),
                 )
                 jar_id = (await content_limits.run_bounded(
                     parse_mod_jar_metadata,
@@ -6386,10 +6407,10 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                 downloaded.append(label)
                 print(f"Synced CurseForge mod {cid} -> {file['fileName']} ({size} bytes)")
             except Exception as e:
-                failed.append(label)
+                reasons[label] = why(e, "CurseForge")
                 print(f"Error syncing CurseForge mod {cid}: {e}")
 
-    return {"downloaded": downloaded, "failed": failed}
+    return {"downloaded": downloaded, "failed": list(reasons), "reasons": reasons}
 
 
 

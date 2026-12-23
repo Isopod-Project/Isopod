@@ -278,6 +278,18 @@ test.describe("Versions tab", () => {
     await expect(page.getByRole("heading", { name: "Change Minecraft Version" })).toBeInViewport({ ratio: 1 })
   })
 
+  test("saving names the mods that couldn't be downloaded", async ({ page }) => {
+    await page.route("**/api/instances/alpha/config", (route) => route.request().method() === "PUT"
+      ? route.fulfill({ json: { downloaded: [], failed: ["sodium"], reasons: { sodium: "It doesn't match its hash." } } })
+      : route.fallback())
+    await page.getByText("1.21.1", { exact: true }).click()
+    await page.getByRole("button", { name: "Change to 1.21.1" }).click()
+    await page.getByRole("button", { name: "Save Changes" }).click()
+    await page.getByRole("button", { name: "OK" }).click()
+    await expect(page.getByText("Some Mods Weren't Downloaded")).toBeVisible()
+    await expect(page.getByText("sodium: It doesn't match its hash.")).toBeVisible()
+  })
+
   test("Cancel leaves the version alone", async ({ page }) => {
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Cancel" }).click()

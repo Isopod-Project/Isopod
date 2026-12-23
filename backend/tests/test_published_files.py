@@ -1,0 +1,180 @@
+"""Downloads are checked against what Modrinth and CurseForge published before they're used (#326).
+
+Run from the repo root: python -m unittest discover backend/tests
+"""
+import asyncio
+import hashlib
+import io
+import os
+import tempfile
+import unittest
+import zipfile
+from types import SimpleNamespace
+from unittest import mock
+
+import httpx
+import yaml
+
+from backend import main, resource_packs, server_operations
+from backend.published_files import MismatchError, PublishedFile
+
+JAR = b"the real jar" * 100
+
+
+def sha(data, name="sha512"):
+    return hashlib.new(name, data).hexdigest()
+
+
+class Broken(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield JAR[:100]
+        raise httpx.ReadError("connection dropped")
+
+
+class PublishedFileTests(unittest.TestCase):
+    def check(self, published, data=JAR):
+        checker = published.checker()
+        checker.update(data[:7])
+        checker.update(data[7:])
+        checker.finish()
+
+    def test_the_strongest_hash_decides(self):
+        self.check(PublishedFile.modrinth({"hashes": {"sha1": "wrong", "sha512": sha(JAR).upper()}, "size": len(JAR)}))
+        with self.assertRaises(MismatchError):
+            self.check(PublishedFile.modrinth({"hashes": {"sha1": sha(JAR, "sha1"), "sha512": sha(b"other")}}))
+
+    def test_modrinth_without_a_hash_is_refused(self):
+        for file in ({}, {"hashes": {}, "size": 5}, {"hashes": {"sha512": None}}):
+            with self.assertRaises(MismatchError):
+                PublishedFile.modrinth(file)
+
+    def test_curseforge_uses_what_there_is(self):
+        self.check(PublishedFile.curseforge({"hashes": [{"algo": 2, "value": sha(JAR, "md5")}, {"algo": 1, "value": sha(JAR, "sha1")}]}))
+        self.check(PublishedFile.curseforge({"hashes": [], "fileLength": len(JAR)}))
+        for file in ({"hashes": [{"algo": 1, "value": sha(b"x", "sha1")}], "fileLength": len(JAR)},
+                     {"hashes": [{"algo": 2, "value": sha(b"x", "md5")}]}, {"fileLength": 3}):
+            with self.assertRaises(MismatchError):
+                self.check(PublishedFile.curseforge(file))
+        with self.assertRaises(MismatchError):
+            PublishedFile.curseforge({"hashes": [{"algo": 9, "value": "x"}]})
+
+
+class ServerCase(unittest.TestCase):
+    def setUp(self):
+        self.servers = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(main, "SERVERS_DIR", self.servers))
+        self.path = os.path.join(self.servers, "one")
+        self.mods = os.path.join(self.path, "data", "mods")
+        os.makedirs(self.mods)
+        self.compose = os.path.join(self.path, "docker-compose.yml")
+        self.write_env(TYPE="FABRIC", VERSION="1.21")
+        self.api, self.files = {}, {}
+        factory = httpx.AsyncClient
+        self.enterContext(mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: factory(
+            transport=httpx.MockTransport(self.answer), **kw)))
+
+    def write_env(self, **env):
+        with open(self.compose, "w") as f:
+            yaml.safe_dump({"services": {"mc": {"image": "itzg/minecraft-server", "ports": ["25565:25565"], "volumes": ["./data:/data"],
+                                                "environment": [f"{k}={v}" for k, v in env.items()]}}}, f)
+
+    def answer(self, request):
+        if request.url.host == "cdn.test":
+            content = self.files[request.url.path]
+            return httpx.Response(200, stream=content) if isinstance(content, Broken) else httpx.Response(200, content=content)
+        name = request.url.path.split("/")[3]
+        return httpx.Response(200, json=self.api[name]) if name in self.api else httpx.Response(404, json={})
+
+    def modrinth(self, name, content, published=JAR, ext="jar", **changes):
+        self.files[f"/{name}"] = content
+        self.api[name] = [{"files": [{"primary": True, "url": f"https://cdn.test/{name}", "filename": f"{name}.{ext}",
+                                      "size": len(published), "hashes": {"sha512": sha(published), "sha1": sha(published, "sha1")}, **changes}]}]
+
+
+class ModTests(ServerCase):
+    def sync(self, *mods, **env):
+        return asyncio.run(main.sync_instance_mods_to_disk("one", {
+            "TYPE": "FABRIC", "VERSION": "1.21", "MODRINTH_PROJECTS": ",".join(mods), **env}))
+
+    def test_only_the_published_file_reaches_the_mods_folder(self):
+        self.modrinth("goodmod", JAR)
+        self.modrinth("changed", JAR[:-1] + b"!")
+        self.modrinth("shorter", JAR[:50])
+        self.modrinth("dropped", Broken())
+        self.modrinth("nohash", JAR, hashes={})
+        result = self.sync("goodmod", "changed", "shorter", "dropped", "nohash", "missing")
+        self.assertEqual(result["downloaded"], ["goodmod"])
+        self.assertEqual(os.listdir(self.mods), ["goodmod.jar"])
+        self.assertEqual(result["failed"], ["changed", "shorter", "dropped", "nohash", "missing"])
+        for name, reason in (("changed", "doesn't match the hash Modrinth"), ("shorter", "50 bytes"), ("dropped", "connection to Modrinth"),
+                             ("nohash", "can't be checked"), ("missing", "doesn't have it")):
+            self.assertIn(reason, result["reasons"][name])
+
+    def test_a_failed_download_keeps_the_file_that_was_there(self):
+        # The name on disk doesn't show it's the same mod, so it's downloaded again
+        existing = os.path.join(self.mods, "file.jar")
+        with open(existing, "wb") as f:
+            f.write(b"previous")
+        self.modrinth("somemod", b"tampered", filename="file.jar")
+        self.assertEqual(self.sync("somemod")["failed"], ["somemod"])
+        self.assertEqual(os.listdir(self.mods), ["file.jar"])
+        with open(existing, "rb") as f:
+            self.assertEqual(f.read(), b"previous")
+
+    def test_curseforge_mods_are_checked_too(self):
+        self.api["7"] = {"data": {"id": 7, "name": "Some Mod", "slug": "some-mod"}}
+        self.files["/cf"] = b"tampered"
+        for hashes, content, ok in (([{"algo": 1, "value": sha(JAR, "sha1")}], b"tampered", False), ([], b"tampered", False),
+                                    ([{"algo": 1, "value": sha(JAR, "sha1")}], JAR, True)):
+            self.files["/cf"] = content
+            file = {"fileName": "some.jar", "downloadUrl": "https://cdn.test/cf", "fileLength": len(JAR), "hashes": hashes}
+            with mock.patch.object(main, "cf_api_key", return_value="key"), \
+                    mock.patch.object(main, "cf_newest_file", new=mock.AsyncMock(return_value=file)):
+                result = self.sync(CURSEFORGE_FILES="7")
+            self.assertEqual(result["downloaded" if ok else "failed"], ["Some Mod"], result)
+            self.assertEqual(os.listdir(self.mods), ["some.jar"] if ok else [])
+
+
+def pack(name):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr(f"assets/{name}.txt", name)
+    return data.getvalue()
+
+
+class ResourcePackTests(ServerCase):
+    def start(self):
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        uploads = []
+
+        async def upload(path):
+            with zipfile.ZipFile(path) as z:
+                uploads.append(sorted(n for n in z.namelist() if n.startswith("assets/")))
+            return "https://packs.test/new.zip", "abc"
+        with mock.patch.object(resource_packs, "upload_to_mcpacks", new=upload), \
+                mock.patch.object(server_operations, "run", return_value=done):
+            return asyncio.run(main.start_instance("one")), uploads
+
+    def test_a_bad_pack_keeps_the_bundle_from_before_and_says_why(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", RESOURCE_PACKS_MODRINTH="nice,other", RESOURCE_PACK="https://packs.test/old.zip")
+        self.modrinth("nice", pack("nice"), pack("nice"), "zip")
+        for bad in (b"tampered", Broken()):
+            self.modrinth("other", bad, pack("other"), "zip")
+            answer, uploads = self.start()
+            self.assertEqual((answer["message"], uploads), ("Started", []))
+            self.assertIn("other: ", answer["warning"])
+            self.assertNotIn("nice: ", answer["warning"])
+            self.assertEqual(main.read_compose_env(self.path)["RESOURCE_PACK"], "https://packs.test/old.zip")
+            cache = os.path.join(self.servers, ".cache", "resource_packs")
+            self.assertEqual(os.listdir(cache), ["nice.zip"])
+
+        # The next start tries again
+        self.modrinth("other", pack("other"), pack("other"), "zip")
+        answer, uploads = self.start()
+        self.assertEqual((answer, uploads), ({"message": "Started"}, [["assets/nice.txt", "assets/other.txt"]]))
+        self.assertEqual(main.read_compose_env(self.path)["RESOURCE_PACK"], "https://packs.test/new.zip")
+        self.assertEqual(self.start()[1], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
