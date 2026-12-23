@@ -113,6 +113,7 @@ const MOD_ENV_KEYS: Record<ModProvider, { enabled: string; disabled: string }> =
 };
 // A crash rollback pins a Modrinth mod as "slug:versionId"; the mod still goes by its slug.
 const envModId = (entry: string) => entry.match(/^([^:/\s]+):[A-Za-z0-9]{8}$/)?.[1] ?? entry;
+const MOD_LOADER_FILTERS = ["VANILLA", "FABRIC", "FORGE", "QUILT", "NEOFORGE"];
 const MOD_PROVIDERS: { id: ModProvider; name: string }[] = [
    { id: "modrinth", name: "Modrinth" },
    { id: "curseforge", name: "CurseForge" },
@@ -3178,7 +3179,9 @@ export default function App() {
    }, [editorOpen, config.environment]);
 
    // Search for what fits the server. Not on every change to it, or adding a result would replace the results.
-   const searchableVersion = config.environment?.["VERSION"] || "";
+   const serverVersion = config.environment?.["VERSION"] || "";
+   // Modrinth and CurseForge don't know "latest", and hardly any mod lists snapshots
+   const searchableVersion = /^latest$/i.test(serverVersion) ? latestRelease?.id || "" : /^snapshot$/i.test(serverVersion) ? "" : serverVersion;
    const searchableLoader = config.environment ? getInstanceModLoader(config.environment) : "";
    useEffect(() => {
       if (!editorOpen || !config.environment) return;
@@ -6660,6 +6663,10 @@ export default function App() {
                                              onChange={(e) => setModSearchLoader(e.target.value)}
                                           >
                                              <option value="">Any Loader</option>
+                                             {/* The server's own, when it isn't one of the mod loaders below */}
+                                             {searchableLoader && !MOD_LOADER_FILTERS.includes(searchableLoader) && (
+                                                <option value={searchableLoader}>{searchableLoader[0] + searchableLoader.slice(1).toLowerCase()}</option>
+                                             )}
                                              <option value="VANILLA">Vanilla</option>
                                              <option value="FABRIC">Fabric</option>
                                              <option value="FORGE">Forge</option>

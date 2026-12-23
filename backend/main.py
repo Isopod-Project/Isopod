@@ -1060,7 +1060,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             
         instance_compose.write_yaml(compose_path, config)
 
-    mc_version = env.get("VERSION", "1.20.4")
+    mc_version = await real_mc_version(env.get("VERSION") or "latest")
     
     m_ids_str = env.get("RESOURCE_PACKS_MODRINTH", "")
     pack_list_key = f"{m_ids_str}|{mc_version}"
@@ -2636,6 +2636,21 @@ async def get_mc_versions():
         cached_versions = {"time": now, "data": data}
         return data
 
+
+async def real_mc_version(version) -> str:
+    """The version to look for on Modrinth and CurseForge, which don't know "latest" (#357). "" for any version:
+    for snapshots, which hardly any project lists, and when the newest release can't be looked up."""
+    version = str(version or "").strip()
+    if version.lower() in ("", "undefined", "snapshot"):
+        return ""
+    if version.lower() != "latest":
+        return version
+    try:
+        return str((await asyncio.wait_for(get_mc_versions(), 10))["latest"]["release"])
+    except Exception as e:
+        print(f"Couldn't look up the newest Minecraft release: {type(e).__name__}")
+        return ""
+
 @app.get("/api/meta/loaders/{loader}")
 async def get_loader_versions(loader: str, mc_version: Optional[str] = None, game_version: Optional[str] = None):
     """Fetch available versions for a specific mod loader, optionally filtered by MC version."""
@@ -2858,37 +2873,6 @@ async def get_modrinth_project_versions(project_id: str):
         raise HTTPException(status_code=502, detail=f"Modrinth API error: {str(e)}")
 
 
-MODPACK_SERVER_TYPES = {"modrinth", "auto_curseforge", "curseforge", "ftba"}
-
-# Plugin server TYPEs -> the Modrinth loader categories whose plugins they can run.
-# Purpur is a Paper fork and runs Paper/Spigot/Bukkit plugins; Folia only runs plugins built for it.
-PLUGIN_SERVER_LOADERS = {
-    "PAPER": ["paper", "spigot", "bukkit"],
-    "PURPUR": ["purpur", "paper", "spigot", "bukkit"],
-    "FOLIA": ["folia"],
-}
-
-# Server TYPE -> the itzg variable that pins its loader version or build (Folia's has no underscore).
-LOADER_VERSION_ENV = {
-    "FABRIC": "FABRIC_LOADER_VERSION",
-    "FORGE": "FORGE_VERSION",
-    "NEOFORGE": "NEOFORGE_VERSION",
-    "QUILT": "QUILT_LOADER_VERSION",
-    "PAPER": "PAPER_BUILD",
-    "PURPUR": "PURPUR_BUILD",
-    "FOLIA": "FOLIABUILD",
-}
-
-def is_plugin_server(server_type: Optional[str]) -> bool:
-    return (server_type or "").upper() in PLUGIN_SERVER_LOADERS
-
-# modrinth.index.json dependency keys -> itzg TYPE loader names
-MRPACK_LOADER_DEPENDENCIES = {
-    "neoforge": "NEOFORGE",
-    "forge": "FORGE",
-    "fabric-loader": "FABRIC",
-    "quilt-loader": "QUILT",
-}
 
 @app.get("/api/mods/curseforge/{project_id}/versions")
 async def get_curseforge_project_versions(project_id: str):
@@ -2965,7 +2949,7 @@ MRPACK_LOADER_DEPENDENCIES = {
 async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod", only_server_side: bool = True):
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
-    mc_version = None if mc_version == "undefined" or not mc_version else mc_version
+    mc_version = await real_mc_version(mc_version)
     loader = None if loader == "undefined" or not loader else loader
     # Modpack server types (e.g. TYPE=MODRINTH) aren't Modrinth loader categories and would match 0 hits
     if loader and loader.lower() in MODPACK_SERVER_TYPES:
@@ -3136,7 +3120,7 @@ async def cf_required_dependencies(client: httpx.AsyncClient, project_id: str, m
 async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod"):
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
-    mc_version = None if mc_version == "undefined" or not mc_version else mc_version
+    mc_version = await real_mc_version(mc_version)
     loader = None if loader == "undefined" or not loader else loader.upper()
     # Modpack server types (e.g. TYPE=AUTO_CURSEFORGE) aren't loaders and would match nothing
     if loader and loader.lower() in MODPACK_SERVER_TYPES:
@@ -5108,6 +5092,7 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
             raise HTTPException(status_code=400, detail="Invalid CurseForge project ID")
         if not cf_api_key():
             raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+        mc_version = await real_mc_version(mc_version)
         try:
             async with httpx.AsyncClient() as client:
                 return await cf_required_dependencies(client, project_id, mc_version, instance_mod_loader({"TYPE": loader}))
@@ -6223,7 +6208,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         elif isinstance(env_raw, dict):
             env = env_raw
 
-    mc_version = env.get("VERSION", "").strip()
+    mc_version = await real_mc_version(env.get("VERSION") or "latest")
     raw_loader = env.get("TYPE", "VANILLA").strip().lower()
     if is_plugin_server(raw_loader):
         mod_loaders = PLUGIN_SERVER_LOADERS[raw_loader.upper()]
@@ -6386,7 +6371,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     file_name += ".disabled"
                 dest_path = mod_file_path(mods_dir, file_name) if file_name else None
                 if not file:
-                    reasons[label] = f"CurseForge has no file for Minecraft {mc_version} on this kind of server."
+                    reasons[label] = f"CurseForge has no file for {f'Minecraft {mc_version} on ' if mc_version else ''}this kind of server."
                     continue
                 if not file.get("downloadUrl"):
                     reasons[label] = "Its author only allows downloads through the CurseForge app."
