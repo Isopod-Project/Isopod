@@ -5,6 +5,7 @@ import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
+import { ServerGroup } from "./components/ServerGroup";
 import { ServerTile } from "./components/ServerTile";
 import { DialogPanel } from "./components/DialogPanel";
 import { Menu } from "./components/Menu";
@@ -38,6 +39,7 @@ import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdat
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { resourcePackEnv } from "./lib/resourcePackEnv";
+import { useCollapsedGroups } from "./lib/collapsedGroups";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
@@ -214,6 +216,16 @@ export default function App() {
       names.delete("No group");
       return ["No group", ...[...names].sort()];
    }, [savedGroups, instances]);
+   const collapsedGroups = useCollapsedGroups();
+   // A server that was just selected shouldn't be in a collapsed group. A new one isn't in the list yet then.
+   const [serverToReveal, setServerToReveal] = useState<string | null>(null);
+   const expandGroup = collapsedGroups.expand;
+   useEffect(() => {
+      const server = instances.find(inst => inst.id === serverToReveal);
+      if (!server) return;
+      expandGroup(server.group || "No group");
+      setServerToReveal(null);
+   }, [serverToReveal, instances, expandGroup]);
    const [simplifiedConsole, setSimplifiedConsole] = useState(true);
    const [catMode, setCatMode] = useState(false);
    const [pendingIconId, setPendingIconId] = useState<string | null>(null);
@@ -1324,6 +1336,7 @@ export default function App() {
                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ new_name: newName })
             });
             if (!res.ok) throw await responseError(res, "Failed to rename group");
+            collapsedGroups.rename(groupName, newName);
             await fetchInstances(); await fetchGroups();
          } catch (e) {
             await showAlert(`Could not rename group "${groupName}": ${errorMessage(e)}`, "Rename Failed");
@@ -1338,6 +1351,7 @@ export default function App() {
       try {
          const res = await fetch(`/api/groups/${encodeURIComponent(groupName)}`, { method: "DELETE" });
          if (!res.ok) throw await responseError(res, "Failed to ungroup");
+         collapsedGroups.expand(groupName);
          await fetchInstances(); await fetchGroups();
       } catch (e) {
          await showAlert(`Could not ungroup "${groupName}": ${errorMessage(e)}`, "Ungroup Failed");
@@ -3683,6 +3697,7 @@ export default function App() {
       if (id !== selectedId) {
          if (!(await confirmLeaveEmbedded())) return false;
          setSelectedId(id);
+         setServerToReveal(id);
       }
       return true;
    };
@@ -3999,96 +4014,56 @@ export default function App() {
                   </div>
                ) : (
                   <div data-tour="server-list" className="space-y-8">
-                     {/* 1. Render Ungrouped servers directly (no header) */}
-                     {(() => {
-                        const ungroupedInstances = instances.filter(inst => !inst.group || inst.group === "No group");
-                        if (ungroupedInstances.length === 0) return null;
+                     {groups.map((groupName) => {
+                        const ungrouped = groupName === "No group";
+                        const members = instances.filter(inst => (inst.group || "No group") === groupName);
+                        if (members.length === 0) return null;
                         return (
-                           <div>
-                              <div className="flex items-center gap-2 border-b border-line/30 pb-2 mb-4 cursor-default">
-                                 <Layers className="w-4 h-4 text-muted" />
-                                 <span className="font-semibold text-soft">Servers</span>
-                                 <span className="text-[11px] text-faint font-mono bg-inset px-2 py-0.5 rounded-full border border-line-soft">
-                                    {ungroupedInstances.length}
-                                 </span>
-                              </div>
-                              <div className="flex flex-wrap gap-4">
-                                 {ungroupedInstances.map((inst) => (
-                                    <ServerTile
-                                       key={inst.id}
-                                       name={inst.name}
-                                       iconUrl={inst.icon_url ? `${inst.icon_url}?v=${iconCacheBuster}` : undefined}
-                                       selected={selectedId === inst.id}
-                                       status={statuses[inst.id]}
-                                       connectionLost={connectionLost}
-                                       memoryUsed={resourceUsage?.instances[inst.id]?.memory_used}
-                                       players={playerLists[inst.id]}
-                                       onSelect={() => setSelectedId(inst.id)}
-                                       onContextMenu={(e) => handleContextMenu(e, inst.id)}
-                                       onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
-                                       menuOpen={contextMenu?.instanceId === inst.id}
-                                    />
-                                 ))}
-                              </div>
-                           </div>
-                        );
-                     })()}
-
-                     {/* 2. Render groups */}
-                     {groups.filter(g => g !== "No group" && g !== "").map((groupName) => {
-                        const groupInstances = instances.filter(inst => inst.group === groupName);
-                        if (groupInstances.length === 0) return null;
-
-                        return (
-                           <div key={groupName} className="bg-raised/30 p-4 rounded-lg border border-line/40 shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-300">
-                              <div className="flex items-center justify-between border-b border-line/50 pb-2 mb-4 group/header cursor-default">
-                                 <div className="flex items-center gap-2">
-                                    <Layers className="w-4 h-4 text-warn" />
-                                    <span className="font-bold text-body tracking-wide">
-                                       {groupName}
-                                    </span>
-                                    <span className="text-[11px] text-faint font-mono bg-inset px-2 py-0.5 rounded-full border border-line-soft">
-                                       {groupInstances.length} {groupInstances.length === 1 ? "server" : "servers"}
-                                    </span>
-                                 </div>
-
-                                 <div className="flex items-center gap-2 opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100 pointer-coarse:opacity-100 transition-opacity duration-200">
+                           <ServerGroup
+                              key={groupName}
+                              name={ungrouped ? "Servers" : groupName}
+                              plain={ungrouped}
+                              count={members.length}
+                              running={connectionLost ? 0 : members.filter(inst => statuses[inst.id]?.is_running).length}
+                              crashed={connectionLost ? 0 : members.filter(inst => { const crash = statuses[inst.id]?.crash; return showsCrash(crash) && crash.state !== "isopod"; }).length}
+                              collapsed={collapsedGroups.isCollapsed(groupName)}
+                              onToggle={() => collapsedGroups.toggle(groupName)}
+                              actions={!ungrouped && (
+                                 <>
                                     <button
-                                       onClick={(e) => { e.stopPropagation(); handleRenameGroup(groupName); }}
+                                       onClick={() => handleRenameGroup(groupName)}
                                        className="p-1 hover:bg-accent-line/20 rounded text-muted hover:text-info text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                                        title="Rename Group"
                                     >
                                        <Edit className="w-3.5 h-3.5" /> Rename
                                     </button>
                                     <button
-                                       onClick={(e) => { e.stopPropagation(); handleDeleteGroup(groupName); }}
+                                       onClick={() => handleDeleteGroup(groupName)}
                                        className="p-1 hover:bg-danger/20 rounded text-muted hover:text-danger text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
                                        title="Ungroup"
                                     >
                                        <Trash2 className="w-3.5 h-3.5" /> Ungroup
                                     </button>
-                                 </div>
-                              </div>
-
-                              <div className="flex flex-wrap gap-4">
-                                 {groupInstances.map((inst) => (
-                                    <ServerTile
-                                       key={inst.id}
-                                       name={inst.name}
-                                       iconUrl={inst.icon_url ? `${inst.icon_url}?v=${iconCacheBuster}` : undefined}
-                                       selected={selectedId === inst.id}
-                                       status={statuses[inst.id]}
-                                       connectionLost={connectionLost}
-                                       memoryUsed={resourceUsage?.instances[inst.id]?.memory_used}
-                                       players={playerLists[inst.id]}
-                                       onSelect={() => setSelectedId(inst.id)}
-                                       onContextMenu={(e) => handleContextMenu(e, inst.id)}
-                                       onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
-                                       menuOpen={contextMenu?.instanceId === inst.id}
-                                    />
-                                 ))}
-                              </div>
-                           </div>
+                                 </>
+                              )}
+                           >
+                              {members.map((inst) => (
+                                 <ServerTile
+                                    key={inst.id}
+                                    name={inst.name}
+                                    iconUrl={inst.icon_url ? `${inst.icon_url}?v=${iconCacheBuster}` : undefined}
+                                    selected={selectedId === inst.id}
+                                    status={statuses[inst.id]}
+                                    connectionLost={connectionLost}
+                                    memoryUsed={resourceUsage?.instances[inst.id]?.memory_used}
+                                    players={playerLists[inst.id]}
+                                    onSelect={() => setSelectedId(inst.id)}
+                                    onContextMenu={(e) => handleContextMenu(e, inst.id)}
+                                    onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
+                                    menuOpen={contextMenu?.instanceId === inst.id}
+                                 />
+                              ))}
+                           </ServerGroup>
                         );
                      })}
                   </div>
@@ -9423,7 +9398,10 @@ export default function App() {
                            type="text"
                            defaultValue={dialog.defaultValue}
                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') dialog.onResult(e.currentTarget.value);
+                              if (e.key !== 'Enter') return;
+                              // The focus goes back to the button that opened this, and Enter mustn't press that too
+                              e.preventDefault();
+                              dialog.onResult(e.currentTarget.value);
                            }}
                            className="w-full bg-inset border border-line px-3 py-2 rounded text-strong focus:outline-none focus:border-accent-line text-sm"
                         />
@@ -9434,7 +9412,10 @@ export default function App() {
                            id="dialog-select"
                            defaultValue={dialog.defaultValue || (dialog.options?.[0] || "")}
                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') dialog.onResult(e.currentTarget.value);
+                              if (e.key !== 'Enter') return;
+                              // The focus goes back to the button that opened this, and Enter mustn't press that too
+                              e.preventDefault();
+                              dialog.onResult(e.currentTarget.value);
                            }}
                            className="w-full bg-inset border border-line px-3 py-2 rounded text-strong focus:outline-none focus:border-accent-line text-sm"
                         >
