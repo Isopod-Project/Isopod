@@ -6,6 +6,7 @@ put back to the exact jar the snapshot holds, together with any required depende
 dependent that changed alongside it. Isopod only suggests versions it recorded; with no
 snapshot, or when the snapshot can't vouch for the version, it says so instead of guessing.
 """
+import functools
 import hashlib
 import io
 import json
@@ -361,35 +362,41 @@ def _environment_notes(env_now: Dict[str, str], env_then: Dict[str, str]) -> Tup
     return blockers, warnings
 
 
+def _stem(file: Optional[str]) -> str:
+    return re.sub(r"\.jar$", "", (file or "").lower())
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[\W_]", "", name)
+
+
+@functools.lru_cache(maxsize=4096)
+def _without_version(file: Optional[str]) -> str:
+    return _plain(re.sub(r"(?<![a-z0-9])(?:mc|v)?\d+(?:\.[a-z0-9]+)*(?![a-z0-9])", "", _stem(file)))
+
+
+@functools.lru_cache(maxsize=4096)
+def _own_id(jar_id: Optional[str], file: Optional[str]) -> str:
+    # A jar without an ID goes by its file's name, which the next version changes
+    name = _stem(file)
+    from_name = (jar_id or "").lower() == name.replace(" ", "-") and _without_version(file) != _plain(name)
+    return "" if from_name else (jar_id or "").lower()
+
+
 def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
     """The ID of the project a mod file came from, or None. Matching the jar's mod ID too
     keeps the link after the server swaps the file for a newer version."""
-    def stem(file: Optional[str]) -> str:
-        return re.sub(r"\.jar$", "", (file or "").lower())
-
-    def plain(name: str) -> str:
-        return re.sub(r"[\W_]", "", name)
-
-    def without_version(file: Optional[str]) -> str:
-        return plain(re.sub(r"(?<![a-z0-9])(?:mc|v)?\d+(?:\.[a-z0-9]+)*(?![a-z0-9])", "", stem(file)))
-
-    def own_id(jar_id: Optional[str], file: Optional[str]) -> str:
-        # A jar without an ID goes by its file's name, which the next version changes
-        name = stem(file)
-        from_name = (jar_id or "").lower() == name.replace(" ", "-") and without_version(file) != plain(name)
-        return "" if from_name else (jar_id or "").lower()
-
     name = filename[:-len(".disabled")] if filename.lower().endswith(".disabled") else filename
     for pid, rec in records.items():
         if (rec.get("file") or "").lower() == name.lower():
             return pid
-    jar_id = own_id(jar_mod_id, name)
-    ids = {pid: own_id(rec.get("mod_id"), rec.get("file")) for pid, rec in records.items()}
+    jar_id = _own_id(jar_mod_id, name)
+    ids = {pid: _own_id(rec.get("mod_id"), rec.get("file")) for pid, rec in records.items()}
     found = [pid for pid in records if jar_id and ids[pid] == jar_id]
     # Two projects can use the same ID, and some jars have none
     if len(found) != 1:
         found = [pid for pid in found or records if (found or not jar_id or not ids[pid])
-                 and without_version(name) and without_version(records[pid].get("file")) == without_version(name)]
+                 and _without_version(name) and _without_version(records[pid].get("file")) == _without_version(name)]
     return found[0] if len(found) == 1 else None
 
 

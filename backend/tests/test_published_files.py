@@ -220,6 +220,24 @@ class ModTests(ServerCase):
         main.toggle_instance_mod("one", main.ToggleModRequest(filename="LetMeDespawn-1.0.jar", mod_id="lmd", enabled=False))
         self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", "lmd"])
 
+    def test_a_name_that_says_little_is_looked_up_too(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="worldedit")
+        self.modrinth("worldedit", JAR)
+        self.api["worldedit"][0]["project_id"] = "AbCd1234"
+        file = "worldedit-bukkit-7.3.10-dist.jar"
+        with open(os.path.join(self.mods, file), "wb") as f:
+            f.write(JAR)
+        self.assertEqual(self.listed(), [("worldedit-bukkit-7.3.10-dist", file, True)])
+        self.published = {sha(JAR, "sha1"): "AbCd1234"}
+        main._links_looked_up.clear()
+
+        async def twice():
+            return await asyncio.gather(*(main.list_instance_mods("one") for _ in range(2)))
+        self.asked.clear()
+        for mods in asyncio.run(twice()):
+            self.assertEqual([m["id"] for m in mods], ["worldedit"])
+        self.assertEqual(self.asked, ["/v2/version_files", "/v2/projects"])
+
     def test_a_fork_is_not_the_project_whose_file_is_there(self):
         jar = self.lmd()
         self.resync()
