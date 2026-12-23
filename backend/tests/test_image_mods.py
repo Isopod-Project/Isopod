@@ -31,7 +31,7 @@ class HandOverTests(unittest.TestCase):
     def hand_over(self, records, *enabled):
         return image_mods.hand_over(self.data, self.mods, records, enabled, lambda path: "letmedespawn")
 
-    LMD = {"lmd": {"file": "LetMeDespawn-1.jar", "mod_id": "letmedespawn", "project": "AbCd1234", "sha1": image_mods.hashlib.sha1(b"").hexdigest()}}
+    LMD = {"lmd": {"file": "LetMeDespawn-1.jar", "mod_id": "letmedespawn", "project": "AbCd1234", "sha1": image_mods.hashlib.sha1(b"", usedforsecurity=False).hexdigest()}}
 
     def test_a_recorded_file_that_is_on_goes_on_the_list(self):
         self.files("LetMeDespawn-1.jar", "mine.jar")
