@@ -48,8 +48,7 @@ function UsageBar({ percent, color, warn = false }: { percent: number; color: st
    );
 }
 
-/** Compact CPU / RAM totals across every running server, for the top bar. Hidden below
- * 1366px, where the top bar has no room left and its buttons start wrapping. */
+/** Compact CPU / RAM totals across every running server, for the top bar. */
 export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; disk?: Disk }) {
    if (!usage) return null;
    const { total } = usage;
@@ -59,7 +58,7 @@ export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; d
       (total.memory_allocated ? ` (${formatBytes(total.memory_allocated)} of Java heap configured)` : "");
 
    return (
-      <div className="hidden min-[1366px]:flex items-center gap-3" data-testid="resource-totals">
+      <div className="flex items-center gap-3" data-testid="resource-totals">
          <div className="flex flex-col items-end w-12" title={`CPU used by ${running} running ${running === 1 ? "server" : "servers"}, as a share of ${total.host_cpus ?? "all"} host cores`}>
             <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                <Cpu className="w-2.5 h-2.5" /> CPU
@@ -110,12 +109,12 @@ export function InstanceResources({ usage }: { usage: InstanceUsage | undefined 
                 10-30% above it. Shown as two numbers rather than a bar so that isn't read as
                 going over a limit. */}
             <div
-               className="flex justify-between text-[11px] text-muted font-mono"
+               className="flex justify-between gap-2 text-[11px] text-muted font-mono"
                title={"Total RAM the server is using. The heap is the memory set aside for Minecraft's world data;" +
                   " Java needs extra memory on top of it, so using more than the heap is normal."}
             >
                <span className="flex items-center gap-1"><MemoryStick className="w-3 h-3" /> RAM</span>
-               <span>
+               <span className="text-right">
                   {formatBytes(usage.memory_used)} used
                   {usage.memory_allocated ? <span className="text-faint"> · {formatBytes(usage.memory_allocated)} heap</span> : null}
                </span>

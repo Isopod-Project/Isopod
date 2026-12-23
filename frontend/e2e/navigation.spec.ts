@@ -23,7 +23,6 @@ test.describe("Top navigation bar", () => {
   })
 
   test("shows overall CPU and RAM usage in the top bar", async ({ page }) => {
-    // Totals are hidden below 1366px to keep the top bar from wrapping.
     await page.setViewportSize({ width: 1440, height: 720 })
     const totals = page.getByTestId("resource-totals")
     await expect(totals).toContainText("12.5%")

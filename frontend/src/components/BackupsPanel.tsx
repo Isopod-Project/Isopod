@@ -413,7 +413,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
                      type="button"
                      onClick={backupNow}
                      disabled={isBackingUp || worlds.length === 0}
-                     className="px-4 py-2 bg-ok/10 hover:bg-ok/20 text-ok border border-ok/20 rounded-lg font-bold text-xs transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                     className="px-4 py-2 bg-ok/10 hover:bg-ok/20 text-ok border border-ok/20 rounded-lg font-bold text-xs transition-all flex items-center gap-2 shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                      <Archive className={`w-3.5 h-3.5 ${isBackingUp ? "anim-pulse-stepped" : ""}`} />
                      {isBackingUp ? "Backing up..." : "Back Up Now"}

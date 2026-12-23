@@ -61,16 +61,20 @@ const handleKeyDown = (e: KeyboardEvent) => {
 };
 
 const returnFocus = (layer: Layer) => {
+   // Something can cover the opener by now: the side panel does once the window is narrow
+   const top = topLayer();
    for (let from: Layer | undefined = layer; from; from = from.parent) {
-      if (from.opener && from.opener !== document.body && isShown(from.opener)) {
+      if (from.opener && from.opener !== document.body && isShown(from.opener) && (!top || top.element.contains(from.opener))) {
          from.opener.focus({ preventScroll: true });
          return;
       }
    }
+   top?.element.focus({ preventScroll: true });
 };
 
-/** Makes the element a layer for as long as it's on screen */
-export function useLayer(ref: RefObject<HTMLElement | null>, { onEscape, alwaysOnTop = false }: { onEscape?: () => void; alwaysOnTop?: boolean } = {}) {
+/** Makes the element a layer for as long as it's on screen. With `underWindows`, one below every window
+ *  that's already open, for a part of the page. */
+export function useLayer(ref: RefObject<HTMLElement | null>, { onEscape, alwaysOnTop = false, underWindows = false }: { onEscape?: () => void; alwaysOnTop?: boolean; underWindows?: boolean } = {}) {
    // While rendering, because autoFocus moves the focus before effects run
    const [opened] = useState(() => {
       const opener = document.activeElement as HTMLElement | null;
@@ -82,7 +86,8 @@ export function useLayer(ref: RefObject<HTMLElement | null>, { onEscape, alwaysO
       if (!element) return;
       const layer: Layer = { element, opener: opened.opener, parent: opened.parent, alwaysOnTop };
       if (layers.length === 0) window.addEventListener("keydown", handleKeyDown, true);
-      layers.push(layer);
+      if (underWindows) layers.unshift(layer);
+      else layers.push(layer);
       // `last` is for StrictMode, which removes and adds every layer once
       if (topLayer() === layer && !element.contains(document.activeElement)) (opened.last ?? element).focus({ preventScroll: true });
       return () => {
@@ -95,7 +100,7 @@ export function useLayer(ref: RefObject<HTMLElement | null>, { onEscape, alwaysO
          if (layers.length === 0) window.removeEventListener("keydown", handleKeyDown, true);
          if (hadFocus && wasTop) returnFocus(layer);
       };
-   }, [ref, opened, alwaysOnTop]);
+   }, [ref, opened, alwaysOnTop, underWindows]);
 
    useLayoutEffect(() => {
       const layer = layers.find(l => l.element === ref.current);

@@ -189,7 +189,7 @@ test.describe("Files tab", () => {
   test("Download sends each selected name on its own, also with commas", async ({ page, context }) => {
     await context.route("**/files/download?**", (route) => route.fulfill({ body: "zip" }))
     await page.route("**/api/instances/alpha/files?**", (route) => route.fulfill({ json: { path: ".", items: ["a, b.txt", "c&d.txt"].map((name) => ({ name, is_dir: false, size: 1, modified: 0 })) } }))
-    await page.getByTitle("Refresh").click()
+    await page.getByTitle("Refresh file list").click()
     await row(page, "a, b.txt").click()
     await row(page, "c&d.txt").click({ modifiers: ["ControlOrMeta"] })
     const popup = context.waitForEvent("request", (request) => request.url().includes("/files/download"))

@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* Phones, also held sideways. App.tsx has the same query as PHONE. */
+@custom-variant phone {
+    @media (width < 48rem), (height < 30rem) {
+        @slot;
+    }
+}
+
 /* The colours of both themes (#329). Use these names in classes (bg-surface, text-muted, border-line), not
    hex values or Tailwind's palette: only these change with the theme, and `npm run test:e2e` checks that
    text in these colours can be read. The values here are the dark theme's. */
@@ -265,4 +272,29 @@ body {
 html[data-theme="light"] .cat-mode {
     background-color: transparent;
     background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(15,23,42,0.08)' transform='rotate(-20 130 65)'>MEOW</text></svg>") !important;
+}
+
+/* The tabs beside a window's content scroll when the window is too low for them */
+.modal-nav { overflow-y: auto; }
+.modal-nav > * { flex-shrink: 0; }
+
+/* The tabs beside a window's content become a row above it on phones (#99) */
+@media (width < 48rem), (height < 30rem) {
+    .modal-nav {
+        width: 100%;
+        flex-direction: row;
+        flex-shrink: 0;
+        padding: 0.5rem;
+        overflow-x: auto;
+        border-right: 0;
+        border-bottom: 1px solid var(--color-line);
+    }
+    .modal-nav .modal-nav { border: 0; padding: 0; }
+    .modal-nav > :not(button) { display: none; }
+    .modal-nav > button { flex-shrink: 0; white-space: nowrap; }
+}
+
+/* Fingers need more room than a mouse for what starts, stops and changes a server */
+@media (pointer: coarse) {
+    [role="menuitem"], [aria-label="Server controls"] button, aside button { min-height: 2.5rem; }
 }

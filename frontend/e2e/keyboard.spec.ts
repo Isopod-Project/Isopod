@@ -42,9 +42,10 @@ test("a server can be selected, started and edited", async ({ page }) => {
     started = true
     return route.fulfill({ json: { status: "started" } })
   })
-  await page.route("**/api/instances/alpha/**", route => {
+  await page.route("**/api/instances/alpha/**", async route => {
     if (route.request().method() !== "PUT") return route.fallback()
     saved.push(route.request().postData() ?? "")
+    await new Promise(done => setTimeout(done, 500))
     return route.fulfill({ json: { status: "updated" } })
   })
 
@@ -87,6 +88,8 @@ test("a server can be selected, started and edited", async ({ page }) => {
   await page.keyboard.press("Enter")
   await expect.poll(() => saved.join()).toContain("4G")
   await expect(question).toHaveCount(0)
+  // Until it's saved, Escape asks about the changes
+  await expect(page.getByText("Changes saved")).toBeVisible()
 
   await page.keyboard.press("Escape")
   await expect(window).toBeHidden()
@@ -129,14 +132,13 @@ test("a server's menu opens from a button, moves with the arrow keys and gives t
 })
 
 test("the menu stays on screen", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 420 })
-  await alpha(page).click()
+  await page.setViewportSize({ width: 900, height: 490 })
   await page.getByRole("main").getByRole("button", { name: "Actions for Alpha Server" }).click()
   const menu = page.getByRole("menu")
   await expect(menu).toBeVisible()
   await expect.poll(async () => {
     const box = (await menu.boundingBox())!
-    return box.y >= 0 && box.y + box.height <= 420 && box.x + box.width <= 900
+    return box.y >= 0 && box.y + box.height <= 490 && box.x + box.width <= 900
   }).toBe(true)
 })
 

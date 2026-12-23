@@ -34,7 +34,7 @@ export function ServerAddresses({ info, variant, copiedId, onCopy, onSetLan }: S
                <button key={id} type="button" onClick={onSetLan} title="Isopod can't tell this computer's address on your network. Enter it in Settings."
                   className={`${box} transition ${lines ? "hover:bg-hover" : "hover:bg-hover-soft hover:border-line-strong"}`}>
                   <span className={label}>{name}</span>
-                  <span className="text-accent-text font-bold">Set address</span>
+                  <span className="text-accent-text font-bold whitespace-nowrap">Set address</span>
                </button>
             );
             if (!address) return (
@@ -46,7 +46,7 @@ export function ServerAddresses({ info, variant, copiedId, onCopy, onSetLan }: S
             const copied = copiedId === key;
             return (
                <button key={id} type="button" onClick={() => onCopy(address, key)} title={`${hint.replace(/\.$/, "")}. Click to copy ${address}`}
-                  aria-label={`Copy ${name} address ${address}`}
+                  aria-label={`Copy ${name === "Address" ? "address" : `${name} address`} ${address}`}
                   className={`${box} transition group ${lines ? "hover:bg-hover" : "hover:bg-hover-soft hover:border-line-strong"}`}>
                   <span className={label}>{name}</span>
                   <span className="flex items-center gap-1.5 min-w-0">

@@ -76,11 +76,13 @@ interface HelpButtonProps {
    label?: string;
    /** Anchor for spotlight tours (#302) */
    dataTour?: string;
+   /** Only the icon when the box around it (`@container`) has no room */
+   compact?: boolean;
    className?: string;
    iconClassName?: string;
 }
 
-export function HelpButton({ topic, label, dataTour, className, iconClassName }: HelpButtonProps) {
+export function HelpButton({ topic, label, dataTour, compact, className, iconClassName }: HelpButtonProps) {
    const openHelp = (e: React.MouseEvent) => {
       // Help buttons sit inside clickable rows (e.g. the copy-address row)
       e.stopPropagation();
@@ -92,11 +94,12 @@ export function HelpButton({ topic, label, dataTour, className, iconClassName }:
          type="button"
          onClick={openHelp}
          data-tour={dataTour}
+         aria-label={label}
          title="Open help for this section in the Isopod wiki"
          className={cn("flex items-center gap-2 text-faint hover:text-strong transition-colors", className)}
       >
          <HelpCircle className={cn("w-4 h-4", iconClassName)} />
-         {label}
+         {label && <span className={compact ? "hidden @min-[960px]:inline" : undefined}>{label}</span>}
       </button>
    );
 }
