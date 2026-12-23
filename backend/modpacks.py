@@ -81,25 +81,27 @@ def is_client_only_mod(filename: str) -> bool:
     return any(norm.startswith(indicator) for indicator in client_indicators)
 
 
-def client_excludes(index_data: dict, mods: Iterable[dict] = (), installed: Container[str] = ()) -> List[str]:
+def client_excludes(index_data: dict, mods: Iterable[dict] = (), installed: Container[str] = (), off: Container[str] = ()) -> List[str]:
     """Filenames in a modrinth.index.json that a dedicated server shouldn't download.
 
     mods is the pack's list from build_mod_list, with what Modrinth says about each. Many packs mark every
-    mod as needed on servers, also the client-only ones; for those, Modrinth's word counts. Projects that
-    are installed already (by ID) aren't left out because of it: the server runs with them.
-    A mod that one of the others needs stays in (#394).
+    mod as needed on servers, also the client-only ones; for those, Modrinth's word counts. Mods that are
+    installed already (project IDs, or lowercase filenames if the ID isn't known) aren't left out because of
+    it: the server runs with them. A mod that one of the others needs stays in (#394). What only mods in off
+    (lowercase filenames) need doesn't: those won't be installed either.
     """
-    files = {f.get("path", "").split("/")[-1]: f.get("env", {}).get("server") for f in index_data.get("files", [])}
-    files.pop("", None)
-    marked = {name for name, server in files.items() if server == "unsupported"}
+    sides = [(f.get("path", "").split("/")[-1], f.get("env", {}).get("server")) for f in index_data.get("files", [])]
+    files = dict.fromkeys(name for name, _ in sides if name)
+    marked = {name for name, server in sides if name and server == "unsupported"}
     known = {m["filename"]: m for m in mods if m.get("filename") in files}
     unsupported = {name for name, m in known.items() if m.get("server_side") == "unsupported"}
     by_name = {name for name in files if is_client_only_mod(name)}
     out = marked | by_name
     if not marked:
-        out |= {name for name in unsupported if known[name].get("project_id") not in installed}
+        out |= {name for name in unsupported if known[name].get("project_id") not in installed and name.lower() not in installed}
     while True:
-        needed = {project for name, m in known.items() if name not in out for project in m.get("requires") or ()}
+        needed = {project for name, m in known.items()
+                  if name not in out and name.lower() not in off for project in m.get("requires") or ()}
         # Both the list of names and Modrinth can be wrong about a mod, but hardly about the same one
         back = {name for name in out - marked - (by_name & unsupported) if name in known and known[name].get("project_id") in needed}
         if not back:
@@ -476,9 +478,10 @@ def merge_excludes(index_data: dict, previous: List[str], old_mods: List[dict], 
     kept = [x for x in previous if not x.lower().endswith(".jar") or x.lower() in pack_files - reused]
     followed = [m["filename"] for m in new_mods if m.get("project_id") in excluded_projects]
 
-    installed = {m["project_id"] for m in old_mods if m.get("project_id") and m["filename"].lower() not in excluded}
+    off = kept + followed
+    installed = {m.get("project_id") or m["filename"].lower() for m in old_mods if m["filename"].lower() not in excluded}
     merged = {}
-    for name in client_excludes(index_data, new_mods, installed) + kept + followed:
+    for name in client_excludes(index_data, new_mods, installed, {x.lower() for x in off}) + off:
         merged.setdefault(name.lower(), name)
     return list(merged.values())
 

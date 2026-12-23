@@ -269,7 +269,7 @@ A modpack is made for players, so some of its mods only work on a client and can
 | | Modrinth | CurseForge |
 |---|---|---|
 | **Installed from** | The pack file (`.mrpack`) your players use | The pack your players use. If its author also publishes a separate server pack, Isopod doesn't use that yet |
-| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names. If the pack marks none, also the mods that Modrinth lists as not for servers. A mod that another mod in the pack needs is kept | Well-known client-only mods, from a fixed list |
+| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names. If the pack marks none, also the mods that Modrinth lists as not for servers. A mod that another mod in the pack needs is kept, unless the pack itself marks it, or both its name and Modrinth say it's client-only | Well-known client-only mods, from a fixed list |
 | **Configs** | The pack's shared files (`overrides`), then its files for servers (`server-overrides`), which win. Both are applied again on an update | The configs in the pack |
 
 The server image has a list of client-only mods of its own, so it can leave out a few more. In the **Mods** tab, a mod that's left out is either missing or shown as turned off.

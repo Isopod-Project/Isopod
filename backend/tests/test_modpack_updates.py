@@ -130,8 +130,16 @@ class ClientOnlyTests(unittest.TestCase):
         # A server that already runs with it keeps it when the pack is updated, unless it was turned off
         self.assertEqual(modpacks.merge_excludes(index, [], [{"filename": "barista-0.jar", "project_id": "barista"}], mods), ["embeddium.jar"])
         self.assertIn("barista.jar", modpacks.merge_excludes(index, ["barista-0.jar"], [{"filename": "barista-0.jar", "project_id": "barista"}], mods))
+        # Also if Modrinth didn't know that file at the time
+        self.assertEqual(modpacks.merge_excludes(index, [], [{"filename": "barista.jar", "project_id": None}], mods), ["embeddium.jar"])
+        # What only a mod that's turned off needs isn't kept
+        self.assertEqual(set(modpacks.merge_excludes(index, ["Lanterns.jar"], [], mods)),
+                         {"barista.jar", "embeddium.jar", "Lanterns.jar", "gear.jar", "gearlib.jar"})
         # A pack that marks its client-only mods itself knows better
         index["files"].append(cdn_file("hud", "v1", "hud.jar", server="unsupported"))
+        self.assertEqual(modpacks.client_excludes(index, mods), ["embeddium.jar", "hud.jar"])
+        # Another file with the same name doesn't hide the mark
+        index["files"].append({"path": "config/hud.jar"})
         self.assertEqual(modpacks.client_excludes(index, mods), ["embeddium.jar", "hud.jar"])
 
 
