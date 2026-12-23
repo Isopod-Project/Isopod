@@ -103,6 +103,16 @@ test.describe("Login", () => {
     await expect(list.getByRole("listitem").filter({ hasText: "Firefox on Windows" }).getByRole("button")).toHaveCount(0)
     await expect(list.getByRole("listitem").filter({ hasText: "Unknown device" })).toContainText("Not used since the last update")
 
+    // In a narrow window, buttons move below the text instead of over it or out of the card
+    await page.setViewportSize({ width: 500, height: 800 })
+    const row = list.getByRole("listitem").filter({ hasText: "Safari on iPhone" })
+    const [card, all, one, text] = await Promise.all([list, list.getByRole("button", { name: "Sign out everywhere else" }),
+      row.getByRole("button"), row.getByText(/Last used/)].map(async (l) => (await l.boundingBox())!))
+    expect(all.x + all.width).toBeLessThanOrEqual(card.x + card.width)
+    expect(one.x + one.width).toBeLessThanOrEqual(card.x + card.width)
+    expect(one.x >= text.x + text.width || one.y >= text.y + text.height).toBe(true)
+    await page.setViewportSize({ width: 1280, height: 720 })
+
     await list.getByRole("button", { name: "Sign out Safari on iPhone" }).click()
     await expect(list.getByRole("listitem")).toHaveCount(3)
     await list.getByRole("button", { name: "Sign out everywhere else" }).click()
