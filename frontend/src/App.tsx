@@ -1159,11 +1159,11 @@ export default function App() {
    const handleChangeGroup = async (id: string) => {
       const current = groups.filter(g => g !== "No group");
       const options = ["No group", ...current, NEW_GROUP_OPTION];
-      const sel = await showSelect("Select a folder to move this server to:", options, "Move to Folder");
+      const sel = await showSelect("Select a group for this server:", options, "Change Group");
       if (sel) {
          let finalGroup = sel;
          if (sel === NEW_GROUP_OPTION) {
-            finalGroup = await showPrompt("Enter a name for the new folder:", "", "Create New Folder") || "";
+            finalGroup = await showPrompt("Enter a name for the new group:", "", "New Group") || "";
             if (!finalGroup) return;
          }
          try {
@@ -1298,14 +1298,14 @@ export default function App() {
 
    const handleDeleteGroup = async (groupName: string) => {
       if (groupName === "No group") return;
-      const confirmed = await showConfirm(`Are you sure you want to remove the group "${groupName}"?`, "Remove Group");
+      const confirmed = await showConfirm(`Ungroup the servers in "${groupName}"? The group goes away, and its servers stay.`, "Ungroup");
       if (!confirmed) return;
       try {
          const res = await fetch(`/api/groups/${encodeURIComponent(groupName)}`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to remove group");
+         if (!res.ok) throw await responseError(res, "Failed to ungroup");
          await fetchInstances(); await fetchGroups();
       } catch (e) {
-         await showAlert(`Could not remove group "${groupName}": ${errorMessage(e)}`, "Remove Failed");
+         await showAlert(`Could not ungroup "${groupName}": ${errorMessage(e)}`, "Ungroup Failed");
       }
    };
 
@@ -3800,7 +3800,7 @@ export default function App() {
                   className="flex items-center gap-2 hover:bg-hover-strong px-3 py-1.5 rounded transition-colors text-sm font-medium"
                >
                   <Folder className="w-4 h-4 text-warn" />
-                  Folders
+                  All Files
                </button>
                <button
                   onClick={() => openSettings()}
@@ -3911,7 +3911,7 @@ export default function App() {
                   </div>
                ) : (
                   <div data-tour="server-list" className="space-y-8">
-                     {/* 1. Render Ungrouped servers directly (no folder container) */}
+                     {/* 1. Render Ungrouped servers directly (no header) */}
                      {(() => {
                         const ungroupedInstances = instances.filter(inst => !inst.group || inst.group === "No group");
                         if (ungroupedInstances.length === 0) return null;
@@ -3973,7 +3973,7 @@ export default function App() {
                         );
                      })()}
 
-                     {/* 2. Render Custom Folder Groups */}
+                     {/* 2. Render groups */}
                      {groups.filter(g => g !== "No group" && g !== "").map((groupName) => {
                         const groupInstances = instances.filter(inst => inst.group === groupName);
                         if (groupInstances.length === 0) return null;
@@ -3982,7 +3982,7 @@ export default function App() {
                            <div key={groupName} className="bg-raised/30 p-4 rounded-lg border border-line/40 shadow-sm animate-in fade-in slide-in-from-bottom-2 duration-300">
                               <div className="flex items-center justify-between border-b border-line/50 pb-2 mb-4 group/header cursor-default">
                                  <div className="flex items-center gap-2">
-                                    <Folder className="w-4 h-4 text-warn" />
+                                    <Layers className="w-4 h-4 text-warn" />
                                     <span className="font-bold text-body tracking-wide">
                                        {groupName}
                                     </span>
@@ -3995,16 +3995,16 @@ export default function App() {
                                     <button
                                        onClick={(e) => { e.stopPropagation(); handleRenameGroup(groupName); }}
                                        className="p-1 hover:bg-accent-line/20 rounded text-muted hover:text-info text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                                       title="Rename Folder"
+                                       title="Rename Group"
                                     >
                                        <Edit className="w-3.5 h-3.5" /> Rename
                                     </button>
                                     <button
                                        onClick={(e) => { e.stopPropagation(); handleDeleteGroup(groupName); }}
                                        className="p-1 hover:bg-danger/20 rounded text-muted hover:text-danger text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                                       title="Dissolve Folder"
+                                       title="Ungroup"
                                     >
-                                       <Trash2 className="w-3.5 h-3.5" /> Dissolve
+                                       <Trash2 className="w-3.5 h-3.5" /> Ungroup
                                     </button>
                                  </div>
                               </div>
@@ -4306,7 +4306,7 @@ export default function App() {
                         }}
                         className="flex items-center gap-3 px-3 py-1.5 rounded hover:bg-hover text-soft transition-colors"
                      >
-                        <Folder className="w-4 h-4" /> Folder
+                        <Folder className="w-4 h-4" /> Files
                      </button>
                      <button
                         onClick={() => handleExport(selectedInstance.id)}
@@ -4412,7 +4412,7 @@ export default function App() {
                               onChange={async (e) => {
                                  const sel = e.target.value;
                                  if (sel !== NEW_GROUP_OPTION) { setNewGroup(sel); return; }
-                                 const name = (await showPrompt("Enter a name for the new folder:", "", "Create New Folder"))?.trim();
+                                 const name = (await showPrompt("Enter a name for the new group:", "", "New Group"))?.trim();
                                  if (name) setNewGroup(name);
                               }}
                               className="w-full bg-inset border border-line px-3 py-1 text-xs text-muted rounded focus:outline-none focus:border-accent-line"
@@ -5247,8 +5247,8 @@ export default function App() {
                         </div>
                         <div className="flex flex-col gap-1 min-w-0">
                            <div className="flex items-center gap-3 min-w-0">
-                              <h2 className="text-xl font-bold text-body truncate min-w-0" title={isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
-                                 {isGlobalBrowser ? "Global Folders" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
+                              <h2 className="text-xl font-bold text-body truncate min-w-0" title={isGlobalBrowser ? "All Files" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
+                                 {isGlobalBrowser ? "All Files" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
                               </h2>
                               {!isGlobalBrowser && selectedInstance && (
                                  <div className="flex items-center gap-2 bg-inset border border-line px-2.5 py-0.5 rounded-full shrink-0">
@@ -5290,7 +5290,7 @@ export default function App() {
                      <div className="w-56 bg-panel border-r border-line p-4 flex flex-col justify-between min-h-0">
                         {/* Tabs scroll on short windows so Save Changes below always stays visible */}
                         <div className="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
-                           {/* Global Folders isn't about a server */}
+                           {/* All Files isn't about a server */}
                            {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("logs")}
@@ -7317,7 +7317,7 @@ export default function App() {
                               <div className="flex flex-wrap justify-between items-center gap-4 mb-4">
                                  <div className="flex flex-col min-w-0">
                                     <h3 className="text-xl font-bold flex items-center gap-2 text-strong">
-                                       <Folder className="w-6 h-6 text-warn" /> {isGlobalBrowser ? "Global Folders" : "Files"}
+                                       <Folder className="w-6 h-6 text-warn" /> {isGlobalBrowser ? "All Files" : "Files"}
                                     </h3>
                                     {/* Breadcrumbs with Drop Targets */}
                                     <div className="flex items-center gap-1 text-xs text-muted mt-1 flex-wrap">
@@ -9224,7 +9224,7 @@ export default function App() {
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Folder className="w-4 h-4" /> Folder
+                  <Folder className="w-4 h-4" /> Files
                </button>
                <button
                   onClick={() => { handleExport(contextMenu.instanceId); setContextMenu(null); }}

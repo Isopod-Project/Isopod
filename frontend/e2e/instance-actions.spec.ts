@@ -74,8 +74,8 @@ test.describe("Sidebar actions on a stopped server", () => {
     await expect(page.getByRole("textbox", { name: "Console command" })).toBeVisible()
   })
 
-  test("Folder opens the Edit window on the Files tab", async ({ page }) => {
-    await sidebar(page).getByRole("button", { name: "Folder" }).click()
+  test("Files opens the Edit window on the Files tab", async ({ page }) => {
+    await sidebar(page).getByRole("button", { name: "Files", exact: true }).click()
     await expect(page.getByTitle("New Folder")).toBeVisible()
   })
 
@@ -354,8 +354,8 @@ test.describe("Instance context menu", () => {
     await expect(page.getByRole("heading", { name: "Editing: Alpha Server" })).toBeVisible()
   })
 
-  test("Folder opens the instance's files", async ({ page }) => {
-    await menu(page).getByRole("button", { name: "Folder" }).click()
+  test("Files opens the instance's files", async ({ page }) => {
+    await menu(page).getByRole("button", { name: "Files", exact: true }).click()
     await expect(page.getByTitle("New Folder")).toBeVisible()
   })
 

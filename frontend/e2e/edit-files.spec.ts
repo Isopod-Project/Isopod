@@ -35,7 +35,7 @@ async function openFiles(page: Page) {
   )
   await page.goto("/")
   await page.getByRole("main").getByText("Alpha Server").click()
-  await page.locator("aside").getByRole("button", { name: "Folder" }).click()
+  await page.locator("aside").getByRole("button", { name: "Files", exact: true }).click()
   await expect(row(page, "server.properties")).toBeVisible()
 }
 
@@ -108,7 +108,7 @@ test.describe("Files tab", () => {
     await page.keyboard.press("Escape")
     await page.getByRole("main").getByText("Beta Server").click()
     const asked = page.waitForRequest("**/api/instances/beta/files?**")
-    await page.locator("aside").getByRole("button", { name: "Folder" }).click()
+    await page.locator("aside").getByRole("button", { name: "Files", exact: true }).click()
     await asked
     finishUpload()
     await uploaded
