@@ -31,7 +31,13 @@ class PublishedFile:
     @classmethod
     def curseforge(cls, file: dict) -> "PublishedFile":
         """Some CurseForge files have no hash. Then the size has to match."""
-        hashes = {CURSEFORGE_ALGORITHMS.get(h.get("algo")): h.get("value") for h in file.get("hashes") or []}
+        hashes: dict = {}
+        for entry in file.get("hashes") or []:
+            name, value = CURSEFORGE_ALGORITHMS.get(entry.get("algo")), entry.get("value")
+            if not name or not isinstance(value, str) or not value:
+                continue
+            if hashes.setdefault(name, value.lower()) != value.lower():
+                raise MismatchError("CurseForge gave two different hashes for the file, so it can't be checked.")
         published = cls("CurseForge", file.get("fileLength"), hashes)
         if not published.algorithm and published.size is None:
             raise MismatchError("CurseForge gave neither a hash nor a size for the file, so it can't be checked.")

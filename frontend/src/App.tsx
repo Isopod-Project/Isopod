@@ -129,7 +129,8 @@ const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2
 const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
 /** The mods a sync couldn't download and why, one per line. Empty if there were none. */
 const failedDownloads = (sync: { failed?: string[]; reasons?: Record<string, string> }) => sync.failed?.length
-   ? ["Couldn't download:", ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || "no reason given"}`)].join("\n")
+   ? ["Couldn't download:", ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || "no reason given"}`),
+      "The server tries to download what's missing itself when it starts."].join("\n")
    : "";
 const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
 const NEW_GROUP_OPTION = "+ New Group...";
@@ -1584,7 +1585,8 @@ export default function App() {
          const notDownloaded = failedDownloads(saved);
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
-            handleRestart(selectedId);
+            // The restart can show a message too, and there's only room for one at a time
+            await handleRestart(selectedId);
             if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, "Some Mods Weren't Downloaded");
          } else if (notDownloaded) {
             await showAlert(`Changes saved.\n${notDownloaded}`, "Some Mods Weren't Downloaded");
@@ -2778,10 +2780,8 @@ export default function App() {
          const data = await putRes.json().catch(() => ({}));
          applySavedEnv(addIds);
          fetchStatus(id);
-         const failed: string[] = Array.isArray(data.failed) ? data.failed : [];
-         if (failed.length > 0) {
-            await showAlert(`Added to the server, but could not download yet: ${failed.join(", ")}. The server downloads it when it starts.`, "Mod Download Incomplete");
-         }
+         const failed = failedDownloads(data);
+         if (failed) await showAlert(`Added to the server.\n${failed}`, "Mod Download Incomplete");
       } catch (e) {
          console.error("Error installing mod", e);
          await showAlert(`Could not install ${res.name || res.id}: ${errorMessage(e)}`, "Install Failed");

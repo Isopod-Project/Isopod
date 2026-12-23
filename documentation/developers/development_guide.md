@@ -265,6 +265,7 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 **Checking downloads** (`backend/published_files.py`): mods and resource packs are downloaded to a temporary file next to their place, and moved there only if the size and the strongest published hash match. Pass `published=PublishedFile.modrinth(file)` or `.curseforge(file)` to `content_limits.stream_download_to_file` for any new kind of download.
 - Modrinth publishes a SHA-512 for every file, so a file without a hash is refused. CurseForge has SHA-1 or MD5, and none at all for some files; then the size has to match. With neither, the file is refused.
+- This covers what Isopod downloads. The server image also downloads the mods in `MODRINTH_PROJECTS` and `CURSEFORGE_FILES` that are missing when the server starts, and does its own checks.
 - `POST /api/instances/{id}/mods/sync` and saving the config return `{downloaded, failed, reasons}`, where `reasons` maps each failed name to a sentence for the user.
 - If a server's resource pack can't be downloaded, the server still starts, with the bundle from before. The start answers with a `warning`, and the next start tries again.
 

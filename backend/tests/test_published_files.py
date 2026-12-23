@@ -57,6 +57,13 @@ class PublishedFileTests(unittest.TestCase):
                 self.check(PublishedFile.curseforge(file))
         with self.assertRaises(MismatchError):
             PublishedFile.curseforge({"hashes": [{"algo": 9, "value": "x"}]})
+        # An odd second entry doesn't do away with the first
+        real, other = {"algo": 1, "value": sha(JAR, "sha1")}, {"algo": 1, "value": sha(b"x", "sha1")}
+        for odd in ({"algo": 1, "value": None}, {"algo": 1}, {"algo": 1, "value": ""}):
+            with self.assertRaises(MismatchError):
+                self.check(PublishedFile.curseforge({"hashes": [real, odd], "fileLength": len(JAR)}), JAR[:-1] + b"!")
+        with self.assertRaises(MismatchError):
+            PublishedFile.curseforge({"hashes": [real, other], "fileLength": len(JAR)})
 
 
 class ServerCase(unittest.TestCase):
@@ -158,15 +165,28 @@ class ResourcePackTests(ServerCase):
     def test_a_bad_pack_keeps_the_bundle_from_before_and_says_why(self):
         self.write_env(TYPE="FABRIC", VERSION="1.21", RESOURCE_PACKS_MODRINTH="nice,other", RESOURCE_PACK="https://packs.test/old.zip")
         self.modrinth("nice", pack("nice"), pack("nice"), "zip")
-        for bad in (b"tampered", Broken()):
-            self.modrinth("other", bad, pack("other"), "zip")
+        damaged = bytearray(pack("other"))
+        damaged[damaged.index(b"other", 45)] ^= 1  # The contents, so only the checksum in the ZIP shows it
+        for bad, published in ((b"tampered", pack("other")), (Broken(), pack("other")), (b"no zip", b"no zip"), (bytes(damaged),) * 2):
+            self.modrinth("other", bad, published, "zip")
             answer, uploads = self.start()
             self.assertEqual((answer["message"], uploads), ("Started", []))
             self.assertIn("other: ", answer["warning"])
             self.assertNotIn("nice: ", answer["warning"])
             self.assertEqual(main.read_compose_env(self.path)["RESOURCE_PACK"], "https://packs.test/old.zip")
             cache = os.path.join(self.servers, ".cache", "resource_packs")
-            self.assertEqual(os.listdir(cache), ["nice.zip"])
+            self.assertEqual(os.listdir(cache), [])
+
+        # Each start has its own copies, so one for another version can't get in between
+        folders = []
+
+        async def download(client, mid, version, dest):
+            folders.append(os.path.dirname(dest))
+            raise resource_packs.PackError("no")
+        with mock.patch.object(resource_packs, "download_pack", new=download):
+            self.start()
+            self.start()
+        self.assertEqual(len(set(folders)), 2)
 
         # The next start tries again
         self.modrinth("other", pack("other"), pack("other"), "zip")

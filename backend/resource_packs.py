@@ -139,7 +139,8 @@ def merge_resource_packs(
                 except content_limits.ContentLimitError:
                     raise
                 except Exception as e:
-                    print(f"    -> Error unpacking {path}: {e}")
+                    # Leaving it out would give players a bundle that silently misses a pack
+                    raise PackError(f"{os.path.splitext(base_name)[0]}: The pack can't be unpacked ({e}).") from e
 
             # Ensure a basic pack.mcmeta exists
             mcmeta_path = os.path.join(temp_dir, "pack.mcmeta")

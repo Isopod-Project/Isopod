@@ -1084,45 +1084,47 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             
             try:
                 async with httpx.AsyncClient(timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE, follow_redirects=True) as client:
-                    downloaded_zips = []
-                    for mid in m_ids:
-                        z_path = os.path.join(cache_dir, f"{mid}.zip")
-                        try:
-                            await rp.download_pack(client, mid, mc_version, z_path)
-                            downloaded_zips.append(z_path)
-                        except rp.PackError as e:
-                            pack_problems.append(f"{mid}: {e}")
+                    # A folder of its own: another server can be downloading the same pack for another version
+                    with tempfile.TemporaryDirectory(dir=cache_dir) as staging:
+                        downloaded_zips = []
+                        for mid in m_ids:
+                            z_path = os.path.join(staging, f"{mid}.zip")
+                            try:
+                                await rp.download_pack(client, mid, mc_version, z_path)
+                                downloaded_zips.append(z_path)
+                            except rp.PackError as e:
+                                pack_problems.append(f"{mid}: {e}")
 
-                    # Without one of them, players keep the bundle from before until a start where all of them work
-                    if downloaded_zips and not pack_problems:
-                        bundle_path = os.path.join(cache_dir, f"bundle_{cache_key}.zip")
-                        rp_budget = content_limits.ArchiveBudget(
-                            max_members=content_limits.RESOURCE_PACK_MAX_MEMBERS,
-                            max_member_bytes=content_limits.RESOURCE_PACK_MAX_MEMBER_BYTES,
-                            max_total_bytes=content_limits.RESOURCE_PACK_MAX_EXPANDED_BYTES,
-                            deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
-                            label="Resource pack bundle",
-                        )
-                        await content_limits.run_bounded(
-                            lambda: rp.merge_resource_packs(downloaded_zips, bundle_path, budget=rp_budget),
-                            timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
-                            budget=rp_budget,
-                            pool="extract",
-                        )
-                        public_url, sha1 = await rp.upload_to_mcpacks(bundle_path)
-                        if public_url and sha1:
-                            env["RESOURCE_PACK"] = public_url
-                            env["RESOURCE_PACK_SHA1"] = sha1
-                            env["RESOURCE_PACK_ID"] = "" # Clear legacy
-                            config['services'][first_service]['environment'] = env
-                            # Save back to compose so it persists, unless other packs were saved meanwhile
-                            saved = read_compose_env(path)
-                            if f"{saved.get('RESOURCE_PACKS_MODRINTH', '')}|{saved.get('VERSION', '1.20.4')}" == pack_list_key:
-                                set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
-                                # Update cache key
-                                with open(hash_file, "w") as f: f.write(pack_list_key)
-                        else:
-                            pack_problems.append("mcpacks.dev didn't take the upload that makes them available to players.")
+                        # Without one of them, players keep the bundle from before until a start where all of them work
+                        if downloaded_zips and not pack_problems:
+                            bundle_path = os.path.join(cache_dir, f"bundle_{cache_key}.zip")
+                            rp_budget = content_limits.ArchiveBudget(
+                                max_members=content_limits.RESOURCE_PACK_MAX_MEMBERS,
+                                max_member_bytes=content_limits.RESOURCE_PACK_MAX_MEMBER_BYTES,
+                                max_total_bytes=content_limits.RESOURCE_PACK_MAX_EXPANDED_BYTES,
+                                deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                                label="Resource pack bundle",
+                            )
+                            await content_limits.run_bounded(
+                                lambda: rp.merge_resource_packs(downloaded_zips, bundle_path, budget=rp_budget),
+                                timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                                budget=rp_budget,
+                                pool="extract",
+                            )
+                            public_url, sha1 = await rp.upload_to_mcpacks(bundle_path)
+                            if public_url and sha1:
+                                env["RESOURCE_PACK"] = public_url
+                                env["RESOURCE_PACK_SHA1"] = sha1
+                                env["RESOURCE_PACK_ID"] = "" # Clear legacy
+                                config['services'][first_service]['environment'] = env
+                                # Save back to compose so it persists, unless other packs were saved meanwhile
+                                saved = read_compose_env(path)
+                                if f"{saved.get('RESOURCE_PACKS_MODRINTH', '')}|{saved.get('VERSION', '1.20.4')}" == pack_list_key:
+                                    set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
+                                    # Update cache key
+                                    with open(hash_file, "w") as f: f.write(pack_list_key)
+                            else:
+                                pack_problems.append("mcpacks.dev didn't take the upload that makes them available to players.")
             except content_limits.ContentLimitError as e:
                 raise HTTPException(status_code=e.status_code, detail=f"Resource pack bundling failed: {e}")
             except Exception as e:
