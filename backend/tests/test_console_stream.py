@@ -215,5 +215,51 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await asyncio.to_thread(log.closed.wait, 1))
 
 
+class WhileAllowedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_quiet_console_ends_soon_after_its_login(self):
+        closed = []
+        allowed = [True]
+
+        async def events():
+            try:
+                yield "one"
+                await asyncio.Event().wait()
+            finally:
+                closed.append(True)
+
+        with mock.patch.object(console_stream, "ACCESS_CHECK_SECONDS", 0.02):
+            stream = console_stream.while_allowed(events(), lambda: allowed[0])
+            self.assertEqual(await anext(stream), "one")
+            asyncio.get_running_loop().call_later(0.1, allowed.__setitem__, 0, False)
+            self.assertIsNone(await asyncio.wait_for(anext(stream, None), 5))
+        self.assertEqual(closed, [True])
+
+    async def test_a_busy_console_ends_too(self):
+        async def events():
+            while True:
+                await asyncio.sleep(0)
+                yield "line"
+
+        with mock.patch.object(console_stream, "ACCESS_CHECK_SECONDS", 0.02):
+            async with asyncio.timeout(5):
+                self.assertTrue([e async for e in console_stream.while_allowed(events(), lambda: False)])
+
+    async def test_passes_everything_on_and_closes_the_source_when_the_viewer_leaves(self):
+        closed = []
+
+        async def events():
+            try:
+                for i in range(5):
+                    yield str(i)
+            finally:
+                closed.append(True)
+
+        self.assertEqual([e async for e in console_stream.while_allowed(events(), lambda: True)], list("01234"))
+        stream = console_stream.while_allowed(events(), lambda: True)
+        await anext(stream)
+        await stream.aclose()
+        self.assertEqual(closed, [True, True])
+
+
 if __name__ == "__main__":
     unittest.main()

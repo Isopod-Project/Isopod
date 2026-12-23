@@ -50,6 +50,10 @@ MAX_FAILED_TRACKED_CLIENTS = 1024
 MAX_CONCURRENT_VERIFICATIONS = 4
 OVERFLOW_FAILED_KEY = "overflow:addr"
 
+UNKNOWN_DEVICE = "Unknown device"
+# How often a login's last use is saved, so not every request writes the file
+LAST_USED_SECONDS = 5 * 60
+
 # Setup code: 12 characters without look-alikes (0/O, 1/I/L), about 59 bits, shown as XXXX-XXXX-XXXX
 SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 SETUP_CODE_LENGTH = 12
@@ -76,6 +80,19 @@ WRONG_SETUP_CODE = (
     "Wrong setup code. Run docker logs isopod on the machine running Isopod, "
     "or open .isopod_setup_code in Isopod's servers folder."
 )
+
+
+# First match wins: Edge and Opera also say they're Chrome, and everything says it's Safari
+BROWSERS = (("Edg", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser/", "Samsung Internet"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"),
+            ("CriOS/", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+SYSTEMS = (("Windows", "Windows"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "ChromeOS"),
+           ("Mac OS X", "macOS"), ("Linux", "Linux"))
+
+
+def device_name(user_agent: Optional[str]) -> str:
+    """For example "Firefox on Windows". Only names from the lists, never the client's own text."""
+    browser, system = (next((name for mark, name in known if mark in (user_agent or "")), None) for known in (BROWSERS, SYSTEMS))
+    return " on ".join(filter(None, (browser, system))) or UNKNOWN_DEVICE
 
 
 def _normalize_code(code: str) -> str:
@@ -127,6 +144,9 @@ class AuthStore:
                 raise ValueError("missing credentials")
             data.setdefault("sessions", {})
             data.setdefault("devices", {})
+            # What the list of logins shows, by the same hashes as "sessions". Logins from before #327 have
+            # nothing here until they're next used, and older versions ignore it.
+            data.setdefault("session_info", {})
             return data
         except (OSError, ValueError, AttributeError) as e:
             raise AuthStoreError(f"Can't read {self.path}: {e}") from e
@@ -140,7 +160,7 @@ class AuthStore:
             json.dump(data, f, indent=2)
         os.replace(tmp, self.path)
 
-    def setup(self, username: str, password: str, code: str) -> Tuple[str, str]:
+    def setup(self, username: str, password: str, code: str, user_agent: Optional[str] = None) -> Tuple[str, str]:
         """Create the admin account and return (session token, device token).
 
         Needs the current setup code. Fails once an admin exists, so a second or concurrent
@@ -179,7 +199,7 @@ class AuthStore:
                     "sessions": {},
                     "devices": {},
                 }
-                token = self._new_session(data)
+                token = self._new_session(data, user_agent)
                 device = self._new_device(data)
                 self._save(data)
                 self._remove_setup_code()
@@ -305,7 +325,8 @@ class AuthStore:
         if len(bucket) > MAX_FAILED_LOGINS:
             del bucket[:-MAX_FAILED_LOGINS]
 
-    def login(self, username: str, password: str, client: str, device: Optional[str] = None) -> Tuple[str, str]:
+    def login(self, username: str, password: str, client: str, device: Optional[str] = None,
+              user_agent: Optional[str] = None) -> Tuple[str, str]:
         """Check the password and return (session token, device token).
 
         Failures count against the browser's own device counter when it sends a valid device
@@ -392,7 +413,7 @@ class AuthStore:
                         self._failed.pop(tracking_key, None)
                     if rehashed is not None:
                         data["password_hash"] = rehashed
-                    token = self._new_session(data)
+                    token = self._new_session(data, user_agent)
                     device_still_valid = bool(device) and self._device_valid(data, device)
                     if not device_still_valid:
                         device = self._new_device(data)
@@ -406,7 +427,7 @@ class AuthStore:
                     self._release_in_flight_locked(tracking_key)
             sem.release()
 
-    def change_password(self, token: str, current: str, new: str) -> Tuple[str, str]:
+    def change_password(self, token: str, current: str, new: str, user_agent: Optional[str] = None) -> Tuple[str, str]:
         """Set a new password, end every session and forget every device. Return a fresh
         (session token, device token) for the caller."""
         _validate_new_password(new)
@@ -453,7 +474,7 @@ class AuthStore:
             data["devices"] = {}
             for key in [k for k in self._failed if k.startswith("device:")]:
                 del self._failed[key]
-            new_token = self._new_session(data)
+            new_token = self._new_session(data, user_agent)
             device = self._new_device(data)
             self._save(data)
             return new_token, device
@@ -464,16 +485,74 @@ class AuthStore:
         with self._lock:
             data = self._load()
             if data and data["sessions"].pop(_token_hash(token), None) is not None:
+                data["session_info"].pop(_token_hash(token), None)
                 self._save(data)
 
-    def username_for(self, token: Optional[str]) -> Optional[str]:
+    def username_for(self, token: Optional[str], user_agent: Optional[str] = None) -> Optional[str]:
+        """Who is logged in with this token, or None. With a user_agent, this counts as a use of the login."""
         if not token or len(token) > MAX_TOKEN_LENGTH:
             return None
         with self._lock:
             data = self._load()
             if data is None or not self._session_valid(data, token):
                 return None
+            if user_agent is not None:
+                self._note_use_locked(data, _token_hash(token), user_agent)
             return data["username"]
+
+    def _note_use_locked(self, data: dict, session: str, user_agent: str) -> None:
+        info = data["session_info"].get(session)
+        now = time.time()
+        if info and info["device"] and now - info["last_used"] < LAST_USED_SECONDS:
+            return
+        info = info or self._old_session_info(data, session)
+        data["session_info"][session] = {**info, "device": info["device"] or device_name(user_agent), "last_used": now}
+        try:
+            self._save(data)
+        except OSError as e:
+            # A full disk mustn't lock anyone out
+            print(f"Auth: couldn't save a login's last use: {e}")
+
+    @staticmethod
+    def _old_session_info(data: dict, session: str) -> dict:
+        """For a login from before the list of logins. Its device shows up once it's used."""
+        return {"id": secrets.token_hex(8), "device": None, "created": data["sessions"][session] - SESSION_TTL, "last_used": None}
+
+    def list_sessions(self, token: str) -> List[dict]:
+        """The active logins, the one with this token first, then the latest used. Never their tokens or hashes."""
+        current = _token_hash(token)
+        with self._lock:
+            data = self._load()
+            if data is None or not self._session_valid(data, token):
+                raise HTTPException(status_code=401, detail="Not logged in.")
+            active = [s for s, expires in data["sessions"].items() if expires > time.time()]
+            missing = [s for s in active if s not in data["session_info"]]
+            for session in missing:
+                data["session_info"][session] = self._old_session_info(data, session)
+            if missing:
+                # Saved, or the ids would be others by the time one is signed out
+                self._save(data)
+            listed = [{**data["session_info"][s], "current": s == current} for s in active]
+        listed.sort(key=lambda s: (s["current"], s["last_used"] or s["created"]), reverse=True)
+        return [{**s, "device": s["device"] or UNKNOWN_DEVICE} for s in listed]
+
+    def end_sessions(self, token: str, session_id: Optional[str] = None) -> int:
+        """Sign out the login with this id, or every login but the one with this token. Returns how many there were."""
+        current = _token_hash(token)
+        with self._lock:
+            data = self._load()
+            if data is None or not self._session_valid(data, token):
+                raise HTTPException(status_code=401, detail="Not logged in.")
+            if session_id is None:
+                ended = [s for s in data["sessions"] if s != current]
+            else:
+                ended = [s for s, info in data["session_info"].items() if info["id"] == session_id and s in data["sessions"]]
+            for session in ended:
+                del data["sessions"][session]
+                data["session_info"].pop(session, None)
+            if ended:
+                self._save(data)
+            return len(ended)
 
     @staticmethod
     def _session_valid(data: dict, token: str) -> bool:
@@ -494,11 +573,14 @@ class AuthStore:
         return device
 
     @staticmethod
-    def _new_session(data: dict) -> str:
+    def _new_session(data: dict, user_agent: Optional[str]) -> str:
         now = time.time()
         data["sessions"] = {h: exp for h, exp in data["sessions"].items() if exp > now}
+        data["session_info"] = {h: info for h, info in data.get("session_info", {}).items() if h in data["sessions"]}
         token = secrets.token_urlsafe(32)
         data["sessions"][_token_hash(token)] = now + SESSION_TTL
+        data["session_info"][_token_hash(token)] = {
+            "id": secrets.token_hex(8), "device": device_name(user_agent), "created": now, "last_used": now}
         return token
 
 
@@ -527,7 +609,7 @@ class AuthMiddleware:
             preflight = scope["type"] == "http" and scope.get("method") == "OPTIONS"
             if is_api and path not in PUBLIC_PATHS and not preflight:
                 try:
-                    user = self.store.username_for(_cookie(scope))
+                    user = self.store.username_for(_cookie(scope), security.header(scope, b"user-agent") or "")
                 except AuthStoreError:
                     await security.deny(scope, receive, send, 503, UNREADABLE)
                     return
@@ -592,13 +674,14 @@ def create_router(store: AuthStore) -> APIRouter:
         if not USERNAME_RE.match(username):
             raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
         _validate_new_password(creds.password)
-        _set_session_cookie(request, response, store.setup(username, creds.password, creds.setup_code))
+        _set_session_cookie(request, response, store.setup(username, creds.password, creds.setup_code, request.headers.get("user-agent")))
         return {"username": username}
 
     @router.post("/login")
     def login(creds: Credentials, request: Request, response: Response):
         client = request.client.host if request.client else "unknown"
-        tokens = store.login(creds.username, creds.password, client, request.cookies.get(DEVICE_COOKIE))
+        tokens = store.login(creds.username, creds.password, client, request.cookies.get(DEVICE_COOKIE),
+                             request.headers.get("user-agent"))
         _set_session_cookie(request, response, tokens)
         return {"username": store.username_for(tokens[0])}
 
@@ -613,8 +696,23 @@ def create_router(store: AuthStore) -> APIRouter:
     @router.post("/password")
     def change_password(change: PasswordChange, request: Request, response: Response):
         _validate_new_password(change.new_password)
-        token = store.change_password(request.cookies.get(SESSION_COOKIE) or "", change.current_password, change.new_password)
+        token = store.change_password(request.cookies.get(SESSION_COOKIE) or "", change.current_password, change.new_password,
+                                      request.headers.get("user-agent"))
         _set_session_cookie(request, response, token)
+        return {"ok": True}
+
+    @router.get("/sessions")
+    def sessions(request: Request):
+        return store.list_sessions(request.cookies.get(SESSION_COOKIE) or "")
+
+    @router.post("/sessions/end-others")
+    def end_other_sessions(request: Request):
+        return {"ended": store.end_sessions(request.cookies.get(SESSION_COOKIE) or "")}
+
+    @router.delete("/sessions/{session_id}")
+    def end_session(session_id: str, request: Request):
+        if not store.end_sessions(request.cookies.get(SESSION_COOKIE) or "", session_id):
+            raise HTTPException(status_code=404, detail="This login has already ended.")
         return {"ok": True}
 
     return router

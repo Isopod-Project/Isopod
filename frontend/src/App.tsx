@@ -3153,7 +3153,11 @@ export default function App() {
          if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (prev[id] || 0) - dropped) }));
          if (commandsReadyIn(chunk)) setCommandsReady(prev => ({ ...prev, [id]: true }));
       };
-      source.onerror = () => setIsLogsLoading(false);
+      source.onerror = () => {
+         setIsLogsLoading(false);
+         // Refused for good. If that's because this login ended, any other call shows the login screen (#327).
+         if (source.readyState === EventSource.CLOSED) fetch("/api/instances").catch(() => {});
+      };
       return () => source.close();
    }, [consoleVisible, selectedId, consoleStreamKey]);
 

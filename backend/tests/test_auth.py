@@ -64,6 +64,14 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         return res
 
+    def read_file(self):
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def write_file(self, data):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
     def test_first_run_reports_setup_required(self):
         self.assertEqual(
             self.client.get("/api/auth/status").json(),
@@ -212,6 +220,75 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/instances").status_code, 200)
         self.assertEqual(other.get("/api/instances").status_code, 401)
         self.assertEqual(other.post("/api/auth/login", json={"username": "admin", "password": "battery staple"}).status_code, 200)
+
+    def test_lists_logins_without_their_tokens(self):
+        firefox = {"user-agent": "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0"}
+        self.client.headers.update(firefox)
+        self.setup_admin()
+        other = TestClient(self.client.app)
+        self.assertEqual(other.post("/api/auth/login", json=ADMIN, headers={"user-agent": "<b>curl</b>"}).status_code, 200)
+        response = self.client.get("/api/auth/sessions")
+        logins = response.json()
+        self.assertEqual([(s["device"], s["current"]) for s in logins], [("Firefox on Windows", True), ("Unknown device", False)])
+        self.assertEqual({tuple(sorted(s)) for s in logins}, {("created", "current", "device", "id", "last_used")})
+        for client in (self.client, other):
+            token = client.cookies[auth.SESSION_COOKIE]
+            self.assertNotIn(token, response.text)
+            self.assertNotIn(auth._token_hash(token), response.text)
+        self.assertEqual(TestClient(self.client.app).get("/api/auth/sessions").status_code, 401)
+
+    def test_signs_out_one_login_or_all_others(self):
+        self.setup_admin()
+        first, second, third = (TestClient(self.client.app) for _ in range(3))
+        for client in (first, second, third):
+            client.post("/api/auth/login", json=ADMIN)
+        login = next(s for s in first.get("/api/auth/sessions").json() if s["current"])
+        self.assertEqual(self.client.delete(f"/api/auth/sessions/{login['id']}").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/auth/sessions/{login['id']}").status_code, 404)
+        self.assertEqual([c.get("/api/instances").status_code for c in (self.client, first, second, third)], [200, 401, 200, 200])
+        self.assertEqual(self.client.post("/api/auth/sessions/end-others").json(), {"ended": 2})
+        self.assertEqual([c.get("/api/instances").status_code for c in (self.client, first, second, third)], [200, 401, 401, 401])
+        saved = self.read_file()
+        self.assertEqual(saved["sessions"].keys(), saved["session_info"].keys())
+
+    def test_logins_from_before_the_list_stay_valid(self):
+        self.setup_admin()
+        old = TestClient(self.client.app)
+        old.post("/api/auth/login", json=ADMIN)
+        saved = self.read_file()
+        del saved["session_info"]
+        self.write_file(saved)
+
+        logins = self.client.get("/api/auth/sessions").json()
+        self.assertEqual([s["current"] for s in logins], [True, False])
+        self.assertEqual((logins[1]["device"], logins[1]["last_used"]), ("Unknown device", None))
+        self.assertAlmostEqual(logins[1]["created"], time.time(), delta=60)
+        # Its next use says which browser it is, under the same id
+        self.assertEqual(old.get("/api/instances", headers={"user-agent": "X11; Linux x86_64 Chrome/140.0 Safari/537.36"}).status_code, 200)
+        after = self.client.get("/api/auth/sessions").json()[1]
+        self.assertEqual((after["id"], after["device"]), (logins[1]["id"], "Chrome on Linux"))
+        self.assertEqual(self.client.delete(f"/api/auth/sessions/{after['id']}").status_code, 200)
+        self.assertEqual(old.get("/api/instances").status_code, 401)
+
+    def test_last_use_is_saved_now_and_then_and_a_full_disk_locks_nobody_out(self):
+        self.setup_admin()
+        with mock.patch.object(self.store, "_save", side_effect=OSError("disk full")) as save:
+            self.client.get("/api/instances")
+            save.assert_not_called()
+            later = time.time() + auth.LAST_USED_SECONDS + 1
+            with mock.patch.object(auth.time, "time", return_value=later), mock.patch("builtins.print"):
+                self.assertEqual(self.client.get("/api/instances").status_code, 200)
+            save.assert_called_once()
+
+    def test_device_names(self):
+        apple = "AppleWebKit/605.1.15 (KHTML, like Gecko)"
+        for agent, name in (
+            (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {apple} Chrome/140.0 Safari/537.36 Edg/140.0", "Edge on Windows"),
+            (f"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) {apple} Version/18.0 Safari/604.1", "Safari on iPhone"),
+            (f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {apple} Chrome/140.0 Safari/537.36", "Chrome on macOS"),
+            (f"Mozilla/5.0 (Linux; Android 15) {apple} Chrome/140.0 Mobile Safari/537.36", "Chrome on Android"),
+            ("curl/8.0", "Unknown device"), (None, "Unknown device")):
+            self.assertEqual(auth.device_name(agent), name)
 
     def test_unreadable_credentials_fail_closed(self):
         with open(self.path, "w", encoding="utf-8") as f:

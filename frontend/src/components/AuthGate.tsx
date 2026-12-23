@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Lock, LogOut, RefreshCw } from "lucide-react";
+import { AlertCircle, Lock, LogOut, MonitorSmartphone, RefreshCw } from "lucide-react";
 import { AuthContext, useAuth } from "../lib/auth";
 import { IsopodLogo } from "./IsopodLogo";
 
@@ -180,6 +180,86 @@ function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
    );
 }
 
+type Login = { id: string; device: string; created: number; last_used: number | null; current: boolean };
+
+const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function ActiveLogins({ version }: { version: number }) {
+   const [logins, setLogins] = useState<Login[] | null>(null);
+   const [error, setError] = useState("");
+   const [busy, setBusy] = useState(false);
+
+   const load = useCallback(async () => {
+      try {
+         const res = await fetch("/api/auth/sessions");
+         if (res.status === 401) return window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+         if (!res.ok) throw new Error(await errorDetail(res, "Couldn't load the list of logins."));
+         setLogins(await res.json());
+         setError("");
+      } catch (e) {
+         setError(e instanceof TypeError ? "Can't reach Isopod." : (e as Error).message);
+      }
+   }, []);
+
+   useEffect(() => { load(); }, [load, version]);
+
+   const signOut = async (path: string, method: string) => {
+      setBusy(true);
+      try {
+         const res = await fetch(`/api/auth/sessions/${path}`, { method });
+         if (res.status === 401) return window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+         // 404: that login has ended already, which the new list shows
+         if (!res.ok && res.status !== 404) throw new Error(await errorDetail(res, "Couldn't sign out."));
+         await load();
+      } catch (e) {
+         setError(e instanceof TypeError ? "Can't reach Isopod." : (e as Error).message);
+      } finally {
+         setBusy(false);
+      }
+   };
+
+   const others = (logins || []).filter((login) => !login.current);
+   const buttonClass = "shrink-0 px-3 py-1.5 rounded-lg border border-[#3A3A3A] hover:bg-[#333] text-sm font-bold disabled:opacity-50";
+   return (
+      <section aria-labelledby="active-logins" className="space-y-3 p-4 bg-[#242424] rounded-lg border border-[#333]">
+         <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col">
+               <h4 id="active-logins" className="font-bold text-sm">Active logins</h4>
+               <span className="text-xs text-neutral-500">Browsers that are logged in to this dashboard. If you don't know one, sign it out and change your password.</span>
+            </div>
+            {others.length > 0 && (
+               <button type="button" disabled={busy} onClick={() => signOut("end-others", "POST")} className={buttonClass}>Sign out everywhere else</button>
+            )}
+         </div>
+         {error && (
+            <div role="alert" className="flex items-center justify-between gap-3 text-sm text-red-400">
+               {error}
+               <button type="button" onClick={load} className={buttonClass}>Retry</button>
+            </div>
+         )}
+         {!logins && !error && <p className="text-sm text-neutral-500">Loading...</p>}
+         {logins && (
+            <ul className="divide-y divide-[#333]">
+               {logins.map((login) => (
+                  <li key={login.id} className="flex items-center gap-3 py-2">
+                     <MonitorSmartphone className="w-4 h-4 shrink-0 text-neutral-500" />
+                     <div className="flex flex-col flex-1 min-w-0">
+                        <span className="text-sm">{login.device}{login.current && <span className="ml-2 text-xs font-bold text-[#3E8ED0]">This browser</span>}</span>
+                        <span className="text-xs text-neutral-500">
+                           {login.current ? "" : login.last_used ? `Last used ${when(login.last_used)} · ` : "Not used since the last update · "}Logged in {when(login.created)}
+                        </span>
+                     </div>
+                     {!login.current && (
+                        <button type="button" disabled={busy} aria-label={`Sign out ${login.device}`} onClick={() => signOut(login.id, "DELETE")} className={buttonClass}>Sign out</button>
+                     )}
+                  </li>
+               ))}
+            </ul>
+         )}
+      </section>
+   );
+}
+
 export function AccountSettings() {
    const { username, logout } = useAuth();
    const [current, setCurrent] = useState("");
@@ -187,6 +267,7 @@ export function AccountSettings() {
    const [confirm, setConfirm] = useState("");
    const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
    const [busy, setBusy] = useState(false);
+   const [passwordChanges, setPasswordChanges] = useState(0);
 
    const changePassword = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -206,6 +287,7 @@ export function AccountSettings() {
             return;
          }
          setCurrent(""); setNext(""); setConfirm("");
+         setPasswordChanges((n) => n + 1);
          setMessage({ ok: true, text: "Password changed. Other browsers have been logged out." });
       } catch {
          setMessage({ ok: false, text: "Can't reach Isopod." });
@@ -229,6 +311,7 @@ export function AccountSettings() {
                <LogOut className="w-4 h-4" /> Log out
             </button>
          </div>
+         <ActiveLogins version={passwordChanges} />
          <form onSubmit={changePassword} className="space-y-3 p-4 bg-[#242424] rounded-lg border border-[#333]">
             <span className="font-bold text-sm">Change password</span>
             <input className={inputClass} type="password" aria-label="Current password" placeholder="Current password" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
