@@ -1171,7 +1171,8 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             
         instance_compose.write_yaml(compose_path, config)
 
-    m_ids_str = env.get("RESOURCE_PACKS_MODRINTH", "")
+    # Bedrock servers have no Java resource packs, whatever an earlier version saved (#140)
+    m_ids_str = "" if bedrock.is_bedrock(env.get("TYPE")) else env.get("RESOURCE_PACKS_MODRINTH", "")
     pack_problems: List[str] = []
     
     if m_ids_str:

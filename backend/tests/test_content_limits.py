@@ -627,6 +627,24 @@ class TimeoutSafetyAndHardeningRegressionTests(unittest.TestCase):
             self.assertEqual(ctx.exception.status_code, 400)
             self.assertIn("Resource pack bundling failed", ctx.exception.detail)
 
+    def test_a_bedrock_server_starts_without_java_resource_packs(self):
+        inst_dir = self._server_with_two_packs()
+        compose = os.path.join(inst_dir, "docker-compose.yml")
+        with open(compose) as f:
+            text = f.read()
+        with open(compose, "w") as f:
+            f.write(text.replace("itzg/minecraft-server", "itzg/minecraft-bedrock-server").replace("PAPER", "BEDROCK"))
+        with mock.patch.object(main, "SERVERS_DIR", self.tmp.name), \
+             mock.patch.object(main, "get_instance_path", return_value=inst_dir), \
+             mock.patch.object(main.rp, "download_pack") as download, \
+             mock.patch.object(main, "_back_up_before_start", return_value=None), \
+             mock.patch.object(main, "bedrock_advertise_address", mock.AsyncMock(return_value=None)), \
+             mock.patch.object(main.server_operations, "run", return_value=mock.Mock(returncode=0)):
+            asyncio.run(main.start_instance("srv"))
+        download.assert_not_called()
+        with open(compose) as f:
+            self.assertNotIn("RESOURCE_PACK_ID", f.read())
+
     def test_a_pack_with_an_unsafe_path_does_not_stop_the_server_from_starting(self):
         inst_dir = self._server_with_two_packs()
 
