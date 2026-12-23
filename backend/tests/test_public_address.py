@@ -50,6 +50,22 @@ class PublicAddressTests(LookupCase):
         self.answers[IPV4_URL] = httpx.ConnectError("no route")
         self.assertEqual(asyncio.run(PublicAddress().get()), Address(None, "2001:db8::1"))
 
+    def test_the_second_service_can_give_the_ipv4_address(self):
+        self.answers = {IPV4_URL: httpx.ConnectError("down"), ANY_URL: "203.0.113.6"}
+        self.assertEqual(asyncio.run(PublicAddress().get()), Address("203.0.113.6", "203.0.113.6"))
+
+    def test_a_lookup_from_a_closed_loop_does_not_block_the_next(self):
+        public = PublicAddress()
+        self.wait = 60
+        loop = asyncio.new_event_loop()
+
+        async def start():
+            public.known()
+        loop.run_until_complete(start())
+        loop.close()
+        self.wait = 0
+        self.assertEqual(asyncio.run(public.get()).ipv4, "203.0.113.5")
+
     def test_a_failure_is_remembered_for_a_while(self):
         self.answers = dict.fromkeys(self.answers, httpx.ConnectTimeout("offline"))
 
@@ -66,7 +82,7 @@ class PublicAddressTests(LookupCase):
         asyncio.run(run())
 
     def test_what_is_not_an_address_is_a_failure(self):
-        for answer in ({"ip": "<html>"}, {"ip": None}, {}, {"ip": ["203.0.113.5"]}):
+        for answer in ({"ip": "<html>"}, {"ip": None}, {}, {"ip": ["203.0.113.5"]}, {"ip": "127.0.0.1"}, {"ip": "::1"}, {"ip": "0.0.0.0"}):
             with self.subTest(answer=answer):
                 self.answers = dict.fromkeys(self.answers, answer)
                 self.assertEqual(asyncio.run(PublicAddress().get()), Address(None, None))

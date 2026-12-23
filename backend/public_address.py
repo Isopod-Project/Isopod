@@ -29,7 +29,10 @@ async def _ask(client: httpx.AsyncClient, url: str) -> Optional[str]:
     try:
         response = await client.get(url)
         response.raise_for_status()
-        return str(ipaddress.ip_address(response.json()["ip"]))
+        address = ipaddress.ip_address(response.json()["ip"])
+        if address.is_loopback or address.is_unspecified or address.is_link_local:
+            raise ValueError("not a public address")
+        return str(address)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
         print(f"Couldn't look up the public IP address: {type(e).__name__}")
         return None
@@ -38,7 +41,9 @@ async def _ask(client: httpx.AsyncClient, url: str) -> Optional[str]:
 async def _look_up() -> Address:
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         ipv4 = await _ask(client, IPV4_URL)
-        return Address(ipv4, ipv4 or await _ask(client, ANY_URL))
+        best = ipv4 or await _ask(client, ANY_URL)
+        # The first service can be down and the second still see the IPv4 address
+        return Address(best if best and ":" not in best else None, best)
 
 
 class PublicAddress:
@@ -61,7 +66,7 @@ class PublicAddress:
     def _start_if_old(self) -> Optional[asyncio.Task]:
         if self._address is not None and monotonic() < self._until:
             return None
-        if self._lookup is None or self._lookup.done():
+        if self._lookup is None or self._lookup.done() or self._lookup.get_loop() is not asyncio.get_running_loop():
             self._lookup = asyncio.ensure_future(self._refresh())
         return self._lookup
 
