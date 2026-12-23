@@ -14,7 +14,7 @@ import os
 import re
 import time
 import zipfile
-from typing import Dict, List, Optional
+from typing import Container, Dict, Iterable, List, Optional
 
 import httpx
 
@@ -65,7 +65,7 @@ def is_client_only_mod(filename: str) -> bool:
         "sodium", "rubidium", "embeddium", "iris", "oculus", "modmenu", "continuity",
         "entityculling", "immediatelyfast", "dynamicfps", "e4mc", "controlify",
         "reesessodiumoptions", "sodiumextra", "bettergrassify", "cubeswithoutborders",
-        "animatica", "skyboxify", "puzzle", "presencefootsteps", "soundphysics",
+        "animatica", "skyboxify", "presencefootsteps", "soundphysics",
         "borderlessfullscreen", "languagereload", "morechathistory", "mainmenucredits",
         "crashassistant", "bettermounthud", "capeprovider", "zoomify", "debugify",
         "fastquit", "nochatreports", "optigui", "litematica", "minihud", "tweakeroo",
@@ -75,17 +75,38 @@ def is_client_only_mod(filename: str) -> bool:
         "skinlayers", "3dskinlayers", "wavesurfer", "legendarytooltips"
     ]
 
+    # Puzzle itself, not Puzzles Lib, which server mods need (#394)
+    if re.match(r"puzzle(?:v?\d|fabric|forge|neoforge|quilt|mc|$)", norm):
+        return True
     return any(norm.startswith(indicator) for indicator in client_indicators)
 
 
-def client_excludes(index_data: dict) -> List[str]:
-    """Filenames in a modrinth.index.json that a dedicated server shouldn't download."""
-    excludes = []
-    for f in index_data.get("files", []):
-        filename = f.get("path", "").split("/")[-1]
-        if filename and (f.get("env", {}).get("server") == "unsupported" or is_client_only_mod(filename)):
-            excludes.append(filename)
-    return excludes
+def client_excludes(index_data: dict, mods: Iterable[dict] = (), installed: Container[str] = (), off: Iterable[str] = ()) -> List[str]:
+    """Filenames in a modrinth.index.json that a dedicated server shouldn't download.
+
+    mods is the pack's list from build_mod_list, with what Modrinth says about each. Many packs mark every
+    mod as needed on servers, also the client-only ones; for those, Modrinth's word counts. Mods that are
+    installed already (project IDs, or lowercase filenames if the ID isn't known) aren't left out because of
+    it: the server runs with them. A mod that one of the others needs stays in (#394). What only mods in off
+    (lowercase filenames or parts of them) need doesn't: those won't be installed either.
+    """
+    sides = [(f.get("path", "").split("/")[-1], f.get("env", {}).get("server")) for f in index_data.get("files", [])]
+    files = dict.fromkeys(name for name, _ in sides if name)
+    marked = {name for name, server in sides if name and server == "unsupported"}
+    known = {m["filename"]: m for m in mods if m.get("filename") in files}
+    unsupported = {name for name, m in known.items() if m.get("server_side") == "unsupported"}
+    by_name = {name for name in files if is_client_only_mod(name)}
+    out = marked | by_name
+    if not marked:
+        out |= {name for name in unsupported if known[name].get("project_id") not in installed and name.lower() not in installed}
+    while True:
+        needed = {project for name, m in known.items()
+                  if name not in out and not any(x in name.lower() for x in off) for project in m.get("requires") or ()}
+        # Both the list of names and Modrinth can be wrong about a mod, but hardly about the same one
+        back = {name for name in out - marked - (by_name & unsupported) if name in known and known[name].get("project_id") in needed}
+        if not back:
+            return [name for name in files if name in out]
+        out -= back
 
 
 def _index_path(instance_path: str) -> str:
@@ -214,21 +235,21 @@ async def build_mod_list(client: httpx.AsyncClient, index_data: dict) -> List[di
         m["summary"] = project.get("description")
         m["icon_url"] = project.get("icon_url")
         m["version_number"] = version.get("version_number")
+        m["server_side"] = project.get("server_side")
+        m["requires"] = [d["project_id"] for d in version.get("dependencies") or []
+                         if d.get("dependency_type") == "required" and d.get("project_id")]
         del m["sha1"]
     return mods
 
 
 def save(instance_path: str, modpack: str, version_id: str, mods: List[dict]) -> None:
+    # What's only for client_excludes isn't kept
+    mods = [{k: v for k, v in m.items() if k not in ("server_side", "requires")} for m in mods]
     _write(instance_path, {"modpack": modpack, "version_id": version_id, "mods": mods})
 
 
 def _write(instance_path: str, saved: dict) -> None:
     state_files.write(_index_path(instance_path), saved)
-
-
-async def save_from_index(client: httpx.AsyncClient, instance_path: str, modpack: str, version_id: str, index_data: dict) -> None:
-    """Resolve and save the mod list during instance creation, where the index is already downloaded."""
-    save(instance_path, modpack, version_id, await build_mod_list(client, index_data))
 
 
 def parse_mrpack_index(raw_bytes: bytes, *, budget: Optional[content_limits.ArchiveBudget] = None) -> Optional[dict]:
@@ -457,8 +478,10 @@ def merge_excludes(index_data: dict, previous: List[str], old_mods: List[dict], 
     kept = [x for x in previous if not x.lower().endswith(".jar") or x.lower() in pack_files - reused]
     followed = [m["filename"] for m in new_mods if m.get("project_id") in excluded_projects]
 
+    off = kept + followed
+    installed = {m.get("project_id") or m["filename"].lower() for m in old_mods if m["filename"].lower() not in excluded}
     merged = {}
-    for name in client_excludes(index_data) + kept + followed:
+    for name in client_excludes(index_data, new_mods, installed, {x.lower() for x in off}) + off:
         merged.setdefault(name.lower(), name)
     return list(merged.values())
 

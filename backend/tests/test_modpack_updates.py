@@ -109,6 +109,41 @@ class MergeExcludesTests(unittest.TestCase):
         self.assertNotIn("removed", next(m for m in new_mods if m["project_id"] == "bar"))
 
 
+class ClientOnlyTests(unittest.TestCase):
+    def test_puzzle_is_left_out_but_not_the_library_puzzles_lib(self):
+        for name, client_only in (("puzzle-1.6.1+1.20.4.jar", True), ("puzzle-neoforge-2.3.1+26.3.jar", True), ("Puzzle.jar", True),
+                                  ("PuzzlesLib-v4.4.3-1.19.2-Forge.jar", False), ("PuzzlesAccessApi-Fabric-v20.1.1.jar", False),
+                                  ("rubidium-extra-0.4.19+mc1.19.2.jar", True), ("EasyAnvils-v4.0.11-1.19.2-Forge.jar", False)):
+            self.assertEqual(modpacks.is_client_only_mod(name), client_only, name)
+
+
+    def test_modrinth_says_which_mods_are_not_for_servers_if_the_pack_does_not(self):
+        def mod(name, side, *requires):
+            return {"filename": f"{name}.jar", "project_id": name, "server_side": side, "requires": list(requires)}
+        mods = [mod("barista", "unsupported"), mod("lanterns", "required", "gear"), mod("gear", "unsupported", "gearlib"), mod("gearlib", "unsupported"),
+                mod("embeddium", "unsupported"), mod("needs-embeddium", "required", "embeddium"),
+                mod("konkrete", "optional"), mod("needs-konkrete", "optional", "konkrete"), mod("unknown", None)]
+        index = {"files": [cdn_file(m["project_id"], "v1", m["filename"], server="required") for m in mods]}
+        self.assertEqual(modpacks.client_excludes(index, mods), ["barista.jar", "embeddium.jar"])
+        # Without Modrinth's answer only the names say something
+        self.assertEqual(modpacks.client_excludes(index), ["embeddium.jar", "konkrete.jar"])
+        # A server that already runs with it keeps it when the pack is updated, unless it was turned off
+        self.assertEqual(modpacks.merge_excludes(index, [], [{"filename": "barista-0.jar", "project_id": "barista"}], mods), ["embeddium.jar"])
+        self.assertIn("barista.jar", modpacks.merge_excludes(index, ["barista-0.jar"], [{"filename": "barista-0.jar", "project_id": "barista"}], mods))
+        # Also if Modrinth didn't know that file at the time
+        self.assertEqual(modpacks.merge_excludes(index, [], [{"filename": "barista.jar", "project_id": None}], mods), ["embeddium.jar"])
+        # What only a mod that's turned off needs isn't kept
+        self.assertEqual(set(modpacks.merge_excludes(index, ["Lanterns.jar"], [], mods)),
+                         {"barista.jar", "embeddium.jar", "Lanterns.jar", "gear.jar", "gearlib.jar"})
+        self.assertEqual(set(modpacks.merge_excludes(index, ["Lantern"], [], mods)), {"barista.jar", "embeddium.jar", "Lantern", "gear.jar", "gearlib.jar"})
+        # A pack that marks its client-only mods itself knows better
+        index["files"].append(cdn_file("hud", "v1", "hud.jar", server="unsupported"))
+        self.assertEqual(modpacks.client_excludes(index, mods), ["embeddium.jar", "hud.jar"])
+        # Another file with the same name doesn't hide the mark
+        index["files"].append({"path": "config/hud.jar"})
+        self.assertEqual(modpacks.client_excludes(index, mods), ["embeddium.jar", "hud.jar"])
+
+
 class ImageTests(unittest.TestCase):
     def test_java_tag_follows_the_minecraft_version(self):
         pinned = main.server_hardening.java_image
