@@ -135,6 +135,7 @@ class ClientOnlyTests(unittest.TestCase):
         # What only a mod that's turned off needs isn't kept
         self.assertEqual(set(modpacks.merge_excludes(index, ["Lanterns.jar"], [], mods)),
                          {"barista.jar", "embeddium.jar", "Lanterns.jar", "gear.jar", "gearlib.jar"})
+        self.assertEqual(set(modpacks.merge_excludes(index, ["Lantern"], [], mods)), {"barista.jar", "embeddium.jar", "Lantern", "gear.jar", "gearlib.jar"})
         # A pack that marks its client-only mods itself knows better
         index["files"].append(cdn_file("hud", "v1", "hud.jar", server="unsupported"))
         self.assertEqual(modpacks.client_excludes(index, mods), ["embeddium.jar", "hud.jar"])
