@@ -34,7 +34,6 @@ def write_pack(path: Path, version: str, files: dict) -> None:
 class LivePackOverrides(unittest.TestCase):
     def test_server_overrides_win_on_install_and_update(self):
         packs = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="isopod-packs-")))
-        os.chmod(packs, 0o755)
         write_pack(packs / "1.mrpack", "1", {
             "overrides/config/both": "client1", "overrides/config/shared": "shared1",
             "server-overrides/config/both": "server1", "server-overrides/config/dropped": "server1",
