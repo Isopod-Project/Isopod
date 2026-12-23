@@ -256,6 +256,11 @@ class ChangedModsTests(ServerCase):
         self.started(ago=-2)
         self.assertFalse(self.changed())
 
+    def test_a_start_in_the_same_second_counts(self):
+        main.save_instance_meta(self.path, {"mods_changed_at": main._docker_time("2026-12-23T10:00:00.1Z")})
+        self.container.attrs = {"State": {"StartedAt": "2026-12-23T10:00:00.987654321Z"}}
+        self.assertFalse(self.changed())
+
     def test_dismissing_lasts_until_the_next_change(self):
         self.toggle()
         main.dismiss_mods_changed("one")
