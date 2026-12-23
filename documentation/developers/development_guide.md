@@ -476,6 +476,16 @@ The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Be
 - `showAlert(message, title, kind)` for a failure (`"error"`, the default), something that only partly worked (`"warning"`), or a note (`"info"`). A second alert replaces the first.
 - `showConfirm(message, title, { confirmLabel, destructive })`: always name the action on the button. `destructive` is for what loses something: the button is red, and **Cancel** has the focus.
 
+## Narrow windows and phones
+
+The dashboard works from 360px wide (#98, #99). `frontend/e2e/responsive.spec.ts` checks the main screens at phone, tablet and portrait sizes.
+
+- **Below `lg` (1024px)** the side panel gets narrower, and it's only there when a server is selected.
+- **Below `md` (768px)**, the phone layout, the side panel and the main windows fill the screen. Give the column of tabs in a window the class `modal-nav`, and it becomes a row that scrolls sideways.
+- **The top bar** is a container (`@container`), so its labels depend on the room it has and not on the window.
+- **Rows with a label and a control** need `flex-wrap` or `max-md:flex-col`. Nothing but tables, logs and rows of tabs may scroll sideways.
+- **No hover on touch:** anything that appears on hover also needs `pointer-coarse:opacity-100`.
+
 ## Keyboard and screen readers
 
 Everything has to work with only a keyboard (#330). `frontend/e2e/keyboard.spec.ts` checks it, and also that every control has a name.

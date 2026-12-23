@@ -48,8 +48,7 @@ function UsageBar({ percent, color, warn = false }: { percent: number; color: st
    );
 }
 
-/** Compact CPU / RAM totals across every running server, for the top bar. Hidden below
- * 1366px, where the top bar has no room left and its buttons start wrapping. */
+/** Compact CPU / RAM totals across every running server, for the top bar. */
 export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; disk?: Disk }) {
    if (!usage) return null;
    const { total } = usage;

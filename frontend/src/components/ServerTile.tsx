@@ -105,7 +105,7 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
          aria-label={`Actions for ${name}`}
          aria-haspopup="menu"
          aria-expanded={menuOpen}
-         className="absolute top-1 right-1 p-1 rounded text-faint hover:text-strong hover:bg-hover transition-colors"
+         className="absolute top-1 right-1 p-1 pointer-coarse:p-3 rounded text-faint hover:text-strong hover:bg-hover transition-colors"
       >
          <MoreVertical className="w-4 h-4" />
       </button>

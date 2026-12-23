@@ -164,7 +164,7 @@ test.describe("Deleted Servers", () => {
   test("keeps the name readable in a narrow window", async ({ page }) => {
     servers = [server("a".repeat(16), "old-server")]
     await open(page)
-    await page.setViewportSize({ width: 640, height: 800 })
+    await page.setViewportSize({ width: 390, height: 800 })
     const name = await page.getByText("Old Server", { exact: true }).boundingBox()
     const restore = await page.getByRole("button", { name: "Restore Old Server" }).boundingBox()
     expect(name!.width).toBeGreaterThan(80)

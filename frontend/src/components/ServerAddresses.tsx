@@ -34,7 +34,7 @@ export function ServerAddresses({ info, variant, copiedId, onCopy, onSetLan }: S
                <button key={id} type="button" onClick={onSetLan} title="Isopod can't tell this computer's address on your network. Enter it in Settings."
                   className={`${box} transition ${lines ? "hover:bg-hover" : "hover:bg-hover-soft hover:border-line-strong"}`}>
                   <span className={label}>{name}</span>
-                  <span className="text-accent-text font-bold">Set address</span>
+                  <span className="text-accent-text font-bold whitespace-nowrap">Set address</span>
                </button>
             );
             if (!address) return (
