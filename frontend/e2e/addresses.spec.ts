@@ -55,3 +55,11 @@ test("a LAN address that can't be detected can be set", async ({ page }) => {
   await expect.poll(() => saved.lanAddress).toBe("fd12::20")
   await expect(addresses.getByText("[fd12::20]:25566")).toBeVisible()
 })
+
+test("on a phone the whole address is shown in the Edit window", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await open(page, { public_ip: "203.100.113.215" })
+  await page.getByRole("complementary").getByRole("button", { name: "Edit", exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole("dialog").getByRole("button", { name: /^Copy Internet address/ })).toBeInViewport({ ratio: 1 })
+})
