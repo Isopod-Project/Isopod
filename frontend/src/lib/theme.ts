@@ -27,5 +27,17 @@ export const rememberTheme = (name: string) => {
    remember(KEY, saved);
 };
 
+/** For the login page, which has no settings of its own: a theme saved in another tab applies here too.
+    Returns what stops it. */
+export const followSavedTheme = () => {
+   const onStorage = (e: StorageEvent) => {
+      if (e.key !== KEY) return;
+      saved = e.newValue || "Dark";
+      setTheme(saved);
+   };
+   window.addEventListener("storage", onStorage);
+   return () => window.removeEventListener("storage", onStorage);
+};
+
 deviceIsLight.addEventListener("change", show);
 show();

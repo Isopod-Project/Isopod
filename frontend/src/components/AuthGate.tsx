@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Lock, LogOut, MonitorSmartphone, RefreshCw } from "lucide-react";
 import { AuthContext, useAuth } from "../lib/auth";
+import { followSavedTheme } from "../lib/theme";
 import { IsopodLogo } from "./IsopodLogo";
 
 // Dashboard login (#143). The backend answers every /api call without a session with 401,
@@ -94,6 +95,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 }
 
 function Screen({ children }: { children: React.ReactNode }) {
+   useEffect(followSavedTheme, []);
    return (
       <div className="min-h-screen flex items-center justify-center bg-inset text-body p-4">
          <div className="w-full max-w-sm bg-surface border border-line rounded-xl shadow-2xl p-8">{children}</div>
