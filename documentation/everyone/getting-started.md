@@ -408,12 +408,21 @@ Isopod watches for servers that stop on their own. Stopping or killing a server 
   - **Only after a crash**: restarts only when the server crashes.
   - **Never**: the server stays stopped until you start it.
 - **Crash loops**: Docker waits a little longer before each quick restart. If a server still crashes 3 times within 2 minutes, Isopod stops it so a broken mod or world can't restart it forever, and the side panel says **Crash loop stopped**. **Out of memory · Crash loop stopped** means the server ran out of memory repeatedly and Isopod stopped restarting it—give it more RAM under **Edit → Configuration** if the host has room, or run fewer servers at once. A final `RCON Client shutting down` line in a server log is normal after a player poll and does not indicate what stopped the server. Fix the problem, then press **Start** to start it again.
+- **Stopped with Isopod** on a tile means the server stopped because Isopod itself was restarted or updated, and **Restart automatically** isn't set to **Always**. That isn't a crash. It only happens with the Docker inside Isopod's container; servers on your computer's own Docker keep running.
+- **Settings → Diagnostics** says for every server why it isn't running, see [below](#-diagnostics).
 - A server that crashed and came back on its own shows a note in the side panel until you **Dismiss** it or start it yourself.
 - **View Crash Report** (or **Crash Report** in the Edit window's **Logs** tab) opens the newest file from `crash-reports/`. It shows what crashed, the root cause (the last `Caused by:` line), and any mods the report names as suspects, with the full report below it. Crashes that write no report, such as running out of memory or a port already in use, show the last log lines instead.
 - **Rollback suggestions**: when the report names suspect mods, Isopod compares each one with the mod files recorded in the snapshots taken before the crash. A suspect that changed shows its current and previous versions, which snapshot the evidence comes from, and a **Roll back** button. Without a snapshot, or when the mod was added or hasn't changed since, it says so instead of guessing a version.
   - **Roll back** puts back only that mod's jar (plus any library or dependent mod that changed with it). The world and other mods stay as they are, and Isopod takes a snapshot first so you can undo it. Mods from Modrinth are pinned to the restored version until you remove and re-add them.
   - **Restore whole snapshot** rolls back the world, mods, config, and server settings, so world progress since then is lost.
   - Roll back isn't offered when the snapshot ran a different Minecraft version or server type, or for CurseForge and modpack mods, which the server re-downloads on every start. The server must be stopped, and nothing changes until you confirm.
+
+## 🩺 Diagnostics
+**Settings → Diagnostics** shows what you'd otherwise need a terminal for:
+- For each server, why it isn't running: stopped or killed from Isopod, shut down from inside the game, crashed, out of memory, or stopped together with Isopod. Also its exit code, how often Docker restarted it, and when it last started and stopped.
+- How long Isopod has been running and how often it restarted, whether Docker answers, and the system, RAM and free space of the computer.
+
+**Download diagnostics** makes a zip for a bug report. It has all of that, the logs of Isopod and of the Docker inside it, and the end of each server's log with its newest crash report. Passwords, API keys, login data and public IP addresses are taken out. Player names and chat messages stay in, so look through it before you post it.
 
 ## 💤 Sleep When Empty
 A Java server can pause itself when nobody is playing, so it stops using CPU.

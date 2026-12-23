@@ -26,6 +26,16 @@ export const MOCK_DISK = {
   max_upload: 100 * 1024 ** 3,
 }
 
+export const MOCK_DIAGNOSTICS = {
+  isopod: { version: "v0.6.0", uptime: 93_900, restarts: 1 },
+  docker: { running: true, error: null, inside_isopod: true, version: "29.0.1", storage_driver: "overlay2", cgroup_version: "2" },
+  host: { os: "Debian 13", kernel: "6.12", architecture: "x86_64", cpus: 8, memory: 16 * 1024 ** 3, disk: { free: 200 * 1024 ** 3, total: 500 * 1024 ** 3 } },
+  servers: [
+    { id: "alpha", name: "Alpha Server", state: "exited", exit_code: 137, oom_killed: true, restarts: 2, started: 1792753200, finished: 1792756800, last_active: 1792756800, reason: "It ran out of memory." },
+    { id: "beta", name: "Beta Server", state: null, exit_code: null, oom_killed: false, restarts: null, started: null, finished: null, last_active: null, reason: "It has never been started." },
+  ],
+}
+
 function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/game-ports")
     return query.get("bedrock_server") === "true" ? { port: 19132, min: 1, max: 65535 } : { port: 25565, min: 1, max: 65535 }
@@ -49,6 +59,7 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
       total: { cpu_percent: 12.5, memory_used: 3 * 1024 ** 3, memory_allocated: 0, host_memory: 16 * 1024 ** 3, host_cpus: 8 },
     }
   if (path === "/api/system/disk") return MOCK_DISK
+  if (path === "/api/system/diagnostics") return MOCK_DIAGNOSTICS
   if (/^\/api\/instances\/[^/]+\/disk$/.test(path)) return { server: 2 * 1024 ** 3, backups: 512 * 1024 ** 2 }
   if (path.endsWith("/status")) return { instance_id: "alpha", is_running: false, is_ready: false, containers: [] }
   if (path.endsWith("/players")) return { available: false, online: 0, max: 0, players: [] }

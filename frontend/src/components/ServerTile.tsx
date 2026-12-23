@@ -2,7 +2,7 @@ import type { MouseEvent } from "react";
 import { Gamepad2, MoreVertical } from "lucide-react";
 import { formatBytes } from "../lib/utils";
 import { serverTypeName } from "../lib/serverTypes";
-import type { CrashInfo } from "../lib/crash";
+import { showsCrash, type CrashInfo } from "../lib/crash";
 import { CrashBadge } from "./CrashReport";
 import { BackupFailedBadge, type BackupFailure } from "./BackupsPanel";
 import { ModpackUpdateBadge, type ModpackUpdate } from "./ModpackPanel";
@@ -59,7 +59,7 @@ const lookOf = (status: TileStatus | undefined, connectionLost: boolean) => {
 export function ServerTile({ name, iconUrl, selected, status, connectionLost, memoryUsed, players, onSelect, onContextMenu, onOpenMenu, menuOpen }: ServerTileProps) {
    const look = lookOf(status, connectionLost);
    const running = !!status?.is_running && !connectionLost;
-   const crashed = !connectionLost && status?.crash && status.crash.state !== "recovered";
+   const crashed = !connectionLost && showsCrash(status?.crash);
    const version = !status?.version || status.version === "Unknown" ? "" : /^latest$/i.test(status.version) ? "latest" : status.version;
    // A modpack's loader says more than that it's a pack, and there's little room
    const what = status?.type ? `${serverTypeName(status.modpack_loader || status.type)} ${version}`.trim() : "";
@@ -85,7 +85,7 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
          {/* As high for a word as for the badge */}
          <span className="mt-1 h-5 w-full flex items-center justify-center">
             {crashed
-               ? <CrashBadge crash={status.crash} />
+               ? <CrashBadge crash={status?.crash} />
                : <span className={`text-[11px] font-bold ${look.text}`} data-testid="tile-status">{look.word}</span>}
          </span>
          {what && <span className="mt-0.5 w-full text-[11px] text-muted text-center truncate" title={what} data-testid="tile-type">{what}</span>}

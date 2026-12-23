@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { request } from "../lib/request";
 import { formatBytes } from "../lib/utils";
 import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
@@ -29,18 +30,6 @@ function timeLeft(seconds: number) {
    if (hours < 1) return "Removed within the hour";
    const [n, unit] = hours < 48 ? [Math.round(hours), "hour"] : [Math.round(hours / 24), "day"];
    return `Removed in ${n} ${unit}${n === 1 ? "" : "s"}`;
-}
-
-async function request(url: string, method = "GET") {
-   let res: Response;
-   try {
-      res = await fetch(url, { method });
-   } catch {
-      throw new Error("Can't reach Isopod.");
-   }
-   const body = await res.json().catch(() => null);
-   if (!res.ok) throw new Error(typeof body?.detail === "string" ? body.detail : "Something went wrong. Try again.");
-   return body;
 }
 
 export function DeletedServers({ onRestored, confirm, showAlert, showToast }: Props) {

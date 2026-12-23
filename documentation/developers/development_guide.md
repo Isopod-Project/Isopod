@@ -238,6 +238,14 @@ The live cases depend on external providers and run separately from normal test 
 - `POST /api/instances/{id}/crash-report/rollback` (`{mod_id, snapshot}`) recomputes the suggestion, returns 409 if the server is running or the suggestion no longer matches, reads the old jars, looks up Modrinth-managed ones by SHA-1 (`/v2/version_files`), takes a fresh snapshot, swaps the jars, and pins their `MODRINTH_PROJECTS` entries as `slug:versionId`.
 - Anything that reads `MODRINTH_PROJECTS` must compare `rollback.modrinth_entry_id(entry)` (frontend: `envModId`), not the raw entry.
 
+## 🩺 Diagnostics
+
+`backend/diagnostics.py` (#212) is behind **Settings → Diagnostics**: `GET /api/system/diagnostics` and `GET /api/system/diagnostics/download`.
+
+- **Isopod's log**: a container can't read its own `docker logs`, so `keep_own_log` copies what's printed, and Uvicorn's errors, to `/var/log/isopod.log` (2 files of 1 MB). Use `print` as everywhere else.
+- **When Isopod ran** is in `.isopod_runs.json` in the servers folder, with a sign of life every minute. A server whose container ended between the last one and the next start "stopped with Isopod" (crash state `isopod`), if servers run on the Docker inside the container. Code that is about to stop Isopod calls `isopod_runs.stopping()` first, since the servers can take a minute to stop.
+- **Secrets**: `redact` goes over every file in the zip. It takes out the known values (the CurseForge key, and everything in Isopod's environment, the Compose files and `server.properties` whose name sounds secret) wherever they are, then whatever looks like `password=...`. Give a new secret setting a name that `SECRET_NAME` matches. Servers write these logs, so a pattern must stay fast on a line made to slow it down; there's a test for that.
+
 ## 🔥 CurseForge Support
 CurseForge modpacks go through the official API at `https://api.curseforge.com/v1`, which needs a key from [console.curseforge.com](https://console.curseforge.com). Without a key the CurseForge endpoints return `503` with `CF_KEY_MISSING`, and a `401`/`403` from CurseForge becomes `CF_KEY_REJECTED`. Both messages end in `Settings → CurseForge`, which the dashboard matches (`frontend/src/lib/curseforge.ts`) to offer a button that opens that tab.
 

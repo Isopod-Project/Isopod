@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -28,6 +28,7 @@ import { AccountSettings } from "./components/AuthGate";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
 import { DeleteServerDialog } from "./components/DeleteServerDialog";
 import { DeletedServers } from "./components/DeletedServers";
+import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { isCurseForgeKeyError } from "./lib/curseforge";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
@@ -36,7 +37,7 @@ import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
-import { crashLabel, crashSummary, type CrashInfo } from "./lib/crash";
+import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
 import { useBans } from "./components/usePlayerActions";
@@ -3309,15 +3310,6 @@ export default function App() {
    // Back at the login page, a theme that was only being tried out is gone
    useEffect(() => () => setTheme(savedTheme()), []);
 
-   const handleExportSystemLogs = () => {
-      const link = document.createElement("a");
-      link.href = "/api/system/logs/export";
-      link.download = "isopod_application_logs.txt";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-   };
-
    useEffect(() => {
       if (followLatest && scrollRef.current) {
          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -4193,7 +4185,7 @@ export default function App() {
                      <p className="text-xs text-muted text-center">
                         {connectionLost ? 'Unknown' : !selectedStatus?.is_running
                            ? (selectedStatus?.startup_status === "Stopping..." ? 'Stopping...'
-                              : (selectedStatus?.crash && selectedStatus.crash.state !== "recovered" ? crashLabel(selectedStatus.crash) : 'Offline'))
+                              : (showsCrash(selectedStatus?.crash) ? crashLabel(selectedStatus.crash) : 'Offline'))
                            : (selectedStatus?.is_paused ? 'Sleeping' : selectedStatus?.is_ready ? 'Online' : (selectedStatus?.startup_status || 'Starting...'))}
                      </p>
 
@@ -4227,21 +4219,21 @@ export default function App() {
 
                      {!connectionLost && selectedStatus?.crash && (
                         <div role="region" aria-label="Crash" className="w-full mt-3 px-4">
-                           <div className={`w-full p-3 rounded flex flex-col gap-2 border ${selectedStatus.crash.state === "recovered" ? "bg-warn/5 border-warn/30" : "bg-danger/5 border-danger/30"}`}>
-                              <div className={`flex items-start gap-2 text-xs ${selectedStatus.crash.state === "recovered" ? "text-warn" : "text-danger"}`}>
-                                 <Skull className="w-4 h-4 shrink-0 mt-px" />
+                           <div className={`w-full p-3 rounded flex flex-col gap-2 border ${["recovered", "isopod"].includes(selectedStatus.crash.state) ? "bg-warn/5 border-warn/30" : "bg-danger/5 border-danger/30"}`}>
+                              <div className={`flex items-start gap-2 text-xs ${["recovered", "isopod"].includes(selectedStatus.crash.state) ? "text-warn" : "text-danger"}`}>
+                                 {selectedStatus.crash.state === "isopod" ? <Power className="w-4 h-4 shrink-0 mt-px" /> : <Skull className="w-4 h-4 shrink-0 mt-px" />}
                                  <span className="flex-1">{crashSummary(selectedStatus.crash)}</span>
                                  <HelpButton topic="crash" iconClassName="w-3.5 h-3.5" />
                               </div>
                               <div className="flex gap-1.5">
-                                 <button
+                                 {selectedStatus.crash.state !== "isopod" && <button
                                     type="button"
                                     onClick={openCrashReport}
                                     className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-xs"
                                  >
                                     <FileText className="w-3.5 h-3.5" />
                                     View Crash Report
-                                 </button>
+                                 </button>}
                                  <button
                                     type="button"
                                     onClick={() => handleDismissCrash(selectedInstance.id)}
@@ -8414,7 +8406,7 @@ export default function App() {
                                     </span>
                                     <span>
                                        {!isRunning
-                                          ? (isStopping ? 'STOPPING...' : (status?.crash && status.crash.state !== "recovered" ? crashLabel(status.crash).toUpperCase() : 'OFFLINE'))
+                                          ? (isStopping ? 'STOPPING...' : (showsCrash(status?.crash) ? crashLabel(status.crash).toUpperCase() : 'OFFLINE'))
                                           : (isPaused ? 'SLEEPING' : isReady ? 'ONLINE' : (status?.startup_status || 'STARTING...'))}
                                     </span>
                                  </div>
@@ -8683,6 +8675,7 @@ export default function App() {
                            { id: "curseforge", name: "CurseForge", icon: Flame },
                            { id: "account", name: "Account", icon: Users },
                            { id: "deleted", name: "Deleted Servers", icon: Trash2 },
+                           { id: "diagnostics", name: "Diagnostics", icon: Activity },
                            { id: "advanced", name: "Advanced", icon: Shield }
                         ].map((tab) => (
                            <button
@@ -9047,6 +9040,8 @@ export default function App() {
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
                         {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
+                        {settingsTab === "diagnostics" && <DiagnosticsPanel />}
+
                         {settingsTab === "advanced" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div className="p-6 bg-warn/10 border border-warn/20 rounded-xl flex gap-4">
@@ -9069,15 +9064,6 @@ export default function App() {
                                        className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>
-                                 <button
-                                     onClick={handleExportSystemLogs}
-                                     className="w-full py-3 bg-control hover:bg-accent-line/20 text-accent-text hover:text-strong font-bold rounded-lg border border-line-strong hover:border-accent-line/50 transition-all text-xs flex items-center justify-center gap-2">
-                                    <FileText className="w-4 h-4" />
-                                     EXPORT ISOPOD'S APPLICATION LOG
-                                 </button>
-                                 <p className="text-xs text-faint">
-                                    Isopod's own log, for bug reports. It doesn't include your Minecraft servers' output; that's in each server's Console.
-                                 </p>
                               </div>
                            </div>
                         )}

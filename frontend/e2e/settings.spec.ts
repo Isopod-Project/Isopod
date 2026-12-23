@@ -160,13 +160,3 @@ test("Updates checks for a new version and shows it", async ({ page }) => {
   await tab(page, "Updates").click()
   await expect(page.getByText("0.4.0").first()).toBeVisible()
 })
-
-test("Advanced downloads the application logs", async ({ page }) => {
-  await page.route("**/api/system/logs/export", (route) =>
-    route.fulfill({ body: "log", headers: { "Content-Disposition": 'attachment; filename="isopod.log"' } }),
-  )
-  await tab(page, "Advanced").click()
-  const download = page.waitForEvent("download")
-  await page.getByRole("button", { name: "EXPORT ISOPOD'S APPLICATION LOG" }).click()
-  expect((await download).url()).toContain("/api/system/logs/export")
-})

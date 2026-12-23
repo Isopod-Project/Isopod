@@ -25,6 +25,7 @@ import yaml
 from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
+import io
 import json
 import time
 from . import resource_packs as rp
@@ -38,6 +39,7 @@ from . import players
 from . import modpacks
 from . import memory_advice
 from . import curseforge_key
+from . import diagnostics
 from . import curseforge_installs
 from . import crashes
 from . import disk_space
@@ -142,6 +144,7 @@ SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 # Every /api route needs a session from the dashboard login (backend/auth.py).
 auth_store = auth.AuthStore(os.path.join(SERVERS_DIR, ".isopod_auth.json"))
 tour_store = tours.TourStore(os.path.join(SERVERS_DIR, tours.TOURS_FILE))
+isopod_runs = diagnostics.Runs(os.path.join(SERVERS_DIR, diagnostics.RUNS_FILE))
 # CF_API_KEY too: it's what older setups set, and what the key store itself exports
 cf_key_store = curseforge_key.KeyStore(
     os.path.join(SERVERS_DIR, ".isopod_curseforge_key.json"),
@@ -1302,6 +1305,9 @@ def kill_instance(instance_id: str):
                                          timeout=server_operations.KILL_TIMEOUT, doing="checking the server")
             if left.returncode == 0 and not left.stdout.strip():
                 return {"message": "Killed"}
+        if result.returncode == 0:
+            # Again, now that it's down: a container that ended after this time counts as a crash
+            try_save_instance_meta(path, {"manual_stop_at": time.time()})
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -4726,8 +4732,9 @@ def _safe_logs(container) -> str:
     except Exception:
         return ""
 
-def current_crash_state(path: str, containers, is_running: bool) -> Optional[dict]:
-    """What the dashboard should say about crashes: crashed, restarting, halted, recovered, or nothing."""
+def current_crash_state(path: str, containers, is_running: bool, dismissed: bool = False) -> Optional[dict]:
+    """What the dashboard should say about crashes: crashed, restarting, halted, recovered, stopped
+    with Isopod, or nothing. With `dismissed`, also what the user already closed."""
     meta = get_instance_meta(path)
     last = meta.get("last_crash")
     halted = meta.get("crash_loop_halted")
@@ -4739,10 +4746,15 @@ def current_crash_state(path: str, containers, is_running: bool) -> Optional[dic
         state = c.attrs.get("State") or {}
         if state.get("Restarting") and last:
             return {"state": "restarting", **last}
-        # Covers crashes the watchdog missed, e.g. while Isopod was down
-        if state.get("Status") == "exited" and (state.get("ExitCode") or state.get("OOMKilled")):
+        if state.get("Status") == "exited":
             finished = _docker_time(state.get("FinishedAt"))
-            if finished > (meta.get("manual_stop_at") or 0):
+            if finished <= max(meta.get("manual_stop_at") or 0, 0 if dismissed else meta.get("crash_dismissed_at") or 0):
+                continue
+            # However it exited: servers run on the Docker inside Isopod, which stops with it
+            if not state.get("OOMKilled") and diagnostics.runs_own_docker() and isopod_runs.was_down(finished):
+                return {"state": "isopod", "time": finished}
+            # Covers crashes the watchdog missed, e.g. while Isopod was down
+            if state.get("ExitCode") or state.get("OOMKilled"):
                 return {
                     "state": "crashed",
                     "time": finished,
@@ -4755,7 +4767,7 @@ def current_crash_state(path: str, containers, is_running: bool) -> Optional[dic
 @app.delete("/api/instances/{instance_id}/crash")
 def dismiss_crash(instance_id: str):
     path = get_instance_path(instance_id)
-    save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
+    save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None, "crash_dismissed_at": time.time()})
     return {"dismissed": True}
 
 @app.get("/api/instances/{instance_id}/crash-report")
@@ -7151,8 +7163,20 @@ async def update_check_loop():
         # Sleep for 12 hours
         await asyncio.sleep(12 * 3600)
 
+async def isopod_runs_loop():
+    while True:
+        await asyncio.sleep(60)
+        await asyncio.to_thread(isopod_runs.alive)
+
+@app.on_event("shutdown")
+def shutdown_event():
+    isopod_runs.stopping()
+
 @app.on_event("startup")
 async def startup_event():
+    diagnostics.keep_own_log()
+    isopod_runs.start()
+    asyncio.create_task(isopod_runs_loop())
     # Before a new duplicate can be started
     try:
         await asyncio.to_thread(remove_unfinished_copies)
@@ -7222,6 +7246,7 @@ async def update_in_place():
 
     async def restart():
         await asyncio.sleep(1)
+        isopod_runs.stopping()
         if not instance_compose.uses_host_docker():
             await asyncio.to_thread(self_update.stop_docker_daemon)
         os._exit(0)
@@ -7284,52 +7309,113 @@ async def perform_update():
         "message": "Update sequence initiated. The container will rebuild and restart."
     }
 
-@app.get("/api/system/logs/export")
-def export_system_logs():
-    """
-    Exports application diagnostics and system logs for troubleshooting.
-    """
-    settings = get_settings()
-    client = get_docker_client()
-    docker_status = "Available" if client else "Unavailable"
-    
-    instances = []
-    if os.path.exists(SERVERS_DIR):
-        for item in os.listdir(SERVERS_DIR):
-            item_path = os.path.join(SERVERS_DIR, item)
-            if os.path.isdir(item_path) and os.path.exists(os.path.join(item_path, "docker-compose.yml")):
-                instances.append(item)
+def _server_diagnostics(instance_id: str, docker_running: bool) -> dict:
+    """What Docker and Isopod know about one server's last run."""
+    path = get_instance_path(instance_id)
+    meta = get_instance_meta(path)
+    facts = {"id": instance_id, "name": server_name(path, meta), "state": None, "exit_code": None, "oom_killed": False,
+             "restarts": None, "started": None, "finished": None, "last_active": None,
+             "reason": "Isopod can't tell while Docker isn't running."}
+    if not docker_running:
+        return facts
+    containers = instance_containers(instance_id)
+    container = max(containers, key=lambda c: (c.attrs.get("State") or {}).get("StartedAt") or "", default=None)
+    state = (container.attrs.get("State") or {}) if container else None
+    is_running = any(c.status == "running" for c in containers)
+    crash = current_crash_state(path, containers, is_running, dismissed=True)
+    finished = 0 if state is None or is_running else _docker_time(state.get("FinishedAt"))
+    ran = None if is_running else last_active(path, containers)
+    if state:
+        facts |= {
+            "state": state.get("Status"),
+            "exit_code": None if is_running or not finished else state.get("ExitCode"),
+            "oom_killed": bool((crash or {}).get("oom_killed") or state.get("OOMKilled")),
+            "restarts": container.attrs.get("RestartCount"),
+            "started": _docker_time(state.get("StartedAt")) or None,
+            "finished": finished or None,
+        }
+    return facts | {
+        "last_active": ran,
+        "reason": diagnostics.explain(state, crash, bool(ran), meta.get("manual_stop_at") or 0, finished),
+    }
 
-    report_lines = [
-        "==================================================",
-        "              ISOPOD APPLICATION LOGS              ",
-        "==================================================",
-        f"Export Timestamp : {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
-        f"Isopod Version   : {ISOPOD_VERSION}",
-        f"Docker Client    : {docker_status}",
-        f"Docker Socket    : {settings.get('dockerSocket', '/var/run/docker.sock')}",
-        f"Managed Instances: {len(instances)} ({', '.join(instances) if instances else 'None'})",
-        "",
-        "--- [Application Settings] ---",
-        json.dumps(settings, indent=2),
-        "",
-        "--- [System Environment] ---",
-        f"Operating System : {os.name}",
-        f"Working Dir      : {os.getcwd()}",
-        f"Servers Dir      : {SERVERS_DIR}",
-        "",
-        "--- [Diagnostics Summary] ---",
-        f"Update Cache     : {json.dumps(cached_update_info) if cached_update_info else 'Not populated'}",
-        "==================================================",
-        "End of Diagnostics Log",
-        "=================================================="
-    ]
-    log_content = "\n".join(report_lines)
-    return Response(
-        content=log_content,
-        media_type="text/plain",
-        headers={"Content-Disposition": "attachment; filename=isopod_application_logs.txt"}
-    )
+def diagnostics_report() -> dict:
+    docker_state = diagnostics.docker_facts(get_docker_client())
+    info = docker_state.pop("info")
+    servers = []
+    for instance in list_instances():
+        try:
+            servers.append(_server_diagnostics(instance.id, docker_state["running"]))
+        except HTTPException as e:
+            servers.append({"id": instance.id, "name": instance.name, "reason": e.detail})
+    disk = None
+    with contextlib.suppress(OSError):
+        usage = shutil.disk_usage(SERVERS_DIR)
+        disk = {"free": usage.free, "total": usage.total}
+    return {
+        "created": time.time(),
+        "isopod": {"version": ISOPOD_VERSION, "started": isopod_runs.started, "uptime": time.time() - isopod_runs.started,
+                   "restarts": isopod_runs.restarts},
+        "docker": {**docker_state, "inside_isopod": diagnostics.runs_own_docker()},
+        "host": {**diagnostics.host_facts(info), "disk": disk},
+        "servers": sorted(servers, key=lambda s: s["name"].lower()),
+    }
+
+@app.get("/api/system/diagnostics")
+def get_diagnostics():
+    """How Isopod, Docker and each server are doing, and why a server isn't running."""
+    return diagnostics_report()
+
+def _server_secrets(path: str) -> List[str]:
+    """The passwords and keys in a server's settings, to keep them out of the download."""
+    found = []
+    try:
+        with open(os.path.join(path, "docker-compose.yml"), "r", encoding="utf-8") as f:
+            services = (instance_compose.read_yaml(f) or {}).get("services") or {}
+        for service in services.values():
+            env = service.get("environment") or {}
+            if isinstance(env, list):
+                env = dict(item.split("=", 1) for item in env if "=" in item)
+            found += diagnostics.secret_values(env)
+    except (OSError, ValueError, AttributeError, yaml.YAMLError) as e:
+        print(f"Couldn't read the settings of {os.path.basename(path)} for the diagnostics: {type(e).__name__}")
+    data = os.path.join(path, "data")
+    with contextlib.suppress(OSError):
+        with safe_files.open_text(os.path.join(data, "server.properties"), data) as f:
+            found += diagnostics.secrets_in_properties(f.read(diagnostics.TAIL_BYTES))
+    return found
+
+def _server_output(instance_id: str, path: str) -> str:
+    """The end of what a server printed, from its container if it still has one."""
+    output = ""
+    with contextlib.suppress(HTTPException, docker.errors.DockerException, OSError):
+        for container in instance_containers(instance_id):
+            log = container.logs(tail=diagnostics.TAIL_LINES, timestamps=True)
+            output += log[-diagnostics.TAIL_BYTES:].decode("utf-8", errors="replace")
+    return output or diagnostics.server_log(path)
+
+@app.get("/api/system/diagnostics/download")
+def download_diagnostics():
+    """Everything a bug report needs, in a zip without passwords or keys."""
+    report = diagnostics_report()
+    paths = {server["id"]: get_instance_path(server["id"]) for server in report["servers"]}
+    hidden = [cf_api_key(), *diagnostics.secret_values(dict(os.environ))]
+    for path in paths.values():
+        hidden += _server_secrets(path)
+
+    def servers():
+        for server_id, path in paths.items():
+            crash_report = None
+            with contextlib.suppress(OSError):
+                crash_report = crashes.latest_crash_report(path)
+            yield server_id, _server_output(server_id, path), (crash_report or {}).get("text", "")
+
+    # Not in a temporary file: a full disk is one of the things this is for
+    bundle = io.BytesIO()
+    diagnostics.write_bundle(bundle, report, servers(), hidden)
+    name = time.strftime("isopod-diagnostics-%Y-%m-%d-%H%M%S.zip", time.gmtime())
+    return Response(bundle.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 # Mount the compiled frontend to be served statically
 
