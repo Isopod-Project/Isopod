@@ -61,12 +61,15 @@ const handleKeyDown = (e: KeyboardEvent) => {
 };
 
 const returnFocus = (layer: Layer) => {
+   // Something can cover the opener by now: the side panel does once the window is narrow
+   const top = topLayer();
    for (let from: Layer | undefined = layer; from; from = from.parent) {
-      if (from.opener && from.opener !== document.body && isShown(from.opener)) {
+      if (from.opener && from.opener !== document.body && isShown(from.opener) && (!top || top.element.contains(from.opener))) {
          from.opener.focus({ preventScroll: true });
          return;
       }
    }
+   top?.element.focus({ preventScroll: true });
 };
 
 /** Makes the element a layer for as long as it's on screen. With `underWindows`, one below every window

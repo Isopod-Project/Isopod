@@ -253,3 +253,13 @@ for (const width of [768, 1366]) {
     expect(await unreachable(page.locator(".modal-nav").first())).toEqual([])
   })
 }
+
+test("closing a window leaves the focus in the panel that covers the button that opened it", async ({ page }) => {
+  await open(page, 900, 900)
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(panel(page)).toHaveCSS("position", "absolute")
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  await expect(panel(page)).toBeFocused()
+})
