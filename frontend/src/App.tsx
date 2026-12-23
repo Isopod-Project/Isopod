@@ -7,6 +7,7 @@ import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField
 import { HelpButton } from "./components/HelpButton";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
+import { initialTheme, setTheme } from "./lib/theme";
 import { serverTypeName } from "./lib/serverTypes";
 import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt } from "./lib/dialogs";
 import { Toast, useToast } from "./components/Toast";
@@ -515,7 +516,7 @@ export default function App() {
    const [settingsTab, setSettingsTab] = useState("general");
    const [globalSettings, setGlobalSettings] = useState({
       language: 'English',
-      theme: 'Dark',
+      theme: initialTheme,
       defaultPort: '25565',
       defaultLoader: 'VANILLA',
       defaultMemory: '1G',
@@ -3232,10 +3233,7 @@ export default function App() {
       }
    };
 
-   useEffect(() => {
-      const mode = (globalSettings.theme || "Dark").toLowerCase();
-      document.documentElement.setAttribute('data-theme', mode === "light" ? "light" : "dark");
-   }, [globalSettings.theme]);
+   useEffect(() => setTheme(globalSettings.theme), [globalSettings.theme]);
 
    const handleExportSystemLogs = () => {
       const link = document.createElement("a");
@@ -8700,13 +8698,15 @@ export default function App() {
                                  <h3 className="text-lg font-bold mb-1">Appearance</h3>
                                  <p className="text-sm text-faint">Customize the look and feel of Isopod.</p>
                               </div>
-                              <div className="grid grid-cols-2 gap-4">
+                              <div className="grid grid-cols-3 gap-4">
                                  {[
+                                    { id: 'System', name: 'Same as Device', icon: Monitor },
                                     { id: 'Dark', name: 'Dark Mode', icon: Moon },
                                     { id: 'Light', name: 'Light Mode', icon: Sun }
                                  ].map((theme) => (
                                     <button
                                        key={theme.id}
+                                       aria-pressed={globalSettings.theme === theme.id}
                                        onClick={() => setGlobalSettings({ ...globalSettings, theme: theme.id })}
                                        className={`flex flex-col items-center gap-3 p-6 rounded-xl border transition-all ${globalSettings.theme === theme.id ? 'border-accent-line bg-accent-line/15' : 'border-line bg-surface grayscale hover:grayscale-0 hover:opacity-100 hover:border-line-strong'}`}
                                     >
