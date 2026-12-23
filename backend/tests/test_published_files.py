@@ -237,6 +237,9 @@ class ModTests(ServerCase):
         for mods in asyncio.run(twice()):
             self.assertEqual([m["id"] for m in mods], ["worldedit"])
         self.assertEqual(self.asked, ["/v2/version_files", "/v2/projects"])
+        # The same file again after it was removed
+        main.record_cf_file(self.path, "worldedit", None, "modrinth_files")
+        self.assertEqual(self.listed(), [("worldedit", file, True)])
 
     def test_a_fork_is_not_the_project_whose_file_is_there(self):
         jar = self.lmd()

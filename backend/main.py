@@ -5987,8 +5987,7 @@ async def link_modrinth_files(client: httpx.AsyncClient, instance_path: str, mod
     return linked
 
 
-# What each server's mod list last asked Modrinth about, when, and whether it found something: the answer is
-# the same until something changes
+# What each server's mod list last asked Modrinth about, when, and whether it found something
 _links_looked_up: Dict[str, Tuple[tuple, float, bool]] = {}
 _link_locks: Dict[str, asyncio.Lock] = {}
 
@@ -6010,10 +6009,12 @@ async def link_listed_mods(instance_path: str, mods_dir: str, mids: List[str]) -
     question = (sorted(mids), sorted(name for name, _ in files))
     if not files:
         return False
+    started = time.monotonic()
     # A second request for the list waits for the first one's answer
     async with _link_locks.setdefault(instance_path, asyncio.Lock()):
         asked, when, found = _links_looked_up.get(instance_path, (None, 0.0, False))
-        if asked != question or time.monotonic() - when >= 600:
+        # What was found is in the records, unless they changed since
+        if asked != question or when < (started if found else started - 600):
             async with httpx.AsyncClient(timeout=5.0) as client:
                 found = bool(await link_modrinth_files(client, instance_path, mods_dir, mids, files))
             _links_looked_up[instance_path] = (question, time.monotonic(), found)
