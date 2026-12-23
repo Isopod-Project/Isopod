@@ -61,5 +61,10 @@ test("on a phone the whole address is shown in the Edit window", async ({ page }
   await open(page, { public_ip: "203.100.113.215" })
   await page.getByRole("complementary").getByRole("button", { name: "Edit", exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(page.getByRole("dialog").getByRole("button", { name: /^Copy Internet address/ })).toBeInViewport({ ratio: 1 })
+  const address = page.getByRole("dialog").getByRole("button", { name: /^Copy Internet address/ })
+  await expect(address).toBeInViewport({ ratio: 1 })
+  // With the keyboard open there's only room for one line, which scrolls
+  await page.setViewportSize({ width: 390, height: 500 })
+  await address.scrollIntoViewIfNeeded()
+  await expect(address).toBeInViewport({ ratio: 0.95 })
 })
