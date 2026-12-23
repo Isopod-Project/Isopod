@@ -249,13 +249,14 @@ _RULES = [
 # Bedrock's versions, such as 1.21.50.10, look the same. They only stay where something says it's a version.
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 _BEFORE_VERSION = re.compile(r"(?:version[\"'\\:= \t]{0,8}|\bv|server-)\Z", re.I)
+# Java's own versions can have four numbers too: Server VM 25.0.5.1+2-LTS
+_BEFORE_JAVA = re.compile(r"(?:\bVM |\bbuild |\bTemurin-|\bjdk-)\Z")
 _IPV6 = re.compile(r"(?<!\w)[0-9a-f:]{3,60}+(?!\w)", re.I)
 
 
 def _hide_ipv4(match: re.Match) -> str:
     text, start, end = match.string, match.start(), match.end()
-    # Java writes its version as 25.0.1.1+2
-    if re.match(r"\+\d", text[end:end + 2]):
+    if _BEFORE_JAVA.search(text[max(0, start - 16):start]) and re.match(r"\+\d{1,3}(?![\d.])", text[end:end + 6]):
         return match.group(0)
     if not re.match(r":\d", text[end:end + 2]) and _BEFORE_VERSION.search(text[max(0, start - 16):start]):
         return match.group(0)
