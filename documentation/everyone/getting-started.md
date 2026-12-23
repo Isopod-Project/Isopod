@@ -385,6 +385,14 @@ Before you change a server's Minecraft version, server type, loader version, mod
 - **Manage snapshots**: The **Backups** tab lists every snapshot with the change it was taken before, and you can download, restore, or delete them like backups. **Snapshots to keep** sets how many are kept (3 by default); the oldest are removed first. Set it to **0** to turn snapshots off.
 - If a snapshot can't be taken (for example, the disk is full), the change is not made and Isopod tells you why.
 
+## 💾 Backing Up on Start
+Turn on **Back up on start** in a server's **Backups** tab to save its world each time you start it, right before it loads.
+- It's off by default, works with or without the schedule, and counts toward **Backups to keep**. The list marks these backups with **Before a start**.
+- It's skipped if the newest backup is less than 10 minutes old, so restarting a few times doesn't fill the disk, or if the world hasn't changed since.
+- Starting takes longer, depending on the size of the world. **Stop** calls it off.
+- If the backup fails, the server starts anyway and Isopod tells you why.
+- Only starts from Isopod count. When a server restarts by itself after a crash, no backup is made.
+
 ## 🗑️ Deleting a Server
 **Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it, and **Export first** opens the export window instead.
 - **Changed your mind?** A deleted server is kept for 7 days with its worlds and backups. Click **Restore** under **Settings → Deleted Servers**. If another server uses its name or port by then, the restored one gets a new one.

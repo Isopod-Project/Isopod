@@ -5,6 +5,7 @@ import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 interface BackupSettings {
    enabled: boolean;
+   on_start: boolean;
    interval_hours: number;
    keep: number;
    snapshot_keep: number;
@@ -16,6 +17,8 @@ interface BackupItem {
    created: number;
    // Snapshots only: what change they were taken before
    reason?: string;
+   // Backups only: made because the server was about to start
+   on_start?: boolean;
 }
 
 // How the last scheduled backup went
@@ -23,16 +26,18 @@ interface ScheduledResult {
    time: number;
    result: "created" | "unchanged" | "failed" | "no_world";
    error?: string;
-   // A manual backup has worked since the failure
+   // A later backup has worked
    settled?: boolean;
 }
 
 export interface BackupFailure {
    time?: number;
    error?: string;
+   // The one before a start failed, not a scheduled one
+   on_start?: boolean;
 }
 
-const DEFAULT_SETTINGS: BackupSettings = { enabled: false, interval_hours: 24, keep: 7, snapshot_keep: 3 };
+const DEFAULT_SETTINGS: BackupSettings = { enabled: false, on_start: false, interval_hours: 24, keep: 7, snapshot_keep: 3 };
 
 interface BackupsPanelProps {
    instanceId: string;
@@ -79,7 +84,7 @@ export function BackupFailedBadge({ failure }: { failure?: BackupFailure | null 
    if (!failure) return null;
    const when = failure.time ? ` on ${formatTime(failure.time)}` : "";
    return (
-      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The scheduled backup${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The ${failure.on_start ? "backup before the start" : "scheduled backup"}${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
          <AlertTriangle className="w-3 h-3" />
          Backup Failed
       </span>
@@ -91,7 +96,7 @@ function LastScheduled({ last, enabled }: { last: ScheduledResult | null; enable
       return (
          <div role="status" className={`flex items-start gap-2 text-xs ${last.settled ? "text-muted" : "text-warn"}`}>
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
-            <span className="min-w-0 [overflow-wrap:anywhere]">The last scheduled backup failed on {formatTime(last.time)}: {last.error || "unknown error"}{last.settled && ". A manual backup has worked since."}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">The last scheduled backup failed on {formatTime(last.time)}: {last.error || "unknown error"}{last.settled && ". A later backup has worked."}</span>
          </div>
       );
    }
@@ -185,7 +190,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(next),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, "Failed to save backup schedule"));
+         if (!res.ok) throw new Error(await errorDetail(res, "Failed to save backup settings"));
          const saved = await res.json();
          setSavedSettings(saved);
          if (unsaved.current !== next) return;
@@ -274,7 +279,9 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
       <div key={b.name} className="px-4 py-3 flex items-center justify-between gap-3 border-b border-line-soft last:border-b-0">
          <div className="min-w-0">
             {isSnapshot && <div className="text-sm text-body">{b.reason}</div>}
-            <div className={isSnapshot ? "text-[11px] text-muted" : "font-mono text-sm text-body"}>{new Date(b.created * 1000).toLocaleString()}</div>
+            <div className={isSnapshot ? "text-[11px] text-muted" : "font-mono text-sm text-body"}>{new Date(b.created * 1000).toLocaleString()}
+               {b.on_start && <span className="ml-2 font-sans text-[11px] font-bold text-info bg-info/10 border border-info/30 rounded px-1.5 py-0.5">Before a start</span>}
+            </div>
             <div className="text-[11px] text-faint truncate" title={b.name}>{b.name} · {formatSize(b.size)}</div>
          </div>
          <div className="flex items-center gap-1.5 shrink-0">
@@ -390,12 +397,32 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
 
                <LastScheduled last={lastScheduled} enabled={settings.enabled} />
 
+               <label className="flex items-center justify-between gap-4 cursor-pointer pt-5 border-t border-line">
+                  <div>
+                     <div className="text-sm font-bold text-strong">Back up on start</div>
+                     <div className="text-xs text-faint">Back up the world each time you start the server, right before it loads. Skipped if the newest backup is less than 10 minutes old or the world hasn't changed. These count toward the backups to keep.</div>
+                  </div>
+                  <input
+                     type="checkbox"
+                     aria-label="Back up on start"
+                     className="w-5 h-5 shrink-0 accent-accent-line"
+                     checked={settings.on_start}
+                     onChange={(e) => saveSettings({ on_start: e.target.checked })}
+                  />
+               </label>
+               {failure?.on_start && (
+                  <div role="status" className="flex items-start gap-2 text-xs text-warn">
+                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                     <span className="min-w-0 [overflow-wrap:anywhere]">The backup before the last start failed{failure.time ? ` on ${formatTime(failure.time)}` : ""}: {failure.error || "unknown error"}</span>
+                  </div>
+               )}
+
                <div className="flex justify-end h-4 text-xs text-faint" aria-live="polite">
                   {saveState === "saving" && (
                      <span className="flex items-center gap-1.5"><RefreshCw className="w-3 h-3 animate-spin" /> Saving…</span>
                   )}
                   {saveState === "saved" && (
-                     <span className="flex items-center gap-1.5 text-ok"><Check className="w-3 h-3" /> Schedule saved</span>
+                     <span className="flex items-center gap-1.5 text-ok"><Check className="w-3 h-3" /> Saved</span>
                   )}
                </div>
             </div>

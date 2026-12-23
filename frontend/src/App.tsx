@@ -816,7 +816,7 @@ export default function App() {
          }
          setTimeout(() => fetchStatus(id), 2000);
          const { warning } = await res.json().catch(() => ({}));
-         if (warning) await showAlert(warning, "Resource Packs Not Updated", "warning");
+         if (warning) await showAlert(warning, "Started with a Warning", "warning");
       } catch (e) {
          console.error(e);
          await showAlert(`Start Error: ${e instanceof Error ? e.message : String(e)}`, "Start Failed");
@@ -1861,7 +1861,7 @@ export default function App() {
             fetchStatus(id);
          }, 2000);
          const { warning } = await startRes.json().catch(() => ({}));
-         if (warning) await showAlert(warning, "Resource Packs Not Updated", "warning");
+         if (warning) await showAlert(warning, "Started with a Warning", "warning");
       } catch (e) {
          console.error("Restart failed", e);
          fetchStatus(id);
