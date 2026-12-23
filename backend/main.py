@@ -26,6 +26,7 @@ from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Lite
 from datetime import datetime, timezone
 import httpx
 import io
+import hashlib
 import json
 import time
 from . import resource_packs as rp
@@ -1825,7 +1826,6 @@ def format_uuid(raw_uuid: str) -> str:
 def get_minecraft_uuid(username: str) -> str:
     import urllib.request
     import urllib.parse
-    import hashlib
     import json
     
     url = f"https://api.mojang.com/users/profiles/minecraft/{urllib.parse.quote(username, safe='')}"
@@ -5740,30 +5740,6 @@ def record_cf_file(instance_path: str, project_id: str, record: Optional[dict], 
         return {key: records}
     change_instance_meta(instance_path, change)
 
-def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
-    """The ID of the project a mod file came from, or None. Matching the jar's mod ID too
-    keeps the link after the server swaps the file for a newer version."""
-    def stem(file: Optional[str]) -> str:
-        return re.sub(r"\.jar$", "", (file or "").lower())
-
-    def without_version(file: Optional[str]) -> str:
-        return re.split(r"[-_+ .]v?\d", stem(file))[0]
-
-    def own_id(jar_id: Optional[str], file: Optional[str]) -> str:
-        # A jar without an ID goes by its file's name, which the next version changes
-        return "" if (jar_id or "").lower() == stem(file) else (jar_id or "").lower()
-
-    name = filename[:-len(".disabled")] if filename.endswith(".disabled") else filename
-    for pid, rec in records.items():
-        if (rec.get("file") or "").lower() == name.lower():
-            return pid
-    jar_id = own_id(jar_mod_id, name)
-    found = [pid for pid, rec in records.items() if own_id(rec.get("mod_id"), rec.get("file")) == jar_id]
-    # Two projects can use the same one
-    if not jar_id or len(found) > 1:
-        found = [pid for pid in found if without_version(records[pid].get("file")) == without_version(name)]
-    return found[0] if len(found) == 1 else None
-
 def cf_mod_url(pid: str, rec: Optional[dict]) -> Optional[str]:
     cached = mod_metadata_cache.get(pid)
     if cached and cached.get("url"):
@@ -5802,7 +5778,8 @@ def _match_reliable_modrinth_slug(
 
 
 # What a file name can have after the project's name, before the version
-_AFTER_PROJECT = re.compile(r"(?:[-_+.](?:paper|spigot|bukkit|purpur|folia|fabric|forge|neoforge|quilt|mc|minecraft|v?\d[\w.]*|all|universal))*", re.I)
+_AFTER_PROJECT = re.compile(r"(?:[-_+.](?:paper|spigot|bukkit|purpur|folia|fabric|forge|neoforge|quilt|minecraft|all|universal|"
+                            r"(?:alpha|beta|rc|snapshot|release|build)\d*|mc|(?:mc|v)?\d+(?:\.\w+)*))*", re.I)
 
 def _is_from_project(fname: str, jar_id: Optional[str], project: str) -> bool:
     """Whether a file surely belongs to a project it was matched with by name, enough to turn that one off or remove it."""
@@ -5828,9 +5805,12 @@ def _scan_mod_files_on_disk(
     env_modrinth = list(modrinth_env_ids or ())
     pack_modrinth = dict(pack_modrinth_by_file or {})
     configured = {mid.lower(): mid for mid in env_modrinth}
-    records = {mid: rec for mid, rec in (modrinth_records or {}).items() if mid in configured}
+    records = modrinth_records or {}
     if not os.path.exists(mods_dir):
         return mods, seen_ids
+    on_disk = {name.lower().removesuffix(".disabled") for name in os.listdir(mods_dir)}
+    # Projects whose own file is here, so a file with a similar name is another mod's
+    present = {mid for mid, rec in records.items() if (rec.get("file") or "").lower() in on_disk}
 
     for entry in os.scandir(mods_dir):
         budget.check_deadline()
@@ -5852,7 +5832,7 @@ def _scan_mod_files_on_disk(
 
             mod_id = jar_meta["id"] or fname
             # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
-            cf_pid = project_for_file(fname, jar_meta["id"], cf_records)
+            cf_pid = rollback.project_for_file(fname, jar_meta["id"], cf_records)
             if cf_pid:
                 mod_id = cf_pid
             seen_ids.add(mod_id.lower())
@@ -5860,9 +5840,13 @@ def _scan_mod_files_on_disk(
 
             clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
             cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
-            recorded = None if cf_pid else project_for_file(fname, jar_meta["id"], records)
+            recorded = None if cf_pid else rollback.project_for_file(fname, jar_meta["id"], records)
+            if recorded not in configured:
+                recorded = None
             modrinth_slug = configured[recorded] if recorded else \
                 None if cf_pid else _match_reliable_modrinth_slug(fname, mod_id, env_modrinth, pack_modrinth)
+            if not recorded and (modrinth_slug or "").lower() in present:
+                modrinth_slug = None
             if modrinth_slug:
                 seen_ids.add(modrinth_slug.lower())
                 # The same for a Modrinth one, so turning it off or removing it finds it in MODRINTH_PROJECTS (#390)
@@ -6603,7 +6587,34 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
     downloaded, reasons = [], {}
     modrinth_records = modrinth_installed_files(path)
-    recorded = {project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files}
+    file_projects = {name: rollback.project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files}
+    recorded = set(file_projects.values())
+    # Files from before Isopod recorded where they come from, or that didn't come from it
+    unknown = [(name, jar_id) for name, jar_id in existing_files if not file_projects[name]]
+    known_to_modrinth = None
+
+    def sha1s() -> Dict[str, str]:
+        hashes = {}
+        for name, _ in unknown:
+            try:
+                with safe_files.open_mod(os.path.join(mods_dir, name)) as f:
+                    hashes[hashlib.file_digest(f, lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()] = name
+            except OSError as e:
+                print(f"Couldn't read {name}: {e}")
+        return hashes
+
+    async def files_by_project() -> Optional[Dict[str, str]]:
+        """The unknown files Modrinth published, by project ID, or None if it can't say."""
+        nonlocal known_to_modrinth
+        if known_to_modrinth is None and unknown:
+            hashes = await content_limits.run_bounded(sha1s, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
+            try:
+                res = await client.post("https://api.modrinth.com/v2/version_files", json={"hashes": list(hashes), "algorithm": "sha1"})
+                if res.status_code == 200:
+                    known_to_modrinth = {v["project_id"]: hashes[h] for h, v in res.json().items() if h in hashes and v.get("project_id")}
+            except (httpx.HTTPError, ValueError) as e:
+                print(f"Couldn't look up mod files on Modrinth: {e}")
+        return known_to_modrinth if unknown else {}
 
     async def record_modrinth(mid: str, file_path: str, project: Optional[str]) -> None:
         jar_id = (await content_limits.run_bounded(
@@ -6627,7 +6638,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
             mid = rollback.modrinth_entry_id(entry)
             if mid.lower() in recorded:
                 continue
-            if is_mod_on_disk(mid):
+            if any(_is_from_project(name, jar_id, mid) for name, jar_id in unknown):
                 continue
             is_disabled = entry in m_disabled
             pin = entry[len(mid) + 1:] if entry != mid else ""
@@ -6651,6 +6662,12 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     if before:
                         record_cf_file(path, mid.lower(), modrinth_records[before], "modrinth_files")
                         record_cf_file(path, before, None, "modrinth_files")
+                        continue
+                    by_project = await files_by_project()
+                    if by_project is None and is_mod_on_disk(mid):
+                        continue
+                    if (by_project or {}).get(chosen.get("project_id")):
+                        await record_modrinth(mid, os.path.join(mods_dir, by_project[chosen["project_id"]]), chosen["project_id"])
                         continue
                     files = chosen.get("files", [])
                     primary = next((f for f in files if f.get("primary")), files[0] if files else None)

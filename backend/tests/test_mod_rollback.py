@@ -169,8 +169,10 @@ class SuggestTests(unittest.TestCase):
         snap = self.inst.snapshot("snapshot-1.zip", {"LetMeDespawn-1.jar": fabric_jar("letmedespawn", "1")})
         self.inst.install({"LetMeDespawn-2.jar": fabric_jar("letmedespawn", "2")})
         env, records = {**ENV, "MODRINTH_PROJECTS": "lmd"}, {"lmd": {"file": "LetMeDespawn-2.jar", "mod_id": "letmedespawn"}}
-        [s] = rollback.suggest(["letmedespawn"], self.inst.current(), [snap], env, {}, records)
-        self.assertTrue(s["group"][0]["modrinth"])
+        records_without_id = {"lmd": {"file": "LetMeDespawn-1.jar", "mod_id": "letmedespawn-1"}}
+        for known in (records, records_without_id):
+            [s] = rollback.suggest(["letmedespawn"], self.inst.current(), [snap], env, {}, known)
+            self.assertTrue(s["group"][0]["modrinth"])
 
     def test_no_snapshot_means_no_guess(self):
         self.inst.install({"a-2.jar": fabric_jar("a", "2")})

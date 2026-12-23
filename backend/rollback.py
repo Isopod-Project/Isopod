@@ -361,23 +361,49 @@ def _environment_notes(env_now: Dict[str, str], env_then: Dict[str, str]) -> Tup
     return blockers, warnings
 
 
+def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
+    """The ID of the project a mod file came from, or None. Matching the jar's mod ID too
+    keeps the link after the server swaps the file for a newer version."""
+    def stem(file: Optional[str]) -> str:
+        return re.sub(r"\.jar$", "", (file or "").lower())
+
+    def without_version(file: Optional[str]) -> str:
+        return re.split(r"[-_+ .]v?\d+(?![a-z0-9])", stem(file))[0]
+
+    def own_id(jar_id: Optional[str], file: Optional[str]) -> str:
+        # A jar without an ID goes by its file's name, which the next version changes
+        name = stem(file)
+        from_name = (jar_id or "").lower() == name.replace(" ", "-") and without_version(file) != name
+        return "" if from_name else (jar_id or "").lower()
+
+    name = filename[:-len(".disabled")] if filename.lower().endswith(".disabled") else filename
+    for pid, rec in records.items():
+        if (rec.get("file") or "").lower() == name.lower():
+            return pid
+    jar_id = own_id(jar_mod_id, name)
+    ids = {pid: own_id(rec.get("mod_id"), rec.get("file")) for pid, rec in records.items()}
+    found = [pid for pid in records if jar_id and ids[pid] == jar_id]
+    # Two projects can use the same ID, and some jars have none
+    if len(found) != 1:
+        found = [pid for pid in found or records if (found or not jar_id or not ids[pid])
+                 and without_version(records[pid].get("file")) == without_version(name)]
+    return found[0] if len(found) == 1 else None
+
+
 def _managed_by(mid: str, mod: dict, env: Dict[str, str], cf_records: Dict[str, dict], modrinth_records: Dict[str, dict]) -> Optional[str]:
     """"modpack", "curseforge", or "modrinth" when the server downloads this mod itself, else None."""
     if env.get("MODRINTH_MODPACK") or (env.get("TYPE") or "").upper() in ("AUTO_CURSEFORGE", "CURSEFORGE", "FTBA"):
         return "modpack"
     stem = _filename_stem(mod["file"]).lower()
 
-    def came_from(rec: dict) -> bool:
-        return (rec.get("file") or "").lower() == mod["file"].lower().removesuffix(".disabled") or (rec.get("mod_id") or "").lower() == mid
-
-    if any(came_from(rec) for rec in cf_records.values()):
+    if project_for_file(mod["file"], mid, cf_records):
         return "curseforge"
     entries = [modrinth_entry_id(e).lower() for key in ("MODRINTH_PROJECTS", "MODRINTH_DISABLED")
                for e in (env.get(key) or "").split(",") if e.strip()]
+    # A project can be called anything, so what Isopod recorded says more than the name (#390)
+    if project_for_file(mod["file"], mid, modrinth_records) in entries:
+        return "modrinth"
     for entry in entries:
-        # A project can be called anything, so what Isopod recorded says more than the name (#390)
-        if came_from(modrinth_records.get(entry) or {}):
-            return "modrinth"
         if entry == mid or entry.replace("-", "").replace("_", "") == mid.replace("-", "").replace("_", "") or stem.startswith(entry):
             return "modrinth"
     return None
