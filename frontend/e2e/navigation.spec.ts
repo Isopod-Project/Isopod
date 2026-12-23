@@ -79,6 +79,31 @@ test.describe("Application Settings", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark")
   })
 
+  test("Same as Device follows the device while the page is open, and on the login page (#336)", async ({ page }) => {
+    const html = page.locator("html")
+    await page.emulateMedia({ colorScheme: "light" })
+    await expect(html).toHaveAttribute("data-theme", "dark") // Dark is a choice, not the device's
+    await page.getByRole("button", { name: "Appearance", exact: true }).click()
+    const system = page.getByRole("button", { name: "Same as Device" })
+    await system.click()
+    await expect(system).toHaveAttribute("aria-pressed", "true")
+    await expect(html).toHaveAttribute("data-theme", "light")
+    await page.emulateMedia({ colorScheme: "dark" })
+    await expect(html).toHaveAttribute("data-theme", "dark")
+    await page.emulateMedia({ colorScheme: "light" })
+    await expect(html).toHaveAttribute("data-theme", "light")
+
+    await page.route("**/api/settings", (route) => route.request().method() === "PUT" ? route.fulfill({ json: {} }) : route.fallback())
+    await page.getByRole("button", { name: "Save Settings" }).click()
+    await expect(page.getByText("Settings saved.")).toBeVisible()
+    await page.route("**/api/auth/status", (route) => route.fulfill({ json: { setup_required: false, authenticated: false, username: null } }))
+    await page.reload()
+    await expect(page.locator("input[type=password]")).toBeVisible()
+    await expect(html).toHaveAttribute("data-theme", "light")
+    await page.emulateMedia({ colorScheme: "dark" })
+    await expect(html).toHaveAttribute("data-theme", "dark")
+  })
+
   test("close button dismisses the modal", async ({ page }) => {
     await page.locator(".z-\\[110\\]").locator("button:has(svg.lucide-x)").first().click()
     await expect(page.getByText("Application Settings")).toBeHidden()

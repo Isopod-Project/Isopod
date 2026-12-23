@@ -320,6 +320,7 @@ Every colour has a name and a value for each theme in `frontend/src/index.css` (
 - **Text:** `text-strong`, `text-body`, `text-soft`, `text-muted` and `text-faint`, from most to least prominent. Don't fade text with `opacity`.
 - **Filled buttons and badges:** `bg-accent`, `bg-ok-solid`, `bg-warn-solid` or `bg-danger-solid` with `text-on-solid`, which is white in both themes.
 - **Status:** `text-ok`, `text-warn`, `text-danger` and `text-info` for text and icons, the same names with `/10` for tinted boxes (`bg-ok/10`), and `bg-ok-mark` and so on for dots and bars.
+- **The setting** is `Dark`, `Light` or `System` (the device's, live). `lib/theme.ts` applies it, and remembers the last one in the browser for the login page.
 - **Checks:** `tests/colours.test.mjs` checks each colour against the backgrounds. `e2e/contrast.spec.ts` checks the text on the main screens in both themes. Add new screens there.
 
 ---
