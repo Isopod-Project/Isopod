@@ -26,7 +26,8 @@ class FakeContainer:
         self.attrs = {"State": {"Status": status, **state}, "RestartCount": 2}
         self._log = log
 
-    def logs(self, **_):
+    def logs(self, since=None, **_):
+        self.asked_since = since
         return self._log
 
 
@@ -119,7 +120,11 @@ class RedactTests(unittest.TestCase):
             '{"name":"RCON_PASSWORD","value":"hunter22"}', '{"name": "RCON_PASSWORD",\n  "value": "hunter22"}',
             '2026-12-23T13:48:00.1Z   "name": "RCON_PASSWORD",\n2026-12-23T13:48:00.2Z   "value": "hunter22"',
             r'{"message":"{\"cookie\":\"isopod_session=hunter22\"}"}', r'{"m":"{\"password\":\"a hunter22\"}"}',
-            r'"password": "a\"b hunter22"',
+            r'"password": "a\"b hunter22"', json.dumps(json.dumps({"password": 'z"3 hunter22', "a": 1})),
+            json.dumps({"m": json.dumps({"m": json.dumps({"password": 'z"3 hunter22'})})}),
+            "password: 'a hunter22", "token=\"" + "a" * 5000 + ' hunter22"',
+            "Alex issued server command: /register hunter22 hunter22", "Alex issued server command: /authme:l hunter22",
+            "/changepassword old hunter22",
             r'{"m":"{\"name\":\"API_KEY\",\"value\":\"hunter22\"}"}',
             "Isopod setup code: hunter22 (also saved in /servers/x).",
         ):
@@ -136,19 +141,24 @@ class RedactTests(unittest.TestCase):
         hidden = diagnostics.redact("Steve[/8.8.4.4:5123] logged in; listening on 8.8.8.8:25565 and [2001:4860:4860::8888]")
         self.assertNotRegex(hidden, r"8\.8|4860")
         for text in ("Steve connected from 8.8.8.8", "Steve logged in with IP 8.8.8.8.", "banned 1.21.50.10:5123", "(/1.21.50.10)", "ip=8.8.8.8", "ip=1.18.123.123",
-                     "banned IP 1.21.50.10", '"address": "1.21.50.10"'):
+                     "banned IP 1.21.50.10", '"address": "1.21.50.10"', "Steve connected from 1.18.123.123",
+                     r'{"m":"{\"ip\":\"1.18.123.123\"}"}', "from 2600::1", "[/2600::1]:5123", "ip:2600::1", "/2600:1:2:3:4:5:6:7:5123", "2600::1: timed out"):
             self.assertIn("<public address>", diagnostics.redact(text))
+            self.assertNotRegex(diagnostics.redact(text), r"2600|1\.18|1\.21")
         self.assertNotIn("8.8.8", diagnostics.redact("8.8.8.8-8.8.8.9"))
-        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Updated from 1.21.50.10 to 1.21.51.2", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
+        self.assertNotIn("1.18", diagnostics.redact("ip=1.18.123.123-1.18.123.124"))
+        self.assertEqual(diagnostics._redact_values({"mc_version": "1.21.50.10", "ip": "1.21.50.10"}, []), {"mc_version": "1.21.50.10", "ip": "<public address>"})
+        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Version: 1.21.50.10", '"version": "1.21.50.10"', "::1", "fe80::1", "Foo::bar", "aa:bb:cc:dd:ee:ff", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
             self.assertEqual(diagnostics.redact(text), text)
 
     def test_a_password_java_wrote_with_backslashes(self):
         self.assertIn("hunter:22", diagnostics.secrets_in_properties("rcon.password=hunter\\:22\n"))
         self.assertIn("hunter\u00e9", diagnostics.secrets_in_properties("rcon.password=hunter\\u00E9\n"))
+        self.assertIn("hello\U0001F980world", diagnostics.secrets_in_properties("rcon.password=hello\\uD83E\\uDD80world\n"))
 
     def test_a_line_made_to_be_slow_is_not(self):
         started = time.monotonic()
-        for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: ", "cookie", "secret\", ", "secret\\\\\\\"", "\\\\\\", "ip ", "isopod_session"):
+        for part in ("a", "token", "password ", "://", "a:", "1.", "token=\"", "bearer ", "\x1b[", "://a:", "setup code: ", "cookie", "secret\", ", "secret\\\\\\\"", "\\\\\\", "ip ", "isopod_session", "token=\\\"", "token=\\\"a\n", "/l ", "::", "a::", "2600::1 "):
             diagnostics.redact(part * (diagnostics.TAIL_BYTES // len(part)))
         self.assertLess(time.monotonic() - started, 20)
 
@@ -247,6 +257,12 @@ class ServerTests(unittest.TestCase):
         os.remove(os.path.join(self.path, "data", "logs", "latest.log"))
         self.stopped(ago=80, code=1, log=b"java.lang.OutOfMemoryError: Java heap space\n")
         self.assertEqual((self.crash()["state"], self.crash()["oom_killed"]), ("crashed", True))
+
+    def test_only_what_a_container_printed_since_its_last_start_counts(self):
+        container = FakeContainer("exited", b"x", StartedAt="2026-12-23T10:00:00.123456789Z")
+        self.assertEqual(main._safe_logs(container), "x")
+        self.assertAlmostEqual(container.asked_since, main._docker_time("2026-12-23T10:00:00") + 0.123456, places=5)
+        self.assertEqual(main._safe_logs(FakeContainer("created", b"x", StartedAt="0001-01-01T00:00:00Z")), "x")
 
     def test_a_container_that_never_ran_has_no_times(self):
         never = "0001-01-01T00:00:00Z"
