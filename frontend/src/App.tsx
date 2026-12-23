@@ -1,10 +1,11 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
+import { BatchBar, BatchMenu, type BatchAction } from "./components/BatchActions";
 import { ServerGroup } from "./components/ServerGroup";
 import { ServerTile } from "./components/ServerTile";
 import { DialogPanel } from "./components/DialogPanel";
@@ -39,6 +40,7 @@ import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdat
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { resourcePackEnv } from "./lib/resourcePackEnv";
+import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
 import { useCollapsedGroups } from "./lib/collapsedGroups";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
@@ -217,6 +219,11 @@ export default function App() {
       return ["No group", ...[...names].sort()];
    }, [savedGroups, instances]);
    const collapsedGroups = useCollapsedGroups();
+   const picked = useServerSelection(groups.filter(g => !collapsedGroups.isCollapsed(g))
+      .flatMap(g => instances.filter(i => (i.group || "No group") === g).map(i => i.id)));
+   const [batchMenu, setBatchMenu] = useState<{ x: number; y: number } | null>(null);
+   const [batchBusy, setBatchBusy] = useState<string | null>(null);
+   const dashboardRef = useRef<HTMLElement>(null);
    // A server that was just selected shouldn't be in a collapsed group. A new one isn't in the list yet then.
    const [serverToReveal, setServerToReveal] = useState<string | null>(null);
    const expandGroup = collapsedGroups.expand;
@@ -663,12 +670,16 @@ export default function App() {
    }, [globalSettings.defaultWhitelistUsers]);
 
    useEffect(() => {
-      const handleClick = () => setContextMenu(null);
+      const handleClick = () => { setContextMenu(null); setBatchMenu(null); };
       window.addEventListener('click', handleClick);
       return () => window.removeEventListener('click', handleClick);
    }, []);
 
    const openServerMenu = async (id: string, x: number, y: number) => {
+      if (picked.ids.length > 1 && picked.ids.includes(id)) {
+         if (!batchBusy) setBatchMenu({ x, y });
+         return;
+      }
       if (await selectServerRef.current(id)) setContextMenu({ x, y, instanceId: id });
    };
 
@@ -1203,19 +1214,96 @@ export default function App() {
       }
    };
 
-   const handleChangeGroup = async (id: string) => {
+   const chooseGroup = async (question: string) => {
       const current = groups.filter(g => g !== "No group");
-      const options = ["No group", ...current, NEW_GROUP_OPTION];
-      const sel = await showSelect("Select a group for this server:", options, "Change Group");
-      if (sel) {
-         let finalGroup = sel;
-         if (sel === NEW_GROUP_OPTION) {
-            finalGroup = await showPrompt("Enter a name for the new group:", "", "New Group") || "";
-            if (!finalGroup) return;
-         }
+      const sel = await showSelect(question, ["No group", ...current, NEW_GROUP_OPTION], "Change Group");
+      return sel === NEW_GROUP_OPTION ? await showPrompt("Enter a name for the new group:", "", "New Group") : sel;
+   };
+
+   const moveToGroup = async (id: string, group: string) => {
+      const res = await fetch(`/api/instances/${id}/group`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ group }) });
+      if (!res.ok) throw await responseError(res, "Failed to move server");
+   };
+
+   // Everything the picked servers can do together. One that fails doesn't keep the others from it.
+   const runBatch = async (action: BatchAction) => {
+      const servers = instances.filter(i => picked.ids.includes(i.id));
+      const each = async (doing: string, did: string, act: (server: Instance) => Promise<string | void>, skip?: (server: Instance) => string | false) => {
+         let left = servers.length;
+         const progress = () => setBatchBusy(`${doing} ${servers.length} servers, ${left} to go...`);
+         progress();
+         const results = await runForEach(servers, async (server): Promise<BatchResult> => {
+            const reason = skip?.(server);
+            try {
+               if (reason) return { name: server.name, outcome: "skipped", reason };
+               // Something to know about, though it worked
+               const note = await act(server);
+               return { name: server.name, outcome: "done", reason: note || undefined };
+            } catch (e) {
+               console.error(`${action} failed for ${server.id}`, e);
+               return { name: server.name, outcome: "failed", reason: errorMessage(e) };
+            } finally {
+               left--;
+               progress();
+            }
+         });
+         setBatchBusy(null);
+         const { message, failed, notes } = summarize(did, results);
+         if (failed) await showAlert(message, "It Didn't Work for Every Server");
+         else if (notes) await showAlert(message, "Done with a Warning", "warning");
+         else showToast(message);
+      };
+      const power = (step: "start" | "stop" | "restart", startup_status: string) => async ({ id }: Instance) => {
+         setStatuses((prev: Record<string, InstanceStatus>) => ({
+            ...prev,
+            [id]: { ...prev[id], is_running: step !== "stop", is_ready: false, mods_changed: false, startup_status, startup_percent: 0 }
+         }));
          try {
-            const res = await fetch(`/api/instances/${id}/group`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ group: finalGroup }) });
-            if (!res.ok) throw await responseError(res, "Failed to move server");
+            const res = await fetch(`/api/instances/${id}/${step}`, { method: "POST" });
+            if (wasInterrupted(res)) throw new Error("It was called off by a newer request.");
+            if (!res.ok) throw await responseError(res, `Failed to ${step} the server`);
+            const { warning } = await res.json().catch(() => ({}));
+            return warning as string | undefined;
+         } finally {
+            fetchStatus(id);
+         }
+      };
+      const isRunning = (server: Instance) => !!statuses[server.id]?.is_running;
+      if (action === "start") return each("Starting", "Started", power("start", "Starting..."), s => isRunning(s) && "already running");
+      if (action === "stop") return each("Stopping", "Stopped", power("stop", "Stopping..."), s => !isRunning(s) && "not running");
+      if (action === "restart") return each("Restarting", "Restarted", power("restart", "Restarting..."), s => !isRunning(s) && "not running");
+      if (action === "move") {
+         const group = await chooseGroup(`Select a group for these ${servers.length} servers:`);
+         if (!group) return;
+         await each("Moving", "Moved", ({ id }) => moveToGroup(id, group), s => (s.group || "No group") === group && "already there");
+         fetchInstances(); fetchGroups();
+         return;
+      }
+      const names = servers.slice(0, 10).map(s => `• ${s.name.length > 60 ? `${s.name.slice(0, 60)}…` : s.name}`);
+      if (servers.length > names.length) names.push(`and ${servers.length - names.length} more`);
+      const confirmed = await showConfirm(
+         `This stops these servers and removes their worlds, files and backups. You can restore them for 7 days under Settings > Deleted Servers.\n\n${names.join("\n")}`,
+         `Delete ${servers.length} Servers?`, { confirmLabel: `Delete ${servers.length} servers`, destructive: true });
+      if (!confirmed) return;
+      await each("Deleting", "Deleted", async ({ id }) => {
+         const res = await fetch(`/api/instances/${id}`, { method: "DELETE" });
+         const error = res.ok ? null : await responseError(res, "Failed to delete the server");
+         // It can be gone with something to say about it
+         if (!error || error.message.startsWith("The server is deleted")) {
+            forgetDeleted(id);
+            setSelectedId(prev => prev === id ? null : prev);
+         }
+         if (error) throw error;
+      });
+      picked.clear();
+      fetchInstances(); fetchGroups();
+   };
+
+   const handleChangeGroup = async (id: string) => {
+      const finalGroup = await chooseGroup("Select a group for this server:");
+      if (finalGroup) {
+         try {
+            await moveToGroup(id, finalGroup);
             fetchInstances(); fetchGroups();
          } catch (e) {
             await showAlert(`Could not move server to "${finalGroup}": ${errorMessage(e)}`, "Move Failed");
@@ -3108,6 +3196,14 @@ export default function App() {
    // menus, renames and selections first; Edit still asks before dropping unsaved changes.
    useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
+         if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+            const typing = (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable]');
+            // Only when the dashboard is what the user is looking at
+            if (typing || dialog || tours.active || batchBusy || isEditModalOpen || isSettingsModalOpen || isAddModalOpen || !isOnTop(dashboardRef.current)) return;
+            e.preventDefault();
+            picked.selectAll();
+            return;
+         }
          if (e.key !== 'Escape') return;
          if (tours.active) return; // The tour closes itself and leaves what's under it open
          if (dialog) { dialog.onResult(null); return; }
@@ -3116,6 +3212,7 @@ export default function App() {
          if (updateProgressState) { if (updateProgressState.stage === "error") setUpdateProgressState(null); return; }
          if (deleteTarget) { if (!deletingServer.current) setDeleteTarget(null); return; }
          if (contextMenu) { setContextMenu(null); return; }
+         if (batchMenu) { setBatchMenu(null); return; }
          if (modContextMenu) { setModContextMenu(null); return; }
          if (fileContextMenu) { setFileContextMenu(null); return; }
          if (isExportModalOpen) { if (!isExporting) closeExport(); return; }
@@ -3126,7 +3223,8 @@ export default function App() {
             closeEditModal();
             return;
          }
-         if (isAddModalOpen) setIsAddModalOpen(false);
+         if (isAddModalOpen) { setIsAddModalOpen(false); return; }
+         if (!batchBusy) picked.clear();
       };
       // Capture runs before the tabs' own Escape handlers, so this sees the state they act on
       window.addEventListener('keydown', handleKeyDown, true);
@@ -3980,7 +4078,10 @@ export default function App() {
                <div ref={setEditorSlot} className="flex-1 min-w-0 min-h-0" />
             </main>
             ) : (
-            <main className={`flex-1 overflow-auto p-3 md:p-6 ${catMode ? "bg-transparent" : "bg-page"}`}>
+            <main
+               ref={dashboardRef}
+               onClick={(e) => { if (!batchBusy && !(e.target as Element).closest("button, a, [role=toolbar]")) picked.clear(); }}
+               className={`flex-1 overflow-auto p-3 md:p-6 ${catMode ? "bg-transparent" : "bg-page"}`}>
                {resourceUsage?.memory_check?.overcommitted && (
                   <div role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{resourceUsage.memory_check.message}</div>
                )}
@@ -4053,11 +4154,12 @@ export default function App() {
                                     name={inst.name}
                                     iconUrl={inst.icon_url ? `${inst.icon_url}?v=${iconCacheBuster}` : undefined}
                                     selected={selectedId === inst.id}
+                                    picked={picked.ids.includes(inst.id)}
                                     status={statuses[inst.id]}
                                     connectionLost={connectionLost}
                                     memoryUsed={resourceUsage?.instances[inst.id]?.memory_used}
                                     players={playerLists[inst.id]}
-                                    onSelect={() => setSelectedId(inst.id)}
+                                    onSelect={(e) => { if (!batchBusy && picked.click(e, inst.id)) return; setSelectedId(inst.id); }}
                                     onContextMenu={(e) => handleContextMenu(e, inst.id)}
                                     onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
                                     menuOpen={contextMenu?.instanceId === inst.id}
@@ -4066,6 +4168,9 @@ export default function App() {
                            </ServerGroup>
                         );
                      })}
+                     {(picked.ids.length > 1 || batchBusy) && (
+                        <BatchBar count={picked.ids.length} busy={batchBusy} onAction={runBatch} onClear={picked.clear} />
+                     )}
                   </div>
                )}
             </main>
@@ -9230,6 +9335,7 @@ export default function App() {
                </button>
             </Menu>
          )}
+         {batchMenu && <BatchMenu count={picked.ids.length} {...batchMenu} onAction={runBatch} onClose={() => setBatchMenu(null)} />}
          {contextMenu && (
             <Menu
                key={contextMenu.instanceId}
@@ -9243,6 +9349,20 @@ export default function App() {
                   {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
                </div>
 
+               {!consoleLayout && instances.length > 1 && (
+                  <button
+                     role="menuitem"
+                     onClick={() => {
+                        picked.toggle(contextMenu.instanceId);
+                        setContextMenu(null);
+                        if (panelCovers) setSelectedId(null); // Back to the other servers
+                     }}
+                     title="Pick several servers to start, stop, move or delete together"
+                     className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
+                  >
+                     <CheckSquare className="w-4 h-4" /> {picked.ids.includes(contextMenu.instanceId) ? "Deselect" : "Select"}
+                  </button>
+               )}
                <button
                   role="menuitem"
                   onClick={() => { handleRename(contextMenu.instanceId); setContextMenu(null); }}

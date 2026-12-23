@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react";
-import { Gamepad2, MoreVertical } from "lucide-react";
+import { Check, Gamepad2, MoreVertical } from "lucide-react";
 import { formatBytes } from "../lib/utils";
 import { serverTypeName } from "../lib/serverTypes";
 import { showsCrash, type CrashInfo } from "../lib/crash";
@@ -25,11 +25,13 @@ interface ServerTileProps {
    name: string;
    iconUrl?: string;
    selected: boolean;
+   /** One of several to act on together, which isn't the same as being open */
+   picked: boolean;
    status?: TileStatus;
    connectionLost: boolean;
    memoryUsed?: number;
    players?: PlayerList;
-   onSelect: () => void;
+   onSelect: (e: MouseEvent) => void;
    onContextMenu: (e: MouseEvent) => void;
    /** The same menu from a button, for keyboards and touch */
    onOpenMenu: (e: MouseEvent) => void;
@@ -56,7 +58,7 @@ const lookOf = (status: TileStatus | undefined, connectionLost: boolean) => {
 };
 
 /** A server on the dashboard. Everything has its place from the top down, so tiles in a row line up. */
-export function ServerTile({ name, iconUrl, selected, status, connectionLost, memoryUsed, players, onSelect, onContextMenu, onOpenMenu, menuOpen }: ServerTileProps) {
+export function ServerTile({ name, iconUrl, selected, picked, status, connectionLost, memoryUsed, players, onSelect, onContextMenu, onOpenMenu, menuOpen }: ServerTileProps) {
    const look = lookOf(status, connectionLost);
    const running = !!status?.is_running && !connectionLost;
    const crashed = !connectionLost && showsCrash(status?.crash);
@@ -68,9 +70,10 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
       <button
          type="button"
          aria-pressed={selected}
+         aria-description={picked ? "Selected" : undefined}
          data-testid="server-tile"
          onClick={onSelect}
-         className={`flex flex-col items-center justify-start px-1 py-3 rounded cursor-pointer transition-all w-[144px] select-none border border-transparent ${selected ? "bg-accent-line/20 ring-2 ring-accent-line shadow-sm" : "hover:bg-hover-strong"}`}
+         className={`flex flex-col items-center justify-start px-1 py-3 rounded cursor-pointer transition-all w-[144px] select-none border ${picked ? "border-dashed border-info" : "border-transparent"} ${selected ? "bg-accent-line/20 ring-2 ring-accent-line shadow-sm" : "hover:bg-hover-strong"}`}
       >
          <span className="relative mb-2 flex items-center justify-center w-[72px] h-[72px] bg-bar rounded shadow-inner shrink-0">
             {iconUrl
@@ -98,6 +101,11 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
          {!connectionLost && <BackupFailedBadge failure={status?.backup_failure} />}
          {!connectionLost && <ModpackUpdateBadge update={status?.modpack_update} />}
       </button>
+      {picked && (
+         <span className="pointer-events-none absolute top-1.5 left-1.5 p-0.5 rounded bg-accent text-on-solid" data-testid="tile-picked">
+            <Check className="w-3.5 h-3.5" />
+         </span>
+      )}
       <button
          type="button"
          onClick={onOpenMenu}
