@@ -32,6 +32,26 @@ import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
 
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
+function VersionsError({ message, retry }: { message: string; retry: () => void }) {
+   return (
+      <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-neutral-400" role="alert">
+         <p>{message}</p>
+         <button type="button" onClick={retry} className="px-3 py-1.5 rounded bg-[#323232] hover:bg-[#3A3A3A] text-neutral-200 text-xs font-bold">Try again</button>
+      </div>
+   );
+}
+
+// A list of Modrinth projects with the IDs from an answer of /api/mods/metadata, which can be shorter names, once each
+const withKnownIds = (env: Record<string, string>, key: string, found: any[]) => {
+   const listed = (env[key] || "").split(",").map(s => s.trim()).filter(Boolean);
+   const known = listed.map(id => {
+      const match = found.find(m => m.provider === "modrinth" && (m.id === id || m.requested_id === id));
+      return match && !match.unknown ? match.id : id;
+   });
+   const next = [...new Set(known)].join(",");
+   return next === listed.join(",") ? env : { ...env, [key]: next };
+};
+
 const EMBEDDED_TABS = ["logs", "mods", "files", "properties", "backups"];
 
 interface Instance {
@@ -320,9 +340,32 @@ export default function App() {
    // Instance Config States
    const [config, setConfig] = useState<{ image: string, environment: Record<string, string>, port?: number, restart_policy?: string }>({ image: "", environment: {} });
    const [originalConfig, setOriginalConfig] = useState<any>(null);
-   // Applies an environment change the backend already saved, to both the live and the saved config,
-   // so it doesn't show up as an unsaved change
-   const applySavedEnv = (transform: (env: Record<string, string>) => Record<string, string>, image?: string) => {
+   // The server that config and originalConfig belong to (#361). Nothing may show or save them for another one.
+   const [configFor, setConfigFor] = useState<string | null>(null);
+   const configForRef = useRef<string | null>(null);
+   const [configError, setConfigError] = useState("");
+   const latestConfigRequest = useRef(0);
+   // For answers that arrive after another server was selected
+   const selectedIdRef = useRef(selectedId);
+   selectedIdRef.current = selectedId;
+   const originalConfigRef = useRef<any>(null);
+   originalConfigRef.current = originalConfig;
+   const changesAfterRename = useRef<{ id: string; apply: (loaded: any) => any } | null>(null);
+   // Goes up when a server is deleted. A new one can get the same id, and must not get what was meant for the old one.
+   const deletions = useRef<Record<string, number>>({});
+   const deletionsOf = (id: string | null) => deletions.current[id || ""] || 0;
+   const configRef = useRef(config);
+   configRef.current = config;
+   // selectServer as it is now, for what took a while, such as an import
+   const selectServerRef = useRef<(id: string | null) => Promise<boolean>>(async () => false);
+   // The server whose Update button opened Edit
+   const versionUpdateFor = useRef<string | null>(null);
+   const configLoaded = !!selectedId && configFor === selectedId;
+   const configChanged = configLoaded && JSON.stringify(config) !== originalConfig;
+   // Applies an environment change the backend already saved for this server, to both the live and the saved
+   // config, so it doesn't show up as an unsaved change
+   const applySavedEnv = (id: string, transform: (env: Record<string, string>) => Record<string, string>, image?: string) => {
+      if (configForRef.current !== id) return;
       const withImage = image ? { image } : {};
       setConfig(prev => prev.environment ? { ...prev, ...withImage, environment: transform(prev.environment) } : prev);
       setOriginalConfig((prev: string | null) => {
@@ -348,6 +391,7 @@ export default function App() {
    // Versions
    const [mcVersions, setMcVersions] = useState<any[]>([]);
    const [isVersionsLoading, setIsVersionsLoading] = useState(false);
+   const [versionsError, setVersionsError] = useState("");
 
    // Mod Search States
    const [modSearchQuery, setModSearchQuery] = useState("");
@@ -373,6 +417,7 @@ export default function App() {
    }
    const [modListView, setModListView] = useState<"list" | "search">("list");
    const [installedModsMeta, setInstalledModsMeta] = useState<any[]>([]);
+   const latestModsMetaRef = useRef(0);
    const [modMetaCache, setModMetaCache] = useState<Record<string, { name?: string; icon_url?: string; latest_version?: string }>>({});
    const [isMetaLoading, setIsMetaLoading] = useState(false);
    const [instanceMods, setInstanceMods] = useState<InstanceModItem[]>([]);
@@ -557,6 +602,7 @@ export default function App() {
    const latestResourcePackSearchRef = useRef(0);
    const [resourcePackListView, setResourcePackListView] = useState<"list" | "search">("list");
    const [installedResourcePacksMeta, setInstalledResourcePacksMeta] = useState<any[]>([]);
+   const latestResourcePacksMetaRef = useRef(0);
    const [isResourcePackMetaLoading, setIsResourcePackMetaLoading] = useState(false);
 
    // Bootstrap seenPlayers with the default whitelist
@@ -575,10 +621,10 @@ export default function App() {
       return () => window.removeEventListener('click', handleClick);
    }, []);
 
-   const handleContextMenu = (e: React.MouseEvent, id: string) => {
+   const handleContextMenu = async (e: React.MouseEvent, id: string) => {
       e.preventDefault();
-      setContextMenu({ x: e.clientX, y: e.clientY, instanceId: id });
-      setSelectedId(id);
+      const { clientX: x, clientY: y } = e;
+      if (await selectServerRef.current(id)) setContextMenu({ x, y, instanceId: id });
    };
 
    const handleRename = async (id: string) => {
@@ -598,8 +644,10 @@ export default function App() {
             if (res.ok) {
                await fetchInstances();
                fetchGroups();
-               if (id === selectedId) {
-                  const data = await res.json();
+               const data = await res.json();
+               // Not if another server was selected in the meantime
+               if (selectedIdRef.current === id) {
+                  reloadAfterRename(id, data.id);
                   setSelectedId(data.id);
                }
             } else {
@@ -619,9 +667,7 @@ export default function App() {
          setInstances(data as Instance[]);
 
          // Auto select the first instance if none is selected
-         if (data.length > 0 && !selectedId) {
-            setSelectedId(data[0].id);
-         }
+         if (data.length > 0 && !selectedId) setSelectedId(prev => prev ?? data[0].id);
 
          for (const inst of data) {
             if (inst.has_compose) {
@@ -991,7 +1037,7 @@ export default function App() {
             const data = await promise;
             const iconError = data?.id ? await uploadNewInstanceIcon(data.id) : null;
             await fetchInstances();
-            if (data?.id) setSelectedId(data.id);
+            if (data?.id) await selectServerRef.current(data.id);
             setIsAddModalOpen(false);
             setImportFile(null);
             setNewIconFile(null);
@@ -1044,7 +1090,9 @@ export default function App() {
          const data = await res.json();
          const iconError = await uploadNewInstanceIcon(data.id);
 
+         // In one go: Edit must not open for the server that was selected before
          setInstances((prev: Instance[]) => [...prev, data]);
+         await selectServerRef.current(data.id);
          setIsAddModalOpen(false);
 
          // Reset states
@@ -1069,9 +1117,7 @@ export default function App() {
          setModalWhitelistUsers([...(globalSettings.defaultWhitelistUsers || [])]);
          setModalWhitelistUserDraft("");
 
-         // Await the refresh before selecting so its first-instance fallback doesn't override the new selection
          await fetchInstances();
-         setSelectedId(data.id);
          if (iconError) {
             await showAlert(`Instance created, but its custom icon was rejected: ${iconError}`, "Icon Upload Failed");
          }
@@ -1254,6 +1300,7 @@ export default function App() {
       try {
          const res = await fetch(`/api/instances/${id}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" });
          if (!res.ok) throw await responseError(res, "Failed to delete instance");
+         forgetDeleted(id);
          setSelectedId(null);
       } catch (err) {
          console.error(err);
@@ -1262,6 +1309,7 @@ export default function App() {
          setDeleteTarget(null);
          if (gone) {
             // Not after the message is closed: it would still be there behind it
+            forgetDeleted(id);
             setSelectedId(null);
             fetchInstances();
          }
@@ -1273,25 +1321,98 @@ export default function App() {
       }
    };
 
+   // Forgets a server's loaded settings and any still on their way
+   const forgetConfig = (id: string) => {
+      if (configForRef.current === id) {
+         configForRef.current = null;
+         setConfigFor(null);
+         setOriginalConfig(null);
+      }
+      latestConfigRequest.current++;
+      changesAfterRename.current = null;
+      setSavedUsers(null);
+   };
+   const forgetDeleted = (id: string) => {
+      deletions.current[id] = deletionsOf(id) + 1;
+      forgetConfig(id);
+   };
+
+   // A rename changes the server's saved settings, such as its MOTD, so they're loaded again. Unsaved changes
+   // go on top of the new ones, whenever those have loaded.
+   const reloadAfterRename = (id: string, newId: string) => {
+      if (configForRef.current !== id) return;
+      const { environment: was, ...restBefore } = JSON.parse(originalConfigRef.current);
+      const { environment: mine, ...rest } = configRef.current as { environment: Record<string, string> } & Record<string, unknown>;
+      const changed = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+         [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
+      const settings = changed(restBefore, rest);
+      const env = changed(was, mine);
+      forgetConfig(id);
+      if (settings.length || env.length) {
+         changesAfterRename.current = {
+            id: newId,
+            apply: (loaded) => {
+               const next = { ...loaded, environment: { ...loaded.environment } };
+               for (const key of settings) next[key] = rest[key];
+               for (const key of env) {
+                  if (key in mine) next.environment[key] = mine[key];
+                  else delete next.environment[key];
+               }
+               return next;
+            },
+         };
+      }
+      if (newId === id) fetchConfig(id);
+   };
+
    const fetchConfig = async (id: string) => {
+      const request = ++latestConfigRequest.current;
+      if (configForRef.current !== id) {
+         configForRef.current = null;
+         setConfigFor(null);
+         setConfig({ image: "", environment: {} });
+         setOriginalConfig(null);
+         setInstanceMods([]);
+         latestModsMetaRef.current++;
+         setInstalledModsMeta([]);
+         setIsMetaLoading(false);
+         latestResourcePacksMetaRef.current++;
+         setInstalledResourcePacksMeta([]);
+         setIsResourcePackMetaLoading(false);
+         latestResourcePackSearchRef.current++;
+         setResourcePackResults([]);
+         setResourcePackSearchError("");
+         setIsResourcePackSearching(false);
+      }
+      setConfigError("");
       try {
          const res = await fetch(`/api/instances/${id}/config`);
-         const data = await res.json();
-         setConfig(data);
+         if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
+         const answer = await res.json();
+         const data = { ...answer, environment: answer.environment || {} };
+         if (request !== latestConfigRequest.current) return selectedIdRef.current === id ? data : null;
+         configForRef.current = id;
+         setConfigFor(id);
+         const renamed = changesAfterRename.current?.id === id ? changesAfterRename.current : null;
+         changesAfterRename.current = null;
+         setConfig(renamed ? renamed.apply(data) : data);
          setOriginalConfig(JSON.stringify(data));
          return data;
       } catch (e) {
          console.error("Failed to fetch config", e);
+         if (request === latestConfigRequest.current) setConfigError(errorMessage(e));
          return null;
       }
    };
 
    // Whitelist on/off is saved with Save User Configuration, so it lives here rather than in config
    const [usersWhitelistOn, setUsersWhitelistOn] = useState(false);
-   const [savedUsers, setSavedUsers] = useState<{ users: InstanceUser[]; whitelistOn: boolean } | null>(null);
+   const [savedUsers, setSavedUsers] = useState<{ id: string; users: InstanceUser[]; whitelistOn: boolean } | null>(null);
+   const latestUsersRequest = useRef(0);
+   const usersLoaded = !!savedUsers && savedUsers.id === selectedId;
 
    const countUserChanges = () => {
-      if (!savedUsers) return 0;
+      if (!savedUsers || !usersLoaded) return 0;
       const before = new Map(savedUsers.users.map(u => [u.name.toLowerCase(), JSON.stringify(u)]));
       const after = new Map(instanceUsers.map(u => [u.name.toLowerCase(), JSON.stringify(u)]));
       let count = savedUsers.whitelistOn !== usersWhitelistOn ? 1 : 0;
@@ -1302,14 +1423,22 @@ export default function App() {
    };
 
    const fetchInstanceUsers = async (id: string) => {
+      const request = ++latestUsersRequest.current;
+      const current = () => request === latestUsersRequest.current && selectedIdRef.current === id;
       setIsUsersLoading(true);
+      // Until they're here there's nothing to save, least of all another server's users
+      setSavedUsers(null);
+      setInstanceUsers([]);
+      setUserPermissionSync(null);
       try {
          const [res, syncRes] = await Promise.all([
             fetch(`/api/instances/${id}/users`),
             fetch(`/api/instances/${id}/users/sync`).catch(() => null),
          ]);
+         const data = res.ok ? await res.json() : null;
+         const syncData = syncRes?.ok ? await syncRes.json().catch(() => null) : null;
+         if (!current()) return;
          if (res.ok) {
-            const data = await res.json();
             const usersList: InstanceUser[] = Array.isArray(data) ? data : (data.users || []);
             setInstanceUsers(usersList);
             setSeenPlayers(prev => {
@@ -1324,22 +1453,17 @@ export default function App() {
                ? wlHeader === "true"
                : config.environment?.["ENABLE_WHITELIST"]?.toLowerCase() === "true";
             setUsersWhitelistOn(whitelistOn);
-            setSavedUsers({ users: usersList, whitelistOn });
+            setSavedUsers({ id, users: usersList, whitelistOn });
             if (wlHeader !== null) {
                // Bedrock's allowlist lives in ALLOW_LIST, which the save response carries
-               applySavedEnv(env => isBedrockType(env.TYPE) ? env : { ...env, ENABLE_WHITELIST: whitelistOn ? "true" : "false" });
+               applySavedEnv(id, env => isBedrockType(env.TYPE) ? env : { ...env, ENABLE_WHITELIST: whitelistOn ? "true" : "false" });
             }
          }
-         if (syncRes && syncRes.ok) {
-            const syncData = await syncRes.json().catch(() => null);
-            setUserPermissionSync(syncData);
-         } else {
-            setUserPermissionSync(null);
-         }
+         setUserPermissionSync(syncData);
       } catch (e) {
          console.error("Failed to fetch instance users", e);
       } finally {
-         setIsUsersLoading(false);
+         if (request === latestUsersRequest.current) setIsUsersLoading(false);
       }
    };
 
@@ -1352,6 +1476,7 @@ export default function App() {
    };
 
    const saveInstanceUsers = async (id: string) => {
+      if (!usersLoaded || savedUsers?.id !== id) return;
       setIsUsersSaving(true);
       const isWlOn = usersWhitelistOn;
       try {
@@ -1365,11 +1490,12 @@ export default function App() {
          });
          if (res.ok) {
             const data = await res.json().catch(() => ({}));
-            setSavedUsers({ users: instanceUsers, whitelistOn: isWlOn });
+            // Not if another server's are open by now, or this one's are being loaded again
+            setSavedUsers(prev => prev?.id === id ? { id, users: instanceUsers, whitelistOn: isWlOn } : prev);
             // Bedrock saves return the ALLOW_LIST, ALLOW_LIST_USERS and OPS they wrote
-            applySavedEnv(env => data.environment ? { ...env, ...data.environment } : { ...env, ENABLE_WHITELIST: isWlOn ? "true" : "false" });
+            applySavedEnv(id, env => data.environment ? { ...env, ...data.environment } : { ...env, ENABLE_WHITELIST: isWlOn ? "true" : "false" });
             const sync: UserPermissionSync | null = data.live_sync || null;
-            setUserPermissionSync(sync);
+            if (selectedIdRef.current === id) setUserPermissionSync(sync);
             const message = sync?.summary || data.message || (isBedrockType(config.environment?.["TYPE"])
                ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.")
                : "User management and whitelist saved successfully.");
@@ -1395,7 +1521,7 @@ export default function App() {
             throw new Error(data?.detail || "Failed to retry live permission sync");
          }
          const sync: UserPermissionSync | null = data.live_sync || null;
-         setUserPermissionSync(sync);
+         if (selectedIdRef.current === id) setUserPermissionSync(sync);
          await showAlert(sync?.summary || data.message || "Permission sync updated.", permissionSyncAlertTitle(sync));
       } catch (e: any) {
          await showAlert("Error retrying live permission sync: " + e.message, "Sync Retry Failed");
@@ -1445,9 +1571,10 @@ export default function App() {
 
    const fetchMcVersions = async () => {
       setIsVersionsLoading(true);
+      setVersionsError("");
       try {
          const res = await fetch("/api/meta/versions");
-         if (!res.ok) throw new Error("Failed to fetch versions");
+         if (!res.ok) throw await responseError(res, "Couldn't load the list of Minecraft versions.");
          const data = await res.json();
          const versions = data.versions || [];
          setMcVersions(versions);
@@ -1461,6 +1588,7 @@ export default function App() {
          }
       } catch (e) {
          console.error("Failed to fetch MC versions", e);
+         setVersionsError(errorMessage(e));
       } finally {
          setIsVersionsLoading(false);
       }
@@ -1501,7 +1629,7 @@ export default function App() {
    const editPropertiesInvalid = Object.keys(editPropertyErrors).length > 0;
 
    const handleSaveConfig = async () => {
-      if (!selectedId || !config || editPropertiesInvalid) return;
+      if (!selectedId || !configLoaded || editPropertiesInvalid) return;
 
       // IMPORTANT: Do NOT delete RESOURCE_PACK_ID — set it to empty string instead.
       // The itzg image only overwrites server.properties values for env vars that are present.
@@ -1582,8 +1710,10 @@ export default function App() {
          setIsSaving(false);
          if (!res.ok) throw await responseError(res, "Failed to save config");
          const saved = await res.json().catch(() => ({}));
-         setOriginalConfig(JSON.stringify(updatedConfig));
-         setConfig(updatedConfig); // Also update live state
+         if (configForRef.current === selectedId) {
+            setOriginalConfig(JSON.stringify(updatedConfig));
+            setConfig(updatedConfig); // Also update live state
+         }
          await fetchInstanceMods(selectedId, true);
          void refreshFiles();
 
@@ -1761,16 +1891,13 @@ export default function App() {
       return idx > latestIdx;
    };
 
-   const openVersionUpdate = async () => {
+   // The rest happens once Edit has the server's settings
+   const openVersionUpdate = () => {
       if (!selectedId || !latestRelease) return;
+      versionUpdateFor.current = selectedId;
       setIsGlobalBrowser(false);
       setIsEditModalOpen(true);
       setEditTab("version");
-      fetchInstanceMods(selectedId, true);
-      const data = await fetchConfig(selectedId);
-      if (data?.environment) {
-         handleVersionClick(latestRelease.id, data.environment);
-      }
    };
 
    const compatibilityUnknown = Boolean(compatibilityError) || compatibility.unchecked.length > 0;
@@ -2132,11 +2259,13 @@ export default function App() {
    };
 
    const fetchInstalledModsMeta = async () => {
-      if (!config || !config.environment) return;
+      if (!configFor) return;
       const mIdsEnv = config.environment["MODRINTH_PROJECTS"] || "";
       const modrinthModpack = config.environment["MODRINTH_MODPACK"] || "";
+      const request = ++latestModsMetaRef.current;
 
       if (!mIdsEnv && !modrinthModpack) {
+         setIsMetaLoading(false);
          setInstalledModsMeta([]);
          return;
       }
@@ -2145,6 +2274,9 @@ export default function App() {
       try {
          const res = await fetch(`/api/mods/metadata?modrinth_ids=${mIdsEnv}&modrinth_modpack=${modrinthModpack}`);
          const data = await res.json();
+         // Auto-normalize Modrinth IDs (resolve UUIDs to slugs)
+         if (Array.isArray(data)) applySavedEnv(configFor, env => withKnownIds(env, "MODRINTH_PROJECTS", data));
+         if (request !== latestModsMetaRef.current) return;
          setInstalledModsMeta(data);
          if (Array.isArray(data)) {
             setModMetaCache(prev => {
@@ -2161,37 +2293,23 @@ export default function App() {
                return updated;
             });
          }
-
-         // Auto-normalize Modrinth IDs (resolve UUIDs to slugs)
-         const currentListM = (config.environment["MODRINTH_PROJECTS"] || "").split(',').map(s => s.trim()).filter(Boolean);
-         if (currentListM.length > 0) {
-            const normalizedM = currentListM.map(id => {
-               const match = data.find((m: any) => m.provider === 'modrinth' && (m.id === id || m.requested_id === id));
-               return match && !match.unknown ? match.id : id;
-            });
-            const uniqM = [...new Set(normalizedM)];
-            if (uniqM.join(',') !== currentListM.join(',')) {
-               setConfig(prev => ({
-                  ...prev,
-                  environment: { ...prev.environment, MODRINTH_PROJECTS: uniqM.join(',') }
-               }));
-            }
-         }
       } catch (e) {
          console.error("Failed to fetch mod metadata", e);
       } finally {
-         setIsMetaLoading(false);
+         if (request === latestModsMetaRef.current) setIsMetaLoading(false);
       }
    };
 
    const fetchInstanceMods = async (instId?: string, forceReset = false) => {
       const id = instId || selectedId;
-      if (!id) return;
+      if (!id || selectedIdRef.current !== id) return;
+      const deleted = deletionsOf(id);
       setIsInstanceModsLoading(true);
       try {
          const res = await fetch(`/api/instances/${id}/mods`);
          if (res.ok) {
             const data: InstanceModItem[] = await res.json();
+            if (selectedIdRef.current !== id || deletionsOf(id) !== deleted) return;
             setInstanceMods(prev => {
                if (forceReset) return data;
                const pending = prev.filter(m => m.source === "pending");
@@ -2204,7 +2322,7 @@ export default function App() {
       } catch (e) {
          console.error("Failed to fetch instance mods", e);
       } finally {
-         setIsInstanceModsLoading(false);
+         if (selectedIdRef.current === id) setIsInstanceModsLoading(false);
       }
    };
 
@@ -2226,7 +2344,7 @@ export default function App() {
          console.error("Error syncing mods", e);
          await showAlert(`Could not check mods: ${errorMessage(e)}`, "Mod Sync Failed");
       } finally {
-         setIsInstanceModsLoading(false);
+         if (selectedIdRef.current === selectedId) setIsInstanceModsLoading(false);
       }
    };
 
@@ -2326,7 +2444,7 @@ export default function App() {
       }
 
       if (toggled.length > 0) {
-         applySavedEnv(env => moveModsInEnv(env, toggled, targetEnabled));
+         applySavedEnv(selectedId, env => moveModsInEnv(env, toggled, targetEnabled));
       }
 
       fetchInstanceMods(selectedId);
@@ -2366,10 +2484,10 @@ export default function App() {
       if (removed.length > 0) {
          const filenames = new Set(removed.map(m => m.filename));
          const ids = new Set(removed.map(m => m.id));
-         setInstanceMods(prev => prev.filter(m => !filenames.has(m.filename) && !ids.has(m.id)));
+         if (selectedIdRef.current === selectedId) setInstanceMods(prev => prev.filter(m => !filenames.has(m.filename) && !ids.has(m.id)));
          const removedKeys = new Set(removed.map(modKey));
          setSelectedModKeys(prev => prev.filter(k => !removedKeys.has(k)));
-         applySavedEnv(env => removeModsFromEnv(env, removed));
+         applySavedEnv(selectedId, env => removeModsFromEnv(env, removed));
          fetchInstanceMods(selectedId);
       }
       if (failed.length > 0) {
@@ -2517,10 +2635,12 @@ export default function App() {
    };
 
    const fetchInstalledResourcePacksMeta = async () => {
-      if (!config || !config.environment) return;
+      if (!configFor) return;
       const mIdsEnv = config.environment["RESOURCE_PACKS_MODRINTH"] || "";
       const cIdsEnv = config.environment["RESOURCE_PACKS_CF"] || "";
+      const request = ++latestResourcePacksMetaRef.current;
       if (!mIdsEnv && !cIdsEnv) {
+         setIsResourcePackMetaLoading(false);
          setInstalledResourcePacksMeta([]);
          return;
       }
@@ -2529,25 +2649,13 @@ export default function App() {
       try {
          const res = await fetch(`/api/mods/metadata?modrinth_ids=${mIdsEnv}&cf_ids=${cIdsEnv}`);
          const data = await res.json();
+         if (Array.isArray(data)) applySavedEnv(configFor, env => withKnownIds(env, "RESOURCE_PACKS_MODRINTH", data));
+         if (request !== latestResourcePacksMetaRef.current) return;
          setInstalledResourcePacksMeta(data);
-
-         // Auto-normalize
-         const currentListM = (config.environment["RESOURCE_PACKS_MODRINTH"] || "").split(',').map(s => s.trim()).filter(Boolean);
-         const normalizedM = currentListM.map(id => {
-            const match = data.find((m: any) => m.provider === 'modrinth' && (m.id === id || m.requested_id === id));
-            return match && !match.unknown ? match.id : id;
-         });
-         const uniqM = [...new Set(normalizedM)];
-         if (uniqM.join(',') !== currentListM.join(',')) {
-            setConfig(prev => ({
-               ...prev,
-               environment: { ...prev.environment, RESOURCE_PACKS_MODRINTH: uniqM.join(',') }
-            }));
-         }
       } catch (e) {
          console.error("Failed to fetch resource pack metadata", e);
       } finally {
-         setIsResourcePackMetaLoading(false);
+         if (request === latestResourcePacksMetaRef.current) setIsResourcePackMetaLoading(false);
       }
    };
 
@@ -2755,9 +2863,10 @@ export default function App() {
    };
 
    // Adds mods to the instance's saved config and downloads them now. Other unsaved edits stay unsaved.
-   const installModsNow = async (ids: string[], res: ModSearchHit, provider: ModProvider) => {
-      if (!selectedId || !originalConfig) return;
+   const installModsNow = async (ids: string[], res: ModSearchHit, provider: ModProvider, deleted = deletionsOf(selectedId)) => {
+      if (!selectedId || !configLoaded) return;
       const id = selectedId;
+      if (deletionsOf(id) !== deleted) return;
       const wanted = new Set(ids.map(x => x.toLowerCase()));
       const keys = MOD_ENV_KEYS[provider];
       const addIds = (env: Record<string, string>) => {
@@ -2770,13 +2879,21 @@ export default function App() {
          return next;
       };
 
-      setInstanceMods(prev => {
+      // Looking up dependencies can take a while, and another server can be open by now
+      if (selectedIdRef.current === id) setInstanceMods(prev => {
          const existing = new Set(prev.map(m => m.id.toLowerCase()));
          const rows = ids.filter(x => !existing.has(x.toLowerCase())).map(x => installingModItem(x, res, provider));
          return [...rows, ...prev];
       });
       try {
-         const saved = JSON.parse(originalConfig);
+         let saved;
+         if (configForRef.current === id) saved = JSON.parse(originalConfigRef.current);
+         else {
+            const res = await fetch(`/api/instances/${id}/config`);
+            if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
+            saved = await res.json();
+         }
+         if (deletionsOf(id) !== deleted) return;
          const putRes = await fetch(`/api/instances/${id}/config`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
@@ -2784,7 +2901,7 @@ export default function App() {
          });
          if (!putRes.ok) throw await responseError(putRes, "Failed to install mod");
          const data = await putRes.json().catch(() => ({}));
-         applySavedEnv(addIds);
+         applySavedEnv(id, addIds);
          fetchStatus(id);
          const failed = failedDownloads(data);
          if (failed) await showAlert(`Added to the server.\n${failed}`, "Mod Download Incomplete");
@@ -2802,6 +2919,7 @@ export default function App() {
    };
 
    const addWithDependencies = async (res: any, provider: ModProvider = "modrinth") => {
+      const deleted = deletionsOf(selectedId);
       cacheModMeta(res);
       let toAdd = [res.id];
       try {
@@ -2821,12 +2939,12 @@ export default function App() {
          const install = await showConfirm(`Couldn't look up what ${res.name || res.id} needs: ${errorMessage(e)}\n\nInstall it without its dependencies?`, "Dependencies Unavailable");
          if (!install) return;
       }
-      return installModsNow(toAdd, res, provider);
+      return installModsNow(toAdd, res, provider, deleted);
    };
 
    const countUnsavedChanges = () => {
       let count = countUserChanges();
-      if (!originalConfig) return count;
+      if (!configLoaded) return count;
       try {
          const saved = JSON.parse(originalConfig);
          if ((saved.image || "") !== (config.image || "")) count++;
@@ -2843,7 +2961,19 @@ export default function App() {
       return count;
    };
 
+   const discardChanges = () => {
+      setSavedUsers(null);
+      if (configChanged) setConfig(JSON.parse(originalConfig));
+   };
+
    const closeEditModal = async () => {
+      if (isGlobalBrowser) {
+         // Nothing to save there. Changes made in Console view stay.
+         setIsGlobalBrowser(false);
+         setEditTab("logs");
+         setIsEditModalOpen(false);
+         return;
+      }
       const unsaved = countUnsavedChanges();
       if (unsaved > 0) {
          const discard = await showConfirm(
@@ -2853,14 +2983,8 @@ export default function App() {
          );
          if (!discard) return;
       }
-      setSavedUsers(null);
-      if (originalConfig) {
-         try {
-            setConfig(JSON.parse(originalConfig));
-         } catch (e) {
-            console.error("Failed to restore original config", e);
-         }
-      }
+      discardChanges();
+      versionUpdateFor.current = null;
       setInstanceMods([]);
       if (selectedId) {
          fetchInstanceMods(selectedId, true);
@@ -2910,9 +3034,7 @@ export default function App() {
       setEditTab("logs");
       setLogView("console");
       setFollowLatest(true);
-      fetchConfig(selectedId);
       fetchMcVersions();
-      fetchInstanceMods(selectedId, true);
    };
 
    const openModpackTab = () => {
@@ -2922,7 +3044,7 @@ export default function App() {
 
    // The update already changed docker-compose.yml, so a later Save must not write the old values back
    const handleModpackUpdated = (id: string, result: ModpackUpdateResult) => {
-      applySavedEnv(env => ({ ...env, ...result.environment }), result.image);
+      applySavedEnv(id, env => ({ ...env, ...result.environment }), result.image);
       fetchStatus(id);
       fetchInstanceMods(id, true);
    };
@@ -3169,14 +3291,12 @@ export default function App() {
 
    // Sync mod search filters and instance mods when config is loaded or tab changed
    useEffect(() => {
-      if (editorOpen && config.environment) {
+      if (editorOpen && configLoaded) {
          fetchInstalledModsMeta();
          fetchInstalledResourcePacksMeta();
-         if (selectedId) {
-            fetchInstanceMods(selectedId);
-         }
+         fetchInstanceMods(selectedId);
       }
-   }, [editorOpen, config.environment]);
+   }, [editorOpen, configLoaded, config.environment]);
 
    // Search for what fits the server. Not on every change to it, or adding a result would replace the results.
    const serverVersion = config.environment?.["VERSION"] || "";
@@ -3184,18 +3304,18 @@ export default function App() {
    const searchableVersion = /^latest$/i.test(serverVersion) ? latestRelease?.id || "" : /^snapshot$/i.test(serverVersion) ? "" : serverVersion;
    const searchableLoader = config.environment ? getInstanceModLoader(config.environment) : "";
    useEffect(() => {
-      if (!editorOpen || !config.environment) return;
+      if (!editorOpen || !configLoaded) return;
       setModSearchVersion(searchableVersion);
       setModSearchLoader(searchableLoader);
       setModSearchResults([]);
       modResultsForRef.current = "";
       handleResourcePackSearch(resourcePackQuery, resourcePackProvider);
-   }, [editorOpen, selectedId, searchableVersion, searchableLoader]);
+   }, [editorOpen, configLoaded, selectedId, searchableVersion, searchableLoader]);
 
    // Only while the mod search is open: a failed search shows a dialog, wherever the user is.
    // Leaving it or changing what to search for drops a search that's still waiting or running.
    const lastModQueryRef = useRef("");
-   const modSearchOpen = editorOpen && !!config.environment && editTab === "mods" && modListView === "search" && !editingBedrock;
+   const modSearchOpen = editorOpen && configLoaded && editTab === "mods" && modListView === "search" && !editingBedrock;
    useEffect(() => {
       const typed = lastModQueryRef.current !== modSearchQuery;
       lastModQueryRef.current = modSearchQuery;
@@ -3238,7 +3358,7 @@ export default function App() {
    useEffect(() => {
       if (editTab === "resource-pack" && !editingBedrock) {
          const timer = setTimeout(() => {
-            handleResourcePackSearch(resourcePackQuery, resourcePackProvider);
+            if (selectedIdRef.current === selectedId) handleResourcePackSearch(resourcePackQuery, resourcePackProvider);
          }, 500);
          return () => clearTimeout(timer);
       }
@@ -3384,9 +3504,24 @@ export default function App() {
       if (!embeddedEditor || !selectedId) return;
       setLogView("console");
       setFollowLatest(true);
-      fetchConfig(selectedId);
-      fetchInstanceMods(selectedId, true);
    }, [embeddedEditor, selectedId]);
+   // However Edit was opened, and whenever another server is selected under it, load that server (#361)
+   const editsServer = isEditModalOpen ? !isGlobalBrowser : embeddedEditor;
+   useEffect(() => {
+      if (!editsServer || !selectedId) return;
+      // Changes made in Console view are still there in the Edit window
+      const loading = configChanged ? Promise.resolve(config) : fetchConfig(selectedId);
+      fetchInstanceMods(selectedId, true);
+      loading.then(loaded => {
+         const update = isEditModalOpen && versionUpdateFor.current === selectedId;
+         if (!update) return;
+         versionUpdateFor.current = null;
+         if (loaded && latestRelease) handleVersionClick(latestRelease.id, loaded.environment);
+      });
+   }, [editsServer, isEditModalOpen, selectedId]);
+   useEffect(() => {
+      if (editsServer && selectedId && editTab === "users") fetchInstanceUsers(selectedId);
+   }, [editsServer, selectedId, editTab]);
    useEffect(() => {
       if (embeddedEditor && !EMBEDDED_TABS.includes(editTab)) setEditTab("logs");
    }, [embeddedEditor, editTab]);
@@ -3396,17 +3531,27 @@ export default function App() {
       if (!embeddedEditor) return true;
       const unsaved = countUnsavedChanges();
       if (unsaved === 0) return true;
-      return showConfirm(
+      const discard = await showConfirm(
          `Discard ${unsaved} unsaved change${unsaved === 1 ? "" : "s"}?`,
          "Unsaved Changes",
          { confirmLabel: "Discard", cancelLabel: "Keep editing" },
       );
+      // Or they'd be back when this server is opened again
+      if (discard) discardChanges();
+      return discard;
    };
    const selectServer = async (id: string | null) => {
-      if (id === selectedId) return;
-      if (!(await confirmLeaveEmbedded())) return;
-      setSelectedId(id);
+      if (id !== selectedId) {
+         if (!(await confirmLeaveEmbedded())) return false;
+         setSelectedId(id);
+      }
+      return true;
    };
+   selectServerRef.current = selectServer;
+
+   // Tabs that show or change the loaded settings
+   const needsConfig = ["version", "loader", "properties", "modpack", "world", "mods", "resource-pack", "config"].includes(editTab);
+   const shownTab = needsConfig && !configLoaded ? "" : editTab;
 
    // In Console view the editor renders into the main page instead of a window
    const placeEditor = (node: React.ReactNode) => (embeddedEditor && editorSlot ? createPortal(node, editorSlot) : node);
@@ -4354,6 +4499,8 @@ export default function App() {
                                                       <span className="text-xs font-medium text-neutral-500 tracking-wide">Fetching versions...</span>
                                                    </div>
                                                 </div>
+                                             ) : mcVersions.length === 0 && versionsError ? (
+                                                <VersionsError message={versionsError} retry={fetchMcVersions} />
                                              ) : mcVersions.filter(v => {
                                                 if (versionSearch && !v.id.includes(versionSearch)) return false;
                                                 if (v.type === 'release' && versionFilters.Releases) return true;
@@ -5023,7 +5170,7 @@ export default function App() {
                            </button>
                         ))}
                         <div className="ml-auto pb-1 flex items-center gap-2 shrink-0">
-                           {JSON.stringify(config) !== originalConfig && (
+                           {configChanged && (
                               <>
                                  <ServerPropertyErrorSummary errors={editPropertyErrors} />
                                  <span className="text-[11px] text-amber-500 font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Unsaved Changes</span>
@@ -5092,6 +5239,8 @@ export default function App() {
                      <div className="w-56 bg-[#1E1E1E] border-r border-[#3A3A3A] p-4 flex flex-col justify-between min-h-0">
                         {/* Tabs scroll on short windows so Save Changes below always stays visible */}
                         <div className="flex flex-col gap-1.5 min-h-0 overflow-y-auto">
+                           {/* Global Folders isn't about a server */}
+                           {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("logs")}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
@@ -5115,6 +5264,7 @@ export default function App() {
                               Loaders
                            </button>
                            )}
+                           </>)}
                            <button
                               onClick={() => {
                                  setEditTab("files");
@@ -5125,6 +5275,7 @@ export default function App() {
                               <Folder className="w-4 h-4" />
                               Files
                            </button>
+                           {!isGlobalBrowser && (<>
                            <button
                               onClick={() => setEditTab("world")}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "world" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
@@ -5178,8 +5329,8 @@ export default function App() {
                            </button>
                            <button
                               onClick={() => {
+                                 if (editTab === "users") fetchInstanceUsers(selectedInstance?.id || "");
                                  setEditTab("users");
-                                 fetchInstanceUsers(selectedInstance?.id || "");
                                  if (!editingBedrock) banList.refresh();
                               }}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "users" ? 'bg-[#3E8ED0] text-white shadow-lg' : 'text-neutral-400 hover:bg-[#323232] hover:text-neutral-200'}`}
@@ -5187,10 +5338,11 @@ export default function App() {
                               <Users className="w-4 h-4" />
                               User Management
                            </button>
+                           </>)}
                         </div>
 
                         <div className="mt-auto pt-4 flex flex-col gap-2 shrink-0">
-                           {JSON.stringify(config) !== originalConfig && (
+                           {!isGlobalBrowser && configChanged && (
                               <div className="text-[10px] text-amber-500 font-bold mb-1 flex items-center gap-1">
                                  <AlertCircle className="w-3 h-3" /> Unsaved Changes
                               </div>
@@ -5199,8 +5351,8 @@ export default function App() {
                            {!isGlobalBrowser && (
                               <button
                                  onClick={handleSaveConfig}
-                                 disabled={isSaving || editPropertiesInvalid || JSON.stringify(config) === originalConfig}
-                                 className={`w-full flex items-center justify-center gap-2 font-bold py-2 rounded shadow-lg transition-all ${editPropertiesInvalid || JSON.stringify(config) === originalConfig
+                                 disabled={isSaving || editPropertiesInvalid || !configChanged}
+                                 className={`w-full flex items-center justify-center gap-2 font-bold py-2 rounded shadow-lg transition-all ${editPropertiesInvalid || !configChanged
                                        ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed opacity-50'
                                        : 'bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white'
                                     }`}
@@ -5215,6 +5367,23 @@ export default function App() {
 
                      {/* Main Area */}
                      <div className="flex-1 bg-[#1A1A1A] flex flex-col min-w-0 overflow-hidden">
+                        {needsConfig && !configLoaded && (
+                           <div className="h-full flex flex-col items-center justify-center gap-3 p-8 text-center text-neutral-400" role="status">
+                              {configError ? (
+                                 <>
+                                    <AlertCircle className="w-6 h-6 text-red-400" />
+                                    <p>Couldn't load this server's settings: {configError}</p>
+                                    <button onClick={() => selectedId && fetchConfig(selectedId)} className="px-4 py-2 rounded bg-[#323232] hover:bg-[#3A3A3A] text-neutral-200 text-sm font-bold">Try again</button>
+                                 </>
+                              ) : (
+                                 <>
+                                    <RefreshCw className="w-6 h-6 animate-spin" />
+                                    <p>Loading this server's settings...</p>
+                                 </>
+                              )}
+                           </div>
+                        )}
+
                         {editTab === "logs" && logView === "crash" && selectedInstance && (
                            <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
@@ -5958,8 +6127,8 @@ export default function App() {
                                     <button
                                        type="button"
                                        onClick={() => saveInstanceUsers(selectedInstance?.id || "")}
-                                       disabled={isUsersSaving}
-                                       className="px-6 py-2.5 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded-lg font-bold text-xs shadow-md shadow-[#3E8ED0]/15 transition-all flex items-center gap-2"
+                                       disabled={isUsersSaving || !usersLoaded}
+                                       className="px-6 disabled:opacity-50 disabled:cursor-not-allowed py-2.5 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded-lg font-bold text-xs shadow-md shadow-[#3E8ED0]/15 transition-all flex items-center gap-2"
                                     >
                                        {isUsersSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                                        Save User Configuration
@@ -5970,7 +6139,7 @@ export default function App() {
                            </div>
                         )}
 
-                        {editTab === "version" && (
+                        {shownTab === "version" && (
                            <div className="flex flex-col h-full p-8 max-w-2xl mx-auto w-full">
                               <div className="flex flex-col gap-6">
                                  <div>
@@ -6011,7 +6180,9 @@ export default function App() {
                                           <div className="text-[10px] bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/20">Official Manifest</div>
                                        </div>
                                        <div className="overflow-auto flex-1">
-                                          {mcVersions.length === 0 ? (
+                                          {mcVersions.length === 0 && versionsError && !isVersionsLoading ? (
+                                             <VersionsError message={versionsError} retry={fetchMcVersions} />
+                                          ) : mcVersions.length === 0 ? (
                                              <div className="p-8 text-center text-neutral-500 italic">Loading versions...</div>
                                           ) : (
                                              mcVersions.slice(0, 50).map((v: any) => (
@@ -6036,7 +6207,7 @@ export default function App() {
                            </div>
                         )}
 
-                        {editTab === "loader" && (
+                        {shownTab === "loader" && (
                            <div className="flex flex-col h-full p-8 max-w-2xl mx-auto w-full overflow-auto scrollbar-custom">
                               <div className="flex flex-col gap-6 text-neutral-300">
                                  <div>
@@ -6151,7 +6322,7 @@ export default function App() {
                            </div>
                         )}
 
-                        {editTab === "properties" && (
+                        {shownTab === "properties" && (
                            <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
                               <div className="max-w-2xl mx-auto w-full space-y-8">
                                  <div>
@@ -6200,7 +6371,7 @@ export default function App() {
                            />
                         )}
 
-                        {editTab === "modpack" && selectedId && (
+                        {shownTab === "modpack" && selectedId && (
                            <ModpackPanel
                               key={selectedId}
                               instanceId={selectedId}
@@ -6210,7 +6381,7 @@ export default function App() {
                            />
                         )}
 
-                        {editTab === "world" && (
+                        {shownTab === "world" && (
                            <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
                               <div className="max-w-2xl mx-auto w-full space-y-10">
                                  <div>
@@ -6298,11 +6469,11 @@ export default function App() {
                               </div>
                            </div>
                         )}
-                        {editTab === "mods" && editingBedrock && selectedId && (
+                        {shownTab === "mods" && editingBedrock && selectedId && (
                            <BedrockAddonsPanel kind="behavior" instanceId={selectedId} isRunning={!!selectedStatus?.is_running} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
 
-                        {editTab === "mods" && !editingBedrock && (
+                        {shownTab === "mods" && !editingBedrock && (
                            <div className="flex flex-col h-full overflow-hidden bg-[#1E1E1E]">
                               {modListView === "list" ? (
                                  /* PRISM LAUNCHER STYLE MOD CONSOLE VIEW */
@@ -6764,7 +6935,7 @@ export default function App() {
                               )}
                            </div>
                         )}
-                        {editTab === "resource-pack" && editingBedrock && selectedId && (
+                        {shownTab === "resource-pack" && editingBedrock && selectedId && (
                            <BedrockAddonsPanel
                               kind="resource"
                               instanceId={selectedId}
@@ -6776,7 +6947,7 @@ export default function App() {
                            />
                         )}
 
-                        {editTab === "resource-pack" && !editingBedrock && (
+                        {shownTab === "resource-pack" && !editingBedrock && (
                            <div className="flex flex-col h-full overflow-hidden bg-[#1E1E1E]">
                               {resourcePackListView === "list" ? (
                                  /* INSTALLED RESOURCE PACKS LIST VIEW */
@@ -6849,7 +7020,6 @@ export default function App() {
                                                                            ...prev,
                                                                            environment: { ...prev.environment, [envKey]: newList }
                                                                         }));
-                                                                        setTimeout(fetchInstalledResourcePacksMeta, 100);
                                                                      }}
                                                                      className="p-1.5 hover:text-red-400 text-neutral-500"
                                                                   >
@@ -7022,7 +7192,6 @@ export default function App() {
                                                                         ...prev,
                                                                         environment: { ...prev.environment, [envKey]: Array.from(newListSet).join(',') }
                                                                      }));
-                                                                     setTimeout(fetchInstalledResourcePacksMeta, 100);
                                                                   }}
                                                                   className="flex items-center gap-1.5 px-4 py-1 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded transition-all text-xs font-bold shadow-md"
                                                                >
@@ -7826,7 +7995,7 @@ export default function App() {
                            </div>
                         )}
 
-                        {editTab === "config" && (
+                        {shownTab === "config" && (
                            <div className="flex flex-col h-full p-8 overflow-auto">
                               <div className="max-w-4xl w-full mx-auto">
                                  <div className="flex items-center gap-3 mb-6">

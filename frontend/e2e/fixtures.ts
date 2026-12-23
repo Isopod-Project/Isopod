@@ -7,7 +7,7 @@ export const MOCK_INSTANCES = [
   { id: "beta", name: "Beta Server", path: "/servers/beta", has_compose: false, status: "Valid", group: "No group" },
 ]
 
-const MOCK_SETTINGS = {
+export const MOCK_SETTINGS = {
   bedrockAddress: "",
   theme: "Dark",
   language: "en",
