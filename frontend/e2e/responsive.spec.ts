@@ -174,11 +174,24 @@ test.describe("on a phone", () => {
     expect(await height(actions)).toBeGreaterThanOrEqual(40)
     await actions.tap()
     const rename = page.getByRole("menuitem", { name: "Rename" })
+    await expect(rename).toBeVisible()
+    // The servers stay in view behind the menu
+    await expect(panel(page)).toBeHidden()
     expect(await height(rename)).toBeGreaterThanOrEqual(40)
     await rename.tap()
     await expect(page.getByRole("alertdialog")).toBeVisible()
     await expectToFit(page)
   })
+
+  for (const item of ["Edit...", "Files"]) {
+    test(`${item} in a server's menu opens that server`, async ({ page }) => {
+      await open(page, 390, 844)
+      await page.getByRole("button", { name: "Actions for Beta Server" }).tap()
+      await page.getByRole("menuitem", { name: item, exact: true }).tap()
+      await expect(page.getByRole("dialog")).toContainText("Editing: Beta Server")
+      if (item === "Files") await expect(page.getByRole("dialog")).toContainText("a-file-with-quite-a-long-name-in-it.properties")
+    })
+  }
 
   test("the open panel is like a window: Tab stays in it, Escape closes it, and nothing shows through", async ({ page }) => {
     await open(page, 390, 844)
@@ -222,6 +235,20 @@ test.describe("on a phone", () => {
     await expectToFit(page)
   })
 })
+
+for (const [width, tall] of [[900, 700], [1100, 390]]) {
+  test(`the lists of a new server have room at ${width}x${tall}`, async ({ page }) => {
+    await open(page, width, tall)
+    await page.getByRole("button", { name: "Add Instance" }).first().click()
+    const versions = page.getByRole("radiogroup", { name: "Minecraft version" })
+    expect(await height(versions)).toBeGreaterThan(80)
+    await versions.getByText("1.21.1", { exact: true }).click()
+    await expect(versions.getByText("1.21.1", { exact: true })).toBeInViewport({ ratio: 1 })
+    const note = page.getByText("Vanilla does not require a mod loader.")
+    await note.scrollIntoViewIfNeeded()
+    await expect(note).toBeInViewport({ ratio: 1 })
+  })
+}
 
 test("a wide window that's very low shows the servers, not an empty panel", async ({ page }) => {
   await open(page, 1100, 390)
