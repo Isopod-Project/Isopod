@@ -6788,6 +6788,10 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
 
 def core_download_files(base_path: str, background_tasks: BackgroundTasks, path: str = ".", paths: Optional[List[str]] = None):
     if paths:
+        # An empty path would be the whole folder
+        paths = [p for p in paths if p.strip()]
+        if not paths:
+            raise HTTPException(status_code=400, detail="No paths specified")
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
         tmp.close()
         with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zipf:

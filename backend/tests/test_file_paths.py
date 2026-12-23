@@ -219,6 +219,10 @@ class DownloadTests(FilePathTestCase):
                 with zipfile.ZipFile(io.BytesIO(response.content)) as z:
                     self.assertEqual(sorted(z.namelist()), sorted(["a, b.txt", "c,d/in.txt", " e", "100%&paths=x#.txt"]))
                     self.assertEqual(z.read("a, b.txt"), b"a, b.txt")
+                # An empty name isn't the whole folder
+                with zipfile.ZipFile(io.BytesIO(asyncio.run(get((url, [prefix + "a, b.txt", "", " "]))).content)) as z:
+                    self.assertEqual(z.namelist(), ["a, b.txt"])
+                self.assertEqual(asyncio.run(get((url, ["", ""]))).status_code, 400)
 
     def test_single_link_download_is_refused(self):
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/out-file")
