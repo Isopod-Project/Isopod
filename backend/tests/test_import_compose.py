@@ -134,7 +134,7 @@ class ImportComposeTests(unittest.TestCase):
     def test_yaml_named_export_is_rebuilt_too(self):
         result = self.import_zip({"server/docker-compose.yaml": export({**JAVA, "privileged": True})})
         folder = os.path.join(self.folder, result["id"])
-        self.assertEqual(os.listdir(folder), ["docker-compose.yml"])
+        self.assertEqual(sorted(os.listdir(folder)), ["docker-compose.yml", "isopod-meta.json"])
         self.assertNotIn("privileged", self.service(result["id"]))
 
     def test_environment_cannot_read_isopods_own(self):

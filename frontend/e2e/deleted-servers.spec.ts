@@ -100,7 +100,7 @@ test.describe("Delete dialog", () => {
 test.describe("Deleted Servers", () => {
   const now = Date.now() / 1000
   const server = (token: string, id: string, extra = {}) =>
-    ({ token, id, deleted_at: now - 86400, removed_at: now + 6 * 86400, backups: 2, size: 3 * 1024 ** 3, error: null, restorable: true, ...extra })
+    ({ token, id, name: id === "old-server" ? "Old Server" : id, deleted_at: now - 86400, removed_at: now + 6 * 86400, backups: 2, size: 3 * 1024 ** 3, error: null, restorable: true, ...extra })
   let servers: ReturnType<typeof server>[]
 
   async function open(page: Page) {
@@ -118,7 +118,7 @@ test.describe("Deleted Servers", () => {
     await expect(row).toContainText("Removed in 6 days")
     await page.route("**/api/trash/*/restore", (route) => {
       servers = []
-      return route.fulfill({ json: { id: "old-server", moved_ports: [[25565, 25566]] } })
+      return route.fulfill({ json: { id: "old-server", name: "Old Server", moved_ports: [[25565, 25566]] } })
     })
     const reloaded = page.waitForRequest("**/api/instances")
     await page.getByRole("button", { name: "Restore Old Server" }).click()

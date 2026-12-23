@@ -1256,7 +1256,7 @@ export default function App() {
          if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't export the server.");
          const link = document.createElement("a");
          link.href = data.download;
-         link.download = `${exportInstanceId}.zip`;
+         link.download = `${instances.find(i => i.id === exportInstanceId)?.name || exportInstanceId}.zip`;
          document.body.appendChild(link);
          link.click();
          link.remove();
@@ -4340,6 +4340,7 @@ export default function App() {
                               <input
                                  autoFocus
                                  required
+                                 maxLength={100}
                                  type="text"
                                  value={newName}
                                  onChange={(e) => setNewName(e.target.value)}

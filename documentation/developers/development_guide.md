@@ -364,6 +364,8 @@ A server's mods and plugins can put anything in its `data/` folder, including li
 
 Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go through `backend/state_files.py` (#320). Don't open them for writing yourself.
 
+A server's name is in its metadata under `name`, as it was typed (#332). Get it with `server_name(path)`, which makes one from the folder's name for servers without it. The folder's name is the ID, from `generate_slug`. Names in an import come from someone else: `clean_server_name` removes control characters, and the dashboard shows names as plain text.
+
 - **Saving** writes a temporary file and swaps it in with `os.replace`, so a save that is cut off leaves the previous file. Saves to one file wait for each other.
 - **Metadata**: `save_instance_meta(path, {...})` merges the keys you pass, so pass only the ones you change. If the new value depends on the saved one, use `change_instance_meta(path, change)`, which hands you the current metadata and saves what you return.
 - **Clearing a value you looked at earlier**: pass `only_if` with that value, so one saved meanwhile stays. Player changes also run console commands in between, so their handlers use `@one_player_change_at_a_time`.
