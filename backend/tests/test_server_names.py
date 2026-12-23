@@ -30,7 +30,7 @@ class ServerNameTests(ServerCase):
         return {i.id: i.name for i in main.list_instances()}
 
     def env(self, slug):
-        with open(os.path.join(self.folder, slug, "docker-compose.yml")) as f:
+        with open(os.path.join(main.get_instance_path(slug), "docker-compose.yml")) as f:
             return main.env_as_dict(yaml.safe_load(f)["services"]["mc"]["environment"])
 
     def create(self, name, **more):
