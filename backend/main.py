@@ -6055,7 +6055,7 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     """Upload a custom mod jar or zip to the instance mods directory."""
     filename = safe_file_name(file.filename)
     if not filename.lower().endswith((".jar", ".zip", ".disabled")):
-        raise HTTPException(status_code=400, detail="Only .jar or .zip mod files are allowed")
+        raise HTTPException(status_code=400, detail="Only .jar or .zip files are allowed")
 
     mods_dir = get_instance_mods_dir(instance_id)
     dest_path = mod_file_path(mods_dir, filename)
@@ -6328,7 +6328,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         # The file name comes from Modrinth, so it must land directly inside the mods folder (#221)
                         dest_path = mod_file_path(mods_dir, target_fname)
                         if not dest_path or os.path.isdir(dest_path):
-                            reasons[mid] = "Its file name can't be used in the mods folder."
+                            reasons[mid] = "Its file name can't be used in the server's folder."
                             continue
                         size = await content_limits.stream_download_to_file(
                             client,
@@ -6390,7 +6390,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     reasons[label] = "Its author only allows downloads through the CurseForge app."
                     continue
                 if not dest_path or os.path.isdir(dest_path):
-                    reasons[label] = "Its file name can't be used in the mods folder."
+                    reasons[label] = "Its file name can't be used in the server's folder."
                     continue
                 size = await content_limits.stream_download_to_file(
                     client,

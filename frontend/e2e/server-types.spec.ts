@@ -76,9 +76,41 @@ test.describe("Plugin server types in the Edit window", () => {
     expect(puts[0].environment).not.toHaveProperty("LOADER_VERSION")
   })
 
-  test("the Mods tab of a plugin server talks about plugins", async ({ page }) => {
-    await openEdit(page, "PURPUR", "Mods")
-    await expect(page.getByText(/^Plugins \(\d+ installed\)/)).toBeVisible()
-    await expect(page.getByRole("button", { name: "Download Plugins" })).toBeVisible()
-  })
+  for (const [type, one, other, folder] of [["PURPUR", "Plugin", "Mod", "data/plugins"], ["FABRIC", "Mod", "Plugin", "data/mods"]]) {
+    test(`a ${type} server's texts all say ${one}s`, async ({ page }) => {
+      const wrong = page.getByRole("dialog").or(page.locator("body")).getByText(new RegExp(`\\b${other}s?\\b`, "i"))
+      let installed: object[] = []
+      await page.route("**/api/instances/*/mods", (route) => route.fulfill({ json: installed }))
+      await page.route("**/api/instances/*/mods/sync", (route) => route.fulfill({ json: { downloaded: ["a.jar"], failed: ["b"], reasons: { b: "gone" } } }))
+      await page.route("**/api/mods/search/**", (route) => route.fulfill({ json: [] }))
+      await openEdit(page, type, `${one}s`)
+      await expect(page.getByText(`${one}s (0 installed)`)).toBeVisible()
+      await expect(page.getByText(`No ${one.toLowerCase()}s installed. Click "Download ${one}s"`)).toBeVisible()
+      await expect(wrong).toHaveCount(0)
+
+      installed = ["Example", "Second"].map((name) => ({ filename: `${name}.jar`, id: name, name, version: "1", enabled: true, size: 1, modified: 0, modified_str: "", source: "file" }))
+      await page.getByRole("button", { name: "Check for Updates" }).click()
+      await expect(page.getByText(`${one} Sync Incomplete`)).toBeVisible()
+      await expect(page.getByText(`Downloaded 1 missing ${one.toLowerCase()}: a.jar.`)).toBeVisible()
+      await expect(wrong).toHaveCount(0)
+      await page.getByRole("button", { name: "OK" }).click()
+
+      await page.getByText("Example", { exact: true }).click()
+      await page.getByRole("button", { name: "Remove", exact: true }).click()
+      await expect(page.getByText(`This will delete the ${one.toLowerCase()} file.`)).toBeVisible()
+      await expect(wrong).toHaveCount(0)
+      await page.getByRole("button", { name: "Cancel" }).click()
+
+      await page.getByRole("button", { name: `Download ${one}s` }).click()
+      await expect(page.getByRole("button", { name: `Back to ${one}s` })).toBeVisible()
+      await page.getByPlaceholder(`Search for ${one.toLowerCase()}s...`).fill("x")
+      await expect(page.getByText(`No ${one.toLowerCase()}s found matching your query and filters.`)).toBeVisible()
+      await expect(wrong).toHaveCount(0)
+
+      await page.getByRole("button", { name: `Back to ${one}s` }).click()
+      const opened = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === folder)
+      await page.getByRole("button", { name: "View Folder" }).click()
+      await opened
+    })
+  }
 })

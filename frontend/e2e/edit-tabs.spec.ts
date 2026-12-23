@@ -217,7 +217,7 @@ test.describe("Versions tab", () => {
   test("clicking a version checks mod compatibility, and Change saves the new version", async ({ page }) => {
     await page.getByText("1.21.1", { exact: true }).click()
     await expect(page.getByRole("heading", { name: "Change Minecraft Version" })).toBeVisible()
-    await expect(page.getByText("1 Mods verified compatible.")).toBeVisible()
+    await expect(page.getByText("1 mod is compatible")).toBeVisible()
     expect(checks).toEqual([expect.objectContaining({ mc_version: "1.21.1", loader: "FABRIC", modrinth_ids: ["sodium"] })])
 
     await page.getByRole("button", { name: "Change to 1.21.1" }).click()
@@ -233,7 +233,7 @@ test.describe("Versions tab", () => {
     const alert = page.getByRole("alert")
     await expect(alert).toContainText("Couldn't check mod compatibility")
     await expect(alert).toContainText("Modrinth is down.")
-    await expect(page.getByText(/No mods detected|verified compatible/)).toHaveCount(0)
+    await expect(page.getByText(/No mods to check|compatible$/)).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toHaveCount(0)
 
     await page.getByRole("button", { name: "Continue anyway" }).click()
@@ -246,7 +246,7 @@ test.describe("Versions tab", () => {
     await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ status: 502, json: { detail: "no" } }), { times: 1 })
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Check again" }).click()
-    await expect(page.getByText("1 Mods verified compatible.")).toBeVisible()
+    await expect(page.getByText("1 mod is compatible")).toBeVisible()
     await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toBeVisible()
     await expect(page.getByRole("alert")).toHaveCount(0)
   })
@@ -445,6 +445,17 @@ test.describe("Configuration tab", () => {
     await page.getByRole("button", { name: "Configuration" }).click()
   })
 
+  test("only the environment variables are called advanced", async ({ page }) => {
+    await expect(page.getByRole("heading", { name: "Configuration", exact: true })).toBeVisible()
+    const advanced = page.getByRole("region", { name: "Advanced: environment variables" })
+    await expect(advanced.getByLabel("Value of MOTD")).toBeVisible()
+    for (const everyday of ["RAM", "Restart automatically", "Sleep when empty"]) {
+      await expect(page.getByLabel(everyday, { exact: true })).toBeVisible()
+      await expect(advanced.getByLabel(everyday, { exact: true })).toHaveCount(0)
+    }
+    await expect(page.getByText("RAW")).toHaveCount(0)
+  })
+
   test("warns about the replacement heap and still allows saving", async ({ page }) => {
     await page.route("**/api/system/memory-check?**", route => {
       const params = new URL(route.request().url()).searchParams
@@ -551,7 +562,7 @@ test.describe("Resource Packs tab", () => {
       return route.fulfill({ json: [] })
     })
     await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST" })
-    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await page.getByRole("button", { name: "Plugins", exact: true }).click()
     await page.getByRole("button", { name: /^Download (Mods|Plugins)$/ }).click()
     await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue("1.21.1")
     const loader = page.locator("select").filter({ hasText: "Any Loader" })

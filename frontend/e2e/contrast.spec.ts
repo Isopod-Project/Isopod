@@ -84,13 +84,13 @@ for (const theme of ["Dark", "Light"]) {
       await page.getByRole("main").getByText("Alpha Server").click()
       await page.locator("aside").getByRole("button", { name: "Edit" }).click()
       const found: string[] = []
-      for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Mods", "Resource Packs", "Configuration", "User Management", "Console"]) {
+      for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Plugins", "Resource Packs", "Configuration", "User Management", "Console"]) {
         await button(page, name).click()
         await expect(page.getByText(/^Loading/)).toHaveCount(0)
         found.push(...await unreadable(page, name))
       }
-      await button(page, "Mods").click()
-      await page.getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
+      await button(page, "Plugins").click()
+      await page.getByRole("button", { name: "Download Plugins" }).first().click()
       await expect(page.getByText("What it does").first()).toBeVisible()
       found.push(...await unreadable(page, "mod search"))
       await button(page, "Versions").click()
