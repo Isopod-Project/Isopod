@@ -283,7 +283,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                            type="button"
                            onClick={() => remove(addon)}
                            disabled={!addon.uuid || busyId === addon.uuid}
-                           className="p-1.5 rounded border border-danger/20 bg-danger/30 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"
+                           className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"
                            title={`Remove ${addon.name}`}
                            aria-label={`Remove ${addon.name}`}
                         >

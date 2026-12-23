@@ -18,7 +18,7 @@
     --color-overlay: rgba(0, 0, 0, 0.7);
 
     /* Hovered: a little for rows, more for buttons */
-    --color-hover-soft: #282828;
+    --color-hover-soft: #303030;
     --color-hover: #333333;
     --color-hover-strong: #404040;
 
@@ -54,9 +54,9 @@
     --color-accent-line: #3E8ED0;
     --color-ok: #34D399;
     --color-warn: #FBBF24;
-    --color-danger: #FB8A8A;
+    --color-danger: #FCA5A5;
     --color-info: #38BDF8;
-    --color-violet: #C084FC;
+    --color-violet: #D0A2FD;
     --color-teal: #2DD4BF;
 
     /* Status dots and usage bars, brighter than text in the light theme */
@@ -85,7 +85,7 @@ html[data-theme="light"] {
     --color-bar: #F1F5F9;
     --color-overlay: rgba(15, 23, 42, 0.45);
 
-    --color-hover-soft: #F1F5F9;
+    --color-hover-soft: #E6ECF3;
     --color-hover: #E2E8F0;
     --color-hover-strong: #CBD5E1;
 
@@ -107,9 +107,9 @@ html[data-theme="light"] {
     --color-ok: #04573F;
     --color-warn: #92400E;
     --color-danger: #A31515;
-    --color-info: #0369A1;
+    --color-info: #075985;
     --color-violet: #7E22CE;
-    --color-teal: #0F766E;
+    --color-teal: #115E59;
 
     --color-ok-mark: #048060;
     --color-warn-mark: #B45309;

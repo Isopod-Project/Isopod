@@ -176,7 +176,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
                         disabled={!s.available || busy !== null}
                         onClick={() => rollBack(s)}
                         title={s.available ? undefined : "Isopod can't roll this mod back on its own; see the reasons above."}
-                        className="mt-1 flex items-center gap-1.5 px-3 py-1.5 rounded bg-accent-line/15 hover:bg-accent-line/25 border border-accent-line/40 text-accent-text text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="mt-1 flex items-center gap-1.5 px-3 py-1.5 rounded bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/40 text-accent-text text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                      >
                         <RotateCcw className={`w-3.5 h-3.5 ${busy === s.id ? "animate-spin" : ""}`} />
                         {s.group.length > 1 ? `Roll back ${s.group.length} mods` : `Roll back to ${version(s.previous)}`}

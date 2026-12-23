@@ -256,7 +256,7 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                         type="button"
                         disabled={actions.busy}
                         onClick={() => actions.unban(b.name)}
-                        className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded text-[10px] font-bold border bg-ok/15 border-ok/40 text-ok hover:bg-ok/25 transition-all disabled:opacity-50"
+                        className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded text-[10px] font-bold border bg-ok/10 border-ok/40 text-ok hover:bg-ok/20 transition-all disabled:opacity-50"
                      >
                         <Undo2 className="w-3 h-3" /> Unban
                      </button>

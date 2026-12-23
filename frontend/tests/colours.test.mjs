@@ -34,12 +34,18 @@ for (const [name, theme] of Object.entries({ dark, light })) {
          for (const mark of ["ok-mark", "warn-mark", "danger-mark", "info-mark", "accent-line"]) atLeast(3, mark, on);
       }
       for (const mark of ["ok-mark", "warn-mark", "danger-mark", "info-mark"]) atLeast(3, mark, "track");
+      for (const on of backgrounds) atLeast(1.05, "hover-soft", on);
       for (const on of backgrounds) atLeast(1.3, "track", on);
    });
 
    test(`text can be read on every background of the ${name} theme`, () => {
       for (const on of [...backgrounds, "console", "control", "bar", "hover-soft", "hover"]) {
          for (const text of ["strong", "body", "soft", "muted", "faint", "accent-text", "ok", "warn", "danger", "info"]) atLeast(4.5, text, on);
+      }
+      const mix = (a, b, amount) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(theme[a].slice(i, i + 2), 16) * amount
+         + parseInt(theme[b].slice(i, i + 2), 16) * (1 - amount)).toString(16).padStart(2, "0")).join("");
+      for (const tint of ["ok", "warn", "danger", "info", "violet", "teal", "accent-line"]) {
+         for (const on of backgrounds) atLeast(4.5, tint === "accent-line" ? "accent-text" : tint, mix(tint, on, 0.2));
       }
       for (const solid of ["accent", "ok-solid", "warn-solid", "danger-solid", "info-solid"]) {
          atLeast(4.5, "on-solid", solid);
@@ -54,4 +60,11 @@ test("components use the named colours", () => {
       .flatMap((file) => [...readFileSync(new URL(file.replaceAll("\\", "/"), src), "utf8").matchAll(raw)].map(([name]) => `${file}: ${name}`));
    assert.deepEqual(found, []);
    assert.doesNotMatch(css, /\[class\*=/);
+});
+
+test("tinted boxes and hovers aren't stronger than 20%, or text of the same colour can't be read on them", () => {
+   const found = readdirSync(src, { recursive: true }).filter((file) => file.endsWith(".tsx"))
+      .flatMap((file) => [...readFileSync(new URL(file.replaceAll("\\", "/"), src), "utf8").matchAll(/([\w-]+:)*bg-(ok|warn|danger|info|violet|teal|accent-line)\/(\d+)/g)]
+         .filter(([name, , , amount]) => amount > 20 && !name.startsWith("selection:")).map(([name]) => `${file}: ${name}`));
+   assert.deepEqual(found, []);
 });

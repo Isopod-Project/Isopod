@@ -9,6 +9,10 @@ const LINES = ["[12:00:00 INFO]: Done (7.5s)! For help, type \"help\"", "[12:00:
 const mod = (name: string, more = {}) => ({ filename: `${name}.jar`, id: name.toLowerCase(), name, version: "1.0", enabled: true, size: 1024,
   modified: 0, modified_str: "2026-10-01", source: "file", summary: "Makes things faster", ...more })
 
+/** Fading in would be measured halfway */
+const stopFading = (page: Page) =>
+  page.addStyleTag({ content: "*, *::before, *::after { animation-duration: 0s !important; animation-delay: 0s !important; transition: none !important }" })
+
 async function open(page: Page, theme: string) {
   await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
   await page.route("**/api/instances/*/status", (route) => route.fulfill({ json: route.request().url().includes("/alpha/")
@@ -33,16 +37,18 @@ async function open(page: Page, theme: string) {
   await page.route("**/api/settings", (route) => route.fulfill({ json: route.request().method() === "GET" ? { ...MOCK_SETTINGS, theme } : {} }))
   await page.goto("/")
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase())
-  // Fading in would be measured halfway
-  await page.addStyleTag({ content: "*, *::before, *::after { animation-duration: 0s !important; animation-delay: 0s !important; transition: none !important }" })
+  await stopFading(page)
   await expect(page.getByRole("main").getByText("Alpha Server")).toBeVisible()
 }
+
+// Covered by an open window, which is checked when that's closed, partly scrolled out of view, or a single character
+const UNDERSTOOD = ["bgOverlap", "elmPartiallyObscuring", "elmPartiallyObscured", "shortTextContent"]
 
 /** What can't be read on the page as it is now, as "3.1 of 4.5: #777 on #333, <span>…" */
 async function unreadable(page: Page, screen: string) {
   const { violations, incomplete } = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze()
-  // axe can't tell on a picture or gradient. What's covered by an open window it checks when that's closed.
-  const unknown = incomplete.flatMap((v) => v.nodes).filter((node) => ["bgImage", "bgGradient"].includes(node.any[0].data?.messageKey))
+  // What axe can't tell counts as unreadable, such as text on a picture
+  const unknown = incomplete.flatMap((v) => v.nodes).filter((node) => !UNDERSTOOD.includes(node.any[0].data?.messageKey))
   return [...violations.flatMap((v) => v.nodes), ...unknown].map((node) => {
     const { contrastRatio, expectedContrastRatio, fgColor, bgColor, messageKey } = node.any[0].data
     return messageKey ? `${screen}: ${messageKey}, ${node.html.slice(0, 260)}` : `${screen}: ${contrastRatio} of ${expectedContrastRatio}: ${fgColor} on ${bgColor}, ${node.html.replace(/\s+/g, " ").slice(0, 260)}`
@@ -125,6 +131,26 @@ for (const theme of ["Dark", "Light"]) {
         await expect(page.locator("input[type=password]").first()).toBeVisible()
         found.push(...await unreadable(page, setup_required ? "setup" : "login"))
       }
+      expect(found).toEqual([])
+    })
+
+    test("console search, hovered buttons and the message after an update", async ({ page }) => {
+      await page.evaluate(() => localStorage.setItem("isopod_just_updated", "1"))
+      await page.reload()
+      await stopFading(page)
+      await expect(page.getByText("System Updated")).toBeVisible()
+      const found = await unreadable(page, "updated")
+      await page.getByRole("main").getByText("Alpha Server").click()
+      const aside = page.locator("aside").last()
+      for (const name of ["Stop", "Restart", "Edit", "Delete"]) {
+        await aside.getByRole("button", { name }).first().hover()
+        found.push(...await unreadable(page, `hovered ${name}`))
+      }
+      await aside.getByRole("button", { name: "Edit" }).click()
+      await button(page, "Console").click()
+      await page.getByPlaceholder(/search/i).last().fill("alex")
+      await expect(page.locator("mark")).toHaveCount(3)
+      found.push(...await unreadable(page, "console search"))
       expect(found).toEqual([])
     })
 

@@ -293,7 +293,7 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
                type="button"
                onClick={() => deleteBackup(b.name)}
                disabled={busyName === b.name}
-               className="p-1.5 rounded border border-danger/20 bg-danger/30 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"
+               className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"
                title={isSnapshot ? "Delete snapshot" : "Delete backup"}
             >
                <Trash2 className="w-3.5 h-3.5" />

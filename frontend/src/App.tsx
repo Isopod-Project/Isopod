@@ -3788,7 +3788,7 @@ export default function App() {
                   <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-warn/40 bg-warn/10 text-warn text-warn text-sm">
                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
                      <span className="flex-1">Lost connection to Isopod. Server statuses are unknown until it's back. Retrying automatically…</span>
-                     <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-warn/20 hover:bg-warn/30 font-bold text-xs">Retry</button>
+                     <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-warn/10 hover:bg-warn/20 font-bold text-xs">Retry</button>
                   </div>
                )}
                {loading ? (
@@ -3992,8 +3992,8 @@ export default function App() {
                         )}
 
                         {/* Premium hover overlay */}
-                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
-                           <Pencil className="w-6 h-6 text-strong drop-shadow-md animate-in zoom-in-50 duration-200" />
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
+                           <Pencil className="w-6 h-6 text-on-solid drop-shadow-md animate-in zoom-in-50 duration-200" />
                         </div>
 
                         {selectedStatus?.is_running && (
@@ -4306,8 +4306,8 @@ export default function App() {
                         className="w-16 h-16 bg-bar rounded flex items-center justify-center shadow-inner relative group border border-line-strong cursor-pointer"
                      >
                         {(newIconPreview || selectedModpack?.icon_url) ? <img src={newIconPreview || selectedModpack.icon_url} className="w-full h-full object-cover rounded" /> : <Gamepad2 className="w-8 h-8 text-faint" />}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer rounded">
-                           <Edit className="w-4 h-4 text-strong" />
+                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity cursor-pointer rounded">
+                           <Edit className="w-4 h-4 text-on-solid" />
                         </div>
                      </div>
                      <div className="flex-1 space-y-3">
@@ -4970,7 +4970,7 @@ export default function App() {
                                                       setModalWhitelistUserDraft("");
                                                    }
                                                 }}
-                                                className="px-4 py-2 bg-warn/20 hover:bg-warn/30 text-warn font-bold text-xs rounded-lg border border-warn/30 transition-colors"
+                                                className="px-4 py-2 bg-warn/10 hover:bg-warn/20 text-warn font-bold text-xs rounded-lg border border-warn/30 transition-colors"
                                              >
                                                 Add Player
                                              </button>
@@ -5493,10 +5493,10 @@ export default function App() {
                                        if (logColorLines) {
                                           if (isCommand) {
                                              lineStyle = "text-ok font-semibold";
-                                             containerStyle = "bg-ok/30 border border-ok/40 px-1.5 py-0.5 rounded my-0.5";
+                                             containerStyle = "bg-ok/20 border border-ok/40 px-1.5 py-0.5 rounded my-0.5";
                                           } else if (isError) {
                                              lineStyle = "text-danger font-semibold";
-                                             containerStyle = "bg-danger/25 border border-danger/40 px-1.5 py-0.5 rounded my-0.5";
+                                             containerStyle = "bg-danger/20 border border-danger/40 px-1.5 py-0.5 rounded my-0.5";
                                           } else if (isWarn) {
                                              lineStyle = "text-warn";
                                              containerStyle = "bg-warn/20 border border-warn/40 px-1.5 py-0.5 rounded my-0.5";
@@ -5527,8 +5527,8 @@ export default function App() {
                                                       key={pIdx}
                                                       className={`${
                                                          isCurrentMatch
-                                                            ? 'bg-warn-mark text-on-solid font-bold ring-1 ring-warn'
-                                                            : 'bg-warn/50 text-warn font-semibold'
+                                                            ? 'bg-warn-solid text-on-solid font-bold ring-1 ring-warn'
+                                                            : 'bg-control-strong text-strong font-semibold'
                                                       } rounded px-0.5 py-0`}
                                                    >
                                                       {part}
@@ -5726,7 +5726,7 @@ export default function App() {
                                                 type="button"
                                                 disabled={isUsersSyncRetrying}
                                                 onClick={() => retryInstanceUserSync(selectedInstance.id)}
-                                                className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-danger/20 hover:bg-danger/30 border border-danger/50 text-danger font-bold text-xs transition-all disabled:opacity-50"
+                                                className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-danger/10 hover:bg-danger/20 border border-danger/50 text-danger font-bold text-xs transition-all disabled:opacity-50"
                                              >
                                                 <RefreshCw className={`w-3.5 h-3.5 ${isUsersSyncRetrying ? "animate-spin" : ""}`} />
                                                 Retry Live Sync
@@ -5955,7 +5955,7 @@ export default function App() {
                                              </thead>
                                              <tbody className="divide-y divide-line-soft">
                                                 {instanceUsers.map((user, idx) => (
-                                                   <tr key={user.name} className={`hover:bg-hover-soft/40 transition-colors ${user.active === false ? 'bg-sunken text-faint' : ''}`}>
+                                                   <tr key={user.name} className={`hover:bg-hover-soft transition-colors ${user.active === false ? 'bg-sunken text-faint' : ''}`}>
                                                       <td className="px-5 py-3 flex items-center gap-3">
                                                          {editingBedrock ? (
                                                             // A gamertag isn't a Java account, so there's no skin to show
@@ -5990,8 +5990,8 @@ export default function App() {
                                                                setInstanceUsers(prev => prev.map((u, i) => i === idx ? { ...u, active: u.active === false ? true : false } : u));
                                                             }}
                                                             className={`px-3 py-1 rounded text-[10px] font-bold transition-all border ${user.active !== false
-                                                                  ? 'bg-ok/15 border-ok/40 text-ok hover:bg-ok/25'
-                                                                  : 'bg-danger/15 border-danger/40 text-danger hover:bg-danger/25'
+                                                                  ? 'bg-ok/10 border-ok/40 text-ok hover:bg-ok/20'
+                                                                  : 'bg-danger/10 border-danger/40 text-danger hover:bg-danger/20'
                                                                }`}
                                                             title={user.active !== false ? "Click to deactivate player access" : "Click to activate player access"}
                                                          >
@@ -6005,7 +6005,7 @@ export default function App() {
                                                                setInstanceUsers(prev => prev.map((u, i) => i === idx ? { ...u, whitelisted: !u.whitelisted } : u));
                                                             }}
                                                             className={`px-3 py-1 rounded text-[10px] font-bold transition-all border ${user.whitelisted
-                                                                  ? 'bg-warn/20 border-warn/50 text-warn hover:bg-warn/30'
+                                                                  ? 'bg-warn/10 border-warn/50 text-warn hover:bg-warn/20'
                                                                   : 'bg-control border-line-strong text-faint hover:bg-hover-strong hover:text-soft'
                                                                }`}
                                                             title={editingBedrock ? "Toggle whether the player is on the allowlist" : "Toggle player whitelist eligibility"}
@@ -6066,7 +6066,7 @@ export default function App() {
                                                             onClick={() => {
                                                                setInstanceUsers(prev => prev.filter((_, i) => i !== idx));
                                                             }}
-                                                            className="p-1.5 bg-danger/30 hover:bg-danger/20 text-danger rounded border border-danger/20 transition-all"
+                                                            className="p-1.5 bg-danger/10 hover:bg-danger/20 text-danger rounded border border-danger/20 transition-all"
                                                             title="Remove player"
                                                          >
                                                             <Trash2 className="w-3.5 h-3.5" />
@@ -6559,7 +6559,7 @@ export default function App() {
                                                                aria-selected={isSelected}
                                                                className={`cursor-pointer transition-colors text-xs ${
                                                                   isSelected
-                                                                     ? 'bg-accent-line/25 text-strong shadow-[inset_3px_0_0_var(--color-accent-line)]'
+                                                                     ? 'bg-accent-line/20 text-strong shadow-[inset_3px_0_0_var(--color-accent-line)]'
                                                                      : 'hover:bg-hover-soft text-soft'
                                                                } ${!mod.enabled ? (isSelected ? 'text-muted' : 'text-faint') : ''}`}
                                                             >
@@ -7363,7 +7363,7 @@ export default function App() {
                                     {fileClipboard && (
                                        <button
                                           onClick={handlePasteClipboard}
-                                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-accent-line/20 hover:bg-accent-line/30 border border-accent-line/50 rounded text-xs text-accent-text font-semibold transition"
+                                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/50 rounded text-xs text-accent-text font-semibold transition"
                                           title={`Paste ${fileClipboard.files.length} items (${fileClipboard.action})`}
                                        >
                                           <Clipboard className="w-3.5 h-3.5" /> Paste ({fileClipboard.files.length})
@@ -7409,7 +7409,7 @@ export default function App() {
                                           </button>
                                           <button
                                              onClick={() => handleDeleteFilesOrFolders(selectedFileNames)}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-danger/20 hover:bg-danger/20 border border-danger/40 rounded text-xs text-danger font-medium transition"
+                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-danger/10 hover:bg-danger/20 border border-danger/40 rounded text-xs text-danger font-medium transition"
                                              title="Delete selected items"
                                           >
                                              <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedFileNames.length})
@@ -7721,7 +7721,7 @@ export default function App() {
                                                                const instanceId = isGlobalBrowser ? null : selectedId;
                                                                handleOpenFile(instanceId, folderFullPath, file.name);
                                                             }}
-                                                            className="bg-accent-line/15 text-[9px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-accent-line/30"
+                                                            className="bg-accent-line/10 text-[9px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-accent-line/20"
                                                          >
                                                             VIEW
                                                          </span>
@@ -7964,7 +7964,7 @@ export default function App() {
                                           </button>
                                           <button
                                              onClick={() => fileConflictModal.onResolve("rename_new")}
-                                             className="px-3 py-1.5 bg-accent-line/20 hover:bg-accent-line/30 border border-accent-line/40 rounded text-xs text-accent-text font-semibold transition"
+                                             className="px-3 py-1.5 bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/40 rounded text-xs text-accent-text font-semibold transition"
                                           >
                                              Keep Both (Auto-Rename)
                                           </button>
@@ -8274,7 +8274,7 @@ export default function App() {
                                        </button>
                                        <button
                                           onClick={(e) => handleKill(selectedInstance.id, e)}
-                                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger/20 hover:bg-danger/20 text-danger hover:text-danger font-bold text-xs border border-danger/40 transition-all"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger/10 hover:bg-danger/20 text-danger hover:text-danger font-bold text-xs border border-danger/40 transition-all"
                                           title="Powers the server off at once without saving. Use only if it's stuck"
                                        >
                                           <Skull className="w-3.5 h-3.5" />
@@ -9510,7 +9510,7 @@ export default function App() {
 
          {/* Post-Update Success Toast */}
          {updateSuccessToast && (
-            <div className="fixed bottom-6 right-6 z-[90] bg-ok/20 border border-ok/40 text-ok px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300">
+            <div className="fixed bottom-6 right-6 z-[90] bg-raised border border-ok text-ok px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300">
                <div className="w-7 h-7 rounded-full bg-ok/20 border border-ok/40 flex items-center justify-center text-ok shrink-0">
                   <Check className="w-4 h-4" />
                </div>
@@ -9520,7 +9520,7 @@ export default function App() {
                </div>
                <button
                   onClick={() => setUpdateSuccessToast(null)}
-                  className="p-1 hover:bg-ok/40 rounded text-ok hover:text-strong transition"
+                  className="p-1 hover:bg-ok/20 rounded text-ok hover:text-strong transition"
                >
                   <X className="w-4 h-4" />
                </button>
