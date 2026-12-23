@@ -1,9 +1,12 @@
 """Servers are called what was typed, whatever their folder is called (#332)."""
 import asyncio
+import contextlib
 import io
 import json
 import os
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import yaml
@@ -167,6 +170,34 @@ class ServerNameTests(ServerCase):
         slug = self.import_zip({"docker-compose.yml": yaml.dump({"services": {"mc": SERVICE}}),
                                 "isopod-meta.json": json.dumps({"name": NAME})}, filename=f"{NAME} (1).zip")
         self.assertEqual((slug, self.names()[slug]), (f"{SLUG}-1", f"{NAME} 1"))
+
+    def test_imports_at_the_same_time_get_different_names(self):
+        export = {"docker-compose.yml": yaml.dump({"services": {"mc": SERVICE}}), "isopod-meta.json": json.dumps({"name": NAME})}
+        # Both have their files before either is a server
+        together = threading.Barrier(2, timeout=10)
+        publishing = mock.MagicMock()
+        lock = main._publishing
+
+        def enter(_):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                together.wait()
+            lock.acquire()
+        publishing.__enter__ = enter
+        publishing.__exit__ = lambda *_: lock.release()
+        with mock.patch.object(main, "_publishing", publishing), ThreadPoolExecutor(2) as pool:
+            slugs = list(pool.map(lambda file: self.import_zip(export, filename=file), ("a.zip", "b.zip")))
+        self.assertEqual({self.names()[slug] for slug in slugs}, {NAME, f"{NAME} 1"})
+
+    def test_a_server_that_exists_is_not_removed_when_the_rest_fails(self):
+        makedirs = os.makedirs
+
+        def full(path, **options):
+            if os.path.basename(path) == "data":
+                raise OSError(28, "No space left on device")
+            makedirs(path, **options)
+        with mock.patch.object(main.os, "makedirs", full), self.assertRaises(OSError):
+            self.create(NAME, whitelist_users=["Steve"])
+        self.assertEqual(self.names()[SLUG], NAME)
 
     def test_a_server_that_could_not_be_created_leaves_its_name_free(self):
         full = OSError(28, "No space left on device")

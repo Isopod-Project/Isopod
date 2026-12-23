@@ -3273,8 +3273,10 @@ async def _create_instance(req):
         await asyncio.to_thread(save_instance_meta, path, {"name": req.name, "group": req.group or "No group"})
         return await _set_up_new_instance(req, slug, path, properties, cf_project_id, cf_file_id)
     except BaseException:
-        # Without its files it isn't listed, and would only keep others from having the name
-        await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
+        # Without a Compose file it isn't listed, and would only keep others from having the name.
+        # With one it's a server, and by now perhaps another one in the same place.
+        if not os.path.exists(os.path.join(path, "docker-compose.yml")):
+            await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
         raise
 
 
@@ -4151,9 +4153,6 @@ async def import_instance(
 
             # Without a typed name, an export keeps its own
             exported_name = clean_server_name(get_instance_meta(target_path).get("name"))[:MAX_SERVER_NAME]
-            if exported_name and not typed_name:
-                new_name = await asyncio.to_thread(unused_name, exported_name)
-            save_instance_meta(target_path, {"name": new_name})
 
             service = config["services"]["mc"]
             check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
@@ -4181,6 +4180,9 @@ async def import_instance(
                         raise HTTPException(status_code=400, detail=str(e))
                     env.update(props)
                     service["environment"] = [f"{k}={v}" for k, v in env.items()]
+                    # Nobody else can take the name between here and the Compose file, which lists the server
+                    save_instance_meta(target_path, {
+                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name})
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)

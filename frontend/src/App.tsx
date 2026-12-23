@@ -4413,6 +4413,8 @@ export default function App() {
                                  key={tab.id}
                                  onClick={() => {
                                     setAddTab(tab.id as any);
+                                    // The import would be called what the modpack is called
+                                    if (tab.id === "import" && newName === selectedModpack?.name) setNewName("");
                                     if (tab.id === 'modrinth' || tab.id === 'curseforge') {
                                        handleModpackSearch("", tab.id);
                                     }
