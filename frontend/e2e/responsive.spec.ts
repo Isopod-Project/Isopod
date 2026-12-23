@@ -247,6 +247,10 @@ for (const [width, tall] of [[900, 700], [1100, 390]]) {
     const note = page.getByText("Vanilla does not require a mod loader.")
     await note.scrollIntoViewIfNeeded()
     await expect(note).toBeInViewport({ ratio: 1 })
+
+    await page.getByRole("button", { name: "BEDROCK", exact: true }).click()
+    const bedrock = page.getByRole("heading", { name: "Bedrock Version" }).locator("..")
+    expect(await height(bedrock)).toBeGreaterThan(200)
   })
 }
 
