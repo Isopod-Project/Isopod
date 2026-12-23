@@ -4214,8 +4214,16 @@ def find_mc_container(instance_id: str):
 async def stream_console(instance_id: str, request: Request):
     """The server's console output from container start, live (#210). See backend/console_stream.py."""
     get_instance_path(instance_id)
+    token = request.cookies.get(auth.SESSION_COOKIE)
+
+    async def logged_in() -> bool:
+        try:
+            return await asyncio.to_thread(auth_store.username_for, token) is not None
+        except auth.AuthStoreError:
+            return False
     return StreamingResponse(
-        console_stream.stream(lambda: find_mc_container(instance_id), request.is_disconnected),
+        console_stream.while_allowed(
+            console_stream.stream(lambda: find_mc_container(instance_id), request.is_disconnected), logged_in),
         media_type="text/event-stream",
         # No buffering in nginx and the like, or the console arrives in lumps
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

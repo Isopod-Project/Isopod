@@ -12,13 +12,18 @@ Events:
 import asyncio
 import codecs
 import threading
+import time
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional
+from typing import AsyncGenerator, Awaitable, Callable, Optional
+
+import anyio
 
 # How often to look for a container that isn't running yet
 POLL_SECONDS = 1.0
 # A comment line every so often keeps proxies from closing a quiet stream
 HEARTBEAT_SECONDS = 15.0
+# How often to check that the login that opened the console still counts
+ACCESS_CHECK_SECONDS = 2.0
 # The dashboard's console doesn't keep more lines than this (CONSOLE_MAX_LINES in lib/console.ts)
 TAIL_LINES = 10_000
 
@@ -108,6 +113,31 @@ async def _pump(container, follow: bool):
                 stream.close()
             except Exception:
                 pass
+
+
+async def while_allowed(events: AsyncGenerator[str, None], allowed: Callable[[], Awaitable[bool]]) -> AsyncGenerator[str, None]:
+    """Pass events on until allowed() says no, also when none come. For a login that ends while the console is open (#327)."""
+    checked = time.monotonic()
+    upcoming = asyncio.ensure_future(anext(events, None))
+    try:
+        while True:
+            await asyncio.wait({upcoming}, timeout=ACCESS_CHECK_SECONDS)
+            if time.monotonic() - checked >= ACCESS_CHECK_SECONDS:
+                checked = time.monotonic()
+                if not await allowed():
+                    return
+            if upcoming.done():
+                item = upcoming.result()
+                if item is None:
+                    return
+                yield item
+                upcoming = asyncio.ensure_future(anext(events, None))
+    finally:
+        # Shielded: when the viewer leaves, Starlette cancels every await in here too
+        with anyio.CancelScope(shield=True):
+            upcoming.cancel()
+            await asyncio.gather(upcoming, return_exceptions=True)
+            await events.aclose()
 
 
 async def stream(find_container: Callable[[], object], is_disconnected: Callable[[], Awaitable[bool]]):
