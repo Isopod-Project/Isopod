@@ -237,6 +237,15 @@ class ModTests(ServerCase):
         for mods in asyncio.run(twice()):
             self.assertEqual([m["id"] for m in mods], ["worldedit"])
         self.assertEqual(self.asked, ["/v2/version_files", "/v2/projects"])
+        # One that began before the other's answer and comes for its own after it
+        main.record_cf_file(self.path, "worldedit", None, "modrinth_files")
+        link = main.link_listed_mods
+
+        async def late(*args):
+            await link(*args)
+            await link(*args)
+        with mock.patch.object(main, "link_listed_mods", new=late):
+            self.assertEqual(self.listed(), [("worldedit", file, True)])
         # The same file again after it was removed
         main.record_cf_file(self.path, "worldedit", None, "modrinth_files")
         self.assertEqual(self.listed(), [("worldedit", file, True)])

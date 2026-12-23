@@ -5987,12 +5987,13 @@ async def link_modrinth_files(client: httpx.AsyncClient, instance_path: str, mod
     return linked
 
 
-# What each server's mod list last asked Modrinth about, when, and whether it found something
-_links_looked_up: Dict[str, Tuple[tuple, float, bool]] = {}
+# What each server's mod list last asked Modrinth about, and when it found nothing
+_links_looked_up: Dict[str, Tuple[tuple, float]] = {}
 _link_locks: Dict[str, asyncio.Lock] = {}
 
-async def link_listed_mods(instance_path: str, mods_dir: str, mids: List[str]) -> bool:
-    """For a mod list that shows configured mods without a file: whether one of the files turned out to be theirs."""
+async def link_listed_mods(instance_path: str, mods_dir: str, mids: List[str], records: Dict[str, dict]) -> None:
+    """For a mod list that shows configured mods without a file: record it if one of the files turns out to be theirs.
+    records are the ones the list was made with."""
     def mod_files() -> List[Tuple[str, Optional[str]]]:
         found = []
         for entry in os.scandir(mods_dir) if os.path.isdir(mods_dir) else ():
@@ -6005,20 +6006,16 @@ async def link_listed_mods(instance_path: str, mods_dir: str, mids: List[str]) -
     try:
         files = await content_limits.run_bounded(mod_files, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
     except content_limits.ContentLimitError:
-        return False
+        return
     question = (sorted(mids), sorted(name for name, _ in files))
-    if not files:
-        return False
-    started = time.monotonic()
     # A second request for the list waits for the first one's answer
     async with _link_locks.setdefault(instance_path, asyncio.Lock()):
-        asked, when, found = _links_looked_up.get(instance_path, (None, 0.0, False))
-        # What was found is in the records, unless they changed since
-        if asked != question or when < (started if found else started - 600):
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                found = bool(await link_modrinth_files(client, instance_path, mods_dir, mids, files))
-            _links_looked_up[instance_path] = (question, time.monotonic(), found)
-        return found
+        asked, when = _links_looked_up.get(instance_path, (None, 0.0))
+        if not files or asked == question and time.monotonic() - when < 600 or modrinth_installed_files(instance_path) != records:
+            return
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            if not await link_modrinth_files(client, instance_path, mods_dir, mids, files):
+                _links_looked_up[instance_path] = (question, time.monotonic())
 
 
 @app.get("/api/instances/{instance_id}/mods")
@@ -6058,6 +6055,8 @@ async def list_instance_mods(instance_id: str):
                 pack_modrinth_by_file[str(pm["filename"]).lower()] = str(slug_or_id)
 
     # 1. Physical mod files on disk (offloaded to bounded worker pool with deadline, #222)
+    records = modrinth_installed_files(base_path)
+
     async def scan():
         scan_budget = content_limits.ArchiveBudget(
             max_members=content_limits.JAR_MAX_MEMBERS,
@@ -6074,7 +6073,7 @@ async def list_instance_mods(instance_id: str):
                 scan_budget,
                 m_enabled + m_disabled,
                 pack_modrinth_by_file,
-                modrinth_installed_files(base_path),
+                records,
                 timeout=content_limits.DEFAULT_METADATA_DEADLINE,
                 budget=scan_budget,
             )
@@ -6083,8 +6082,12 @@ async def list_instance_mods(instance_id: str):
 
     mods, seen_ids, unsure = await scan()
     without_file = [mid for mid in m_enabled + m_disabled if mid.lower() not in seen_ids or mid.lower() in unsure]
-    if without_file and mods and await link_listed_mods(base_path, mods_dir, without_file):
-        mods, seen_ids, unsure = await scan()
+    if without_file and mods:
+        await link_listed_mods(base_path, mods_dir, without_file, records)
+        # Another request can have linked them too
+        scanned, records = records, modrinth_installed_files(base_path)
+        if records != scanned:
+            mods, seen_ids, unsure = await scan()
 
     # 2. Correlate with docker-compose.yml environment mods (Modrinth)
     try:
@@ -6705,10 +6708,14 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
     downloaded, reasons = [], {}
     modrinth_records = modrinth_installed_files(path)
-    file_projects = await asyncio.to_thread(lambda: [rollback.project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files])
-    recorded = set(file_projects)
-    # Files from before Isopod recorded where they come from, or that didn't come from it
-    unknown = [file for file, project in zip(existing_files, file_projects) if not project]
+
+    def entries_without_file() -> Dict[str, str]:
+        projects = [rollback.project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files]
+        # Files from before Isopod recorded where they come from, or that didn't come from it
+        unknown = [file for file, project in zip(existing_files, projects) if not project]
+        return {entry: mid for entry in m_enabled + m_disabled for mid in [rollback.modrinth_entry_id(entry)]
+                if mid.lower() not in projects and not any(_is_from_project(name, jar_id, mid) for name, jar_id in unknown)}
+    without_file = await asyncio.to_thread(entries_without_file)
 
     async def record_modrinth(mid: str, file_path: str, project: Optional[str]) -> None:
         jar_id = (await content_limits.run_bounded(
@@ -6728,8 +6735,6 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
     async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
         # 1. Modrinth
-        without_file = {entry: mid for entry in m_enabled + m_disabled for mid in [rollback.modrinth_entry_id(entry)]
-                        if mid.lower() not in recorded and not any(_is_from_project(name, jar_id, mid) for name, jar_id in unknown)}
         linked = await link_modrinth_files(client, path, mods_dir, list(without_file.values()), existing_files)
         for entry, mid in without_file.items():
             if is_mod_on_disk(mid) if linked is None else mid.lower() in linked:
