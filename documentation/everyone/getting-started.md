@@ -24,6 +24,8 @@ The installer offers to install missing Docker components from Docker’s offici
 | --- | --- |
 | `--yes`, `-y` | Install missing Docker components and use defaults without prompts. |
 | `--data-dir PATH` | Choose an absolute server data path on first install (default `/DATA/AppData/isopod/servers`). |
+| `--port PORT` | Port of the dashboard (default `8000`). |
+| `--bind ADDRESS` | Only listen on this address of the machine, such as `127.0.0.1`. `all` listens on every address (default). |
 | `--install-dir PATH` | Choose the checkout directory (default `/opt/isopod`). |
 | `--ref REF` | Install a branch or tag (default `main`). |
 | `--docker-group USER` | Grant this user root-equivalent Docker access. Only choose an account you trust with root. |
@@ -43,7 +45,7 @@ The installer offers to install missing Docker components from Docker’s offici
    ```
    These steps use the host Docker daemon on Linux. On CasaOS, follow the [CasaOS guide](../CASAOS_INSTALL.md). On macOS, follow [Running on macOS](#-running-on-macos).
 3. **Open the Dashboard:**
-   Navigate to [http://localhost:8000](http://localhost:8000) in your web browser.
+   Navigate to [http://localhost:8000](http://localhost:8000) in your web browser. To use another port, see [Change the port or address](#change-the-port-or-address).
 
 Isopod prints its logo and version to the logs when it starts. If your log viewer shows codes like `[38;5;137m` around the logo, set the environment variable `NO_COLOR=1` to print it without color. The logo also stays pinned to the top of each server's console, in both Simplified and Verbose.
 
@@ -52,6 +54,27 @@ On Linux, host `docker ps` lists each running server and `docker logs <container
 The dashboard has root-equivalent access to the host through `/var/run/docker.sock`. Keep dashboard access private. Only forward your servers' game ports. Each server container runs unprivileged, with no Linux capabilities, a read-only root filesystem, its own RCON password and its own network, so the game port is the one part meant to face the internet. See the wiki's *How Server Containers Are Locked Down*. Server data defaults to `/DATA/AppData/isopod/servers`. To use another directory, set `ISOPOD_SERVERS_DIR` to its absolute host path in the repo's `.env` file. Use the real path if the directory is a symlink. Compose mounts it at the same path inside Isopod so the host daemon can mount each instance's data.
 
 Docker keeps the newest 20 to 30 MB of each server's log and of Isopod's own log, and drops anything older, so a noisy mod or a crash loop can't fill your disk. Older console output of a Java server is in its `logs` folder.
+
+### Change the port or address
+
+By default, the dashboard listens on port 8000 on every address of the machine. To change that, add either line to the `.env` file next to the Compose file. Updates keep this file.
+
+```
+ISOPOD_PORT=8080
+ISOPOD_BIND=127.0.0.1
+```
+
+Then run the start command again, for example `docker compose up -d`. With the Linux installer, run it with `--port` or `--bind` once; it checks that the port is free, saves both in `.env`, and keeps them on later runs. CasaOS doesn't read `.env`; change the port in the app's settings there.
+
+`ISOPOD_BIND` is one IP address of the machine (put an IPv6 address in square brackets, as in `[::1]`):
+
+- `127.0.0.1`: only programs on the machine itself can open the dashboard, such as a reverse proxy, `tailscale serve` or an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 you@server`).
+- The machine's VPN address, such as `100.64.0.5` for Tailscale: the dashboard is only at the address your VPN gives the machine. The VPN has to be connected before Docker starts Isopod. If it often isn't after a reboot, use `127.0.0.1` with `tailscale serve` instead.
+- Its LAN address: the dashboard is only at that address. Give the machine a fixed address in your router first.
+
+With a VPN or LAN address, any device that can send traffic to that address can still open the login page, also from another network that is routed to it. Use a firewall or your VPN's access rules to choose which devices may.
+
+This only changes the dashboard. The ports of Minecraft servers stay reachable.
 
 ## Migrate from Docker-in-Docker on Linux
 

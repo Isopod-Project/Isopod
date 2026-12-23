@@ -11,6 +11,9 @@
 # Options:
 #   --yes                 answer yes to every question (installs Docker if it's missing)
 #   --data-dir PATH       where server data lives (default /DATA/AppData/isopod/servers)
+#   --port PORT           port of the dashboard (default 8000)
+#   --bind ADDRESS        only listen on this address of the machine, such as 127.0.0.1 or its
+#                         VPN address. "all" listens on every address (the default)
 #   --install-dir PATH    where the Isopod code goes (default /opt/isopod)
 #   --ref REF             Isopod git tag or branch to install (default below)
 #   --docker-group USER   add USER to the docker group without asking
@@ -22,12 +25,13 @@ ISOPOD_REPO="https://github.com/Isopod-Project/Isopod.git"
 ISOPOD_REF="main"
 INSTALL_DIR="/opt/isopod"
 DEFAULT_DATA_DIR="/DATA/AppData/isopod/servers"
-DASHBOARD_PORT=8000
 # Docker's apt signing key: https://docs.docker.com/engine/install/ubuntu/
 DOCKER_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 
 ASSUME_YES=false
 DATA_DIR=""
+PORT_OPTION=""
+BIND_OPTION=""
 GROUP_USER=""
 OFFER_GROUP=true
 
@@ -41,6 +45,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --yes|-y) ASSUME_YES=true ;;
         --data-dir) DATA_DIR="${2:?--data-dir needs a path}"; shift ;;
+        --port) PORT_OPTION="${2:?--port needs a port}"; shift ;;
+        --bind) BIND_OPTION="${2:?--bind needs an address}"; shift ;;
         --install-dir) INSTALL_DIR="${2:?--install-dir needs a path}"; shift ;;
         --ref) ISOPOD_REF="${2:?--ref needs a tag or branch}"; shift ;;
         --docker-group) GROUP_USER="${2:?--docker-group needs a user}"; shift ;;
@@ -229,6 +235,8 @@ say "Server data: $DATA_DIR"
 
 if [ -z "$saved_dir" ]; then
     touch "$ENV_FILE"
+    # Its last line may not end with a newline
+    [ -z "$(tail -c 1 "$ENV_FILE")" ] || printf '\n' >> "$ENV_FILE"
     printf 'ISOPOD_SERVERS_DIR=%s\n' "$DATA_DIR" >> "$ENV_FILE"
 fi
 chmod 600 "$ENV_FILE"
@@ -237,20 +245,117 @@ if grep -q '^COMPOSE_FILE=' "$ENV_FILE" 2>/dev/null; then
     die "$ENV_FILE sets COMPOSE_FILE, which picks another setup. Remove that line to use host Docker, then run this script again."
 fi
 
+# --- Port and address ---------------------------------------------------------------
+
+step "Checking the dashboard's port"
+# Compose reads and checks the settings in .env. The options win over them, and variables of
+# the same names in this shell don't count.
+settings=(env -u ISOPOD_PORT -u ISOPOD_BIND)
+case "$PORT_OPTION" in *[!0-9]*) die "--port needs a number from 1 to 65535, not '$PORT_OPTION'." ;; esac
+[ -z "$PORT_OPTION" ] || settings+=("ISOPOD_PORT=$PORT_OPTION")
+case "$BIND_OPTION" in
+    "") ;;
+    all) settings+=("ISOPOD_BIND=") ;;
+    # Compose needs IPv6 addresses in brackets
+    \[*\]) settings+=("ISOPOD_BIND=$BIND_OPTION") ;;
+    *:*) settings+=("ISOPOD_BIND=[$BIND_OPTION]") ;;
+    *) settings+=("ISOPOD_BIND=$BIND_OPTION") ;;
+esac
+compose() { (cd "$INSTALL_DIR" && "${settings[@]}" docker compose -f compose.yml "$@"); }
+
+bad_port="The dashboard's port has to be a number from 1 to 65535, and its address an IP address of this machine, such as 127.0.0.1. Check --port and --bind, or ISOPOD_PORT and ISOPOD_BIND in $ENV_FILE."
+config="$(compose config 2>&1)" || die "$bad_port
+Docker Compose says: $config"
+config_value() { printf '%s\n' "$config" | awk -v key="$1:" '$1 == key { gsub(/["'\'']/, "", $2); print $2; exit }'; }
+DASHBOARD_PORT="$(config_value published)"
+DASHBOARD_BIND="$(config_value host_ip)"
+case "$DASHBOARD_PORT" in ""|0*|*[!0-9]*) die "$bad_port" ;; esac
+
+wildcard() { case "$1" in ""|"*"|0.0.0.0|::) return 0 ;; *) return 1 ;; esac; }
+if ! wildcard "$DASHBOARD_BIND"; then
+    case "$DASHBOARD_BIND" in
+        127.*|::1) ;;
+        *) ip -o addr show 2>/dev/null | awk -v want="$DASHBOARD_BIND" '{ sub("/.*", "", $4); if ($4 == want) found = 1 } END { exit !found }' ||
+            die "This machine doesn't have the address $DASHBOARD_BIND now, so the dashboard can't listen on it. If it's a VPN address, connect the VPN first. 'ip addr' lists the addresses." ;;
+    esac
+fi
+
+# What a browser or curl on this machine uses to reach it
+case "$DASHBOARD_BIND" in
+    ""|0.0.0.0) LOCAL_HOST=127.0.0.1 ;;
+    ::) LOCAL_HOST="[::1]" ;;
+    *:*) LOCAL_HOST="[$DASHBOARD_BIND]" ;;
+    *) LOCAL_HOST="$DASHBOARD_BIND" ;;
+esac
+
+# Who listens on the port already, as "address name" lines
+published='{{ $name := .Name }}{{ range $port, $hosts := .NetworkSettings.Ports }}{{ range $hosts }}{{ $port }} {{ .HostPort }} {{ .HostIp }} {{ $name }}{{ println }}{{ end }}{{ end }}'
+containers_on_port() {
+    docker ps -q | xargs -r docker container inspect -f "$published" 2>/dev/null |
+        awk -v port="$DASHBOARD_PORT" '$1 ~ /\/tcp$/ && $2 == port { sub("^/", "", $4); print $3, $4 }' || true
+}
+programs_on_port() {
+    command -v ss >/dev/null 2>&1 || return 0
+    ss -Hltn "sport = :$DASHBOARD_PORT" 2>/dev/null |
+        awk '{ sub(/:[0-9]+$/, "", $4); gsub(/[][]/, "", $4); sub(/%.*/, "", $4); print $4, "-" }' || true
+}
+own=" "
+in_use="$(containers_on_port)"
+while read -r address name; do
+    [ "$name" = isopod ] && own="$own$address "
+done <<< "$in_use"
+in_use="$in_use
+$(programs_on_port)"
+while read -r address name; do
+    [ -n "$address" ] && [ "$name" != isopod ] || continue
+    # Docker's own listener for the dashboard that runs now
+    [ "$name" = - ] && case "$own" in *" $address "*) continue ;; esac
+    wildcard "$DASHBOARD_BIND" || wildcard "$address" || [ "$address" = "$DASHBOARD_BIND" ] || continue
+    [ "$name" = - ] && who="Another program ('sudo ss -ltnp' shows which)" || who="The Docker container '$name'"
+    die "$who already uses port $DASHBOARD_PORT. Pick another one, for example: sudo bash $0 --port $((DASHBOARD_PORT < 65000 ? DASHBOARD_PORT + 1 : 8001))"
+done <<< "$in_use"
+if wildcard "$DASHBOARD_BIND"; then say "Port $DASHBOARD_PORT on every address of this machine."; else say "Port $DASHBOARD_PORT on $DASHBOARD_BIND only."; fi
+
+save_port_settings() {
+    local file tmp bind="$DASHBOARD_BIND"
+    file="$(realpath "$ENV_FILE")"
+    case "$bind" in *:*) bind="[$bind]" ;; esac
+    tmp="$(mktemp "$file.XXXXXX")"
+    awk -v port="$PORT_OPTION" -v bind="$BIND_OPTION" '
+        port != "" && /^[ \t]*(export[ \t]+)?ISOPOD_PORT[ \t]*[=:]/ { next }
+        bind != "" && /^[ \t]*(export[ \t]+)?ISOPOD_BIND[ \t]*[=:]/ { next }
+        { print }' "$file" > "$tmp"
+    if [ -n "$PORT_OPTION" ]; then printf 'ISOPOD_PORT=%s\n' "$DASHBOARD_PORT" >> "$tmp"; fi
+    if [ -n "$BIND_OPTION" ]; then printf 'ISOPOD_BIND=%s\n' "$bind" >> "$tmp"; fi
+    chown --reference="$file" "$tmp"
+    chmod --reference="$file" "$tmp"
+    mv "$tmp" "$file"
+}
+
 # --- Start --------------------------------------------------------------------------
 
 step "Starting Isopod"
 say "Building the dashboard image. The first build takes a few minutes."
+start_failed() {
+    # .env still has the settings from before, so go back to those
+    if [ -n "$PORT_OPTION$BIND_OPTION" ] && [ -n "$existing_dir" ]; then
+        say "Going back to the port and address from before."
+        settings=(env -u ISOPOD_PORT -u ISOPOD_BIND)
+        compose up -d isopod || true
+    fi
+    die "$1"
+}
 # Only the dashboard container is (re)created. Servers are separate Compose projects and keep running.
-(cd "$INSTALL_DIR" && docker compose -f compose.yml up -d --build isopod)
+compose up -d --build isopod || start_failed "Docker couldn't start the dashboard. The reason is above."
 
 say "Waiting for the dashboard to answer..."
 ready=false
 for _ in $(seq 1 90); do
-    if curl -fsS -o /dev/null "http://127.0.0.1:${DASHBOARD_PORT}/api/health" 2>/dev/null; then ready=true; break; fi
+    if curl --noproxy '*' -fsS -o /dev/null "http://${LOCAL_HOST}:${DASHBOARD_PORT}/api/health" 2>/dev/null; then ready=true; break; fi
     sleep 2
 done
-$ready || die "The dashboard didn't answer within 3 minutes. Check 'docker logs isopod'."
+$ready || start_failed "The dashboard didn't answer within 3 minutes. Check 'docker logs isopod'."
+if [ -n "$PORT_OPTION$BIND_OPTION" ]; then save_port_settings; fi
 
 # --- docker group -------------------------------------------------------------------
 
@@ -278,10 +383,17 @@ fi
 
 # --- Done ---------------------------------------------------------------------------
 
-lan_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
+lan_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
 step "Isopod is running"
-say "Dashboard:  http://localhost:${DASHBOARD_PORT}"
-[ -n "$lan_ip" ] && say "From another device on your network:  http://${lan_ip}:${DASHBOARD_PORT}"
+case "$DASHBOARD_BIND" in
+    ""|0.0.0.0)
+        say "Dashboard:  http://localhost:${DASHBOARD_PORT}"
+        [ -z "$lan_ip" ] || say "From another device on your network:  http://${lan_ip}:${DASHBOARD_PORT}" ;;
+    127.*|::1)
+        say "Dashboard:  http://${LOCAL_HOST}:${DASHBOARD_PORT}"
+        say "Only this machine can open it. Other devices need a reverse proxy, a VPN service or an SSH tunnel on it." ;;
+    *) say "Dashboard:  http://${LOCAL_HOST}:${DASHBOARD_PORT}" ;;
+esac
 if [ -f "$DATA_DIR/.isopod_setup_code" ]; then
     say ""
     say "First visit: the dashboard asks for a one-time setup code. Show it with:"

@@ -13,7 +13,9 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - "8000:8000"
+      # Port and address of the dashboard: set ISOPOD_PORT and ISOPOD_BIND in .env (by default, port
+      # 8000 on every address)
+      - "${ISOPOD_BIND:+${ISOPOD_BIND}:}${ISOPOD_PORT:-8000}:8000"
     volumes:
       - type: bind
         source: /var/run/docker.sock
