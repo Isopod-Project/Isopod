@@ -30,6 +30,12 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def tls_client(root_certificate: str = None) -> ssl.SSLContext:
+    context = ssl.create_default_context(cadata=root_certificate)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 class Client:
     """Talks to 127.0.0.1 under any host name, as a browser would after looking the name up."""
 
@@ -135,7 +141,7 @@ def walk(compose, https_port: int, http_port: int, direct_port: int) -> None:
     while time.monotonic() < deadline and "BEGIN CERTIFICATE" not in root_certificate:
         root_certificate = compose("exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt", fail=False)
         time.sleep(0.5)
-    site = Client(https_port, ssl.create_default_context(cadata=root_certificate))
+    site = Client(https_port, tls_client(root_certificate))
     status, answer = 0, ""
     while time.monotonic() < deadline and status != 200:
         try:
@@ -145,7 +151,7 @@ def walk(compose, https_port: int, http_port: int, direct_port: int) -> None:
         time.sleep(0 if status == 200 else 0.5)
     check("HTTPS works with a certificate this client trusts", status == 200, answer)
     try:
-        Client(https_port, ssl.create_default_context()).request("GET", "/api/health")
+        Client(https_port, tls_client()).request("GET", "/api/health")
         trusted = True
     except ssl.SSLCertVerificationError:
         trusted = False
