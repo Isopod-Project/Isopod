@@ -15,3 +15,5 @@ verbose_ssh.txt
 isopod.tar
 **/data
 **/servers
+
+certs

@@ -134,8 +134,8 @@ Add the result to the release notes, for example: `BugHunter hunt: passed (0 hig
 
 These are by design for now and are tracked separately:
 
-- First-run setup is open: until the admin account exists, anyone who can reach port 8000 can create it.
-- Isopod serves plain HTTP, so logins and session cookies aren't encrypted in transit.
+- First-run setup only needs the one-time setup code, which everyone who can read the container's log or the servers folder can see (#228).
+- Isopod serves plain HTTP, so logins and session cookies aren't encrypted in transit unless a proxy adds HTTPS (`docker/isopod-compose.https.yml`, #229).
 - The container runs its own Docker daemon. Since #145 it isn't privileged, but `SYS_ADMIN` with seccomp and AppArmor off is still enough to reach the host. See [ADR 0001](adr/0001-unprivileged-docker-in-docker.md).
 
 `SECURITY.md` tells users not to expose port 8000 for these reasons.

@@ -32,3 +32,5 @@ services:
       DOCKER_HOST: unix:///var/run/docker.sock
       SERVERS_DIR: ${ISOPOD_SERVERS_DIR:-/DATA/AppData/isopod/servers}
       CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
+      # The address people open when a proxy adds HTTPS, such as https://isopod.example.com
+      ISOPOD_PUBLIC_URL: ${ISOPOD_PUBLIC_URL:-}
