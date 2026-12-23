@@ -119,12 +119,13 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
 
   test("the sidebar shows the configured address for a Bedrock server", async ({ page }) => {
     await openEdit(page, { TYPE: "BEDROCK" }, { type: "BEDROCK", port: 19132, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
-    await expect(page.locator('div[title="Click to copy server address"]')).toContainText("192.168.1.20:19132")
+    // Bedrock servers send players to this one address, so the others aren't offered
+    await expect(page.getByRole("complementary").getByRole("group", { name: "Server addresses" }).getByRole("button", { name: /^Copy/ })).toHaveText("Address192.168.1.20:19132")
   })
 
   test("the sidebar shows the Bedrock address of a cross-play server", async ({ page }) => {
     await openEdit(page, { TYPE: "PAPER" }, { type: "PAPER", port: 25565, bedrock_port: 19133, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
-    await expect(page.getByTestId("bedrock-address")).toContainText("192.168.1.20:19133")
+    await expect(page.getByRole("complementary").getByRole("button", { name: "Copy Bedrock address 192.168.1.20:19133" })).toBeVisible()
   })
 })
 

@@ -9,6 +9,7 @@ export const MOCK_INSTANCES = [
 
 export const MOCK_SETTINGS = {
   bedrockAddress: "",
+  lanAddress: "",
   theme: "Dark",
   language: "en",
   autoRefresh: false,

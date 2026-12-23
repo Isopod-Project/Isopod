@@ -9,6 +9,7 @@ import tempfile
 import asyncio
 import contextlib
 import functools
+import ipaddress
 import unicodedata
 import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends, Query
@@ -51,6 +52,7 @@ from . import security
 from . import autopause
 from . import auth
 from . import tours
+from .public_address import PublicAddress
 from . import trash
 from . import banner
 from . import self_update
@@ -605,9 +607,15 @@ def rename_group(group_name: str, req: RenameGroupRequest):
 async def get_instance_status(instance_id: str):
     """Pull real running status of the Docker containers for an instance."""
     status = dict(await shared_docker_check(read_instance_status, instance_id))
-    status["public_ip"] = await get_public_ip()
+    # Left out until it's looked up, and None if that failed. This never waits for the lookup.
+    public = public_address.known()
+    if public:
+        status["public_ip"] = public.best
     # The address Bedrock players join on: the Bedrock Address setting, else the public IP
-    status["bedrock_address"] = (await bedrock_advertise_address() or status["public_ip"]) if status["bedrock_port"] else None
+    if status["bedrock_port"]:
+        custom = bedrock_address_setting()
+        if custom or public:
+            status["bedrock_address"] = custom or public.ipv4
     return status
 
 # The dashboard asks for every server's status and resources every few seconds. The checks have
@@ -2528,6 +2536,8 @@ DEFAULT_SETTINGS = {
     "backupsPath": "",
     # The IP Bedrock players are told to connect to; empty means the public IP (#176)
     "bedrockAddress": "",
+    # What players on the same network connect to. Empty: the address the dashboard is opened with.
+    "lanAddress": "",
     # "instance" (Prism Launcher style) or "console" (console on the main page) (#210)
     "layout": "instance"
 }
@@ -2544,6 +2554,25 @@ def health():
     """Cheap liveness check the dashboard polls to notice a lost connection."""
     return {"ok": True}
 
+HOST_NAME_RE = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*")
+
+def lan_address(value: Any) -> str:
+    """The LAN Address setting, checked: an IP address or a host name that other computers can use."""
+    address = str(value or "").strip().removeprefix("[").removesuffix("]")
+    if not address:
+        return ""
+    try:
+        ip = ipaddress.ip_address(address)
+        usable = not (ip.is_loopback or ip.is_unspecified)
+    except ValueError:
+        # Four numbers that aren't an address are a typo
+        usable = bool(HOST_NAME_RE.fullmatch(address)) and not re.fullmatch(r"[0-9.]+", address) \
+            and not re.fullmatch(r"(.*\.)?localhost", address.lower())
+    if not usable:
+        raise HTTPException(status_code=400, detail="LAN address must be an IP address, like 192.168.1.20, or a name, "
+                                                    "like minecraft.local, that other devices on your network can use. Leave out the port.")
+    return address
+
 @app.get("/api/settings")
 def get_settings():
     return {**DEFAULT_SETTINGS, **(state_files.read(get_settings_path()) or {})}
@@ -2558,6 +2587,8 @@ def update_settings(new_settings: Dict[str, Any]):
     bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
     if bedrock_address and not bedrock.valid_address(bedrock_address):
         raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
+    if "lanAddress" in new_settings:
+        new_settings["lanAddress"] = lan_address(new_settings["lanAddress"])
     if new_settings.get("layout", "instance") not in ("instance", "console"):
         raise HTTPException(status_code=400, detail="Layout must be instance or console.")
     if "bedrockAddress" in new_settings:
@@ -2608,52 +2639,21 @@ VERSION_MANIFEST_URL = "https://launchermeta.mojang.com/mc/game/version_manifest
 cached_versions = {"time": 0, "data": None}
 # Cache for mod metadata to avoid hitting APIs too hard
 mod_metadata_cache = {} 
-cached_public_ip = {"time": 0, "ip": None}
-
-async def get_public_ip():
-    global cached_public_ip
-    now = time.time()
-    if cached_public_ip["ip"] and (now - cached_public_ip["time"] < 3600):
-        return cached_public_ip["ip"]
-    
-    try:
-        async with httpx.AsyncClient() as client:
-            res = await client.get("https://api64.ipify.org?format=json")
-            data = res.json()
-            cached_public_ip = {"time": now, "ip": data["ip"]}
-            return data["ip"]
-    except Exception as e:
-        print(f"Error fetching public IP: {e}")
-        return "127.0.0.1" # Fallback
-
-cached_public_ipv4 = {"time": 0, "ip": None}
-
+public_address = PublicAddress()
 
 async def get_public_ipv4() -> Optional[str]:
-    """The public IPv4 address, or None if it can't be looked up. Docker publishes Bedrock ports over IPv4."""
-    global cached_public_ipv4
-    now = time.time()
-    # A failed lookup is retried after 5 minutes, so status polls don't each wait on it offline
-    if now - cached_public_ipv4["time"] < (3600 if cached_public_ipv4["ip"] else 300):
-        return cached_public_ipv4["ip"]
-    ip = None
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            ip = (await client.get("https://api.ipify.org?format=json")).json()["ip"]
-        if not bedrock.valid_address(ip):
-            ip = None
-    except Exception as e:
-        print(f"Error fetching public IPv4 address: {e}")
-    cached_public_ipv4 = {"time": now, "ip": ip}
-    return ip
+    """The public IPv4 address, or None if it can't be looked up."""
+    return (await public_address.get()).ipv4
+
+
+def bedrock_address_setting() -> Optional[str]:
+    custom = str(get_settings().get("bedrockAddress") or "").strip()
+    return custom if custom and bedrock.valid_address(custom) else None
 
 
 async def bedrock_advertise_address() -> Optional[str]:
     """The IP Bedrock servers tell players to connect to: the Bedrock Address setting, else the public IPv4."""
-    custom = str(get_settings().get("bedrockAddress") or "").strip()
-    if custom and bedrock.valid_address(custom):
-        return custom
-    return await get_public_ipv4()
+    return bedrock_address_setting() or await get_public_ipv4()
 
 
 @app.get("/api/meta/versions")

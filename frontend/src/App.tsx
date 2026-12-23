@@ -5,6 +5,8 @@ import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
 import { HelpButton } from "./components/HelpButton";
+import { ServerAddresses } from "./components/ServerAddresses";
+import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
 import { useTours } from "./components/useTours";
 import { WELCOME_TOUR, type TourActions } from "./lib/tours";
@@ -75,8 +77,9 @@ interface InstanceStatus {
    port?: number;
    // Port (TCP and UDP) Bedrock players join on; set for Bedrock servers and Java servers with cross-play
    bedrock_port?: number | null;
+   // Null if they couldn't be looked up, left out until they are
    bedrock_address?: string | null;
-   public_ip?: string;
+   public_ip?: string | null;
    last_online?: number;
    containers: unknown[];
    startup_status?: string;
@@ -521,6 +524,7 @@ export default function App() {
       dockerSocket: '/var/run/docker.sock',
       backupsPath: '',
       bedrockAddress: '',
+      lanAddress: '',
       layout: 'instance' as 'instance' | 'console'
    });
    const [originalGlobalSettings, setOriginalGlobalSettings] = useState("");
@@ -530,6 +534,8 @@ export default function App() {
    const [newWhitelistUser, setNewWhitelistUser] = useState("");
    const [whitelistProblem, setWhitelistProblem] = useState<LookupProblem>("");
    const hasPendingWhitelistUser = Boolean(newWhitelistUser.trim() && !globalSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim()));
+   // What's saved, not what's being typed in Settings
+   const [savedLanAddress, setSavedLanAddress] = useState("");
    const globalSettingsDirty = JSON.stringify(globalSettings) !== originalGlobalSettings || hasPendingWhitelistUser;
    const [whitelistPreview, setWhitelistPreview] = useState<{ name: string, uuid: string } | null>(null);
    const [isVerifyingUser, setIsVerifyingUser] = useState(false);
@@ -3082,6 +3088,13 @@ export default function App() {
       setSettingsTab(tab);
    };
 
+   // Opens Settings with the cursor in the LAN Address field
+   const [focusLanAddress, setFocusLanAddress] = useState(false);
+   const setLanAddress = () => {
+      openSettings();
+      setFocusLanAddress(true);
+   };
+
    // A CurseForge error that a key in Settings would fix offers to open that tab (#178)
    const showCurseForgeError = async (message: string, title: string) => {
       if (!isCurseForgeKeyError(message)) {
@@ -3097,6 +3110,7 @@ export default function App() {
          if (res.ok) {
             const data = await res.json();
             setGlobalSettings(data);
+            setSavedLanAddress(data.lanAddress || "");
             if (data.defaultMemory) setNewMemory(data.defaultMemory);
             if (data.defaultLoader) setSelectedAddLoader(data.defaultLoader.toUpperCase());
             if (data.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(data.defaultWhitelistEnabled);
@@ -3119,13 +3133,15 @@ export default function App() {
          setGlobalSettings(JSON.parse(originalGlobalSettings));
       }
       setNewWhitelistUser("");
+      setFocusLanAddress(false);
       setIsSettingsModalOpen(false);
    };
 
    const handleSaveGlobalSettings = async () => {
       setIsSavingGlobal(true);
       const savedBefore = originalGlobalSettings;
-      let updatedSettings = { ...globalSettings };
+      let updatedSettings = { ...globalSettings, lanAddress: (globalSettings.lanAddress || "").trim().replace(/^\[|\]$/g, "") };
+      setGlobalSettings(updatedSettings);
       if (newWhitelistUser.trim() && !updatedSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim())) {
          updatedSettings.defaultWhitelistUsers = [...updatedSettings.defaultWhitelistUsers, newWhitelistUser.trim()];
          setGlobalSettings(updatedSettings);
@@ -3143,6 +3159,7 @@ export default function App() {
             throw new Error(data.detail || "Failed to save global settings");
          }
          setOriginalGlobalSettings(JSON.stringify(updatedSettings));
+         setSavedLanAddress(updatedSettings.lanAddress);
          if (updatedSettings.showSnapshots !== undefined) {
             setVersionFilters(prev => ({ ...prev, Snapshots: !!updatedSettings.showSnapshots }));
          }
@@ -3422,8 +3439,15 @@ export default function App() {
    // Commands go over RCON, so they work from the moment it's up; the status poll is the fallback
    const commandsAccepted = !!selectedStatus?.is_running && (!!selectedStatus?.is_ready || !!(selectedId && commandsReady[selectedId]));
    const serverStopping = selectedStatus?.startup_status === "Stopping...";
-   const bedrockAddress = selectedStatus?.bedrock_address ?? selectedStatus?.public_ip;
-   const serverAddress = isBedrockType(selectedStatus?.type) ? bedrockAddress : selectedStatus?.public_ip;
+   const detectedLanAddress = lanAddressFrom(window.location.hostname);
+   const addressInfo: ServerAddressInfo | null = selectedStatus && {
+      port: selectedStatus.port,
+      publicIp: selectedStatus.public_ip,
+      bedrockAddress: selectedStatus.bedrock_address,
+      bedrockPort: selectedStatus.bedrock_port,
+      isBedrock: isBedrockType(selectedStatus.type),
+      lan: savedLanAddress || detectedLanAddress,
+   };
    // Read when User Management opens; drives the Banned Players list and each row's Ban/Unban button
    const banList = useBans(selectedId ?? undefined);
 
@@ -4246,40 +4270,7 @@ export default function App() {
                   </div>
 
                   <div className="mt-auto p-4 bg-raised border-t border-line space-y-3">
-                     {serverAddress && (
-                        <div
-                           onClick={() => copyToClipboard(`${serverAddress}:${selectedStatus?.port || 25565}`, 'sidebar')}
-                           className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-hover p-1.5 -mx-1.5 rounded-md transition group"
-                           title="Click to copy server address"
-                        >
-                           <span className="flex items-center gap-1 text-faint uppercase font-bold tracking-wider">
-                              Address
-                              <HelpButton topic="networking" className="text-faint" iconClassName="w-3 h-3" />
-                           </span>
-                           <div className="flex items-center gap-1.5">
-                              <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar' ? 'text-ok' : 'text-ok group-hover:underline'}`}>
-                                 {copiedId === 'sidebar' ? 'COPIED!' : `${serverAddress}:${selectedStatus?.port || 25565}`}
-                              </span>
-                              <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar' ? 'text-ok' : 'text-faint group-hover:text-ok'} mt-[-2px]`} />
-                           </div>
-                        </div>
-                     )}
-                     {bedrockAddress && selectedStatus?.bedrock_port && !isBedrockType(selectedStatus.type) && (
-                        <div
-                           onClick={() => copyToClipboard(`${bedrockAddress}:${selectedStatus.bedrock_port}`, 'sidebar-bedrock')}
-                           className="flex items-center justify-between text-[11px] cursor-pointer hover:bg-hover p-1.5 -mx-1.5 rounded-md transition group"
-                           title="Bedrock players join with this address and port (TCP and UDP)"
-                           data-testid="bedrock-address"
-                        >
-                           <span className="text-faint uppercase font-bold tracking-wider">Bedrock</span>
-                           <div className="flex items-center gap-1.5">
-                              <span className={`font-mono font-bold transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-ok' : 'text-ok group-hover:underline'}`}>
-                                 {copiedId === 'sidebar-bedrock' ? 'COPIED!' : `${bedrockAddress}:${selectedStatus.bedrock_port}`}
-                              </span>
-                              <Copy className={`w-2.5 h-2.5 transition-colors ${copiedId === 'sidebar-bedrock' ? 'text-ok' : 'text-faint group-hover:text-ok'} mt-[-2px]`} />
-                           </div>
-                        </div>
-                     )}
+                     {addressInfo && <ServerAddresses variant="lines" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={setLanAddress} />}
                      <div className="flex items-center justify-between text-[11px]">
                         <span className="text-faint uppercase font-bold tracking-wider">Version</span>
                         <span className="text-accent-text font-mono font-bold bg-accent-line/10 px-2 py-0.5 rounded border border-accent-line/20">
@@ -8155,8 +8146,6 @@ export default function App() {
 
                      const version = config.environment?.["VERSION"] || status?.version || "Unknown";
                      const loader = config.environment?.["TYPE"] || "VANILLA";
-                     const port = status?.port || config.environment?.["SERVER_PORT"] || 25565;
-                     const address = `${serverAddress}:${port}`;
 
                      return (
                         <div role="region" aria-label="Server controls" className="bg-inset border-t border-line px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
@@ -8221,35 +8210,7 @@ export default function App() {
                                     <span className="text-soft">{version}</span>
                                  </div>
 
-                                 {/* Address Pill */}
-                                 {serverAddress && (
-                                    <button
-                                       onClick={() => copyToClipboard(address, 'statusBar')}
-                                       className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface hover:bg-hover-soft border border-line hover:border-line-strong text-[11px] font-mono transition group"
-                                       title="Click to copy server address"
-                                    >
-                                       <span className="text-faint font-bold text-[10px]">IP:</span>
-                                       <span className={copiedId === 'statusBar' ? 'text-ok font-bold' : 'text-soft'}>
-                                          {copiedId === 'statusBar' ? 'COPIED!' : address}
-                                       </span>
-                                       <Copy className={`w-3 h-3 ${copiedId === 'statusBar' ? 'text-ok' : 'text-faint group-hover:text-accent-text'}`} />
-                                    </button>
-                                 )}
-
-                                 {/* Bedrock players' address when cross-play is on */}
-                                 {bedrockAddress && status?.bedrock_port && !isBedrockType(status.type) && (
-                                    <button
-                                       onClick={() => copyToClipboard(`${bedrockAddress}:${status.bedrock_port}`, 'statusBarBedrock')}
-                                       className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface hover:bg-hover-soft border border-line hover:border-line-strong text-[11px] font-mono transition group"
-                                       title="Bedrock players join with this address and port (TCP and UDP)"
-                                    >
-                                       <span className="text-faint font-bold text-[10px]">BEDROCK:</span>
-                                       <span className={copiedId === 'statusBarBedrock' ? 'text-ok font-bold' : 'text-soft'}>
-                                          {copiedId === 'statusBarBedrock' ? 'COPIED!' : `${bedrockAddress}:${status.bedrock_port}`}
-                                       </span>
-                                       <Copy className={`w-3 h-3 ${copiedId === 'statusBarBedrock' ? 'text-ok' : 'text-faint group-hover:text-accent-text'}`} />
-                                    </button>
-                                 )}
+                                 {addressInfo && <ServerAddresses variant="pills" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={setLanAddress} />}
                               </div>
 
                               {/* Right: Quick Action Controls */}
@@ -8592,6 +8553,21 @@ export default function App() {
                                        placeholder="/servers/<instance>/backups"
                                        value={globalSettings.backupsPath || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, backupsPath: e.target.value })}
+                                       className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
+                                    />
+                                 </div>
+                                 <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
+                                    <label htmlFor="lan-address" className="font-bold text-sm">LAN Address</label>
+                                    <span className="text-xs text-faint">
+                                       What players on your own network connect to, like 192.168.1.20 or a name like minecraft.local. Leave empty to use the address you open the dashboard with. Isopod only shows it; it doesn't change your servers.
+                                    </span>
+                                    <input
+                                       id="lan-address"
+                                       autoFocus={focusLanAddress}
+                                       type="text"
+                                       placeholder={detectedLanAddress ? `${detectedLanAddress} (automatic)` : "Not detected"}
+                                       value={globalSettings.lanAddress || ""}
+                                       onChange={(e) => setGlobalSettings({ ...globalSettings, lanAddress: e.target.value })}
                                        className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>

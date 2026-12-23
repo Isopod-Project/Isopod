@@ -15,6 +15,7 @@ import httpx
 import yaml
 from fastapi import HTTPException
 
+from backend.public_address import Address
 from backend import main, server_operations
 
 SERVICE = {"image": "itzg/minecraft-server:java21", "ports": ["25565:25565"], "volumes": ["./data:/data"],
@@ -51,7 +52,7 @@ class ServerCase(unittest.TestCase):
         self.enterContext(mock.patch.object(main, "SERVERS_DIR", self.folder))
         self.enterContext(mock.patch.object(main, "get_settings", return_value={}))
         self.enterContext(mock.patch.object(main.server_hardening, "prepare_data_dir"))
-        self.enterContext(mock.patch.object(main, "get_public_ip", new=mock.AsyncMock(return_value="203.0.113.5")))
+        self.enterContext(mock.patch.object(main.public_address, "known", return_value=Address("203.0.113.5", "203.0.113.5")))
         self.docker = mock.MagicMock()
         self.docker.containers.list.return_value = []
         self.enterContext(mock.patch.object(main, "get_docker_client", return_value=self.docker))
