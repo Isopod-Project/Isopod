@@ -221,11 +221,11 @@ function ActiveLogins({ version }: { version: number }) {
    };
 
    const others = (logins || []).filter((login) => !login.current);
-   const buttonClass = "shrink-0 px-3 py-1.5 rounded-lg border border-[#3A3A3A] hover:bg-[#333] text-sm font-bold disabled:opacity-50";
+   const buttonClass = "max-w-full px-3 py-1.5 rounded-lg border border-[#3A3A3A] hover:bg-[#333] text-sm font-bold disabled:opacity-50";
    return (
       <section aria-labelledby="active-logins" className="space-y-3 p-4 bg-[#242424] rounded-lg border border-[#333]">
-         <div className="flex items-center justify-between gap-3">
-            <div className="flex flex-col">
+         <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col flex-1 basis-40 min-w-0">
                <h4 id="active-logins" className="font-bold text-sm">Active logins</h4>
                <span className="text-xs text-neutral-500">Browsers that are logged in to this dashboard. If you don't know one, sign it out and change your password.</span>
             </div>
@@ -243,9 +243,9 @@ function ActiveLogins({ version }: { version: number }) {
          {logins && (
             <ul className="divide-y divide-[#333]">
                {logins.map((login) => (
-                  <li key={login.id} className="flex items-center gap-3 py-2">
+                  <li key={login.id} className="flex flex-wrap items-center gap-3 py-2">
                      <MonitorSmartphone className="w-4 h-4 shrink-0 text-neutral-500" />
-                     <div className="flex flex-col flex-1 min-w-0">
+                     <div className="flex flex-col flex-1 basis-24 min-w-0">
                         <span className="text-sm">{login.device}{login.current && <span className="ml-2 text-xs font-bold text-[#3E8ED0]">This browser</span>}</span>
                         <span className="text-xs text-neutral-500">
                            {login.current ? "" : login.last_used ? `Last used ${when(login.last_used)} · ` : "Not used since the last update · "}Logged in {when(login.created)}
