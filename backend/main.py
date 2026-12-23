@@ -9,6 +9,7 @@ import tempfile
 import asyncio
 import contextlib
 import functools
+import glob
 import ipaddress
 import unicodedata
 import urllib.parse
@@ -402,6 +403,33 @@ def try_save_instance_meta(instance_path: str, meta: dict) -> None:
     except OSError as e:
         print(f"Couldn't save the metadata of {os.path.basename(instance_path)}: {e}")
 
+# In the metadata: when the server was last seen running, 0 for never. Missing for servers from before #334.
+LAST_ACTIVE = "last_active"
+
+def record_active(path: str, at: float) -> None:
+    def change(meta: dict) -> Optional[dict]:
+        recorded = meta.get(LAST_ACTIVE)
+        return {LAST_ACTIVE: at} if not isinstance(recorded, (int, float)) or at > recorded else None
+    try:
+        change_instance_meta(path, change)
+    except OSError as e:
+        print(f"Couldn't save when {os.path.basename(path)} last ran: {e}")
+
+def last_active(path: str, containers: list) -> Optional[float]:
+    """When a server that's stopped last ran, or None if it never did."""
+    # Docker knows about the stops that Isopod missed, as long as the container is there
+    times = [autopause.parse_started_at((c.attrs.get("State") or {}).get("FinishedAt")) or 0 for c in containers]
+    recorded = get_instance_meta(path).get(LAST_ACTIVE)
+    if isinstance(recorded, (int, float)):
+        times.append(recorded)
+    elif not any(times):
+        # Files that servers write while they run
+        data = os.path.join(path, "data")
+        for file in [os.path.join(data, "logs", "latest.log"), *glob.glob(os.path.join(glob.escape(data), "worlds", "*", "level.dat"))]:
+            with contextlib.suppress(OSError):
+                times.append(os.lstat(file).st_mtime)
+    return max(times, default=0) or None
+
 _player_change_locks: Dict[str, threading.RLock] = {}
 _player_change_locks_guard = threading.Lock()
 # Longer than a change that has to wait for a few console commands to time out
@@ -779,7 +807,7 @@ def read_instance_status(instance_id: str) -> dict:
     port = 25565
     bedrock_port = None
     server_type = "VANILLA"
-    last_online = 0
+    last_online = None
     modpack_update = None
     try:
         path = get_instance_path(instance_id)
@@ -811,8 +839,7 @@ def read_instance_status(instance_id: str) -> dict:
                if isinstance(env, dict):
                    modpack_update = modpacks.cached_update(os.path.join(path, "data"), env.get("MODRINTH_MODPACK"), env.get("MODRINTH_VERSION") or None)
 
-        # Last online from docker-compose.yml mod date
-        last_online = os.path.getmtime(compose_path)
+        last_online = time.time() if is_running else last_active(path, containers)
     except Exception as e:
         print(f"Error parsing compose for status: {e}")
 
@@ -872,6 +899,7 @@ def read_instance_status(instance_id: str) -> dict:
         "port": port,
         # UDP port Bedrock players join on (the game port itself on a Bedrock server); None without cross-play
         "bedrock_port": bedrock_port,
+        # When it last ran: now if it's running, None if it never did
         "last_online": last_online,
         "containers": container_info,
         "startup_status": startup_status,
@@ -1186,6 +1214,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
         clean_err = "\n".join(err_lines).strip() or "\n".join(raw_lines[-5:]).strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
+    record_active(path, time.time())
     # The fresh container boots from the reconciled files and environment, clearing pending live sync.
     # A change saved while it was starting came too late for that, so it stays pending.
     save_instance_meta(path, {user_sync.META_KEY: None}, only_if={user_sync.META_KEY: pending_users})
@@ -3270,7 +3299,7 @@ async def _create_instance(req):
             os.makedirs(path)
     await asyncio.to_thread(reserve_name)
     try:
-        await asyncio.to_thread(save_instance_meta, path, {"name": req.name, "group": req.group or "No group"})
+        await asyncio.to_thread(save_instance_meta, path, {"name": req.name, "group": req.group or "No group", LAST_ACTIVE: 0})
         return await _set_up_new_instance(req, slug, path, properties, cf_project_id, cf_file_id)
     except BaseException:
         # Without a Compose file it isn't listed, and would only keep others from having the name.
@@ -3926,7 +3955,7 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
 
         instance_compose.write_yaml(compose_path, config)
 
-    save_instance_meta(path, {"name": display_name})
+    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0})
     # Backups stay with the original, and so does how they went
     if backups.last_scheduled(get_instance_meta(path)):
         try_save_instance_meta(path, {backups.STATUS_KEY: None})
@@ -4182,7 +4211,7 @@ async def import_instance(
                     service["environment"] = [f"{k}={v}" for k, v in env.items()]
                     # Nobody else can take the name between here and the Compose file, which lists the server
                     save_instance_meta(target_path, {
-                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name})
+                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0})
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)
@@ -4198,7 +4227,7 @@ async def import_instance(
             if os.path.exists(temp_extract_dir):
                 await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
                                 
-            save_instance_meta(target_path, {"name": new_name, "group": "No group"})
+            save_instance_meta(target_path, {"name": new_name, "group": "No group", LAST_ACTIVE: 0})
             # Generate the default docker-compose.yml for this single player world
             check_import_port(port_val, False)
             def publish() -> None:
@@ -4871,6 +4900,7 @@ crash_watchdog = crashes.CrashWatchdog(
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
     container_log=_container_log_tail,
+    stopped=record_active,
 )
 
 def _containers_up(path: str) -> Optional[list]:

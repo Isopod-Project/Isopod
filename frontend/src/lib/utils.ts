@@ -10,6 +10,13 @@ export function formatBytes(bytes: number) {
   return `${Math.round(bytes / 1024 ** 2)} MB`
 }
 
+/** A day and time, with the year if it isn't this one. */
+export function lastRan(seconds: number) {
+  const date = new Date(seconds * 1000)
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric"
+  return date.toLocaleString([], { year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+}
+
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i
 
 // Player names come from user input and server files, so they're encoded before going into a URL
