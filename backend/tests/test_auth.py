@@ -289,7 +289,7 @@ class AuthTests(unittest.TestCase):
         session = next(iter(saved["sessions"]))
         good = saved["session_info"][session]
         for broken in (None, [], {session: None}, {session: "x"}, {session: {}}, {session: {**good, "id": 5}},
-                       {session: {**good, "last_used": "x"}}, {session: {**good, "created": None}}):
+                       {session: {**good, "last_used": "x"}}, {session: {**good, "last_used": 10 ** 310}}, {session: {**good, "created": None}}):
             with self.subTest(broken):
                 self.write_file({**saved, "session_info": broken})
                 self.assertEqual(self.client.get("/api/instances").status_code, 200)

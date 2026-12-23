@@ -13,12 +13,12 @@ returns it. Creating the admin deletes the file.
 import asyncio
 import hashlib
 import json
-import math
 import os
 import re
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
 from argon2 import PasswordHasher
@@ -101,7 +101,7 @@ def device_name(user_agent: Optional[str]) -> str:
 def _valid_session_info(info, sessions: dict) -> dict:
     """Only what the list of logins can use. It's extra: a damaged entry mustn't break the login it's about."""
     def number(value):
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e11
 
     def valid(entry):
         return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] and number(entry.get("created"))
@@ -629,6 +629,15 @@ class AuthMiddleware:
     def __init__(self, app, store: AuthStore):
         self.app = app
         self.store = store
+        # Reading the file, or waiting for a write to it, mustn't stop the event loop on a slow disk.
+        # Its own threads, so slow work elsewhere can't hold up every request.
+        self._threads = ThreadPoolExecutor(4, thread_name_prefix="auth")
+
+    def _user(self, token: Optional[str], user_agent: str) -> Optional[str]:
+        user = self.store.username_for(token)
+        if user is not None and token and self.store.use_is_due(token):
+            self.store.note_use(token, user_agent)
+        return user
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
@@ -637,16 +646,14 @@ class AuthMiddleware:
             preflight = scope["type"] == "http" and scope.get("method") == "OPTIONS"
             if is_api and path not in PUBLIC_PATHS and not preflight:
                 try:
-                    token = _cookie(scope)
-                    user = self.store.username_for(token)
+                    user = await asyncio.get_running_loop().run_in_executor(
+                        self._threads, self._user, _cookie(scope), security.header(scope, b"user-agent") or "")
                 except AuthStoreError:
                     await security.deny(scope, receive, send, 503, UNREADABLE)
                     return
                 if user is None:
                     await security.deny(scope, receive, send, 401, "Not logged in.")
                     return
-                if self.store.use_is_due(token):
-                    await asyncio.to_thread(self.store.note_use, token, security.header(scope, b"user-agent") or "")
                 scope.setdefault("state", {})["user"] = user
         await self.app(scope, receive, send)
 
