@@ -37,6 +37,8 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/trash") return { days: 7, servers: [] }
   if (path === "/api/groups") return ["No group"]
   if (path === "/api/files") return { path: ".", items: [] }
+  if (path === "/api/meta/latest") return { version: "1.21.1" }
+  if (path === "/api/mods/check-compatibility") return { compatible: [], incompatible: [], unchecked: [] }
   if (path === "/api/meta/versions")
     return { versions: [{ id: "1.21.1", type: "release" }, { id: "24w01a", type: "snapshot" }] }
   if (path === "/api/system/check-updates")

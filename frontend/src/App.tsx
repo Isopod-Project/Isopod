@@ -2230,9 +2230,12 @@ export default function App() {
    const getInstanceModLoader = (env: Record<string, string>) =>
       env["TYPE"] === "MODRINTH" ? (env["ISOPOD_MODPACK_LOADER"] || "") : (env["TYPE"] || "");
 
+   // The Minecraft version to search for, or null while it's looked up
+   const searchableVersionRef = useRef<string | null>("");
    const modSearchKey = JSON.stringify([selectedId, modSearchQuery, modSearchProvider, modSearchVersion, modSearchLoader]);
    const handleModSearch = async () => {
       window.clearTimeout(modSearchTimerRef.current);
+      if (searchableVersionRef.current === null) return; // it searches by itself once that's known
       const searchId = ++latestModSearchRef.current;
       setIsModSearching(true);
       setModSearchFailed(false);
@@ -2635,9 +2638,10 @@ export default function App() {
       const request = ++latestResourcePackSearchRef.current;
       setIsResourcePackSearching(true);
       setResourcePackSearchError("");
+      const mc_version = searchableVersionRef.current;
+      if (mc_version === null) return; // it searches by itself once that's known
       try {
-         const mc_version = config?.environment ? (config.environment["VERSION"] || "") : "";
-         const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&class_type=resourcepack&mc_version=${mc_version}`);
+         const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&class_type=resourcepack&mc_version=${encodeURIComponent(mc_version)}`);
          if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
          const data = await res.json();
          if (request === latestResourcePackSearchRef.current) setResourcePackResults(Array.isArray(data) ? data : []);
@@ -2879,6 +2883,21 @@ export default function App() {
       };
    };
 
+   // The server stops at every start if a mod in its settings has no file for it. Null if they fit, or nobody can tell.
+   const modsThatDontFit = async (ids: string[], provider: ModProvider, env: Record<string, string>) => {
+      const loader = getInstanceModLoader(env) || "VANILLA";
+      const data = await fetch("/api/mods/check-compatibility", {
+         method: "POST",
+         headers: { "Content-Type": "application/json" },
+         body: JSON.stringify({ mc_version: env["VERSION"] || "latest", loader, [`${provider}_ids`]: ids })
+      }).then(res => res.ok ? res.json() : null).catch(() => null);
+      if (!Array.isArray(data?.incompatible) || !data.incompatible.length) return null;
+      return {
+         ids: data.incompatible.map((m: { id: string }) => m.id) as string[],
+         server: `${loader === "VANILLA" ? "this server" : loader[0] + loader.slice(1).toLowerCase()}${data.mc_version ? ` ${data.mc_version}` : ""}`,
+      };
+   };
+
    // Adds mods to the instance's saved config and downloads them now. Other unsaved edits stay unsaved.
    const installModsNow = async (ids: string[], res: ModSearchHit, provider: ModProvider, deleted = deletionsOf(selectedId)) => {
       if (!selectedId || !configLoaded) return;
@@ -2902,13 +2921,25 @@ export default function App() {
          const rows = ids.filter(x => !existing.has(x.toLowerCase())).map(x => installingModItem(x, res, provider));
          return [...rows, ...prev];
       });
+      const loadSaved = async () => {
+         if (configForRef.current === id) return JSON.parse(originalConfigRef.current);
+         const res = await fetch(`/api/instances/${id}/config`);
+         if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
+         return res.json();
+      };
+      const runs = (env: Record<string, string> = {}) => JSON.stringify([env["VERSION"], getInstanceModLoader(env)]);
       try {
-         let saved;
-         if (configForRef.current === id) saved = JSON.parse(originalConfigRef.current);
-         else {
-            const res = await fetch(`/api/instances/${id}/config`);
-            if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
-            saved = await res.json();
+         let saved = await loadSaved();
+         let unfit;
+         // Checked again if the server got another version or software meanwhile
+         for (let checked = ""; checked !== runs(saved.environment); saved = await loadSaved()) {
+            checked = runs(saved.environment);
+            unfit = await modsThatDontFit(ids, provider, saved.environment || {});
+         }
+         if (unfit) {
+            const names = unfit.ids.map(x => x === res.id ? res.name || x : modMetaCache[x.toLowerCase()]?.name || x);
+            await showAlert(`${names.join(", ")} ${names.length === 1 ? "has" : "have"} no file for ${unfit.server}, and the server can't start without one. Nothing was added.`, modText`Mod Doesn't Fit`);
+            return;
          }
          if (deletionsOf(id) !== deleted) return;
          const putRes = await fetch(`/api/instances/${id}/config`, {
@@ -3328,11 +3359,28 @@ export default function App() {
 
    // Search for what fits the server. Not on every change to it, or adding a result would replace the results.
    const serverVersion = config.environment?.["VERSION"] || "";
-   // Modrinth and CurseForge don't know "latest", and hardly any mod lists snapshots
-   const searchableVersion = /^latest$/i.test(serverVersion) ? latestRelease?.id || "" : /^snapshot$/i.test(serverVersion) ? "" : serverVersion;
    const searchableLoader = config.environment ? getInstanceModLoader(config.environment) : "";
+   // What "latest" stands for depends on the server software: Paper can be behind Minecraft (#371)
+   const [latestForLoader, setLatestForLoader] = useState<Record<string, string>>({});
+   const onLatest = editorOpen && configLoaded && /^latest$/i.test(serverVersion);
+   useEffect(() => {
+      if (!onLatest) return;
+      let current = true;
+      fetch(`/api/meta/latest?loader=${encodeURIComponent(searchableLoader)}`)
+         .then(res => res.ok ? res.json() : null).catch(() => null)
+         .then(data => { if (current) setLatestForLoader(prev => ({ ...prev, [searchableLoader]: typeof data?.version === "string" ? data.version : latestRelease?.id || "" })); });
+      return () => { current = false; };
+   }, [onLatest, searchableLoader, selectedId]);
+   // Modrinth and CurseForge don't know "latest", and hardly any mod lists snapshots. Null until it's known.
+   const searchableVersion = /^latest$/i.test(serverVersion) ? latestForLoader[searchableLoader] ?? null : /^snapshot$/i.test(serverVersion) ? "" : serverVersion;
+   searchableVersionRef.current = searchableVersion;
    useEffect(() => {
       if (!editorOpen || !configLoaded) return;
+      if (searchableVersion === null) {
+         setModSearchResults([]);
+         modResultsForRef.current = "";
+         return;
+      }
       setModSearchVersion(searchableVersion);
       setModSearchLoader(searchableLoader);
       setModSearchResults([]);
@@ -3343,7 +3391,7 @@ export default function App() {
    // Only while the mod search is open: a failed search shows a dialog, wherever the user is.
    // Leaving it or changing what to search for drops a search that's still waiting or running.
    const lastModQueryRef = useRef("");
-   const modSearchOpen = editorOpen && configLoaded && editTab === "mods" && modListView === "search" && !editingBedrock;
+   const modSearchOpen = editorOpen && configLoaded && editTab === "mods" && modListView === "search" && !editingBedrock && searchableVersion !== null;
    useEffect(() => {
       const typed = lastModQueryRef.current !== modSearchQuery;
       lastModQueryRef.current = modSearchQuery;
@@ -6780,7 +6828,7 @@ export default function App() {
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
                                           {modText`Mod Search`}
-                                          {isModSearching && <RefreshCw className="w-4 h-4 animate-spin text-accent-text" />}
+                                          {(isModSearching || searchableVersion === null) && <RefreshCw data-testid="mod-searching" className="w-4 h-4 animate-spin text-accent-text" />}
                                        </h3>
                                        <div className="ml-auto flex rounded border border-line overflow-hidden" role="group" aria-label={modText`Mod source`}>
                                           {MOD_PROVIDERS.map(p => (
@@ -6858,7 +6906,7 @@ export default function App() {
                                           {modSearchResults.length === 0 ? (
                                              <div className="flex flex-col items-center justify-center p-12 text-faint">
                                                 <Search className="w-12 h-12 mb-3" />
-                                                <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? modText`No mods found matching your query and filters.` : "Search for something above!"}</p>
+                                                <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? modText`No mods found matching your query and filters.` : searchableVersion === null ? "Finding out which version this server runs..." : "Search for something above!"}</p>
                                              </div>
                                           ) : (
                                              modSearchResults.map((res) => {

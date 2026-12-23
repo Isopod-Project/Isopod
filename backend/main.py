@@ -58,6 +58,7 @@ from . import trash
 from . import banner
 from . import self_update
 from . import server_properties
+from . import server_versions
 from . import safe_files
 from . import state_files
 from . import server_operations
@@ -1152,7 +1153,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             with open(hash_file, "r") as f: last_key = f.read().strip()
 
         set_version = env.get("VERSION")
-        mc_version = await real_mc_version(set_version or "latest")
+        mc_version = await real_mc_version(set_version or "latest", instance_mod_loader(env))
         pack_list_key = f"{m_ids_str}|{mc_version}"
         if not mc_version and str(set_version or "latest").strip().lower() == "latest" and last_key.rpartition("|")[0] == m_ids_str:
             # The newest release couldn't be looked up; the bundle from before is still the best one
@@ -2722,19 +2723,28 @@ async def get_mc_versions():
     return data
 
 
-async def real_mc_version(version) -> str:
-    """The version to look for on Modrinth and CurseForge, which don't know "latest" (#357). "" for any version:
-    for snapshots, which hardly any project lists, and when the newest release can't be looked up."""
+async def real_mc_version(version, server_type: Optional[str] = None) -> str:
+    """The version to look for on Modrinth and CurseForge, which don't know "latest" (#357). That's the newest one
+    the server's software has, which can be behind Minecraft (#371). "" for any version: for snapshots, which hardly
+    any project lists, and when the newest release can't be looked up."""
     version = str(version or "").strip()
     if version.lower() in ("", "undefined", "snapshot"):
         return ""
     if version.lower() != "latest":
         return version
+    newest = await server_versions.newest(server_type)
+    if newest:
+        return newest
     try:
         return (await asyncio.wait_for(get_mc_versions(), 10))["latest"]["release"]
     except Exception as e:
         print(f"Couldn't look up the newest Minecraft release: {type(e).__name__}")
         return ""
+
+@app.get("/api/meta/latest")
+async def get_latest_version(loader: str = "") -> dict:
+    """The Minecraft version a server of this type runs on `latest`, or "" if nobody knows."""
+    return {"version": await real_mc_version("latest", loader)}
 
 @app.get("/api/meta/loaders/{loader}")
 async def get_loader_versions(loader: str, mc_version: Optional[str] = None, game_version: Optional[str] = None):
@@ -3034,7 +3044,7 @@ MRPACK_LOADER_DEPENDENCIES = {
 async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod", only_server_side: bool = True):
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
-    mc_version = await real_mc_version(mc_version)
+    mc_version = await real_mc_version(mc_version, loader)
     loader = None if loader == "undefined" or not loader else loader
     # Modpack server types (e.g. TYPE=MODRINTH) aren't Modrinth loader categories and would match 0 hits
     if loader and loader.lower() in MODPACK_SERVER_TYPES:
@@ -3205,7 +3215,7 @@ async def cf_required_dependencies(client: httpx.AsyncClient, project_id: str, m
 async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod"):
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
-    mc_version = await real_mc_version(mc_version)
+    mc_version = await real_mc_version(mc_version, loader)
     loader = None if loader == "undefined" or not loader else loader.upper()
     # Modpack server types (e.g. TYPE=AUTO_CURSEFORGE) aren't loaders and would match nothing
     if loader and loader.lower() in MODPACK_SERVER_TYPES:
@@ -5173,8 +5183,8 @@ async def check_mod_compatibility(req: Dict[str, Any]):
     """
     Check if a list of mods is compatible with a target MC version and loader.
     """
-    target_mc = req.get("mc_version")
     target_loader = (req.get("loader") or "VANILLA").upper()
+    target_mc = await real_mc_version(req.get("mc_version"), target_loader)
     m_ids = [rollback.modrinth_entry_id(str(i)) for i in req.get("modrinth_ids", [])]
     
     results = {
@@ -5182,17 +5192,20 @@ async def check_mod_compatibility(req: Dict[str, Any]):
         "incompatible": [],
         # Nobody could tell, for example because Modrinth didn't answer. Not the same as incompatible: those get removed.
         "unchecked": [],
+        # What "latest" stands for
+        "mc_version": target_mc,
     }
+    params = modrinth_loader_filter(target_loader)
+    if target_mc:
+        params["game_versions"] = json.dumps([target_mc])
     
     async with httpx.AsyncClient() as client:
         # Modrinth Compatibility Check
         for mid in m_ids:
             try:
-                loaders_param = json.dumps(PLUGIN_SERVER_LOADERS.get(target_loader, [target_loader.lower()]))
-                versions_param = json.dumps([target_mc])
                 mid = url_segment(str(mid), "mod ID")
                 url = f"https://api.modrinth.com/v2/project/{mid}/version"
-                res = await client.get(url, params={"loaders": loaders_param, "game_versions": versions_param})
+                res = await client.get(url, params=params)
                 
                 if res.status_code == 404:
                     result = "incompatible"
@@ -5230,7 +5243,7 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
             raise HTTPException(status_code=400, detail="Invalid CurseForge project ID")
         if not cf_api_key():
             raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
-        mc_version = await real_mc_version(mc_version)
+        mc_version = await real_mc_version(mc_version, loader)
         try:
             async with httpx.AsyncClient() as client:
                 return await cf_required_dependencies(client, project_id, mc_version, instance_mod_loader({"TYPE": loader}))
@@ -5243,7 +5256,7 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
             async with httpx.AsyncClient() as client:
                 project_id = url_segment(project_id, "project ID")
                 # Those of the file that gets downloaded
-                res, versions = await modrinth_versions(client, project_id, await real_mc_version(mc_version), instance_mod_loader({"TYPE": loader}))
+                res, versions = await modrinth_versions(client, project_id, await real_mc_version(mc_version, loader), instance_mod_loader({"TYPE": loader}))
                 if res.status_code == 200:
                     if versions:
                         # Modrinth returns UUIDs in project_id. We want slugs for consistency with search hits.
@@ -6324,20 +6337,25 @@ def delete_bedrock_addon(instance_id: str, req: AddonRequest):
 
 # Server TYPE -> the Modrinth loader categories whose mods it runs, besides plugin servers
 MODRINTH_MOD_LOADERS = {
-    "FABRIC": ["fabric", "quilt"],
+    "FABRIC": ["fabric"],
     "QUILT": ["quilt", "fabric"],
     "NEOFORGE": ["neoforge", "forge"],
     "FORGE": ["forge"],
 }
 
 
-async def modrinth_versions(client: httpx.AsyncClient, project_id: str, mc_version: str, server_type: str) -> Tuple[httpx.Response, list]:
-    """Modrinth's last answer and a project's versions, newest first: those for this Minecraft version ("" for any)
-    and server type, else those for the server type, else all of them."""
+def modrinth_loader_filter(server_type: str) -> Dict[str, str]:
+    """The parameters for files that run on a server type. Empty for one that has no loader of its own."""
     loaders = PLUGIN_SERVER_LOADERS.get(server_type) or MODRINTH_MOD_LOADERS.get(server_type)
     if not loaders and server_type != "VANILLA" and server_type.lower() not in MODPACK_SERVER_TYPES:
         loaders = [server_type.lower()]
-    filters = {"loaders": json.dumps(loaders)} if loaders else {}
+    return {"loaders": json.dumps(loaders)} if loaders else {}
+
+
+async def modrinth_versions(client: httpx.AsyncClient, project_id: str, mc_version: str, server_type: str) -> Tuple[httpx.Response, list]:
+    """Modrinth's last answer and a project's versions, newest first: those for this Minecraft version ("" for any)
+    and server type, else those for the server type, else all of them."""
+    filters = modrinth_loader_filter(server_type)
     tries = [{**filters, "game_versions": json.dumps([mc_version])}] if mc_version else []
     tries += [filters] if filters else []
     for params in [*tries, {}]:
@@ -6373,8 +6391,8 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         elif isinstance(env_raw, dict):
             env = env_raw
 
-    mc_version = await real_mc_version(env.get("VERSION") or "latest")
     server_type = instance_mod_loader(env)
+    mc_version = await real_mc_version(env.get("VERSION") or "latest", server_type)
 
     # Collect existing mod files and parsed stems on disk (in bounded worker pool, #222)
     def _collect_existing_mods():
