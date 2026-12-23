@@ -69,7 +69,9 @@ jobs:
         run: |
           cd bundles
           printf '%s\n' "isopod-app-$TAG-amd64.tar.gz" "isopod-app-$TAG-amd64.tar.gz.sha256" "isopod-app-$TAG-arm64.tar.gz" "isopod-app-$TAG-arm64.tar.gz.sha256" | diff - <(LC_ALL=C ls -A)
-          sha256sum --check --strict ./*.sha256
+          for arch in amd64 arm64; do
+            sha256sum "isopod-app-$TAG-$arch.tar.gz" | diff - "isopod-app-$TAG-$arch.tar.gz.sha256"
+          done
       - name: Sign the bundles
         id: sign
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
