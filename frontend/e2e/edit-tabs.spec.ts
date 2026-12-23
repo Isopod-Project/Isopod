@@ -493,6 +493,25 @@ test.describe("Resource Packs tab", () => {
     expect(env.RESOURCE_PACKS_MODRINTH).toBe("faithful")
   })
 
+  test("mods are searched only once the mod search is open", async ({ page, errors }) => {
+    errors.expect(/status of 502/, /Mod search failed/)
+    const searches: string[] = []
+    await page.route("**/api/mods/search/modrinth?**", (route) => {
+      if (route.request().url().includes("class_type=resourcepack")) return route.fulfill({ json: [] })
+      searches.push(route.request().url())
+      return route.fulfill({ status: 502, json: { detail: "Modrinth didn't answer." } })
+    })
+    await openEdit(page)
+    await page.waitForTimeout(700)
+    expect(searches).toEqual([])
+    await expect(page.getByText("Search Failed")).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await page.getByRole("button", { name: "Download Mods" }).click()
+    await expect(page.getByText("Search Failed")).toBeVisible()
+    expect(searches).toHaveLength(1)
+  })
+
   test("a failed resource pack search says so and can be retried", async ({ page, errors }) => {
     errors.expect(/502/, /Resource pack search failed/)
     let fails = true

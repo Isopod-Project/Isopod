@@ -379,6 +379,8 @@ export default function App() {
    const modFileInputRef = useRef<HTMLInputElement>(null);
    // The newest mod search, so a slower older one can't replace its results
    const latestModSearchRef = useRef(0);
+   // The server changed since the last mod search, so opening the search runs it again
+   const modSearchOutdatedRef = useRef(true);
    const [consoleCommand, setConsoleCommand] = useState("");
    const [commandHistory, setCommandHistory] = useState<string[]>([]);
    const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -3162,9 +3164,20 @@ export default function App() {
       if (!editorOpen || !config.environment) return;
       setModSearchVersion(searchableVersion);
       setModSearchLoader(searchableLoader);
-      handleModSearch(modSearchQuery, modSearchProvider, searchableVersion, searchableLoader);
+      latestModSearchRef.current++;
+      setModSearchResults([]);
+      setIsModSearching(false);
+      modSearchOutdatedRef.current = true;
       handleResourcePackSearch(resourcePackQuery, resourcePackProvider);
    }, [editorOpen, selectedId, searchableVersion, searchableLoader]);
+
+   // Only while the mod search is open: a failed search shows a dialog, wherever the user is
+   const modSearchOpen = editorOpen && !!config.environment && editTab === "mods" && modListView === "search" && !editingBedrock;
+   useEffect(() => {
+      if (!modSearchOpen || !modSearchOutdatedRef.current) return;
+      modSearchOutdatedRef.current = false;
+      handleModSearch(modSearchQuery, modSearchProvider, searchableVersion, searchableLoader);
+   }, [modSearchOpen, selectedId, searchableVersion, searchableLoader]);
 
    useEffect(() => {
       if (editorOpen && selectedId && editTab === "mods" && !editingBedrock) {
