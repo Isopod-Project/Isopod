@@ -11,7 +11,7 @@ import { Menu } from "./components/Menu";
 import { Switch } from "./components/Switch";
 import { Choices } from "./components/Choices";
 import { choice } from "./lib/choices";
-import { escapeTaken } from "./lib/layers";
+import { escapeTaken, isOnTop } from "./lib/layers";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { initialTheme, setTheme } from "./lib/theme";
@@ -2227,10 +2227,11 @@ export default function App() {
 
    // Opening a folder from the keyboard replaces the row that had the focus
    const focusFileList = useRef(false);
+   const fileListRef = useRef<HTMLDivElement>(null);
    useEffect(() => {
       if (!focusFileList.current || isFilesLoading) return;
       focusFileList.current = false;
-      document.querySelector<HTMLElement>("[data-file-row]")?.focus();
+      (document.querySelector<HTMLElement>("[data-file-row]") ?? fileListRef.current)?.focus();
    }, [fileList, isFilesLoading]);
 
    useEffect(() => {
@@ -2253,7 +2254,7 @@ export default function App() {
             return;
          }
 
-         if (editTab !== "files") return;
+         if (editTab !== "files" || !isOnTop(fileListRef.current)) return;
 
          if (e.key === 'Escape') {
             setFileContextMenu(null);
@@ -2673,25 +2674,25 @@ export default function App() {
       setModSelectionAnchor(key);
    };
 
-   const handleModRowContextMenu = (e: React.MouseEvent, mod: InstanceModItem) => {
-      e.preventDefault();
+   const openModMenu = (mod: InstanceModItem, x: number, y: number) => {
       const key = modKey(mod);
       if (!selectedModKeys.includes(key)) {
          setSelectedModKeys([key]);
          setModSelectionAnchor(key);
       }
-      setModContextMenu({ x: e.clientX, y: e.clientY });
+      setModContextMenu({ x, y });
    };
 
    useEffect(() => {
       clearModSelection();
    }, [selectedId]);
 
+   const modListRef = useRef<HTMLDivElement>(null);
    useEffect(() => {
       if (!editorOpen || editTab !== "mods" || editingBedrock || modListView !== "list" || dialog) return;
       const handleKeyDown = (e: KeyboardEvent) => {
          const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-         if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+         if (tag === 'input' || tag === 'textarea' || tag === 'select' || !isOnTop(modListRef.current)) return;
          if (e.key === 'Escape') {
             clearModSelection();
          } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
@@ -6604,6 +6605,7 @@ export default function App() {
                                        <div className="flex-1 flex flex-col min-w-0 bg-panel border border-line-soft rounded">
                                           {/* Table Container */}
                                           <div
+                                             ref={modListRef}
                                              className="flex-1 overflow-auto scrollbar-custom"
                                              onClick={(e) => { if (e.target === e.currentTarget) clearModSelection(); }}
                                           >
@@ -6659,7 +6661,7 @@ export default function App() {
                                                             <tr
                                                                key={mod.filename || mod.id}
                                                                onClick={(e) => handleModRowClick(e, mod)}
-                                                               onContextMenu={(e) => handleModRowContextMenu(e, mod)}
+                                                               onContextMenu={(e) => { e.preventDefault(); openModMenu(mod, e.clientX, e.clientY); }}
                                                                onDoubleClick={() => toggleMods([mod], !mod.enabled)}
                                                                aria-selected={isSelected}
                                                                className={`cursor-pointer transition-colors text-xs ${
@@ -6702,6 +6704,21 @@ export default function App() {
                                                                            Pending
                                                                         </span>
                                                                      )}
+                                                                     <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                           e.stopPropagation();
+                                                                           const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                                                                           openModMenu(mod, left, bottom);
+                                                                        }}
+                                                                        onDoubleClick={(e) => e.stopPropagation()}
+                                                                        aria-label={`Actions for ${displayName}`}
+                                                                        aria-haspopup="menu"
+                                                                        title="More actions"
+                                                                        className="ml-auto shrink-0 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
+                                                                     >
+                                                                        <MoreVertical className="w-3.5 h-3.5" />
+                                                                     </button>
                                                                   </div>
                                                                </td>
 
@@ -7602,6 +7619,11 @@ export default function App() {
 
                                     {/* Table Body */}
                                     <div
+                                       ref={fileListRef}
+                                       // Takes the focus when an opened folder has nothing else that can
+                                       tabIndex={-1}
+                                       role="region"
+                                       aria-label="Files in this folder"
                                        className="flex-1 overflow-auto max-h-[calc(85vh-250px)] scrollbar-custom"
                                        onClick={(e) => {
                                           if (e.target === e.currentTarget) {
@@ -7916,6 +7938,7 @@ export default function App() {
                                                    const newPath = currentFilePath === "." ? fileContextMenu.target.name : `${currentFilePath}/${fileContextMenu.target.name}`;
                                                    const instanceId = isGlobalBrowser ? null : selectedId;
                                                    setSelectedFileNames([]);
+                                                   focusFileList.current = true;
                                                    fetchFileList(instanceId, newPath);
                                                    setFileContextMenu(null);
                                                 }}

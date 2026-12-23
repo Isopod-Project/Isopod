@@ -11,6 +11,9 @@ const STATUSES: Record<string, object> = {
   stopping: { ...base, is_running: true, startup_status: "Stopping..." },
   sleeping: { ...base, ...online, is_paused: true },
   crashed: { ...base, crash: { state: "crashed", exit_code: 1, time: 1, oom_killed: false }, backup_failure: { time: 1, error: "Disk full" } },
+  loop: { ...base, crash: { state: "halted", exit_code: 137, time: 1, oom_killed: true } },
+  halted: { ...base, crash: { state: "halted", exit_code: 1, time: 1, oom_killed: false } },
+  again: { ...base, is_running: true, crash: { state: "restarting", exit_code: 1, time: 1, oom_killed: false } },
   modpack: { ...base, type: "MODRINTH", modpack_loader: "NEOFORGE", modpack_update: { current: "1.0", latest: "1.1" } },
 }
 const tile = (page: Page, name: string) => page.getByTestId("server-tile").filter({ hasText: name })
@@ -39,6 +42,9 @@ test("each tile says its status in a word, and its type and version", async ({ p
   }
   await expect(tile(page, "A crashed").getByText("Crashed (Code: 1)")).toBeVisible()
   await expect(tile(page, "A crashed").getByTestId("tile-status")).toHaveCount(0)
+  for (const label of await page.getByTestId("crash-label").all()) {
+    expect(await label.evaluate(e => e.scrollWidth <= e.clientWidth), (await label.textContent())!).toBe(true)
+  }
 })
 
 for (const width of [1280, 900]) test(`tiles line up with and without badges at ${width}px`, async ({ page }) => {
@@ -51,7 +57,7 @@ for (const width of [1280, 900]) test(`tiles line up with and without badges at 
     const row = rows.get(Math.round(box.y))
     if (row) {
       expect(Math.abs(icon - row.icon)).toBeLessThan(2)
-      if (!(await one.getByText("Crashed").count())) expect(Math.abs(type - row.type)).toBeLessThan(2)
+      expect(Math.abs(type - row.type)).toBeLessThan(2)
     } else rows.set(Math.round(box.y), { icon, type })
     // Nothing sticks out
     expect(await one.evaluate((el) => [...el.querySelectorAll("*")].every((c) => c.getBoundingClientRect().right <= el.getBoundingClientRect().right + 1))).toBe(true)

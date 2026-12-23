@@ -28,6 +28,13 @@ const topLayer = () => layers.findLast(l => l.alwaysOnTop) ?? layers[layers.leng
  *  already be gone by the time others see the key. */
 export const escapeTaken = (e: KeyboardEvent) => e.defaultPrevented || !!topLayer()?.onEscape;
 
+/** False while a menu or window is on top of the element, or if there is none. Shortcuts for a list are
+ *  only for when it's what the user is looking at. */
+export const isOnTop = (element: HTMLElement | null) => {
+   const top = topLayer();
+   return !!element && (!top || top.element.contains(element));
+};
+
 const keepTabInside = (e: KeyboardEvent, { element }: Layer) => {
    const inside = focusableIn(element);
    if (inside.length === 0) {
