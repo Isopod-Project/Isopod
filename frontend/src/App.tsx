@@ -556,7 +556,8 @@ export default function App() {
    const hasPendingWhitelistUser = Boolean(newWhitelistUser.trim() && !globalSettings.defaultWhitelistUsers.includes(newWhitelistUser.trim()));
    // What's saved, not what's being typed in Settings
    const [savedLanAddress, setSavedLanAddress] = useState("");
-   const globalSettingsDirty = JSON.stringify(globalSettings) !== originalGlobalSettings || hasPendingWhitelistUser;
+   // Nothing can have changed until the saved settings are here
+   const globalSettingsDirty = originalGlobalSettings !== "" && JSON.stringify(globalSettings) !== originalGlobalSettings || hasPendingWhitelistUser;
    const [whitelistPreview, setWhitelistPreview] = useState<{ name: string, uuid: string } | null>(null);
    const [isVerifyingUser, setIsVerifyingUser] = useState(false);
 
@@ -3251,7 +3252,7 @@ export default function App() {
       if (isSavingGlobal) {
          // They're being saved, so they stay unless that fails
          closedWhileSaving.current = true;
-      } else if (JSON.stringify(globalSettings) !== originalGlobalSettings) {
+      } else if (originalGlobalSettings && JSON.stringify(globalSettings) !== originalGlobalSettings) {
          setGlobalSettings(JSON.parse(originalGlobalSettings));
       }
       setNewWhitelistUser("");
@@ -4131,7 +4132,7 @@ export default function App() {
             )}
          </div>
 
-         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 phone:absolute phone:inset-0 phone:w-full phone:z-40 phone:overflow-y-auto ${!selectedInstance ? "max-lg:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
+         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 phone:absolute phone:inset-0 phone:w-full phone:z-40 phone:overflow-y-auto ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
             {panelCovers && <CoveringLayer of={panelRef} onEscape={() => selectServer(null)} />}
             {selectedInstance ? (
                <>

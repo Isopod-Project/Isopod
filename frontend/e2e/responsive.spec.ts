@@ -222,3 +222,34 @@ test.describe("on a phone", () => {
     await expectToFit(page)
   })
 })
+
+test("a wide window that's very low shows the servers, not an empty panel", async ({ page }) => {
+  await open(page, 1100, 390)
+  await expect(panel(page)).toBeHidden()
+  await tile(page, "Beta Server").click()
+  await expect(panel(page)).toContainText("Beta Server")
+})
+
+test("making the window narrow leaves an open window on top of the panel", async ({ page }) => {
+  await open(page, 900, 900)
+  await panel(page).getByRole("button", { name: "Edit", exact: true }).click()
+  const editor = page.getByRole("dialog")
+  await expect(editor).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(panel(page)).toHaveCSS("position", "absolute")
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab")
+    expect(await editor.evaluate((e) => e.contains(document.activeElement))).toBe(true)
+  }
+  await page.keyboard.press("Escape")
+  await expect(editor).toHaveCount(0)
+  await expect(panel(page)).toBeVisible()
+})
+
+for (const width of [768, 1366]) {
+  test(`all ways to add a server can be reached at ${width}x480`, async ({ page }) => {
+    await open(page, width, 480)
+    await page.getByRole("button", { name: "Add Instance" }).first().click()
+    expect(await unreachable(page.locator(".modal-nav").first())).toEqual([])
+  })
+}
