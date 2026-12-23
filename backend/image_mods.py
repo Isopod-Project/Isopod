@@ -62,12 +62,14 @@ def hand_over(data_dir: str, mods_dir: str, records: Dict[str, dict], enabled: I
             replaced[project] = {**records[project], "file": name, "mod_id": mod_id, "sha1": None}
 
     now = {**records, **replaced}
-    files = [now[mid]["file"] for mid in enabled if mid in now and now[mid].get("file") in on_disk and now[mid].get("sha1")]
-    new = [f"{folder}/{f}" for f in files if f"{folder}/{f}" not in listed]
-    ours = {rec["file"]: rec.get("sha1") for rec in now.values() if rec.get("file")}
-    new = [f for f in new if sha1(os.path.join(data_dir, f)) == ours[os.path.basename(f)]]
-    if new:
-        manifest["files"] = listed + new
+    ours = {f"{folder}/{now[mid]['file']}": now[mid]["sha1"] for mid in enabled
+            if mid in now and now[mid].get("file") in on_disk and now[mid].get("sha1")}
+    same = [f for f, published in ours.items() if sha1(os.path.join(data_dir, f)) == published]
+    # One that was changed since comes off the list again: the start it was put there for may have failed
+    files = [f for f in listed if f not in ours or f in same]
+    files += [f for f in same if f not in files]
+    if files != listed:
+        manifest["files"] = files
         manifest["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         safe_files.write_json(path, manifest)
     return replaced

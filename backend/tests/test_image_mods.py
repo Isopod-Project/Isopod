@@ -58,6 +58,15 @@ class HandOverTests(unittest.TestCase):
         self.hand_over({"lmd": {**self.LMD["lmd"], "sha1": None}}, "lmd")
         self.assertFalse(os.path.exists(self.manifest))
 
+    def test_a_file_changed_after_a_failed_start_comes_off_the_list(self):
+        self.files("LetMeDespawn-1.jar", "x.jar")
+        self.image_has("plugins/x.jar")
+        self.hand_over(self.LMD, "lmd")
+        with open(os.path.join(self.mods, "LetMeDespawn-1.jar"), "w") as f:
+            f.write("mine")
+        self.hand_over(self.LMD, "lmd")
+        self.assertEqual(self.listed(), ["plugins/x.jar"])
+
     def test_a_huge_list_is_left_alone(self):
         self.files("LetMeDespawn-1.jar", "x.jar")
         self.image_has(*["plugins/x.jar"] * 100_000)
