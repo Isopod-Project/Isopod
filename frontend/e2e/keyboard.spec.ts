@@ -89,7 +89,7 @@ test("a server can be selected, started and edited", async ({ page }) => {
   await expect.poll(() => saved.join()).toContain("4G")
   await expect(question).toHaveCount(0)
   // Until it's saved, Escape asks about the changes
-  await expect(page.getByText("Changes saved")).toBeVisible()
+  await expect(page.getByText("Saved. Changes apply on next launch.")).toBeVisible()
 
   await page.keyboard.press("Escape")
   await expect(window).toBeHidden()
