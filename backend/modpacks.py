@@ -65,7 +65,7 @@ def is_client_only_mod(filename: str) -> bool:
         "sodium", "rubidium", "embeddium", "iris", "oculus", "modmenu", "continuity",
         "entityculling", "immediatelyfast", "dynamicfps", "e4mc", "controlify",
         "reesessodiumoptions", "sodiumextra", "bettergrassify", "cubeswithoutborders",
-        "animatica", "skyboxify", "puzzle", "presencefootsteps", "soundphysics",
+        "animatica", "skyboxify", "presencefootsteps", "soundphysics",
         "borderlessfullscreen", "languagereload", "morechathistory", "mainmenucredits",
         "crashassistant", "bettermounthud", "capeprovider", "zoomify", "debugify",
         "fastquit", "nochatreports", "optigui", "litematica", "minihud", "tweakeroo",
@@ -75,6 +75,9 @@ def is_client_only_mod(filename: str) -> bool:
         "skinlayers", "3dskinlayers", "wavesurfer", "legendarytooltips"
     ]
 
+    # Puzzle itself, not Puzzles Lib, which server mods need (#394)
+    if re.match(r"puzzle(?:v?\d|fabric|forge|neoforge|quilt|mc|$)", norm):
+        return True
     return any(norm.startswith(indicator) for indicator in client_indicators)
 
 

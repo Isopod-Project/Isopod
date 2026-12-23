@@ -109,6 +109,14 @@ class MergeExcludesTests(unittest.TestCase):
         self.assertNotIn("removed", next(m for m in new_mods if m["project_id"] == "bar"))
 
 
+class ClientOnlyTests(unittest.TestCase):
+    def test_puzzle_is_left_out_but_not_the_library_puzzles_lib(self):
+        for name, client_only in (("puzzle-1.6.1+1.20.4.jar", True), ("puzzle-neoforge-2.3.1+26.3.jar", True), ("Puzzle.jar", True),
+                                  ("PuzzlesLib-v4.4.3-1.19.2-Forge.jar", False), ("PuzzlesAccessApi-Fabric-v20.1.1.jar", False),
+                                  ("rubidium-extra-0.4.19+mc1.19.2.jar", True), ("EasyAnvils-v4.0.11-1.19.2-Forge.jar", False)):
+            self.assertEqual(modpacks.is_client_only_mod(name), client_only, name)
+
+
 class ImageTests(unittest.TestCase):
     def test_java_tag_follows_the_minecraft_version(self):
         pinned = main.server_hardening.java_image
