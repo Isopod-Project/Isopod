@@ -287,7 +287,7 @@ test.describe("Import archive", () => {
   test("Clear removes the chosen file and disables Next", async ({ page }) => {
     await openAdd(page)
     await page.getByRole("button", { name: "Import", exact: true }).click()
-    await page.getByPlaceholder("e.g. My Modded World").fill("Imported")
+    await page.getByPlaceholder("Leave empty to keep the name it has").fill("Imported")
     await page.locator('input[type="file"][accept=".zip"]').setInputFiles({ name: "world.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
     await expect(page.getByText("world.zip")).toBeVisible()
     await expect(page.getByRole("button", { name: /Next/ })).toBeEnabled()

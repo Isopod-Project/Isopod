@@ -136,3 +136,54 @@ class ServerNameTests(ServerCase):
         for name, expected in ((NAME, f"{NAME}.zip"), ('SMP: a/b "c"?', "SMP_ a_b _c_.zip"), ("Ends in dots...", "Ends in dots.zip")):
             with self.subTest(name=name):
                 self.assertEqual(main.export_filename(os.path.join(self.folder, self.create(name))), expected)
+
+    def test_an_export_keeps_the_name_it_had_when_it_was_made(self):
+        slug = self.create("Mine")
+
+        async def export():
+            request = mock.Mock(receive=lambda: asyncio.sleep(60))
+            url = (await main.start_export(slug, request, main.exports.Parts(True, True, True, True, True)))["download"]
+            await asyncio.to_thread(self.rename, slug, "MINE!")
+            return await main.download_export(slug, url.rsplit("/", 1)[1])
+        response = asyncio.run(export())
+        self.addCleanup(response._file.close)
+        self.assertIn("filename*=UTF-8''Mine.zip", response.headers["content-disposition"])
+
+    def test_the_number_of_a_long_name_stays(self):
+        name = "x" * 100
+        slug = self.create(name)
+        numbered = "x" * 98 + " 1"
+        copy = main.duplicate_instance(slug, main.DuplicateInstanceRequest(name=name))["id"]
+        self.assertEqual(self.names()[copy], numbered)
+        main.delete_instance(copy)
+        [entry] = main.list_deleted_servers()["servers"]
+        imported = self.import_zip({"level.dat": b"x"}, filename=f"{name}.zip")
+        self.assertEqual(self.names()[imported], numbered)
+        restored = main.restore_deleted_server(entry["token"])
+        self.assertEqual(restored["name"], "x" * 98 + " 1")
+
+    def test_an_export_that_a_browser_numbered_does_not_get_a_name_twice(self):
+        self.create(NAME)
+        slug = self.import_zip({"docker-compose.yml": yaml.dump({"services": {"mc": SERVICE}}),
+                                "isopod-meta.json": json.dumps({"name": NAME})}, filename=f"{NAME} (1).zip")
+        self.assertEqual((slug, self.names()[slug]), (f"{SLUG}-1", f"{NAME} 1"))
+
+    def test_a_server_that_could_not_be_created_leaves_its_name_free(self):
+        full = OSError(28, "No space left on device")
+        for broken in ("save_instance_meta", "apply_env_overrides"):
+            with self.subTest(broken=broken), mock.patch.object(main, broken, side_effect=full), self.assertRaises(OSError):
+                self.create(NAME)
+            self.assertFalse(os.path.exists(os.path.join(self.folder, SLUG)))
+        self.assertEqual(self.create(NAME), SLUG)
+
+    def test_a_restore_that_fails_changes_nothing(self):
+        slug = self.create(NAME)
+        main.delete_instance(slug)
+        [entry] = main.list_deleted_servers()["servers"]
+        self.create(NAME)
+        full = OSError(28, "No space left on device")
+        for target, broken in ((main, "save_instance_meta"), (main.os, "rename")):
+            with self.subTest(broken=broken), mock.patch.object(target, broken, side_effect=full), self.assertRaises(HTTPException):
+                main.restore_deleted_server(entry["token"])
+            self.assertEqual(self.names(), {"one": "One", SLUG: NAME})
+        self.assertEqual(main.restore_deleted_server(entry["token"])["name"], f"{NAME} 1")

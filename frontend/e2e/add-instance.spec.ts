@@ -126,6 +126,21 @@ test.describe("Add Instance group", () => {
     await expect(page.getByText("Imported with changes", { exact: true })).toBeVisible()
     await expect(page.getByText("Imported World", { exact: true }).first()).toBeVisible()
     expect(imported[0]).toMatch(/name="group"\r\n\r\nSurvival\r\n/)
+    // The server keeps the name in the export unless another is typed (#332)
+    expect(imported[0]).not.toContain('name="name"')
+  })
+
+  test("imports get the name that's typed", async ({ page }) => {
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "My_SMP-1.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
+    const name = page.getByPlaceholder("Leave empty to keep the name it has")
+    await expect(name).toHaveValue("")
+    await name.fill("Bob's SMP")
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect.poll(() => imported.length).toBe(1)
+    expect(imported[0]).toMatch(/name="name"\r\n\r\nBob's SMP\r\n/)
   })
 
   test("the group resets when the window is reopened", async ({ page }) => {
