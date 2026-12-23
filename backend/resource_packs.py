@@ -1,5 +1,4 @@
 import os
-import re
 import shutil
 import zipfile
 import httpx
@@ -66,54 +65,62 @@ def _pack_root(names: list, overlays_of) -> str:
     """The folder in the zip that holds the pack: "" or, in some downloads, a folder such as "My Pack/".
     overlays_of(name) reads the folders with files for other Minecraft versions from a pack.mcmeta."""
     files = [n for n in names if not n.endswith("/") and not n.startswith(MACOS_EXTRAS)]
-    # Every folder with an assets folder in it, those nearest to the top first
-    with_assets = sorted({n[:i] for n in files for i in [("/" + n).find("/assets/")] if i >= 0}, key=lambda f: f.count("/"))
+    # Every folder with an assets folder in it, those nearest to the top first and then in the order of the zip
+    with_assets = sorted(dict.fromkeys(n[:i] for n in files for i in [("/" + n).find("/assets/")] if i >= 0), key=lambda f: f.count("/"))
     described = sorted((n for n in files if n.split("/")[-1] == "pack.mcmeta"), key=lambda n: n.count("/"))
     for name in described:
         folder = name[:-len("pack.mcmeta")]
         if folder in with_assets or any(f"{folder}{overlay}/" in with_assets for overlay in overlays_of(name)):
             return folder
     # A pack.mcmeta next to the folder with the pack, or none at all
-    return with_assets[0] if with_assets else ""
+    folder = with_assets[0] if with_assets else ""
+    for overlay in overlays_of(described[0]) if described else []:
+        if f"/{folder}".endswith(f"/{overlay}/"):
+            return folder[:-len(f"{overlay}/")]
+    return folder
 
 
 def _plan_unpacking(zip_ref: zipfile.ZipFile, target_dir: str, budget: content_limits.ArchiveBudget) -> list:
-    """Where each entry of a pack goes, as (entry, path) pairs, decided before anything is written (#219).
+    """Where each entry of a pack goes, as (entry, path, whether it's a folder), decided before anything is written (#219).
 
     Every kind of pack goes through this one check. A pack with an entry that would land outside target_dir,
     or with a link, is refused as a whole: no real pack has those."""
-    infos = zip_ref.infolist()
+    # Some Windows programs write "assets\\minecraft"
+    entries = [(info, info.filename.replace("\\", "/")) for info in zip_ref.infolist()]
+    by_name = {name: info for info, name in entries}
 
     def overlays_of(name: str) -> list:
         try:
-            data = content_limits.read_zip_member(zip_ref, zip_ref.getinfo(name), budget, max_bytes=1024 * 1024)
+            data = content_limits.read_zip_member(zip_ref, by_name[name], budget, max_bytes=1024 * 1024)
             return [entry["directory"] for entry in json.loads(data.decode("utf-8-sig"))["overlays"]["entries"]]
         except content_limits.ContentLimitError:
             raise
         except (ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile):
             return []  # It has none, or Minecraft couldn't read them either
 
-    pack_root = _pack_root([info.filename for info in infos], overlays_of)
-    names = {info.filename for info in infos}
+    pack_root = _pack_root([name for _, name in entries], overlays_of)
+    # Next to the pack's folder, if it has none itself: the one nearest to the top
+    outside = {}
+    for name in sorted(by_name, key=lambda n: n.count("/")):
+        base = name.split("/")[-1]
+        if base in ("pack.mcmeta", "pack.png") and pack_root + base not in by_name and not name.startswith(MACOS_EXTRAS):
+            outside.setdefault(base, name)
     plan = []
-    for info in infos:
-        name = info.filename
+    for info, name in entries:
         if content_limits.is_zip_symlink(info):
             raise ValueError(f"it contains a symbolic link, {name}")
-        base = os.path.basename(name)
         if name.startswith(pack_root):
             inner = name[len(pack_root):]
-        elif base in ("pack.mcmeta", "pack.png") and pack_root + base not in names and not name.startswith(MACOS_EXTRAS):
-            inner = base
         else:
-            inner = ""  # next to the pack's folder, so not part of the pack
+            # Anything else next to the pack's folder isn't part of the pack
+            inner = next((base for base, source in outside.items() if source == name), "")
         for path in (name, inner):
-            named = set(re.split(r"[/\\]", path)) - {"", "."}
+            named = set(path.split("/")) - {"", "."}
             if "\0" in info.orig_filename or (named and content_limits.safe_extract_target(target_dir, path) is None):
                 raise ValueError(f"it contains an unsafe path, {name}")
         target = content_limits.safe_extract_target(target_dir, inner)
         if target and not inner.startswith(MACOS_EXTRAS):
-            plan.append((info, target))
+            plan.append((info, target, name.endswith("/")))
     return plan
 
 
@@ -146,8 +153,8 @@ def merge_resource_packs(
                         for info in zip_ref.infolist():
                             shared_budget.count_member(info)
                         print(f"    -> Unpacking {base_name}")
-                        for info, target in _plan_unpacking(zip_ref, temp_dir, shared_budget):
-                            if info.is_dir():
+                        for info, target, is_folder in _plan_unpacking(zip_ref, temp_dir, shared_budget):
+                            if is_folder:
                                 os.makedirs(target, exist_ok=True)
                             else:
                                 content_limits.extract_zip_member(zip_ref, info, target, shared_budget)

@@ -65,7 +65,12 @@ class MergeResourcePacksTests(unittest.TestCase):
                            ("in a folder next to an empty assets folder", {"assets/": "", **in_folder(PACK)}),
                            ("zipped on a Mac", {"__MACOSX/My Pack/assets/minecraft/lang/._en_us.json": "x", "__MACOSX/._pack.mcmeta": "x", **in_folder(PACK)}),
                            ("zipped on a Mac without a folder", {"__MACOSX/assets/._minecraft": "x", **PACK}),
-                           ("with other files next to the folder", {"readme.txt": "x", "Old/pack.mcmeta": "old", **in_folder(PACK)})):
+                           ("with other files next to the folder", {"readme.txt": "x", "Old/pack.mcmeta": "old", **in_folder(PACK)}),
+                           ("zipped on Windows", {"My Pack\\assets\\": "", **{f"My Pack/{name}".replace("/", "\\"): data for name, data in PACK.items()}}),
+                           ("with more than one pack.mcmeta outside", {"Old/pack.mcmeta": "old", "pack.mcmeta": "{}", "z/pack.mcmeta": "old",
+                                                                       **in_folder({"assets/minecraft/lang/en_us.json": "{}"})}),
+                           ("next to a folder with other assets", {**in_folder({"assets/minecraft/lang/en_us.json": "{}"}, "First"), "pack.mcmeta": "{}",
+                                                                   **in_folder({"assets/other.txt": "x"}, "A second")})):
             with self.subTest(what):
                 self.assertEqual(self.merge(pack), PACK)
 
@@ -81,6 +86,8 @@ class MergeResourcePacksTests(unittest.TestCase):
             with self.subTest(expected):
                 self.assertEqual(self.merge(expected), expected)
                 self.assertEqual(self.merge(in_folder(expected)), expected)
+        outside = {f"My Pack/{name}" if "/" in name else name: data for name, data in only_overlays.items()}
+        self.assertEqual(self.merge(outside), only_overlays)
 
     def test_a_pack_mcmeta_that_cannot_be_read_does_not_matter(self):
         for text in ("not json", "[]", '{"overlays": 1}', '{"overlays": {"entries": [1]}}'):
