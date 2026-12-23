@@ -6334,7 +6334,7 @@ def delete_bedrock_addon(instance_id: str, req: AddonRequest):
 
 # Server TYPE -> the Modrinth loader categories whose mods it runs, besides plugin servers
 MODRINTH_MOD_LOADERS = {
-    "FABRIC": ["fabric", "quilt"],
+    "FABRIC": ["fabric"],
     "QUILT": ["quilt", "fabric"],
     "NEOFORGE": ["neoforge", "forge"],
     "FORGE": ["forge"],

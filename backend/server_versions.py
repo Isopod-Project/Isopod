@@ -15,6 +15,8 @@ import httpx
 TIMEOUT = 10.0
 KEEP = 3600
 RETRY = 300
+# How long an old answer is a better guess than Minecraft's newest release
+STALE = 24 * 3600
 # How many versions without a stable build to go back
 LOOK_BACK = 8
 RELEASE = re.compile(r"\d+(\.\d+){1,3}")
@@ -69,8 +71,8 @@ _LOOKUPS: Dict[str, Callable[[httpx.AsyncClient], Awaitable[Optional[str]]]] = {
     "FORGE": _forge,
     "NEOFORGE": _neoforge,
 }
-# Type: the version, and until when it's good
-_known: Dict[str, Tuple[Optional[str], float]] = {}
+# Type: the version, until when it's good, and until when it's better than none
+_known: Dict[str, Tuple[Optional[str], float, float]] = {}
 
 
 async def newest(server_type: Optional[str]) -> Optional[str]:
@@ -80,18 +82,20 @@ async def newest(server_type: Optional[str]) -> Optional[str]:
     lookup = _LOOKUPS.get(server_type)
     if lookup is None:
         return None
-    version, until = _known.get(server_type, (None, 0.0))
-    if time.monotonic() < until:
+    version, until, stale = _known.get(server_type, (None, 0.0, 0.0))
+    now = time.monotonic()
+    if now < until:
         return version
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
             found = await asyncio.wait_for(lookup(client), TIMEOUT)
         if not isinstance(found, str) or not RELEASE.fullmatch(found):
             raise ValueError("no version in the answer")
-        _known[server_type] = found, time.monotonic() + KEEP
+        _known[server_type] = found, now + KEEP, now + STALE
         return found
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         print(f"Couldn't look up the newest Minecraft version for {server_type}: {type(e).__name__}: {e}")
-        # The one from before is still the best guess
-        _known[server_type] = version, time.monotonic() + RETRY
+        if now >= stale:
+            version = None
+        _known[server_type] = version, now + RETRY, stale
         return version
