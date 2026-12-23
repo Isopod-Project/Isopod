@@ -87,7 +87,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await page.getByRole("button", { name: "Versions", exact: true }).click()
     await page.getByRole("button", { name: /Preview/ }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "BEDROCK", VERSION: "PREVIEW" })
   })
@@ -98,7 +98,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await page.getByRole("switch", { name: "Bedrock cross-play" }).click()
     await page.getByLabel("Bedrock port (TCP and UDP)").fill("19140")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "PAPER", ISOPOD_CROSSPLAY: "true", ISOPOD_BEDROCK_PORT: "19140" })
@@ -119,12 +119,13 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
 
   test("the sidebar shows the configured address for a Bedrock server", async ({ page }) => {
     await openEdit(page, { TYPE: "BEDROCK" }, { type: "BEDROCK", port: 19132, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
-    await expect(page.locator('div[title="Click to copy server address"]')).toContainText("192.168.1.20:19132")
+    // Bedrock servers send players to this one address, so the others aren't offered
+    await expect(page.getByRole("complementary").getByRole("group", { name: "Server addresses" }).getByRole("button", { name: /^Copy/ })).toHaveText("Address192.168.1.20:19132")
   })
 
   test("the sidebar shows the Bedrock address of a cross-play server", async ({ page }) => {
     await openEdit(page, { TYPE: "PAPER" }, { type: "PAPER", port: 25565, bedrock_port: 19133, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
-    await expect(page.getByTestId("bedrock-address")).toContainText("192.168.1.20:19133")
+    await expect(page.getByRole("complementary").getByRole("button", { name: "Copy Bedrock address 192.168.1.20:19133" })).toBeVisible()
   })
 })
 
@@ -206,7 +207,6 @@ test.describe("Bedrock User Management", () => {
     await page.getByRole("button", { name: "Add Player" }).click()
     await page.getByLabel("Permission for Steve Two").selectOption("4")
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Saved and Applied Live")).toBeVisible()
     await expect(page.getByText("Permissions saved and applied to the running server.")).toBeVisible()
 
     expect(saves).toHaveLength(1)
@@ -242,7 +242,7 @@ test.describe("Bedrock User Management", () => {
         },
       }),
     )
-    await page.getByRole("button", { name: "Toggle Allowlist" }).click()
+    await page.getByRole("switch", { name: "Allowlist" }).click()
     await page.getByRole("button", { name: "Save User Configuration" }).click()
     await expect(page.getByText("Saved — Restart Required")).toBeVisible()
     await expect(page.getByRole("alert").getByText(summary)).toBeVisible()
@@ -343,7 +343,7 @@ test.describe("Bedrock Add-ons tab", () => {
     expect(toggles).toEqual([{ uuid: BP, enabled: false }])
 
     await page.getByRole("button", { name: "Remove Mob Pack" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
     await expect(page.getByTestId("addon-row")).toHaveCount(0)
     expect(deletes).toEqual([{ uuid: BP }])
   })
@@ -442,7 +442,7 @@ test.describe("Bedrock Resource Packs tab", () => {
   test("removes a resource pack", async ({ page }) => {
     await openResourcePacks(page, [pack()])
     await page.getByRole("button", { name: "Remove Crisp Textures" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
     await expect(page.getByTestId("addon-row")).toHaveCount(0)
     expect(deletes).toEqual([{ uuid: RP }])
   })
@@ -454,7 +454,7 @@ test.describe("Bedrock Resource Packs tab", () => {
     await toggle.click()
     await expect(toggle).toHaveAttribute("aria-checked", "true")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "BEDROCK", TEXTUREPACK_REQUIRED: "true" })

@@ -82,7 +82,7 @@ class CompatibilityTest(unittest.TestCase):
             result = run(main.check_mod_compatibility({
                 "mc_version": "1.21", "loader": "FABRIC",
                 "modrinth_ids": [i for i in answers if not i.isdigit()], "curseforge_ids": [i for i in answers if i.isdigit()]}))
-        return {kind: [m["id"] for m in mods] for kind, mods in result.items()}
+        return {kind: [m["id"] for m in mods] for kind, mods in result.items() if kind != "mc_version"}
 
     def test_only_real_answers_decide(self):
         self.assertEqual(self.check({
@@ -113,7 +113,11 @@ class ModrinthSearchTest(unittest.TestCase):
 
 
 class LatestVersionTest(unittest.TestCase):
-    """Modrinth and CurseForge don't know "latest" as a version (#357)."""
+    """Modrinth and CurseForge don't know "latest" as a version (#357). For servers that are up to date with Minecraft;
+    test_server_versions.py has the others."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(main.server_versions, "newest", mock.AsyncMock(return_value=None)))
 
     def asked(self, call, manifest=lambda: {"latest": {"release": "26.4.1", "snapshot": "26w50a"}, "versions": [{"id": "26.4.1"}]}, answer=None):
         """The requests that call makes to Modrinth and CurseForge."""

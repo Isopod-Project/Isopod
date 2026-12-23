@@ -1,3 +1,4 @@
+import { useLayer } from "../lib/layers";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Compass, X } from "lucide-react";
 import type { Tour, TourActions, TourContext, TourOffer, TourStep } from "../lib/tours";
@@ -110,7 +111,9 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
       if (rect) nextRef.current?.focus({ preventScroll: true });
    }, [index, rect !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
-   // Escape closes, arrows move, and Tab stays inside the step card
+   useLayer(cardRef, { alwaysOnTop: true });
+
+   // Escape closes and arrows move
    useEffect(() => {
       const onKey = (e: KeyboardEvent) => {
          if (e.key === "Escape") {
@@ -123,21 +126,6 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          } else if (e.key === "ArrowLeft") {
             e.preventDefault();
             go(-1);
-         } else if (e.key === "Tab" && cardRef.current) {
-            const focusable = Array.from(cardRef.current.querySelectorAll<HTMLElement>("button:not([disabled])"));
-            if (focusable.length === 0) return;
-            const first = focusable[0], last = focusable[focusable.length - 1];
-            const active = document.activeElement;
-            if (!cardRef.current.contains(active)) {
-               e.preventDefault();
-               first.focus();
-            } else if (e.shiftKey && active === first) {
-               e.preventDefault();
-               last.focus();
-            } else if (!e.shiftKey && active === last) {
-               e.preventDefault();
-               first.focus();
-            }
          }
       };
       // Capture phase, so dashboard shortcuts and modals underneath don't also react
@@ -192,6 +180,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          <div
             ref={cardRef}
             role="dialog"
+            tabIndex={-1}
             aria-modal="true"
             aria-labelledby={titleId}
             aria-describedby={bodyId}
@@ -200,7 +189,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          >
             <div className="flex items-start justify-between gap-3 mb-1">
                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-accent-text">{tour.title}</p>
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-accent-text">{tour.title}</p>
                   <h2 id={titleId} className="text-base font-bold text-strong">{step.title}</h2>
                </div>
                <button
@@ -248,7 +237,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
 }
 
 /** The corner card that offers a tour when the dashboard opens. It doesn't block anything, and sits
- *  bottom-left so it doesn't cover the post-update toast in the bottom-right corner. */
+ *  bottom-left, out of the way of the buttons in the bottom-right corner. */
 export function TourOfferCard({ offer, onStart, onDismiss }: { offer: TourOffer; onStart: () => void; onDismiss: () => void }) {
    const welcome = offer.kind === "welcome";
    return (

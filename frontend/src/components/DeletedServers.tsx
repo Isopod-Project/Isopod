@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { formatBytes } from "../lib/utils";
+import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 // Servers deleted in the last days, which can still be restored (#323)
 
 type DeletedServer = {
    token: string;
    id: string;
+   name: string;
    deleted_at: number;
    removed_at: number;
    backups: number;
@@ -17,10 +19,10 @@ type DeletedServer = {
 
 type Props = {
    onRestored: () => void;
-   confirm: (message: string, title: string, labels: { confirmLabel: string }) => Promise<boolean>;
+   confirm: ShowConfirm;
+   showAlert: ShowAlert;
+   showToast: ShowToast;
 };
-
-const nameOf = (id: string) => id.replace(/-/g, " ").replace(/(^|\s)\S/g, c => c.toUpperCase());
 
 function timeLeft(seconds: number) {
    const hours = Math.max(0, (seconds * 1000 - Date.now()) / 3_600_000);
@@ -41,58 +43,60 @@ async function request(url: string, method = "GET") {
    return body;
 }
 
-export function DeletedServers({ onRestored, confirm }: Props) {
+export function DeletedServers({ onRestored, confirm, showAlert, showToast }: Props) {
    const [servers, setServers] = useState<DeletedServer[] | null>(null);
    const [busy, setBusy] = useState<string | null>(null);
-   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+   const [message, setMessage] = useState("");
 
    const load = useCallback(async () => {
       try {
          setServers((await request("/api/trash")).servers);
       } catch (e) {
-         setMessage({ ok: false, text: `Couldn't load the deleted servers. ${(e as Error).message}` });
+         setMessage(`Couldn't load the deleted servers. ${(e as Error).message}`);
       }
    }, []);
 
    useEffect(() => { load(); }, [load]);
 
-   const run = async (key: string, work: () => Promise<string>) => {
+   const run = async (key: string, failed: string, work: () => Promise<void>) => {
       setBusy(key);
-      setMessage(null);
+      setMessage("");
+      let problem = "";
       try {
-         setMessage({ ok: true, text: await work() });
+         await work();
       } catch (e) {
-         setMessage({ ok: false, text: (e as Error).message });
-      } finally {
-         await load();
-         setBusy(null);
+         problem = (e as Error).message;
       }
+      await load();
+      setBusy(null);
+      if (problem) await showAlert(problem, failed);
    };
 
-   const restore = (server: DeletedServer) => run(server.token, async () => {
+   const restore = (server: DeletedServer) => run(server.token, "Restore Failed", async () => {
       try {
-         const { id, moved_ports } = await request(`/api/trash/${server.token}/restore`, "POST");
+         const { name, moved_ports } = await request(`/api/trash/${server.token}/restore`, "POST");
          const ports = moved_ports.map(([from, to]: number[]) => `${from} to ${to}`).join(", ");
-         return `${nameOf(id)} is back.${ports ? ` Another server uses its port now, so it moved from ${ports}.` : ""}`;
+         if (ports) void showAlert(`${name} is back. Another server uses its port now, so it moved from ${ports}.`, "Server Restored", "info");
+         else showToast(`${name} is back.`);
       } finally {
          onRestored();
       }
    });
 
    const remove = async (chosen: DeletedServer[]) => {
-      const what = chosen.length === 1 ? nameOf(chosen[0].id) : `all ${chosen.length} deleted servers`;
-      if (!await confirm(`Remove ${what} with all worlds and backups? This can't be undone.`, "Remove permanently", { confirmLabel: "Remove" })) return;
-      await run(chosen.length === 1 ? chosen[0].token : "all", async () => {
+      const what = chosen.length === 1 ? chosen[0].name : `all ${chosen.length} deleted servers`;
+      if (!await confirm(`Remove ${what} with all worlds and backups? This can't be undone.`, "Remove permanently", { confirmLabel: "Remove", destructive: true })) return;
+      await run(chosen.length === 1 ? chosen[0].token : "all", "Couldn't Remove Everything", async () => {
          const problems: string[] = [];
          for (const server of chosen) {
             try {
                await request(`/api/trash/${server.token}`, "DELETE");
             } catch (e) {
-               problems.push(`${nameOf(server.id)}: ${(e as Error).message}`);
+               problems.push(`${server.name}: ${(e as Error).message}`);
             }
          }
-         if (problems.length) throw new Error(problems.join(" "));
-         return "Removed.";
+         if (problems.length) throw new Error(problems.join("\n"));
+         showToast(`Removed ${what}.`);
       });
    };
 
@@ -112,7 +116,7 @@ export function DeletedServers({ onRestored, confirm }: Props) {
             )}
          </div>
 
-         {message && <p role="alert" className={`text-sm break-words ${message.ok ? "text-ok text-ok" : "text-danger text-danger"}`}>{message.text}</p>}
+         {message && <p role="alert" className="text-sm break-words text-danger">{message}</p>}
          {!servers && !message && <p className="text-sm text-faint">Loading…</p>}
          {servers?.length === 0 && <p className="text-sm text-faint">No deleted servers.</p>}
 
@@ -120,21 +124,21 @@ export function DeletedServers({ onRestored, confirm }: Props) {
             {servers?.map(server => (
                <li key={server.token} className="flex flex-wrap items-center justify-between gap-4 p-4 bg-surface rounded-lg border border-line">
                   <div className="min-w-0 grow basis-60">
-                     <div className="font-bold text-sm truncate">{nameOf(server.id)}</div>
+                     <div className="font-bold text-sm truncate">{server.name}</div>
                      <div className="text-xs text-faint">
                         Deleted {new Date(server.deleted_at * 1000).toLocaleString()} · {formatBytes(server.size)} · {server.backups} backup{server.backups === 1 ? "" : "s"}
                      </div>
                      {server.error
-                        ? <div className="text-xs text-danger text-danger break-words">{server.error}</div>
+                        ? <div className="text-xs text-danger break-words">{server.error}</div>
                         : <div className="text-xs text-faint">{timeLeft(server.removed_at)}</div>}
                   </div>
                   <div className="flex flex-wrap gap-2">
                      {server.restorable && (
-                        <button type="button" className={button} disabled={busy !== null} onClick={() => restore(server)} aria-label={`Restore ${nameOf(server.id)}`}>
+                        <button type="button" className={button} disabled={busy !== null} onClick={() => restore(server)} aria-label={`Restore ${server.name}`}>
                            {busy === server.token ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} Restore
                         </button>
                      )}
-                     <button type="button" className={button} disabled={busy !== null} onClick={() => remove([server])} aria-label={`Remove ${nameOf(server.id)}`}>
+                     <button type="button" className={button} disabled={busy !== null} onClick={() => remove([server])} aria-label={`Remove ${server.name}`}>
                         <Trash2 className="w-4 h-4" /> {server.restorable ? "Remove" : "Try again"}
                      </button>
                   </div>

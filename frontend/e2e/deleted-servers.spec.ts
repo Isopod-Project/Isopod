@@ -100,7 +100,7 @@ test.describe("Delete dialog", () => {
 test.describe("Deleted Servers", () => {
   const now = Date.now() / 1000
   const server = (token: string, id: string, extra = {}) =>
-    ({ token, id, deleted_at: now - 86400, removed_at: now + 6 * 86400, backups: 2, size: 3 * 1024 ** 3, error: null, restorable: true, ...extra })
+    ({ token, id, name: id === "old-server" ? "Old Server" : id, deleted_at: now - 86400, removed_at: now + 6 * 86400, backups: 2, size: 3 * 1024 ** 3, error: null, restorable: true, ...extra })
   let servers: ReturnType<typeof server>[]
 
   async function open(page: Page) {
@@ -118,11 +118,11 @@ test.describe("Deleted Servers", () => {
     await expect(row).toContainText("Removed in 6 days")
     await page.route("**/api/trash/*/restore", (route) => {
       servers = []
-      return route.fulfill({ json: { id: "old-server", moved_ports: [[25565, 25566]] } })
+      return route.fulfill({ json: { id: "old-server", name: "Old Server", moved_ports: [[25565, 25566]] } })
     })
     const reloaded = page.waitForRequest("**/api/instances")
     await page.getByRole("button", { name: "Restore Old Server" }).click()
-    await expect(page.getByRole("alert")).toHaveText("Old Server is back. Another server uses its port now, so it moved from 25565 to 25566.")
+    await expect(page.getByRole("alertdialog")).toContainText("Old Server is back. Another server uses its port now, so it moved from 25565 to 25566.")
     await reloaded
     await expect(page.getByText("No deleted servers.")).toBeVisible()
   })
@@ -143,7 +143,22 @@ test.describe("Deleted Servers", () => {
     await page.getByRole("button", { name: "Remove all" }).click()
     await page.getByRole("button", { name: "Remove", exact: true }).last().click()
     await expect(page.getByText("No deleted servers.")).toBeVisible()
+    await expect(page.getByRole("status").getByText("Removed all 2 deleted servers.")).toBeVisible()
     expect(removed).toEqual(["a", "b"])
+  })
+
+  test("removing several names the ones that failed in a dialog", async ({ page, errors }) => {
+    errors.expect(/status of 500/)
+    servers = [server("a".repeat(16), "one"), server("b".repeat(16), "two")]
+    await open(page)
+    await page.route(/\/api\/trash\/[ab]+$/, (route) => route.request().url().includes("bbb")
+      ? route.fulfill({ status: 500, json: { detail: "It's in use." } })
+      : route.fulfill({ json: {} }))
+    await page.getByRole("button", { name: "Remove all" }).click()
+    const dialog = page.getByRole("alertdialog")
+    await dialog.getByRole("button", { name: "Remove", exact: true }).click()
+    await expect(dialog).toContainText("two: It's in use.")
+    await expect(page.getByText(/^Removed all/)).toHaveCount(0)
   })
 
   test("keeps the name readable in a narrow window", async ({ page }) => {

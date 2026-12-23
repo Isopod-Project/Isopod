@@ -126,7 +126,7 @@ test.describe("Edit window saving", () => {
 
     await openEdit(page)
     await page.getByRole("button", { name: "User Management" }).click()
-    await page.getByRole("button", { name: "Toggle Whitelist" }).click()
+    await page.getByRole("switch", { name: "Whitelist" }).click()
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
 
     await closeButton(page).click()
@@ -134,7 +134,6 @@ test.describe("Edit window saving", () => {
     await page.getByRole("button", { name: "Keep editing" }).click()
 
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
     expect(savedUsers).toMatchObject({ whitelist_enabled: true })
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
 

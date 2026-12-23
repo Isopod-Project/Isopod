@@ -12,7 +12,7 @@ test.describe("Lost connection to the backend", () => {
     await page.route("**/api/instances", (route) => route.abort())
     await page.goto("/")
     await expect(page.getByText("Can't reach Isopod")).toBeVisible()
-    await expect(page.getByText(/No instances found/)).toHaveCount(0)
+    await expect(page.getByText(/No servers yet/)).toHaveCount(0)
 
     await page.unroute("**/api/instances")
     await page.getByRole("button", { name: "Retry" }).click()
@@ -26,18 +26,21 @@ test.describe("Lost connection to the backend", () => {
       route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }),
     )
     await page.route("**/api/instances/*/status", (route) =>
-      route.fulfill({ json: { instance_id: "alpha", is_running: true, is_ready: true, containers: [] } }),
+      route.fulfill({ json: { instance_id: "alpha", is_running: true, is_ready: true, containers: [{ state: "running" }] } }),
     )
     await page.goto("/")
-    await expect(page.getByText("Online", { exact: true })).toBeVisible()
+    await expect(page.locator("aside").getByText("Online", { exact: true })).toBeVisible()
+    const lastActivity = page.getByText("Last Activity").locator("xpath=following-sibling::*")
+    await expect(lastActivity).toHaveText("Now")
 
     await page.route("**/api/health", (route) => route.abort())
     await expect(page.getByText(/Lost connection to Isopod/)).toBeVisible({ timeout: 15_000 })
+    await expect(lastActivity).toHaveText("Unknown")
     await expect(page.getByText("Online", { exact: true })).toHaveCount(0)
     await expect(page.getByRole("paragraph").filter({ hasText: /^Unknown$/ })).toBeVisible()
 
     await page.unroute("**/api/health")
     await expect(page.getByText(/Lost connection to Isopod/)).toHaveCount(0, { timeout: 15_000 })
-    await expect(page.getByText("Online", { exact: true })).toBeVisible()
+    await expect(page.locator("aside").getByText("Online", { exact: true })).toBeVisible()
   })
 })

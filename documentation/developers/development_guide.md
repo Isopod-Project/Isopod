@@ -166,11 +166,11 @@ Disk space is separate (`backend/disk_space.py`), so it also works when Docker d
 **NetherNet (#176).** Bedrock 26.60 clients only connect over NetherNet: HTTP signaling over TCP on the server port, then WebRTC over UDP. `bedrock.with_signaling_ports` keeps a `<port>:19132/tcp` mapping right after every `<port>:19132/udp` one; creating, repairing, importing, duplicating and changing ports all go through it. Before every start, `bedrock.apply_transport` brings the compose file up to date, so servers made earlier move over on their own:
 - Bedrock servers get `TRANSPORT=nethernet` and `SERVER_UDP_PORTS=<address>:<host port>:19132`. That is one UDP port shared by every player, and BDS tells clients to connect to `<address>:<host port>`. BDS accepts a single IP there, and without one it offers its container address, which nobody outside Docker can reach. A `VERSION` pinned below `1.26.50` keeps `TRANSPORT=raknet` and no `SERVER_UDP_PORTS`.
 - Java servers with cross-play get `geyserTransport:nethernet` and `geyserAdvertiseAddresses:<address>:<bedrock port>` in `JVM_DD_OPTS`, which itzg turns into `-D` options. With cross-play off, those two entries are removed and anything else in `JVM_DD_OPTS` stays.
-- `<address>` is the **Bedrock Address** setting (`bedrockAddress` in `isopod_settings.json`, an IP literal that `PUT /api/settings` checks), or else the public IPv4 from api.ipify.org. If neither is known, BDS gets no IP and Geyser falls back to its own STUN lookup.
+- `<address>` is the **Bedrock Address** setting (`bedrockAddress` in `isopod_settings.json`, an IP literal that `PUT /api/settings` checks), or else the public IPv4 from `public_address.py`. If neither is known, BDS gets no IP and Geyser falls back to its own STUN lookup.
 
 Duplicating or importing an instance moves every published port, the Bedrock ones included, to a free host port. TCP and UDP stay on the same port.
 
-`GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting), `bedrock_port` (the port Bedrock players join on, or `null` if they can't), and `bedrock_address` (the address they join on, or `null` without a Bedrock port).
+`GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting), `bedrock_port` (the port Bedrock players join on, or `null` if they can't), and with a Bedrock port also `bedrock_address`, the address they join on. That one and `public_ip` are left out until the first lookup is done, and `null` if it failed (#333). With the Bedrock Address setting, `bedrock_address` is always there. The status never waits for a lookup: `public_address.known()` returns what the last one found and starts another when it's time, after an hour or 5 minutes after a failure. The LAN address comes from the browser's address or the `lanAddress` setting, see `frontend/src/lib/addresses.ts`. It's only shown, never written to a server.
 
 On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes TCP and UDP `19132-19152` next to TCP `25565-25585`.
 
@@ -261,6 +261,8 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 - `cf_newest_file()` picks the newest file (by `fileDate`, skipping server packs and client-only files) for the server's `VERSION` and loader. `CF_MOD_LOADER_TYPES` maps each server TYPE to the `modLoaderType` values it runs, in order: Quilt falls back to Fabric, NeoForge to Forge.
 - Saving the config downloads missing CurseForge mods into `mods/` (or `plugins/`) right away, like Modrinth ones. Each download is recorded in `isopod-meta.json` under `curseforge_files` (project ID -> `slug`, `name`, `file`, `mod_id`). The mods list uses it to show a jar under its project ID, so enable, disable, and remove find the right `CURSEFORGE_FILES` entry. It matches by the jar's mod ID too, so the link survives itzg swapping in a newer file.
 - `GET /api/mods/dependencies?provider=curseforge&project_id=&mc_version=&loader=` walks the `relationType` 3 (required) dependencies of each chosen file, breadth first, up to 50 projects. itzg only warns about missing CurseForge dependencies, so Isopod adds them to `CURSEFORGE_FILES` itself.
+- **What `latest` means** (#371) depends on the server software, because the image picks the newest version that software has: `backend/server_versions.py` looks it up and `real_mc_version(version, server_type)` uses it for searches, dependencies and downloads. `GET /api/meta/latest?loader=` gives it to the dashboard. Pass the server type wherever a server's version is resolved, or mods for a version the server doesn't run get in.
+- Adding a mod first asks `check-compatibility`. One without a file for the server isn't added: the image stops at every start when `MODRINTH_PROJECTS` or `CURSEFORGE_FILES` has an entry it finds no file for. A check that fails or can't tell doesn't stop it.
 - `POST /api/mods/check-compatibility` also takes `curseforge_ids`. Entries that aren't numeric IDs (hand-written slugs or URLs) count as compatible and are left alone. Mods that nobody could check, for example because Modrinth or CurseForge didn't answer, come back in `unchecked`. Never treat those as incompatible: the dashboard removes incompatible mods.
 
 **Checking downloads** (`backend/published_files.py`): mods and resource packs are downloaded to a temporary file next to their place, and moved there only if the size and the strongest published hash match. Pass `published=PublishedFile.modrinth(file)` or `.curseforge(file)` to `content_limits.stream_download_to_file` for any new kind of download.
@@ -318,6 +320,7 @@ Every colour has a name and a value for each theme in `frontend/src/index.css` (
 - **Text:** `text-strong`, `text-body`, `text-soft`, `text-muted` and `text-faint`, from most to least prominent. Don't fade text with `opacity`.
 - **Filled buttons and badges:** `bg-accent`, `bg-ok-solid`, `bg-warn-solid` or `bg-danger-solid` with `text-on-solid`, which is white in both themes.
 - **Status:** `text-ok`, `text-warn`, `text-danger` and `text-info` for text and icons, the same names with `/10` for tinted boxes (`bg-ok/10`), and `bg-ok-mark` and so on for dots and bars.
+- **The setting** is `Dark`, `Light` or `System` (the device's, live). `lib/theme.ts` applies it, and remembers the last one in the browser for the login page.
 - **Checks:** `tests/colours.test.mjs` checks each colour against the backgrounds. `e2e/contrast.spec.ts` checks the text on the main screens in both themes. Add new screens there.
 
 ---
@@ -364,6 +367,10 @@ A server's mods and plugins can put anything in its `data/` folder, including li
 
 Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go through `backend/state_files.py` (#320). Don't open them for writing yourself.
 
+A server's name is in its metadata under `name`, as it was typed (#332). Get it with `server_name(path)`, which makes one from the folder's name for servers without it. The folder's name is the ID, from `generate_slug`. Names in an import come from someone else: `clean_server_name` removes control characters, and the dashboard shows names as plain text.
+
+`last_active` in the metadata is when the server last ran (#334), and 0 if it never did. The crash watchdog saves it whenever Docker says a container stopped. `last_active()` also takes the finish time of a container that's still there, for stops Isopod missed. A server from before has no `last_active` until it runs again, so its log's modified time is used. Code that makes a server from another one's metadata must set it to 0.
+
 - **Saving** writes a temporary file and swaps it in with `os.replace`, so a save that is cut off leaves the previous file. Saves to one file wait for each other.
 - **Metadata**: `save_instance_meta(path, {...})` merges the keys you pass, so pass only the ones you change. If the new value depends on the saved one, use `change_instance_meta(path, change)`, which hands you the current metadata and saves what you return.
 - **Clearing a value you looked at earlier**: pass `only_if` with that value, so one saved meanwhile stays. Player changes also run console commands in between, so their handlers use `@one_player_change_at_a_time`.
@@ -391,7 +398,7 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
   - `require_saved` refuses to copy the worlds of a running server that doesn't confirm that they're saved.
 - `POST /api/instances/{id}/export` prepares an export and returns a `download` path that works once, for 5 minutes. `GET /api/instances/{id}/export` does both in one request, for scripts. Both take `world`, `mods`, `configs`, `plugins` and `logs`.
 - The export is a temporary file without a name (`backend/exports.py`), so the system removes it when the download ends or Isopod stops. Closing the connection while it's being prepared calls it off.
-- `Request.is_disconnected()` never returns true behind `AuthorizationMiddleware`. Wait for the `http.disconnect` message instead, as `prepare_export` does.
+- Don't add a `BaseHTTPMiddleware`: `Request.is_disconnected()` never returns true behind one. Write a plain ASGI middleware, like those in `backend/security.py`.
 
 ---
 
@@ -460,3 +467,23 @@ Docker publishes no digests for the CLI archives, so the script writes down what
 - **Dev Tooling**: Uvicorn (Auto-reload), Node.js 26
 
 The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Before raising the runtime again, verify bundle wheels for both amd64 and arm64 and run the backend compatibility workflow. Runtime changes also require raising `docker/image-rev` so existing images cannot load bundles for an incompatible Python ABI.
+
+## Messages and questions in the dashboard
+
+`App.tsx` has one dialog and one short message, and passes them to the panels (types in `frontend/src/lib/dialogs.ts`):
+
+- `showToast(message)` for what worked, such as a save. It never needs a click. Don't use a dialog for that.
+- `showAlert(message, title, kind)` for a failure (`"error"`, the default), something that only partly worked (`"warning"`), or a note (`"info"`). A second alert replaces the first.
+- `showConfirm(message, title, { confirmLabel, destructive })`: always name the action on the button. `destructive` is for what loses something: the button is red, and **Cancel** has the focus.
+
+## Keyboard and screen readers
+
+Everything has to work with only a keyboard (#330). `frontend/e2e/keyboard.spec.ts` checks it, and also that every control has a name.
+
+- **Windows:** use `DialogPanel` for the box on the dimmed backdrop. It keeps Tab inside, starts there, and gives the focus back when it closes. `App.tsx` closes windows on Escape; a window that it doesn't know about passes `onEscape`. The stack of open windows is in `frontend/src/lib/layers.ts`.
+- **Menus:** use `Menu` with `role="menuitem"` on its buttons, and give every right-click menu a visible button too.
+- **On/off:** use `Switch`, with the setting's name as `label`.
+- **Picking one from a list:** put `Choices` around the list and spread `choice(picked, onPick)` on each item. The list is one stop for Tab and the arrow keys move through it.
+- **Anything else you can click** is a `<button>`, not a `div` with `onClick`. One with only an icon needs an `aria-label` or `title`.
+- **Shown on hover** also needs `focus-visible:` or `group-focus-within:`, and `pointer-coarse:` for touch screens.
+- The outline comes from `:focus-visible` in `index.css`. Don't turn it off.

@@ -30,7 +30,7 @@ test("saving a pending whitelist username leaves settings clean", async ({ page 
 
 // The switch on a settings row, found by the row's title
 const switchFor = (page: Page, title: string) =>
-  page.getByText(title, { exact: true }).locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button")
+  page.getByText(title, { exact: true }).locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch")
 
 async function save(page: Page) {
   await saveButton(page).click()

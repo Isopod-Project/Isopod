@@ -1,6 +1,8 @@
+import { DialogPanel } from "./DialogPanel";
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, ChevronRight, ExternalLink, Package, RefreshCw } from "lucide-react";
 import { HelpButton } from "./HelpButton";
+import type { ShowAlert, ShowToast } from "../lib/dialogs";
 
 interface ModpackVersion {
    id: string;
@@ -37,7 +39,8 @@ export interface ModpackUpdateResult {
 interface ModpackPanelProps {
    instanceId: string;
    isRunning: boolean;
-   showAlert: (message: string, title?: string) => Promise<void>;
+   showAlert: ShowAlert;
+   showToast: ShowToast;
    onUpdated: (result: ModpackUpdateResult) => void;
 }
 
@@ -66,7 +69,7 @@ const changelogPreview = (changelog: string) =>
 export function ModpackUpdateBadge({ update }: { update?: ModpackUpdate | null }) {
    if (!update) return null;
    return (
-      <span className="mt-1 flex items-center gap-1 text-[10px] font-bold text-ok bg-ok/10 border border-ok/30 rounded px-1.5 py-0.5" title={`Modpack version ${update.latest} is available. This server is on ${update.current}.`}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-ok bg-ok/10 border border-ok/30 rounded px-1.5 py-0.5" title={`Modpack version ${update.latest} is available. This server is on ${update.current}.`}>
          <Package className="w-3 h-3" />
          Update Available
       </span>
@@ -75,7 +78,7 @@ export function ModpackUpdateBadge({ update }: { update?: ModpackUpdate | null }
 
 function VersionTypeTag({ type }: { type: string }) {
    const color = type === "release" ? "text-ok border-ok/30" : type === "beta" ? "text-warn border-warn/30" : "text-danger border-danger/30";
-   return <span className={`text-[10px] font-bold uppercase tracking-wider border rounded px-1.5 py-px ${color}`}>{type}</span>;
+   return <span className={`text-[11px] font-bold uppercase tracking-wider border rounded px-1.5 py-px ${color}`}>{type}</span>;
 }
 
 function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel, onConfirm }: {
@@ -92,8 +95,8 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
    const minecraftChanges = !!current && !!target.minecraft_version && target.minecraft_version !== current.minecraft_version;
 
    return (
-      <div role="dialog" aria-label="Confirm modpack update" className="fixed inset-0 z-[1500] flex items-center justify-center bg-overlay backdrop-blur-sm p-4">
-         <div className="w-full max-w-lg bg-raised border border-line rounded-lg shadow-2xl overflow-hidden">
+      <div className="fixed inset-0 z-[1500] flex items-center justify-center bg-overlay backdrop-blur-sm p-4">
+         <DialogPanel label="Confirm modpack update" onEscape={() => { if (!isUpdating) onCancel(); }} className="w-full max-w-lg bg-raised border border-line rounded-lg shadow-2xl overflow-hidden">
             <div className="px-6 py-5 flex flex-col gap-4 text-sm text-soft">
                <h3 className="text-lg font-bold text-strong">{isOlder ? "Switch to an older version?" : "Update this modpack?"}</h3>
                <div className="bg-inset border border-line rounded p-3">
@@ -142,12 +145,12 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
                   {isUpdating ? "Updating..." : isOlder ? "Switch Version" : "Update"}
                </button>
             </div>
-         </div>
+         </DialogPanel>
       </div>
    );
 }
 
-export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: ModpackPanelProps) {
+export function ModpackPanel({ instanceId, isRunning, showAlert, showToast, onUpdated }: ModpackPanelProps) {
    const [status, setStatus] = useState<ModpackStatus | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
@@ -190,9 +193,9 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
          if (result.restart_error) {
             await showAlert(`The modpack is set to ${result.version_number}, but the server didn't restart: ${result.restart_error}`, "Restart Failed");
          } else if (result.restarted) {
-            await showAlert(`The modpack is set to ${result.version_number}. The server is restarting and will install it now.`, "Modpack Updated");
+            showToast(`The modpack is set to ${result.version_number}. The server is restarting and will install it now.`);
          } else {
-            await showAlert(`The modpack is set to ${result.version_number}. It installs the next time the server starts.`, "Modpack Updated");
+            showToast(`The modpack is set to ${result.version_number}. It installs the next time the server starts.`);
          }
       } catch (e) {
          setTarget(null);
@@ -274,7 +277,7 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
          )}
 
          <div className="shrink-0 bg-surface border border-line rounded-lg p-4">
-            <div className="text-[10px] font-bold uppercase tracking-widest text-faint mb-1">Current version</div>
+            <div className="text-[11px] font-bold uppercase tracking-widest text-faint mb-1">Current version</div>
             {current ? (
                <>
                   <div className="flex items-center gap-2 font-bold text-strong break-all">
@@ -289,7 +292,7 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
          </div>
 
          <div className="shrink-0 bg-surface border border-line rounded-lg overflow-hidden">
-            <div className="text-[10px] font-bold uppercase tracking-widest text-faint px-4 pt-3 pb-2">All versions ({versions.length})</div>
+            <div className="text-[11px] font-bold uppercase tracking-widest text-faint px-4 pt-3 pb-2">All versions ({versions.length})</div>
             <ul className="divide-y divide-line-soft">
                {versions.map((version) => {
                   const isCurrent = version.id === current?.id;

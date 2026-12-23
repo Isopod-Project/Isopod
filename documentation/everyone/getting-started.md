@@ -223,23 +223,29 @@ These commands also apply changes to the Compose file, such as the log size limi
 Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. If you use the [Caddy setup](#https), use the same `-f` files as when you started it, including `-f docker/isopod-compose.https.yml`, or Caddy can lose its connection to Isopod. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
 
 ## 🦀 Features at a Glance
-- **Instance Creation**: Quickly spin up new Minecraft servers. Pick a **Group** in the Add Instance window (or **+ New Group...**) to file the new server under it; right-click a server and choose **Move to Folder** to change it later. Custom server icons accept valid PNG, JPEG, WebP, GIF, BMP, or ICO images up to 5 MB (up to 4096×4096 pixels) and are converted to a 64×64 PNG for both the dashboard and Minecraft; invalid uploads are rejected while keeping the previous icon.
+- **Instance Creation**: Quickly spin up new Minecraft servers. Pick a **Group** in the Add Instance window (or **+ New Group...**) to file the new server under it; use **⋮ → Change Group...** on a server to change it later. Custom server icons accept valid PNG, JPEG, WebP, GIF, BMP, or ICO images up to 5 MB (up to 4096×4096 pixels) and are converted to a 64×64 PNG for both the dashboard and Minecraft; invalid uploads are rejected while keeping the previous icon.
 - **Content Size & Processing Limits**: To keep the dashboard responsive and prevent runaway archives, Isopod enforces configurable transfer, archive expansion, metadata, and image limits (defaults: instance imports up to 10 GB upload / 250,000 files / 20 GB unpacked; resource pack bundles up to 512 MB per download / 2 GB combined unpacked; mod JARs up to 512 MB and 50,000 entries; `.mrpack` archives up to 256 MB; Bedrock add-ons up to 512 MB / 2 GB unpacked; icons up to 5 MB and 4096×4096 pixels; 5-minute download and 10-minute extraction deadlines, all tunable with `ISOPOD_*` environment variables) and runs long extractions in a separate bounded worker pool from fast metadata/icon jobs. Over-budget or timed-out files are rejected with an error and cleaned up automatically without leaving partial files; if an archive hits a limit, raise the corresponding limit or remove unnecessary files (such as old backups or caches) and retry.
 - **Minecraft EULA**: Every new server, import, and modpack asks you to tick **I accept the Minecraft EULA** ([read it](https://aka.ms/MinecraftEULA)) before **Create Instance** works. Bedrock servers also ask you to accept the Microsoft Privacy Policy. Servers you created before this checkbox existed count as accepted.
 - **Modpacks**: Create a server from a **Modrinth** or **CurseForge** modpack. CurseForge needs a free API key, see [CurseForge Modpacks](#-curseforge-modpacks). Modrinth packs can be updated from the dashboard, see [Updating a Modrinth Modpack](#-updating-a-modrinth-modpack).
 - **Mod Management**: Search and install mods from Modrinth or CurseForge. Mods install as soon as you click **Add**, and **Add with Deps** also installs the mods they need. CurseForge needs a free API key, see [CurseForge Mods](#-curseforge-mods).
 - **Desktop-Grade File Explorer**: Right-click context menus, drag-and-drop file moves & direct OS uploads, breadcrumb navigation, inline renaming/creation, multi-select, and conflict resolution.
 - **First start**: The first server of each kind downloads its server image, and the status says **Downloading server image...** until it's here. You can keep using the rest of the dashboard meanwhile. **Stop** or **Force Kill** calls the start off. If Docker gets stuck, Isopod gives up after 5 minutes, or an hour while downloading, and tells you.
-- **Rename**: Right-click a server and choose **Rename**. Stop the server first, because its name decides which container belongs to it.
+- **Addresses**: The side panel and the Edit window's status bar show where players connect to; click an address to copy it. **LAN** is for players on the server's own network: the address you open the dashboard with, or the one in **Settings → General → LAN Address**. If you open the dashboard as `localhost` or through a public domain, Isopod can't tell the LAN address, and **Set address** takes you to that setting. **Internet** is your public address, for everyone else once the port is forwarded. It says **Unavailable** when the lookup failed, for example offline, and Isopod tries again after 5 minutes. Bedrock servers show one address only, see [Connecting](#-bedrock-edition).
+- **Last Activity**: The side panel shows when a server last ran: **Now** while it runs, **Never** for a new, copied or imported server that hasn't been started here. Changing settings doesn't change it.
+- **Names**: A server is called exactly what you type, up to 100 characters. Its folder and ID are made from the letters and numbers in it: `McDonald's SMP (1.21)` is in `mcdonald-s-smp-1-21`. Servers from before Isopod kept the typed name show one made from the folder, such as `Smp`, until you rename them. When you import, leave the name empty to keep the one in the export, or the file's name for a world.
+- **Rename**: Click **⋮** on a server, or right-click it, and choose **Rename**. Stop the server first, because its name decides which container belongs to it. The message in the server list changes along, unless you wrote your own.
 - **Live Console**: Watch a server's output live from the moment it starts, including setup, mod downloads and world loading. Scroll up to read and the console stops following; **Jump to latest** takes you back. The command box opens as soon as the server accepts commands and shows **Server starting** until then.
 - **RCON Support**: Send commands to your server without leaving the dashboard. If a command fails, it stays in the input box so you can retry it, and the console shows why.
 - **Layout**: **Settings → General → Layout** picks how servers open. **Instance view** (the default) works like Prism Launcher: open a server's console and settings from **Edit**. **Console view** works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with **Mods**, **Files**, **Server Settings** and **Backups** as tabs.
+- **Theme**: Dark, light, or the same as your device, under **Settings → Appearance**. The last one follows your device when it switches during the day.
+- **Keyboard**: Everything works without a mouse. `Tab` moves to the next button or field and an outline shows where you are; `Enter` or `Space` presses it. The arrow keys move through menus, version lists and files. `Esc` closes the window or menu on top and takes you back to the button that opened it. The **⋮** button on a server has everything the right-click menu has.
 - **Resource Usage**: See live CPU and RAM use for each running server and for all of them combined.
 
 ## 📂 File Explorer Shortcuts & Actions
-- **Right-Click**: Access context menus for quick actions (New File, New Folder, Rename, Delete, Cut, Copy, Paste, Download).
+- **Right-Click** or the **⋮** button on a row: Access context menus for quick actions (New File, New Folder, Rename, Delete, Cut, Copy, Paste, Download).
 - **Drag & Drop**: Drag files and folders into directories or breadcrumbs to move them; drag files directly from your computer to upload.
 - **Keyboard Shortcuts**:
+  - `↑` / `↓`: Move between files. `Enter` opens one and `Space` selects it.
   - `Delete`: Delete selected files.
   - `F2`: Inline rename selected item.
   - `Ctrl + C` / `Ctrl + X` / `Ctrl + V`: Copy, cut, and paste files.
@@ -248,8 +254,10 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 
 ## 🧱 Server Types
 Pick a server type when you add an instance, or change it later in the Edit window's **Loaders** tab. (For Bedrock servers, see [Bedrock Edition](#-bedrock-edition).) Each type lets you pin a loader version or build, or use **Latest Recommended**.
+
+A server on the **latest** Minecraft version runs the newest version its server type has a build for. Right after a Minecraft release that can be an older version: Paper, for example, stays on the version before until it has a stable build. Isopod searches for mods and plugins that fit the version the server really runs, and doesn't add one that has no file for it, since the server couldn't start.
 - **Mod servers**: Fabric, Forge, NeoForge, and Quilt load mods from the `mods` folder.
-- **Plugin servers**: Paper, Purpur, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab manages plugins instead: its header reads **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
+- **Plugin servers**: Paper, Purpur, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab is called **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
   - **Paper** runs Paper, Spigot, and Bukkit plugins.
   - **Purpur** is a Paper fork with extra gameplay and config options. It runs the same plugins as Paper, plus Purpur-only ones.
   - **Folia** runs each region of the world on its own thread, for large servers on machines with many CPU cores. Most Paper plugins don't work on Folia, so the plugin search only shows plugins marked Folia-compatible. Folia only exists for some Minecraft versions (1.19.4 and newer), and all its builds are experimental; Isopod warns you if the version you picked has no Folia build.
@@ -301,7 +309,7 @@ The Minecraft version, loader, and Java version all come from the pack. Isopod s
 ## 🔥 CurseForge Mods
 With the API key from [CurseForge Modpacks](#-curseforge-modpacks) set up, you can also add single CurseForge mods to any mod or plugin server.
 
-1. Open the server's Edit window, go to **Mods**, and click **Download Mods** (**Download Plugins** on Paper, Purpur, and Folia).
+1. Open the server's Edit window, go to **Mods**, and click **Download Mods** (**Plugins** and **Download Plugins** on Paper, Purpur, and Folia).
 2. Switch the source at the top right from **Modrinth** to **CurseForge**. The search starts out filtered to the server's Minecraft version and loader.
 3. Click **Add** to install just that mod, or **Add with Deps** to also install every mod it requires, such as Cloth Config or Architectury, and the mods those need.
 
@@ -332,7 +340,7 @@ Isopod can host players on Minecraft for Windows, phones, tablets, and consoles 
 
 **Cross-play on a Java server.** Open a Paper, Purpur, Fabric, or NeoForge server's **Loaders** tab and switch on **Bedrock cross-play**, then **Save Changes** and restart the server.
 - Isopod installs [Geyser](https://geysermc.org) (which translates between Bedrock and Java) and Floodgate (which lets Bedrock players join without a Java account). On Fabric it also adds Fabric API, which both need.
-- Bedrock players join on the **Bedrock port** (TCP and UDP, `19132` by default). The sidebar and the Edit window's status bar show it as **Bedrock** next to the Java address.
+- Bedrock players join on the **Bedrock port** (TCP and UDP, `19132` by default). The sidebar and the Edit window's status bar show it as **Bedrock** below the Java addresses.
 - Bedrock players' names start with a `.` so they can't clash with Java names.
 - Geyser supports the newest Java releases. On an older Minecraft version, Bedrock players may not be able to join.
 - Switching cross-play off removes the Geyser and Floodgate jars and the Bedrock port. Their config folders stay, in case you turn it back on.
@@ -345,7 +353,7 @@ Isopod can host players on Minecraft for Windows, phones, tablets, and consoles 
 Host Docker can publish any free port for Bedrock. With Docker-in-Docker, keep Bedrock ports within the range published by the dashboard, `19132`–`19152` by default, for both TCP and UDP. If your Compose file only has `19132-19152:19132-19152/udp`, add `19132-19152:19132-19152/tcp` to the dashboard's ports and recreate it (see [the CasaOS guide](../CASAOS_INSTALL.md)).
 
 ## 💾 Saving in the Edit Window
-- **Mods tab** (**Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
+- **Mods tab** (**Plugins** on Paper, Purpur, and Folia, **Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
 - **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them. While a server is running, Isopod reports whether permission changes were applied live or only saved to disk. If live synchronization fails or times out (for example, while RCON or the Bedrock console is busy), your saved configuration is preserved and User Management shows a warning with **Retry Live Sync**; restarting the server also reconciles on-disk operator and whitelist/allowlist files from your saved list so removed operators stay removed.
 - **Everything else** (version, loader, configuration) waits for **Save Changes**. The sidebar shows **Unsaved Changes** while something is waiting.
 - Closing the Edit window with anything unsaved asks **Discard N unsaved changes?** Choose **Keep editing** to go back and save.
@@ -363,7 +371,7 @@ In a server's **Mods** tab you can select several mods and enable, disable, or r
 ## 📊 Resource Usage
 Live usage updates every few seconds while **Automatic Refresh** is on in Settings, and whenever you press **Refresh**.
 - **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). It is hidden on screens narrower than 1366px to keep the top bar from wrapping.
-- **One server**: Select a running server to see its CPU and RAM in the side panel. Running servers also show their RAM under their tile.
+- **One server**: Select a running server to see its CPU and RAM in the side panel. Every tile shows the server's status, type and version, and running servers also their players and RAM.
 - **Disk space**: The side panel shows how much space the selected server and its backups take up, and how much is free. If your backups are on another disk, both are listed. Screens at least 1500px wide show the free space in the top bar too, and the **Backups** tab shows it for the disk your backups are on. A server's size can be up to 5 minutes old.
 - **Low disk space**: Isopod warns you above your servers when a disk has less than 5 GB and less than 10% free. A backup, copy or import that clearly doesn't fit doesn't start, and a backup or copy stops before it fills the disk. Delete old backups, or servers under **Settings → Deleted Servers**, to free up space.
 - **CPU** is a share of your whole machine: 100% means every core is busy. Minecraft mostly runs on one core, so a busy server on an 8-core machine shows around 12%.
@@ -378,7 +386,7 @@ Before you change a server's Minecraft version, server type, loader version, mod
 - If a snapshot can't be taken (for example, the disk is full), the change is not made and Isopod tells you why.
 
 ## 🗑️ Deleting a Server
-**Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it.
+**Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it, and **Export first** opens the export window instead.
 - **Changed your mind?** A deleted server is kept for 7 days with its worlds and backups. Click **Restore** under **Settings → Deleted Servers**. If another server uses its name or port by then, the restored one gets a new one.
 - **Need the space?** Deleted servers still take up disk space. Click **Remove** in the same place, or tick **Delete permanently now** when you delete a server.
 - If some files can't be removed, Isopod says which ones and why, and you can try again from the same list.
@@ -402,7 +410,7 @@ Isopod watches for servers that stop on their own. Stopping or killing a server 
 ## 💤 Sleep When Empty
 A Java server can pause itself when nobody is playing, so it stops using CPU.
 - Turn on **Sleep when empty** in the Edit window's **Configuration** tab and pick how many minutes it waits (10 by default). The timer starts when the last player leaves, or at startup if nobody joins. It takes effect the next time the server starts.
-- Before pausing, the server saves the world. While it's paused, its tile shows a blue dot and the side panel says **Sleeping**.
+- Before pausing, the server saves the world. While it's paused, its tile and the side panel say **Sleeping**.
 - To wake it, connect to it in Minecraft, or just refresh your server list. It resumes within a few seconds and the join goes through as normal. A wake from a server-list refresh that nobody follows up on lets it go back to sleep after about 2 minutes.
 - Stopping a sleeping server from the dashboard wakes it first, so it shuts down cleanly.
 - A paused server still holds its RAM, though your computer can move it out to disk. Stop the server if you need the memory back.

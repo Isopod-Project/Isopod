@@ -63,6 +63,20 @@ test.describe("Mods tab multi-selection", () => {
     expect(errors.problems).toEqual([])
   })
 
+  test("a mod's menu opens from a button, and the list's shortcuts wait until it's closed", async ({ page }) => {
+    await page.getByRole("button", { name: "Actions for Apple Mod" }).press("Enter")
+    const menu = page.getByRole("menu", { name: "Mod actions" })
+    await expect(menu).toContainText("1 mod selected")
+    await page.keyboard.press("ControlOrMeta+a")
+    await page.keyboard.press("Delete")
+    await expect(menu).toContainText("1 mod selected")
+    await expect(page.getByRole("alertdialog")).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("button", { name: "Actions for Apple Mod" })).toBeFocused()
+    await page.keyboard.press("ControlOrMeta+a")
+    await expect(page.getByTestId("mod-selection-count")).toContainText("4 mods selected")
+  })
+
   test("ctrl+a selects only mods matching the search filter", async ({ page }) => {
     await row(page, "Apple Mod").click()
     await page.keyboard.press("ControlOrMeta+a")
@@ -100,7 +114,7 @@ test.describe("Mods tab multi-selection", () => {
 
     await page.getByRole("button", { name: "Remove (2)" }).click()
     await expect(page.getByText("Are you sure you want to remove 2 mods?")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
 
     await expect(row(page, "Apple Mod")).toHaveCount(0)
     await expect(row(page, "Damson Mod")).toHaveCount(0)
@@ -122,11 +136,11 @@ test.describe("Mods tab multi-selection", () => {
 
     const menu = page.getByRole("menu")
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole("button", { name: "Disable (2)" })).toBeVisible()
-    await expect(menu.getByRole("button", { name: "Remove (2)" })).toBeVisible()
-    await expect(menu.getByRole("button", { name: "View Homepage" })).toBeDisabled()
+    await expect(menu.getByRole("menuitem", { name: "Disable (2)" })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: "Remove (2)" })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: "View Homepage" })).toBeDisabled()
 
-    await menu.getByRole("button", { name: "Disable (2)" }).click()
+    await menu.getByRole("menuitem", { name: "Disable (2)" }).click()
     await expect.poll(() => toggled.length).toBe(2)
     expect(toggled.every((t) => !t.enabled)).toBe(true)
     await expect(menu).toHaveCount(0)

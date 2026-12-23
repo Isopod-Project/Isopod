@@ -41,7 +41,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/")
 })
 
-test("Folder loads the server it was opened for, not the one edited before", async ({ page }) => {
+test("Files loads the server it was opened for, not the one edited before", async ({ page }) => {
   await select(page, "Alpha Server")
   await aside(page).getByRole("button", { name: "Edit" }).click()
   await tab(page, "Versions")
@@ -49,7 +49,7 @@ test("Folder loads the server it was opened for, not the one edited before", asy
   await page.keyboard.press("Escape")
 
   await select(page, "Beta Server")
-  await aside(page).getByRole("button", { name: "Folder" }).click()
+  await aside(page).getByRole("button", { name: "Files", exact: true }).click()
   await expect(title(page, "Beta Server")).toBeVisible()
   await tab(page, "Versions")
   await expect(version(page)).toHaveValue("1.21.1")
@@ -88,7 +88,7 @@ test("a slow answer for the server before is ignored", async ({ page }) => {
   await tab(page, "Versions")
   await expect(version(page)).toHaveValue("1.21")
   await page.getByRole("button", { name: "Save Changes" }).click()
-  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(() => puts.length).toBe(1)
   expect(puts[0]).toMatchObject({ id: "beta", environment: { TYPE: "FABRIC", VERSION: "1.21", MOTD: "beta's" } })
 })
@@ -152,8 +152,8 @@ test.describe("in Console view", () => {
     await message(page).fill("changed")
   })
 
-  test("changes are kept in the Edit window and in Folders", async ({ page }) => {
-    await aside(page).getByRole("button", { name: "Folder" }).click()
+  test("changes are kept in the Edit window and in All Files", async ({ page }) => {
+    await aside(page).getByRole("button", { name: "Files", exact: true }).click()
     await tab(page, "Server Settings")
     await expect(message(page)).toHaveValue("changed")
     await expect(page.getByText("Unsaved Changes")).toBeVisible()
@@ -166,9 +166,9 @@ test.describe("in Console view", () => {
     await settings(page)
     await expect(message(page)).toHaveValue("alpha's")
     await message(page).fill("again")
-    // Folders isn't about a server, so it has none of its tabs and nothing to discard
-    await page.locator("header").getByRole("button", { name: "Folders" }).click()
-    await expect(page.getByRole("heading", { name: "Global Folders" }).first()).toBeVisible()
+    // All Files isn't about a server, so it has none of its tabs and nothing to discard
+    await page.locator("header").getByRole("button", { name: "All Files" }).click()
+    await expect(page.getByRole("heading", { name: "All Files" }).first()).toBeVisible()
     await expect(page.getByRole("button", { name: "Versions", exact: true })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Configuration", exact: true })).toHaveCount(0)
     await page.keyboard.press("Escape")
@@ -199,7 +199,7 @@ test.describe("in Console view", () => {
 
   const rename = async (page: Page, name: string, to: string) => {
     await server(page, name).click({ button: "right" })
-    await page.getByRole("button", { name: "Rename" }).click()
+    await page.getByRole("menuitem", { name: "Rename" }).click()
     await page.getByRole("textbox").last().fill(to)
     await page.keyboard.press("Enter")
   }
@@ -226,7 +226,7 @@ test.describe("in Console view", () => {
     await expect(page.getByLabel("Difficulty")).toHaveValue("hard")
     await expect(message(page)).toHaveValue("Omega")
     await consoleView(page).getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0]).toMatchObject({ id: "omega", environment: { MOTD: "Omega", SERVER_NAME: "Omega", DIFFICULTY: "hard" } })
   })
@@ -250,13 +250,13 @@ test.describe("in Console view", () => {
 
   test("a new server with a deleted one's name gets nothing of it", async ({ page }) => {
     const releaseDependencies = await hold(page, "**/api/mods/dependencies**", ["fabric-api"])
-    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await consoleView(page).getByRole("tab", { name: "Plugins" }).click()
     await consoleView(page).getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
     await page.getByRole("button", { name: "Add with Deps" }).first().click()
     const releaseMods = await hold(page, "**/api/instances/alpha/mods", [{ id: "chunky", name: "Chunky", filename: "chunky.jar", enabled: true, source: "file" }])
     const asked = page.waitForRequest("**/api/instances/alpha/mods")
     await settings(page)
-    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await consoleView(page).getByRole("tab", { name: "Plugins" }).click()
     await asked
     let list = MOCK_INSTANCES
     const fresh = { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, MOTD: "new" } }
@@ -279,9 +279,9 @@ test.describe("in Console view", () => {
     await settings(page)
     await expect(message(page)).toHaveValue("new")
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
-    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
-    await page.getByRole("button", { name: "Back to Mods" }).click()
-    const none = page.getByText(/No mods installed/)
+    await consoleView(page).getByRole("tab", { name: "Plugins" }).click()
+    await page.getByRole("button", { name: "Back to Plugins" }).click()
+    const none = page.getByText(/No plugins installed/)
     await expect(none).toBeVisible()
     const late = Promise.all([page.waitForResponse("**/api/instances/alpha/mods"), page.waitForResponse("**/api/mods/dependencies**")])
     releaseDependencies()
@@ -315,7 +315,7 @@ test("mods installed with late dependencies go to the server they were added to"
   const release = await hold(page, "**/api/mods/dependencies**", ["fabric-api"])
   await select(page, "Alpha Server")
   await aside(page).getByRole("button", { name: "Edit" }).click()
-  await tab(page, "Mods")
+  await tab(page, "Plugins")
   await page.getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
   await page.getByRole("button", { name: "Add with Deps" }).first().click()
   await page.keyboard.press("Escape")
@@ -387,7 +387,6 @@ test("users of one server can't be saved into another", async ({ page }) => {
   await tab(page, "User Management")
   releaseSave()
   await expect(page.getByText("Alpha's users are saved.")).toBeVisible()
-  await page.getByRole("button", { name: "OK" }).click()
   await expect(save.locator(".animate-spin")).toHaveCount(0) // done saving
   await expect(save).toBeDisabled()
   await expect(page.getByText("Alex", { exact: true })).toHaveCount(0)
@@ -450,9 +449,9 @@ test("Modrinth's shorter names for installed mods aren't unsaved changes, and ow
   await version(page).fill("1.21")
   await expect(page.getByText("Unsaved Changes")).toBeVisible()
   await page.getByRole("button", { name: "Save Changes" }).click()
-  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(() => puts.length).toBe(0) // the route above answers
-  await page.getByRole("button", { name: "OK" }).click()
+  await expect(page.getByText("Unsaved Changes")).toHaveCount(0) // saved
   await version(page).fill("1.20")
   await expect(page.getByText("Unsaved Changes")).toBeVisible()
   await version(page).fill("1.21")

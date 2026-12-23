@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, History, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
 import { crashLabel, crashSummary, type CrashInfo } from "../lib/crash";
+import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 interface CrashReportData {
    report: {
@@ -54,8 +55,9 @@ interface RollbackInfo {
 }
 
 interface Dialogs {
-   showAlert: (message: string, title?: string) => Promise<void>;
-   showConfirm: (message: string, title?: string) => Promise<boolean>;
+   showAlert: ShowAlert;
+   showConfirm: ShowConfirm;
+   showToast: ShowToast;
 }
 
 const STATUS_LABELS: Record<SuggestionStatus, string> = {
@@ -80,7 +82,7 @@ async function errorDetail(res: Response, fallback: string) {
 }
 
 /** What Isopod can say about rolling back each suspect mod, and the two rollback scopes it offers. */
-function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm }: { instanceId: string; info: RollbackInfo; onDone: () => void } & Dialogs) {
+function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm, showToast }: { instanceId: string; info: RollbackInfo; onDone: () => void } & Dialogs) {
    const [busy, setBusy] = useState<string | null>(null);
 
    const rollBack = async (s: RollbackSuggestion) => {
@@ -91,6 +93,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
          `Put these mod files back as they were in the snapshot "${snapshotLabel(s.snapshot)}":\n\n${files}\n\n` +
          `Only these files change. The world, config, and other mods stay as they are. Isopod takes a snapshot first so you can undo this. The server must be stopped.${pinned}`,
          "Roll Back Mod",
+         { confirmLabel: "Roll back" },
       );
       if (!confirmed) return;
       setBusy(s.id);
@@ -102,7 +105,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
          });
          if (!res.ok) throw new Error(await errorDetail(res, "Rollback failed"));
          const data: { restored: { name: string; version: string }[] } = await res.json();
-         await showAlert(`Rolled back ${data.restored.map(r => `${r.name} to ${version(r.version)}`).join(", ")}. Start the server to test it.`, "Mod Rolled Back");
+         showToast(`Rolled back ${data.restored.map(r => `${r.name} to ${version(r.version)}`).join(", ")}. Start the server to test it.`);
          onDone();
       } catch (e) {
          await showAlert((e as Error).message, "Rollback Error");
@@ -116,13 +119,14 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
          `Restore the whole snapshot "${snapshotLabel(snap)}"? This puts the world, mods, config, and server settings back to how they were. ` +
          "Everything since then is lost, including world progress. The server must be stopped.",
          "Restore Snapshot",
+         { confirmLabel: "Restore", destructive: true },
       );
       if (!confirmed) return;
       setBusy(snap.name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(snap.name)}/restore`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         await showAlert(`Restored ${snap.name}.`, "Snapshot Restored");
+         showToast(`Restored ${snap.name}.`);
          onDone();
       } catch (e) {
          await showAlert((e as Error).message, "Restore Error");
@@ -147,7 +151,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
                <li key={s.suspect} aria-label={`Suggestion for ${s.name}`} className="border border-line-soft rounded-md p-3 space-y-1.5 bg-inset">
                   <div className="flex flex-wrap items-center gap-2">
                      <span className="text-sm font-bold text-strong">{s.name}</span>
-                     <span className={`text-[10px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 border ${s.status === "previous_version" ? "text-ok border-ok/30 bg-ok/10" : "text-muted border-line bg-surface"}`}>
+                     <span className={`text-[11px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 border ${s.status === "previous_version" ? "text-ok border-ok/30 bg-ok/10" : "text-muted border-line bg-surface"}`}>
                         {STATUS_LABELS[s.status]}
                      </span>
                   </div>
@@ -190,7 +194,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
             <div className="border-t border-line-soft pt-3 space-y-2">
                {info.changes.length > 0 && (
                   <div>
-                     <div className="text-[10px] font-bold text-muted uppercase tracking-widest">Mods changed since the newest snapshot</div>
+                     <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Mods changed since the newest snapshot</div>
                      <ul aria-label="Mod changes" className="mt-1 space-y-0.5">
                         {info.changes.map(c => (
                            <li key={c.id} className="text-[11px] font-mono text-muted">
@@ -220,10 +224,13 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
 /** Red badge for an instance tile. Recovered crashes don't get one. */
 export function CrashBadge({ crash }: { crash?: CrashInfo | null }) {
    if (!crash || crash.state === "recovered") return null;
+   // A tile has room for one short line
+   const label = crash.state === "restarting" ? "Crashed, restarting"
+      : crash.state === "halted" && crash.oom_killed ? "Out of memory" : crashLabel(crash);
    return (
-      <span className="mt-1 flex items-center gap-1 text-[10px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1.5 py-0.5" title={crashSummary(crash)}>
-         <Skull className="w-3 h-3" />
-         {crashLabel(crash)}
+      <span className="h-5 max-w-full min-w-0 flex items-center gap-1 text-[11px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1" title={crashSummary(crash)}>
+         <Skull className="w-3 h-3 shrink-0" />
+         <span className="truncate" data-testid="crash-label">{label}</span>
       </span>
    );
 }
@@ -238,7 +245,7 @@ const lineClass = (line: string) => {
    return "text-soft";
 };
 
-export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm }: { instanceId: string; onBack: () => void } & Dialogs) {
+export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, showToast }: { instanceId: string; onBack: () => void } & Dialogs) {
    const [data, setData] = useState<CrashReportData | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
@@ -298,13 +305,13 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm }:
                      <div className="flex items-start gap-2 text-sm">
                         <AlertCircle className="w-4 h-4 text-danger mt-0.5 flex-shrink-0" />
                         <div>
-                           <div className="text-[10px] font-bold text-muted uppercase tracking-widest">Root cause</div>
+                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Root cause</div>
                            <div className="font-mono text-danger break-all">{report.root_cause || "Not found in the report"}</div>
                         </div>
                      </div>
                      {report.suspects.length > 0 && (
                         <div>
-                           <div className="text-[10px] font-bold text-muted uppercase tracking-widest">Suspected mods</div>
+                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Suspected mods</div>
                            <ul className="mt-1 flex flex-wrap gap-1.5">
                               {report.suspects.map(s => (
                                  <li key={s} className="font-mono text-xs text-danger bg-danger/10 border border-danger/20 rounded px-1.5 py-0.5">{s}</li>
@@ -315,7 +322,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm }:
                   </div>
 
                   {data?.rollback && data.rollback.suggestions.length > 0 && (
-                     <RollbackSuggestions instanceId={instanceId} info={data.rollback} onDone={load} showAlert={showAlert} showConfirm={showConfirm} />
+                     <RollbackSuggestions instanceId={instanceId} info={data.rollback} onDone={load} showAlert={showAlert} showConfirm={showConfirm} showToast={showToast} />
                   )}
 
                   <pre aria-label="Crash report text" className="text-[11px] font-mono bg-sunken border border-line-soft rounded-lg p-4 overflow-auto whitespace-pre-wrap break-all">

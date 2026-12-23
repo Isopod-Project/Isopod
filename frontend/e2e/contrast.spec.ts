@@ -56,6 +56,8 @@ async function unreadable(page: Page, screen: string) {
 }
 
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).first()
+// The side panel has a button with that name too
+const filesTab = (page: Page) => page.getByRole("button", { name: "Files", exact: true }).last()
 
 for (const theme of ["Dark", "Light"]) {
   test.describe(`${theme} theme`, () => {
@@ -84,13 +86,13 @@ for (const theme of ["Dark", "Light"]) {
       await page.getByRole("main").getByText("Alpha Server").click()
       await page.locator("aside").getByRole("button", { name: "Edit" }).click()
       const found: string[] = []
-      for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Mods", "Resource Packs", "Configuration", "User Management", "Console"]) {
-        await button(page, name).click()
+      for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Plugins", "Resource Packs", "Configuration", "User Management", "Console"]) {
+        await (name === "Files" ? filesTab(page) : button(page, name)).click()
         await expect(page.getByText(/^Loading/)).toHaveCount(0)
         found.push(...await unreadable(page, name))
       }
-      await button(page, "Mods").click()
-      await page.getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
+      await button(page, "Plugins").click()
+      await page.getByRole("button", { name: "Download Plugins" }).first().click()
       await expect(page.getByText("What it does").first()).toBeVisible()
       found.push(...await unreadable(page, "mod search"))
       await button(page, "Versions").click()
@@ -138,7 +140,7 @@ for (const theme of ["Dark", "Light"]) {
       await page.evaluate(() => localStorage.setItem("isopod_just_updated", "1"))
       await page.reload()
       await stopFading(page)
-      await expect(page.getByText("System Updated")).toBeVisible()
+      await expect(page.getByText("Isopod was updated to the latest version.")).toBeVisible()
       const found = await unreadable(page, "updated")
       await page.getByRole("main").getByText("Alpha Server").click()
       const aside = page.locator("aside").last()
@@ -147,7 +149,7 @@ for (const theme of ["Dark", "Light"]) {
         found.push(...await unreadable(page, `hovered ${name}`))
       }
       await aside.getByRole("button", { name: "Edit" }).click()
-      await button(page, "Files").click()
+      await filesTab(page).click()
       const file = page.locator("div.grid.grid-cols-12").filter({ hasText: "server.properties" })
       await file.click()
       await file.getByText("VIEW").hover()

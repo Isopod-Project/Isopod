@@ -143,9 +143,9 @@ test.describe("Custom instance: world settings", () => {
     await selectWith(page, "FLAT").selectOption("FLAT")
     await selectWith(page, "hard").selectOption("hard")
     await selectWith(page, "creative").selectOption("creative")
-    const structures = page.getByRole("button", { name: "Enabled" })
+    const structures = page.getByRole("switch", { name: "Generate Structures" })
     await structures.click()
-    await expect(page.getByRole("button", { name: "Disabled" })).toBeVisible()
+    await expect(structures).not.toBeChecked()
 
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
@@ -164,7 +164,7 @@ test.describe("Custom instance: world settings", () => {
     await expect(page.getByText("No players added yet. The whitelist is off, so anyone can join.")).toBeVisible()
     await expect(page.getByText(/blocked until added/)).toHaveCount(0)
 
-    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch").click()
     await expect(page.getByText("No players added yet. Everyone will be blocked until added to the whitelist.")).toBeVisible()
   })
 
@@ -183,7 +183,7 @@ test.describe("Custom instance: world settings", () => {
     await expect(page.getByText("Allowed Players (1)")).toBeVisible()
 
     await expect(page.getByText("Whitelist inactive (players saved to server roster)")).toBeVisible()
-    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch").click()
     await expect(page.getByText("Whitelist active")).toBeVisible()
 
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
@@ -284,10 +284,21 @@ test.describe("Modrinth modpacks", () => {
 })
 
 test.describe("Import archive", () => {
+  test("a modpack's name isn't given to an import", async ({ page }) => {
+    await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [{ id: "fabulously", name: "Fabulously Optimized", author: "robotkoer", downloads: 5000000, description: "A pack" }] }))
+    await page.route("**/api/mods/modrinth/fabulously/versions", (route) => route.fulfill({ json: [] }))
+    await openAdd(page)
+    await page.getByRole("button", { name: "Modrinth", exact: true }).click()
+    await page.getByText("Fabulously Optimized").click()
+    await expect(page.getByPlaceholder("e.g. My Modded World")).toHaveValue("Fabulously Optimized")
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await expect(page.getByPlaceholder("Leave empty to keep the name it has")).toHaveValue("")
+  })
+
   test("Clear removes the chosen file and disables Next", async ({ page }) => {
     await openAdd(page)
     await page.getByRole("button", { name: "Import", exact: true }).click()
-    await page.getByPlaceholder("e.g. My Modded World").fill("Imported")
+    await page.getByPlaceholder("Leave empty to keep the name it has").fill("Imported")
     await page.locator('input[type="file"][accept=".zip"]').setInputFiles({ name: "world.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
     await expect(page.getByText("world.zip")).toBeVisible()
     await expect(page.getByRole("button", { name: /Next/ })).toBeEnabled()

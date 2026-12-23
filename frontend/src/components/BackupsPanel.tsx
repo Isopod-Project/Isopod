@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Download, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { Disk } from "./ResourceUsage";
+import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 interface BackupSettings {
    enabled: boolean;
@@ -41,8 +42,11 @@ interface BackupsPanelProps {
    // The disk the backups are on
    disk?: Disk;
    onBackedUp: () => void;
-   showAlert: (message: string, title?: string) => Promise<void>;
-   showConfirm: (message: string, title?: string) => Promise<boolean>;
+   // Says plugins instead of mods on a plugin server
+   modText: (strings: TemplateStringsArray) => string;
+   showAlert: ShowAlert;
+   showConfirm: ShowConfirm;
+   showToast: ShowToast;
 }
 
 const INTERVAL_PRESETS = [
@@ -75,7 +79,7 @@ export function BackupFailedBadge({ failure }: { failure?: BackupFailure | null 
    if (!failure) return null;
    const when = failure.time ? ` on ${formatTime(failure.time)}` : "";
    return (
-      <span className="mt-1 flex items-center gap-1 text-[10px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The scheduled backup${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The scheduled backup${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
          <AlertTriangle className="w-3 h-3" />
          Backup Failed
       </span>
@@ -121,7 +125,7 @@ function CountInput({ id, min, value, className, onSave }: { id: string; min: nu
    );
 }
 
-export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm }: BackupsPanelProps) {
+export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm, showToast }: BackupsPanelProps) {
    const [settings, setSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [backups, setBackups] = useState<BackupItem[]>([]);
    const [snapshots, setSnapshots] = useState<BackupItem[]>([]);
@@ -217,6 +221,7 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Backup failed"));
+         showToast("Backup created.");
          onBackedUp();
          await fetchBackups();
       } catch (e) {
@@ -232,13 +237,14 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
             ? `Restore ${name}? This puts the world, mods, config, and server settings back to how they were before the update. Everything since then is lost.`
             : `Restore ${name}? This reverts the world to this backup. Everything since then is lost, so consider backing up first.`,
          isSnapshot ? "Restore Snapshot" : "Restore Backup",
+         { confirmLabel: "Restore", destructive: true },
       );
       if (!confirmed) return;
       setBusyName(name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}/restore`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         await showAlert(`Restored ${name}.`, "Backups");
+         showToast(`Restored ${name}.`);
       } catch (e) {
          await showAlert((e as Error).message, "Restore Error");
       } finally {
@@ -247,12 +253,13 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
    };
 
    const deleteBackup = async (name: string) => {
-      const confirmed = await showConfirm(`Delete ${name}? This cannot be undone.`, "Delete Backup");
+      const confirmed = await showConfirm(`Delete ${name}? This cannot be undone.`, "Delete Backup", { confirmLabel: "Delete", destructive: true });
       if (!confirmed) return;
       setBusyName(name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}`, { method: "DELETE" });
          if (!res.ok) throw new Error(await errorDetail(res, "Delete failed"));
+         showToast(`Deleted ${name}.`);
          await fetchBackups();
       } catch (e) {
          await showAlert((e as Error).message, "Backup Error");
@@ -430,7 +437,7 @@ export function BackupsPanel({ instanceId, isRunning, failure, disk, onBackedUp,
                   <div>
                      <h4 className="text-sm font-bold text-strong flex items-center gap-2"><History className="w-4 h-4 text-accent-text" /> Pre-update snapshots</h4>
                      <p className="text-xs text-faint">
-                        Taken automatically before you change the Minecraft version, loader, or mods. A snapshot holds the world, mods, config, and server settings, so restoring it undoes the whole update.
+                        {modText`Taken automatically before you change the Minecraft version, loader, or mods. A snapshot holds the world, mods, config, and server settings, so restoring it undoes the whole update.`}
                      </p>
                   </div>
                   <div className="shrink-0">

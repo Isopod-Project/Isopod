@@ -96,6 +96,18 @@ test.describe("Modpack updates", () => {
     await expect(page.getByRole("button", { name: "Modpack", exact: true })).toHaveCount(0)
   })
 
+  test("Escape closes the question about an update, not the Edit window under it", async ({ page }) => {
+    await routeInstance(page)
+    await openModpackTab(page)
+    const update = page.getByRole("region", { name: "Update available" }).getByRole("button", { name: /Update/ })
+    await update.click()
+    await expect(confirmDialog(page)).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(confirmDialog(page)).toHaveCount(0)
+    await expect(page.getByRole("heading", { name: "My Pack" })).toBeVisible()
+    await expect(update).toBeFocused()
+  })
+
   test("the tab shows the pack, its current version and the update", async ({ page }) => {
     await routeInstance(page)
     await openModpackTab(page)
@@ -183,7 +195,6 @@ test.describe("Modpack updates", () => {
     await page.getByRole("button", { name: "Update to Latest" }).click()
     await confirmDialog(page).getByRole("button", { name: "Update" }).click()
     await expect(page.getByText("It installs the next time the server starts.")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Save Changes" })).toBeDisabled()
   })

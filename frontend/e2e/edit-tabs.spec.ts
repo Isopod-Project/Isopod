@@ -1,5 +1,5 @@
 import { test, expect, MOCK_INSTANCES, routeServerProperties, consoleStream } from "./fixtures"
-import type { Page } from "@playwright/test"
+import type { Page, Route } from "@playwright/test"
 
 const LOGS = [
   "[12:00:00] [Server thread/INFO]: Starting minecraft server version 1.21.1",
@@ -38,9 +38,8 @@ async function openEdit(page: Page, env: Record<string, string> = ENV) {
 async function saveAndConfirm(page: Page) {
   await page.getByRole("button", { name: "Save Changes" }).click()
   await expect(page.getByText("Save changes to instance configuration?")).toBeVisible()
-  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(() => configPuts.length).toBe(1)
-  await page.getByRole("button", { name: "OK" }).click()
   return configPuts[0].environment
 }
 
@@ -217,7 +216,7 @@ test.describe("Versions tab", () => {
   test("clicking a version checks mod compatibility, and Change saves the new version", async ({ page }) => {
     await page.getByText("1.21.1", { exact: true }).click()
     await expect(page.getByRole("heading", { name: "Change Minecraft Version" })).toBeVisible()
-    await expect(page.getByText("1 Mods verified compatible.")).toBeVisible()
+    await expect(page.getByText("1 mod is compatible")).toBeVisible()
     expect(checks).toEqual([expect.objectContaining({ mc_version: "1.21.1", loader: "FABRIC", modrinth_ids: ["sodium"] })])
 
     await page.getByRole("button", { name: "Change to 1.21.1" }).click()
@@ -233,7 +232,7 @@ test.describe("Versions tab", () => {
     const alert = page.getByRole("alert")
     await expect(alert).toContainText("Couldn't check mod compatibility")
     await expect(alert).toContainText("Modrinth is down.")
-    await expect(page.getByText(/No mods detected|verified compatible/)).toHaveCount(0)
+    await expect(page.getByText(/^(No mods to check|.*compatible$)/)).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toHaveCount(0)
 
     await page.getByRole("button", { name: "Continue anyway" }).click()
@@ -246,7 +245,7 @@ test.describe("Versions tab", () => {
     await page.route("**/api/mods/check-compatibility", (route) => route.fulfill({ status: 502, json: { detail: "no" } }), { times: 1 })
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Check again" }).click()
-    await expect(page.getByText("1 Mods verified compatible.")).toBeVisible()
+    await expect(page.getByText("1 mod is compatible")).toBeVisible()
     await expect(page.getByRole("button", { name: "Change to 1.21.1" })).toBeVisible()
     await expect(page.getByRole("alert")).toHaveCount(0)
   })
@@ -285,7 +284,7 @@ test.describe("Versions tab", () => {
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Change to 1.21.1" }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect(page.getByText("Some Mods Weren't Downloaded")).toBeVisible()
     await expect(page.getByText("sodium: It doesn't match its hash.")).toBeVisible()
   })
@@ -304,7 +303,7 @@ test.describe("Versions tab", () => {
     await page.getByRole("button", { name: "Change to 1.21.1" }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
     await expect(page.getByText("Apply changes and restart the server now?")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save and restart", exact: true }).click()
     await expect(page.getByText(/Docker is busy/)).toBeVisible()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText("sodium: It doesn't match its hash.")).toBeVisible()
@@ -445,6 +444,17 @@ test.describe("Configuration tab", () => {
     await page.getByRole("button", { name: "Configuration" }).click()
   })
 
+  test("only the environment variables are called advanced", async ({ page }) => {
+    await expect(page.getByRole("heading", { name: "Configuration", exact: true })).toBeVisible()
+    const advanced = page.getByRole("region", { name: "Advanced: environment variables" })
+    await expect(advanced.getByLabel("Value of MOTD")).toBeVisible()
+    for (const everyday of ["RAM", "Restart automatically", "Sleep when empty"]) {
+      await expect(page.getByLabel(everyday, { exact: true })).toBeVisible()
+      await expect(advanced.getByLabel(everyday, { exact: true })).toHaveCount(0)
+    }
+    await expect(page.getByText("RAW")).toHaveCount(0)
+  })
+
   test("warns about the replacement heap and still allows saving", async ({ page }) => {
     await page.route("**/api/system/memory-check?**", route => {
       const params = new URL(route.request().url()).searchParams
@@ -489,7 +499,7 @@ test.describe("Configuration tab", () => {
     )
     await page.getByLabel("Value of MOTD").fill("Welcome")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect(page.getByText(/Save Error: .*Disk full/)).toBeVisible()
   })
 })
@@ -544,20 +554,109 @@ test.describe("Resource Packs tab", () => {
     expect(searches).toHaveLength(1)
   })
 
-  test("a server on the latest version searches for the newest release and its own server type", async ({ page }) => {
+  // Paper can be behind Minecraft (#371). Without an answer it's Minecraft's newest release.
+  for (const [answered, answer, version] of [
+    ["the version its software runs", { json: { version: "1.20.4" } }, "1.20.4"],
+    ["the newest release if nobody knows what it runs", { json: { version: null } }, "1.21.1"],
+    ["the newest release if asking fails", { status: 500, json: { detail: "no" } }, "1.21.1"],
+  ] as const) test(`a server on the latest version searches for ${answered}`, async ({ page, errors }) => {
+    if ("status" in answer) errors.expect(/status of 500/)
     const searches: URLSearchParams[] = []
+    const loaders: (string | null)[] = []
+    let release = () => {}
+    const asked = new Promise<void>((resolve) => { release = resolve })
+    await page.route("**/api/meta/latest?**", async (route) => {
+      loaders.push(new URL(route.request().url()).searchParams.get("loader"))
+      await asked
+      return route.fulfill(answer)
+    })
     await page.route("**/api/mods/search/modrinth?**", (route) => {
       searches.push(new URL(route.request().url()).searchParams)
       return route.fulfill({ json: [] })
     })
     await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST" })
-    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await page.getByRole("button", { name: "Plugins", exact: true }).click()
     await page.getByRole("button", { name: /^Download (Mods|Plugins)$/ }).click()
-    await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue("1.21.1")
+    await expect(page.getByText("Finding out which version this server runs...")).toBeVisible()
+    await expect(page.getByTestId("mod-searching")).toBeVisible()
+    // Not by hand either: it would be for the wrong version
+    await page.getByRole("button", { name: "Search", exact: true }).click()
+    await page.getByPlaceholder("Search for plugins...").press("Enter")
+    await page.waitForTimeout(300)
+    expect(searches).toEqual([])
+    release()
+    await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue(version)
     const loader = page.locator("select").filter({ hasText: "Any Loader" })
     await expect(loader).toHaveValue("PAPER")
     await expect(loader.locator("option:checked")).toHaveText("Paper")
-    await expect.poll(() => searches.filter((s) => !s.get("class_type")).map((s) => [s.get("mc_version"), s.get("loader")])).toContainEqual(["1.21.1", "PAPER"])
+    const mods = () => searches.filter((s) => !s.get("class_type")).map((s) => [s.get("mc_version"), s.get("loader")])
+    await expect.poll(mods).toEqual([[version, "PAPER"]])
+    const packs = searches.filter((s) => s.get("class_type") === "resourcepack")
+    expect(new Set(packs.map((s) => s.get("mc_version")))).toEqual(new Set([version]))
+    expect(new Set(loaders)).toEqual(new Set(["PAPER"]))
+  })
+
+  test.describe("adding a plugin", () => {
+    let checks: Record<string, unknown>[]
+
+    async function addWith(page: Page, button: string, answer: Parameters<Route["fulfill"]>[0], held?: Promise<void>) {
+      checks = []
+      await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [
+        { id: "worldedit", name: "WorldEdit", author: "sk89q", summary: "Edits", downloads: 10, provider: "modrinth", server_side: "required" },
+      ] }))
+      await page.route("**/api/mods/dependencies?**", (route) => route.fulfill({ json: ["some-lib"] }))
+      await page.route("**/api/mods/check-compatibility", async (route) => {
+        checks.push(route.request().postDataJSON())
+        await held
+        return route.fulfill(answer)
+      })
+      await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST", MODRINTH_PROJECTS: "" })
+      await page.getByRole("button", { name: "Plugins", exact: true }).click()
+      await page.getByRole("button", { name: "Download Plugins" }).click()
+      await page.getByRole("button", { name: button, exact: true }).first().click()
+      await expect.poll(() => checks.length).toBe(1)
+    }
+
+    // The server stops at every start if a plugin in its settings has no file for it (#371)
+    test("that has no file for the server's version says so and adds nothing", async ({ page }) => {
+      await addWith(page, "Add", { json: { compatible: [], incompatible: [{ id: "worldedit" }], unchecked: [], mc_version: "26.3" } })
+      expect(checks[0]).toMatchObject({ mc_version: "LATEST", loader: "PAPER", modrinth_ids: ["worldedit"] })
+      await expect(page.getByText("Plugin Doesn't Fit")).toBeVisible()
+      await expect(page.getByText("WorldEdit has no file for Paper 26.3, and the server can't start without one. Nothing was added.")).toBeVisible()
+      await page.getByRole("button", { name: "OK" }).click()
+      await expect(page.getByText("Installing...")).toHaveCount(0)
+      expect(configPuts).toEqual([])
+    })
+
+    test("whose dependency has no file adds neither", async ({ page }) => {
+      await addWith(page, "Add with Deps", { json: { compatible: [{ id: "worldedit" }], incompatible: [{ id: "some-lib" }], unchecked: [], mc_version: "26.3" } })
+      expect(checks[0]).toMatchObject({ modrinth_ids: ["worldedit", "some-lib"] })
+      await expect(page.getByText(/^some-lib has no file for Paper 26\.3/)).toBeVisible()
+      expect(configPuts).toEqual([])
+    })
+
+    test("is checked again if the server's software changed meanwhile", async ({ page }) => {
+      let release = () => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      await addWith(page, "Add", { json: { compatible: [{ id: "worldedit" }], incompatible: [], unchecked: [], mc_version: "26.3" } }, held)
+      await page.getByRole("button", { name: "Loaders", exact: true }).click()
+      await page.getByText("Purpur", { exact: true }).click()
+      expect((await saveAndConfirm(page)).TYPE).toBe("PURPUR")
+      release()
+      await expect.poll(() => configPuts.length).toBe(2)
+      expect(checks.map((c) => c.loader)).toEqual(["PAPER", "PURPUR"])
+      expect(configPuts[1].environment).toMatchObject({ TYPE: "PURPUR", MODRINTH_PROJECTS: "worldedit" })
+    })
+
+    for (const [when, answer] of [
+      ["nobody could check it", { json: { compatible: [], incompatible: [], unchecked: [{ id: "worldedit" }], mc_version: "26.3" } }],
+      ["the check fails", { status: 502, json: { detail: "no" } }],
+    ] as const) test(`goes ahead if ${when}`, async ({ page, errors }) => {
+      if ("status" in answer) errors.expect(/status of 502/)
+      await addWith(page, "Add", answer)
+      await expect.poll(() => configPuts.length).toBe(1)
+      expect(configPuts[0].environment.MODRINTH_PROJECTS).toBe("worldedit")
+    })
   })
 
   test("leaving the mod search drops a search that's waiting or running", async ({ page, errors }) => {
@@ -690,9 +789,7 @@ test.describe("User Management tab", () => {
 
   async function save(page: Page) {
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Saved and Applied Live")).toBeVisible()
     await expect(page.getByText("Permissions saved and applied to the running server.")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
     return saves[0]
   }
 
@@ -750,14 +847,14 @@ test.describe("Mods tab files", () => {
     const chooser = page.waitForEvent("filechooser")
     await page.getByRole("button", { name: "Add File" }).click()
     await (await chooser).setFiles({ name: "banana.jar", mimeType: "application/java-archive", buffer: Buffer.from("PK") })
-    await expect(page.getByText('Mod "banana.jar" uploaded successfully!')).toBeVisible()
+    await expect(page.getByText('Mod "banana.jar" uploaded.')).toBeVisible()
     expect(upload).toContain('filename="banana.jar"')
   })
 
   test("Export List copies the mod list", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"])
     await page.getByRole("button", { name: "Export List" }).click()
-    await expect(page.getByText("Copied list of 1 mods to clipboard!")).toBeVisible()
+    await expect(page.getByText("Copied a list of 1 mod to the clipboard.")).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Apple Mod (1.0) [Enabled]")
   })
 })
