@@ -93,7 +93,7 @@ export function HelpButton({ topic, label, dataTour, className, iconClassName }:
          onClick={openHelp}
          data-tour={dataTour}
          title="Open help for this section in the Isopod wiki"
-         className={cn("flex items-center gap-2 text-neutral-500 hover:text-white transition-colors", className)}
+         className={cn("flex items-center gap-2 text-faint hover:text-strong transition-colors", className)}
       >
          <HelpCircle className={cn("w-4 h-4", iconClassName)} />
          {label}

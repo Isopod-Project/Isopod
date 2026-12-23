@@ -44,16 +44,16 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
    return (
       <div
          onMouseDown={(e) => { if (e.target === e.currentTarget && !deleting) onCancel(); }}
-         className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-200"
+         className="fixed inset-0 z-[1000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200"
       >
-         <div role="dialog" aria-modal="true" aria-labelledby="delete-server-title" className="bg-[#2A2A2A] border border-[#3A3A3A] rounded-lg shadow-2xl w-full max-w-md overflow-hidden">
-            <h3 id="delete-server-title" className="px-6 py-4 border-b border-[#323232] bg-[#242424] font-bold text-white flex items-center gap-2">
-               <Trash2 className="w-4 h-4 text-red-400 shrink-0" /> <span className="truncate">Delete {name}?</span>
+         <div role="dialog" aria-modal="true" aria-labelledby="delete-server-title" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden">
+            <h3 id="delete-server-title" className="px-6 py-4 border-b border-line bg-surface font-bold text-strong flex items-center gap-2">
+               <Trash2 className="w-4 h-4 text-danger shrink-0" /> <span className="truncate">Delete {name}?</span>
             </h3>
-            <div className="p-6 space-y-4 text-sm text-neutral-300">
+            <div className="p-6 space-y-4 text-sm text-soft">
                <p>
                   {permanent
-                     ? <>This removes {what}. <strong className="text-red-400 message-error">It can't be undone.</strong></>
+                     ? <>This removes {what}. <strong className="text-danger text-danger">It can't be undone.</strong></>
                      : <>This stops the server and removes {what}. You can restore it for 7 days under Settings &gt; Deleted Servers.</>}
                </p>
                <label className="flex items-start gap-3 cursor-pointer">
@@ -61,17 +61,17 @@ export function DeleteServerDialog({ id, name, onCancel, onDelete }: Props) {
                   <span>Delete permanently now, to free up the space</span>
                </label>
                {permanent && countFailed && (
-                  <p role="alert" className="text-red-400 message-error">
+                  <p role="alert" className="text-danger text-danger">
                      Couldn't count its backups. Check that the backup folder is connected.{" "}
                      <button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)}>Try again</button>
                   </p>
                )}
             </div>
-            <div className="px-6 py-4 border-t border-[#323232] bg-[#242424] flex justify-end gap-3">
-               <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-neutral-400 hover:text-white disabled:opacity-50">
+            <div className="px-6 py-4 border-t border-line bg-surface flex justify-end gap-3">
+               <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-muted hover:text-strong disabled:opacity-50">
                   Cancel
                </button>
-               <button type="button" onClick={submit} disabled={deleting || (permanent && backups === null)} className="flex items-center gap-2 px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-[#fff] text-sm font-bold disabled:opacity-50">
+               <button type="button" onClick={submit} disabled={deleting || (permanent && backups === null)} className="flex items-center gap-2 px-4 py-2 rounded bg-danger-solid hover:bg-danger-solid-hover text-on-solid text-sm font-bold disabled:opacity-50">
                   {deleting && <RefreshCw className="w-4 h-4 animate-spin" />}
                   {deleting ? "Deleting…" : permanent ? "Delete permanently" : "Delete"}
                </button>

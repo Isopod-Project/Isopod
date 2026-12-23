@@ -13,7 +13,7 @@ type KeyStatus = {
 
 const CONSOLE_URL = "https://console.curseforge.com/#/api-keys";
 
-const inputClass = "w-full bg-[#1A1A1A] border border-[#3A3A3A] rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-[#3E8ED0]";
+const inputClass = "w-full bg-inset border border-line rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-accent-line";
 
 async function errorDetail(res: Response, fallback: string) {
    try {
@@ -80,12 +80,12 @@ export function CurseForgeSettings() {
       <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
          <div>
             <h3 className="text-lg font-bold mb-1">CurseForge</h3>
-            <p className="text-sm text-neutral-500">CurseForge modpacks and mods need a free API key from CurseForge.</p>
+            <p className="text-sm text-faint">CurseForge modpacks and mods need a free API key from CurseForge.</p>
          </div>
 
-         <div className="flex items-center justify-between gap-4 p-4 bg-[#242424] rounded-lg border border-[#333]">
+         <div className="flex items-center justify-between gap-4 p-4 bg-surface rounded-lg border border-line">
             <div className="flex items-center gap-3">
-               <KeyRound className={`w-5 h-5 shrink-0 ${status?.configured ? "text-green-400" : "text-neutral-500"}`} />
+               <KeyRound className={`w-5 h-5 shrink-0 ${status?.configured ? "text-ok" : "text-faint"}`} />
                <span className="text-sm" data-testid="curseforge-key-status">{describe(status)}</span>
             </div>
             {status?.source === "saved" && (
@@ -93,21 +93,21 @@ export function CurseForgeSettings() {
                   type="button"
                   onClick={() => send("DELETE")}
                   disabled={busy !== null}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#3A3A3A] hover:bg-[#333] text-sm font-bold shrink-0 disabled:opacity-50"
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-line hover:bg-hover text-sm font-bold shrink-0 disabled:opacity-50"
                >
                   {busy === "remove" ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} Remove
                </button>
             )}
          </div>
 
-         <form onSubmit={save} className="space-y-3 p-4 bg-[#242424] rounded-lg border border-[#333]">
+         <form onSubmit={save} className="space-y-3 p-4 bg-surface rounded-lg border border-line">
             <div className="flex items-center justify-between gap-4">
                <label htmlFor="curseforge-key" className="font-bold text-sm">{status?.configured ? "Replace the API key" : "API key"}</label>
                <a
                   href={status?.console_url || CONSOLE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-1 text-xs text-[#3E8ED0] hover:underline"
+                  className="flex items-center gap-1 text-xs text-accent-text hover:underline"
                >
                   Get a key from the CurseForge console <ExternalLink className="w-3 h-3" />
                </a>
@@ -123,14 +123,14 @@ export function CurseForgeSettings() {
                value={key}
                onChange={(e) => setKey(e.target.value)}
             />
-            <p className="text-xs text-neutral-500">
+            <p className="text-xs text-faint">
                Isopod checks the key with CurseForge before saving it. It's kept on this machine, is never shown again, and is used instead of the CURSEFORGE_API_KEY environment variable.
             </p>
-            {message && <p role="alert" className={`text-sm ${message.ok ? "text-green-400" : "text-red-400"}`}>{message.text}</p>}
+            {message && <p role="alert" className={`text-sm ${message.ok ? "text-ok" : "text-danger"}`}>{message.text}</p>}
             <button
                type="submit"
                disabled={busy !== null || !key.trim()}
-               className="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-[#3E8ED0] hover:bg-[#4B9BE0] text-white font-bold text-sm disabled:opacity-50"
+               className="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm disabled:opacity-50"
             >
                {busy === "save" && <RefreshCw className="w-4 h-4 animate-spin" />}
                {busy === "save" ? "Checking key…" : "Save"}

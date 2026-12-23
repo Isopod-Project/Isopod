@@ -17,10 +17,10 @@ export function BedrockVersionOptions({ value, onChange }: { value: string; onCh
                type="button"
                onClick={() => onChange(v.id)}
                aria-pressed={selected === v.id}
-               className={`text-left px-4 py-3 rounded border transition-all ${selected === v.id ? "border-[#3E8ED0] bg-[#3E8ED0]/10 text-[#3E8ED0]" : "border-[#333] bg-[#141414] text-neutral-300 hover:border-[#444]"}`}
+               className={`text-left px-4 py-3 rounded border transition-all ${selected === v.id ? "border-accent-line bg-accent-line/10 text-accent-text" : "border-line bg-sunken text-soft hover:border-line-strong"}`}
             >
                <div className="text-sm font-bold">{v.name}</div>
-               <div className="text-[11px] text-neutral-500">{v.desc}</div>
+               <div className="text-[11px] text-faint">{v.desc}</div>
             </button>
          ))}
       </div>
@@ -46,13 +46,13 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
    };
 
    return (
-      <div className="bg-[#242424] border border-[#3A3A3A] rounded-lg p-4 space-y-3" data-testid="crossplay-card">
+      <div className="bg-surface border border-line rounded-lg p-4 space-y-3" data-testid="crossplay-card">
          <div className="flex items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-               <Smartphone className="w-5 h-5 text-[#3E8ED0] mt-0.5 flex-shrink-0" />
+               <Smartphone className="w-5 h-5 text-accent-text mt-0.5 flex-shrink-0" />
                <div>
-                  <div className="text-sm font-bold text-white">Bedrock cross-play</div>
-                  <p className="text-xs text-neutral-500">
+                  <div className="text-sm font-bold text-strong">Bedrock cross-play</div>
+                  <p className="text-xs text-faint">
                      Installs Geyser and Floodgate so players on phones, consoles, and Windows can join this Java server without a Java account.
                   </p>
                </div>
@@ -64,20 +64,20 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
                aria-label="Bedrock cross-play"
                disabled={!supported && !enabled}
                onClick={toggle}
-               className={`w-12 h-6 rounded-full transition-all relative flex-shrink-0 ${enabled ? "bg-[#3E8ED0]" : "bg-[#333]"} ${!supported && !enabled ? "opacity-40 cursor-not-allowed" : ""}`}
+               className={`w-12 h-6 rounded-full transition-all relative flex-shrink-0 ${enabled ? "bg-accent" : "bg-switch-off"} ${!supported && !enabled ? "opacity-40 cursor-not-allowed" : ""}`}
             >
                <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${enabled ? "left-7" : "left-1"}`} />
             </button>
          </div>
 
          {!supported && (
-            <p className="text-xs text-neutral-500">Cross-play is available on Paper, Purpur, Fabric, and NeoForge servers.</p>
+            <p className="text-xs text-faint">Cross-play is available on Paper, Purpur, Fabric, and NeoForge servers.</p>
          )}
 
          {enabled && supported && (
-            <div className="space-y-3 pt-3 border-t border-[#333]">
+            <div className="space-y-3 pt-3 border-t border-line">
                <div className="flex items-center justify-between gap-4">
-                  <label htmlFor="bedrock-port" className="text-xs font-bold text-neutral-400">Bedrock port (TCP and UDP)</label>
+                  <label htmlFor="bedrock-port" className="text-xs font-bold text-muted">Bedrock port (TCP and UDP)</label>
                   <input
                      id="bedrock-port"
                      type="number"
@@ -85,10 +85,10 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
                      max={65535}
                      value={port}
                      onChange={(e) => onChange({ ...environment, [BEDROCK_PORT_ENV]: e.target.value })}
-                     className="w-28 bg-[#141414] border border-[#3A3A3A] px-2 py-1 rounded text-sm font-mono text-emerald-400 focus:outline-none focus:border-[#3E8ED0]"
+                     className="w-28 bg-sunken border border-line px-2 py-1 rounded text-sm font-mono text-ok focus:outline-none focus:border-accent-line"
                   />
                </div>
-               <div role="note" className="bg-amber-500/10 border border-amber-500/30 p-3 rounded flex items-start gap-2 text-[11px] text-amber-400">
+               <div role="note" className="bg-warn/10 border border-warn/30 p-3 rounded flex items-start gap-2 text-[11px] text-warn">
                   <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
                   <span>
                      Geyser supports the newest Java releases; on an older Minecraft version, Bedrock players may not be able to join.

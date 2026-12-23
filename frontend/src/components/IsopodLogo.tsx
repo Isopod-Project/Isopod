@@ -40,9 +40,9 @@ const COLORS: Record<string, string> = {
 // Pinned above the console log. It isn't a log line, so Copy and Search skip it.
 export function ConsoleLogo() {
    return (
-      <div data-testid="console-logo" className="flex items-center gap-3 px-4 py-2 bg-[#0D0D0D] border-b border-[#2C2C2C] select-none">
+      <div data-testid="console-logo" className="flex items-center gap-3 px-4 py-2 bg-console border-b border-line-soft select-none">
          <IsopodLogo pixelSize={2} />
-         <span className="font-mono font-bold text-sm text-white">Isopod</span>
+         <span className="font-mono font-bold text-sm text-strong">Isopod</span>
       </div>
    );
 }
