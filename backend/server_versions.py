@@ -95,6 +95,10 @@ async def newest(server_type: Optional[str]) -> Optional[str]:
         return found
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         print(f"Couldn't look up the newest Minecraft version for {server_type}: {type(e).__name__}: {e}")
+        # Another request may have got an answer meanwhile
+        version, until, stale = _known.get(server_type, (None, 0.0, 0.0))
+        if now < until:
+            return version
         if now >= stale:
             version = None
         _known[server_type] = version, now + RETRY, stale

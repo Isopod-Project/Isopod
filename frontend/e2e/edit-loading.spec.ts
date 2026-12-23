@@ -35,6 +35,30 @@ for (const [what, environment, type, loading, loaded] of [
   await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
 })
 
+test("a new server with a deleted one's name doesn't show that one's type", async ({ page }) => {
+  let deleted = false
+  let config = 0
+  const never = new Promise<void>(() => {})
+  await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
+  await page.route("**/api/instances/*/status", async (route) => {
+    if (deleted) await never
+    return route.fulfill({ json: { ...status, type: "VANILLA", version: "1.20.4" } })
+  })
+  await page.route("**/api/instances/alpha/config", async () => { config++; await never })
+  await page.route("**/api/instances/alpha", (route) => { deleted = true; return route.fulfill({ json: {} }) })
+  await page.goto("/")
+  await page.getByRole("main").getByText("Alpha Server").click()
+  const aside = page.locator("aside")
+  await aside.getByRole("button", { name: "Delete", exact: true }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click()
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  // The mocked list still has it, like one that was created again
+  await page.getByRole("main").getByText("Alpha Server").click()
+  await aside.getByRole("button", { name: "Edit" }).click()
+  await expect(page.getByTestId("server-type")).toHaveText("Loading…")
+  expect(config).toBeGreaterThan(0)
+})
+
 test("a dashboard without servers offers to add one (#110)", async ({ page }) => {
   await page.route("**/api/instances", (route) => route.fulfill({ json: [] }))
   await page.goto("/")

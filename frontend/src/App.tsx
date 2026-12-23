@@ -707,11 +707,13 @@ export default function App() {
    };
 
    const fetchStatus = async (id: string) => {
+      const deleted = deletionsOf(id);
       try {
          const res = await fetch(`/api/instances/${id}/status`);
          // Keep the last known status when Docker is too busy to answer
          if (!res.ok) return;
          const data = await res.json();
+         if (deletionsOf(id) !== deleted) return;
          setStatuses((prev: Record<string, InstanceStatus>) => ({ ...prev, [id]: data }));
          // Piggyback on status polling so players are only asked for while the server is Online.
          // Not while it sleeps: the RCON query would wake it.
@@ -1348,6 +1350,8 @@ export default function App() {
    };
    const forgetDeleted = (id: string) => {
       deletions.current[id] = deletionsOf(id) + 1;
+      // A new server can get the same ID
+      setStatuses(({ [id]: _, ...others }) => others);
       forgetConfig(id);
    };
 

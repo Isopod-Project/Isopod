@@ -86,6 +86,24 @@ class NewestVersionTests(unittest.TestCase):
         with mock.patch.dict(server_versions._LOOKUPS, PAPER=never), mock.patch.object(server_versions, "TIMEOUT", 0.05):
             self.assertEqual(self.real("PAPER"), "26.4.1")
 
+    def test_a_failure_doesnt_replace_an_answer_that_came_meanwhile(self):
+        async def overlapping():
+            fail, calls = asyncio.Event(), []
+
+            async def lookup(client):
+                calls.append(client)
+                if len(calls) == 1:
+                    await fail.wait()
+                    raise httpx.ConnectError("offline")
+                return "26.3"
+            with mock.patch.dict(server_versions._LOOKUPS, PAPER=lookup):
+                first = asyncio.create_task(server_versions.newest("PAPER"))
+                await asyncio.sleep(0)
+                second = await server_versions.newest("PAPER")
+                fail.set()
+                return second, await first, await server_versions.newest("PAPER")
+        self.assertEqual(asyncio.run(overlapping()), ("26.3", "26.3", "26.3"))
+
     def test_an_old_answer_is_better_than_none(self):
         self.real("PAPER")
         self.answers[PAPER] = httpx.ConnectError("offline")
