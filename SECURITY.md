@@ -14,7 +14,7 @@ Isopod is built to run on a trusted home network. Today:
 - Isopod serves plain HTTP. Over an untrusted network, the password and session cookie can be read in transit.
 - The container runs its own Docker daemon. It no longer needs privileged mode, but it still has enough permissions that control of Isopod amounts to control of the machine it runs on. See [docs/adr/0001-unprivileged-docker-in-docker.md](docs/adr/0001-unprivileged-docker-in-docker.md).
 
-Don't forward port 8000 to the internet. To reach Isopod remotely, use a VPN such as Tailscale or WireGuard. You can also make the dashboard listen only on the machine itself or on its VPN address, with `ISOPOD_BIND` (see [Change the port or address](documentation/everyone/getting-started.md#change-the-port-or-address)).
+Don't forward the dashboard's port (8000, unless you changed it) to the internet. To reach Isopod remotely, use a VPN such as Tailscale or WireGuard. You can also make the dashboard listen only on the machine itself or on its VPN address, with `ISOPOD_BIND` (see [Change the port or address](documentation/everyone/getting-started.md#change-the-port-or-address)).
 
 ## How releases are checked
 
