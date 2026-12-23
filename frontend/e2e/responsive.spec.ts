@@ -3,7 +3,7 @@ import type { Locator, Page } from "@playwright/test"
 
 // Narrow windows (#98) and phones (#99)
 const EDIT_TABS = ["Console", "Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Mods", "Resource Packs", "Configuration", "User Management"]
-const SETTINGS_TABS = ["General", "Appearance", "Server Defaults", "Updates", "Account", "Advanced"]
+const SETTINGS_TABS = ["General", "Appearance", "Server Defaults", "Updates", "Account", "Diagnostics", "Advanced"]
 
 const tile = (page: Page, name: string) => page.getByTestId("server-tile").filter({ hasText: name })
 const panel = (page: Page) => page.getByRole("complementary")

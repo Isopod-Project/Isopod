@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, ArrowLeft, History, RefreshCw, RotateCcw, Skull } from "lucide-react";
+import { AlertCircle, ArrowLeft, History, Power, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
-import { crashLabel, crashSummary, type CrashInfo } from "../lib/crash";
+import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "../lib/crash";
 import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 interface CrashReportData {
@@ -221,15 +221,16 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
    );
 }
 
-/** Red badge for an instance tile. Recovered crashes don't get one. */
+/** Badge for how the server of an instance tile stopped. Recovered crashes don't get one. */
 export function CrashBadge({ crash }: { crash?: CrashInfo | null }) {
-   if (!crash || crash.state === "recovered") return null;
+   if (!showsCrash(crash)) return null;
+   const harmless = crash.state === "isopod";
    // A tile has room for one short line
    const label = crash.state === "restarting" ? "Crashed, restarting"
       : crash.state === "halted" && crash.oom_killed ? "Out of memory" : crashLabel(crash);
    return (
-      <span className="h-5 max-w-full min-w-0 flex items-center gap-1 text-[11px] font-bold text-danger bg-danger/10 border border-danger/30 rounded px-1" title={crashSummary(crash)}>
-         <Skull className="w-3 h-3 shrink-0" />
+      <span className={`h-5 max-w-full min-w-0 flex items-center gap-1 text-[11px] font-bold border rounded px-1 ${harmless ? "text-warn bg-warn/10 border-warn/30" : "text-danger bg-danger/10 border-danger/30"}`} title={crashSummary(crash)}>
+         {harmless ? <Power className="w-3 h-3 shrink-0" /> : <Skull className="w-3 h-3 shrink-0" />}
          <span className="truncate" data-testid="crash-label">{label}</span>
       </span>
    );

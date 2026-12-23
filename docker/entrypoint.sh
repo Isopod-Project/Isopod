@@ -55,6 +55,8 @@ if [ "$USE_EXTERNAL_DOCKER" = "false" ]; then
     # Clean up stale pid / sock files if container was restarted
     rm -f /var/run/docker.pid /var/run/docker.sock /var/run/docker/containerd/containerd.pid 2>/dev/null || true
     mkdir -p /var/log /var/run
+    # The last run's log says how it ended (Settings > Diagnostics)
+    [ ! -f /var/log/dockerd.log ] || mv -f /var/log/dockerd.log /var/log/dockerd.log.1
 
     prepare_unprivileged_dind
     enable_cgroup_nesting

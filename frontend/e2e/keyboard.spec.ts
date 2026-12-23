@@ -255,7 +255,7 @@ test("every control has a name", async ({ page }) => {
 
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   const settings = page.getByRole("dialog", { name: "Application Settings" })
-  for (const tab of ["General", "Language", "Appearance", "Server Defaults", "Updates", "CurseForge", "Account", "Deleted Servers", "Advanced"]) {
+  for (const tab of ["General", "Language", "Appearance", "Server Defaults", "Updates", "CurseForge", "Account", "Deleted Servers", "Diagnostics", "Advanced"]) {
     await settings.getByTestId("settings-tabs").getByRole("button", { name: tab, exact: true }).click()
     expect.soft(await unnamed(page), tab).toEqual([])
   }
