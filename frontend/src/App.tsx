@@ -382,6 +382,7 @@ export default function App() {
    const modSearchTimerRef = useRef(0);
    // What the mod results on screen are for, so opening the search again doesn't repeat it
    const modResultsForRef = useRef("");
+   const [modSearchFailed, setModSearchFailed] = useState(false);
    const [consoleCommand, setConsoleCommand] = useState("");
    const [commandHistory, setCommandHistory] = useState<string[]>([]);
    const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -2078,6 +2079,7 @@ export default function App() {
       window.clearTimeout(modSearchTimerRef.current);
       const searchId = ++latestModSearchRef.current;
       setIsModSearching(true);
+      setModSearchFailed(false);
       try {
          const res = await fetch(`/api/mods/search/${modSearchProvider}?q=${encodeURIComponent(modSearchQuery)}&mc_version=${encodeURIComponent(modSearchVersion)}&loader=${encodeURIComponent(modSearchLoader)}`);
          if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
@@ -2102,7 +2104,12 @@ export default function App() {
          }
       } catch (e: any) {
          console.error("Mod search failed", e);
-         if (searchId === latestModSearchRef.current) await showCurseForgeError("Search Error: " + e.message, "Search Failed");
+         if (searchId !== latestModSearchRef.current) return;
+         // The mods on screen are for what was searched before, and may not fit the filters now
+         setModSearchResults([]);
+         modResultsForRef.current = "";
+         setModSearchFailed(true);
+         await showCurseForgeError("Search Error: " + e.message, "Search Failed");
       } finally {
          if (searchId === latestModSearchRef.current) setIsModSearching(false);
       }
@@ -3172,6 +3179,7 @@ export default function App() {
    useEffect(() => {
       const typed = lastModQueryRef.current !== modSearchQuery;
       lastModQueryRef.current = modSearchQuery;
+      setModSearchFailed(false);
       if (!modSearchOpen) return;
       if (modResultsForRef.current !== modSearchKey) {
          setIsModSearching(true);
@@ -6656,7 +6664,7 @@ export default function App() {
                                           {modSearchResults.length === 0 ? (
                                              <div className="flex flex-col items-center justify-center p-12 text-neutral-600 opacity-50">
                                                 <Search className="w-12 h-12 mb-3" />
-                                                <p className="text-sm font-medium text-center">{modSearchQuery ? "No mods found matching your query and filters." : "Search for something above!"}</p>
+                                                <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? "No mods found matching your query and filters." : "Search for something above!"}</p>
                                              </div>
                                           ) : (
                                              modSearchResults.map((res) => {

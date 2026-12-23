@@ -504,11 +504,11 @@ test.describe("Resource Packs tab", () => {
     await openEdit(page)
     await page.waitForTimeout(700)
     expect(searches).toEqual([])
-    await expect(page.getByText("Search Failed")).toHaveCount(0)
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toHaveCount(0)
 
     await page.getByRole("button", { name: "Mods", exact: true }).click()
     await page.getByRole("button", { name: "Download Mods" }).click()
-    await expect(page.getByText("Search Failed")).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toBeVisible()
     expect(searches).toHaveLength(1)
   })
 
@@ -555,7 +555,7 @@ test.describe("Resource Packs tab", () => {
     answer()
     await failed
     await page.waitForTimeout(200)
-    await expect(page.getByText("Search Failed")).toHaveCount(0)
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toHaveCount(0)
   })
 
   test("a failed resource pack search says so and can be retried", async ({ page, errors }) => {
