@@ -1337,6 +1337,9 @@ async def restart_server(instance_id: str):
             if server_operations.INTERRUPTED_HEADER in (e.headers or {}):
                 raise
             raise HTTPException(status_code=e.status_code, detail=f"The server stopped but did not start again. {e.detail}") from e
+        except Exception as e:
+            print(f"Restarting {instance_id} failed: {e!r}")
+            raise HTTPException(status_code=500, detail=f"The server stopped but did not start again. {backups.error_text(e)}") from e
 
 @app.post("/api/instances/{instance_id}/kill")
 def kill_instance(instance_id: str):
