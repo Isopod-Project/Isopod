@@ -4515,7 +4515,7 @@ export default function App() {
                                  <div className="flex flex-col h-full overflow-y-auto">
                                     {/* Top Half: Minecraft Version Selection */}
                                     {isBedrockType(selectedAddLoader) ? (
-                                    <div className="flex-1 flex flex-col p-4 overflow-auto border-b border-line">
+                                    <div className="flex-1 min-h-60 flex flex-col p-4 overflow-auto border-b border-line">
                                        <h4 className="text-sm font-bold text-soft flex items-center gap-2 mb-3">
                                           <Layers className="w-4 h-4 text-accent-text" />
                                           Bedrock Version
