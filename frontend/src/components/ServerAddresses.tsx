@@ -46,7 +46,7 @@ export function ServerAddresses({ info, variant, copiedId, onCopy, onSetLan }: S
             const copied = copiedId === key;
             return (
                <button key={id} type="button" onClick={() => onCopy(address, key)} title={`${hint}. Click to copy ${address}`.replace("..", ".")}
-                  aria-label={`Copy ${name} address ${address}`}
+                  aria-label={`Copy ${name === "Address" ? "address" : `${name} address`} ${address}`}
                   className={`${box} transition group ${lines ? "hover:bg-hover" : "hover:bg-hover-soft hover:border-line-strong"}`}>
                   <span className={label}>{name}</span>
                   <span className="flex items-center gap-1.5 min-w-0">
