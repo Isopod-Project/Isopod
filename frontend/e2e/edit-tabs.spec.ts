@@ -544,6 +544,22 @@ test.describe("Resource Packs tab", () => {
     expect(searches).toHaveLength(1)
   })
 
+  test("a server on the latest version searches for the newest release and its own server type", async ({ page }) => {
+    const searches: URLSearchParams[] = []
+    await page.route("**/api/mods/search/modrinth?**", (route) => {
+      searches.push(new URL(route.request().url()).searchParams)
+      return route.fulfill({ json: [] })
+    })
+    await openEdit(page, { ...ENV, TYPE: "PAPER", VERSION: "LATEST" })
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await page.getByRole("button", { name: /^Download (Mods|Plugins)$/ }).click()
+    await expect(page.locator("select").filter({ hasText: "Any Version" })).toHaveValue("1.21.1")
+    const loader = page.locator("select").filter({ hasText: "Any Loader" })
+    await expect(loader).toHaveValue("PAPER")
+    await expect(loader.locator("option:checked")).toHaveText("Paper")
+    await expect.poll(() => searches.filter((s) => !s.get("class_type")).map((s) => [s.get("mc_version"), s.get("loader")])).toContainEqual(["1.21.1", "PAPER"])
+  })
+
   test("leaving the mod search drops a search that's waiting or running", async ({ page, errors }) => {
     errors.expect(/status of 502/, /Mod search failed/)
     const searches: URLSearchParams[] = []

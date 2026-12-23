@@ -37,7 +37,10 @@ jobs:
           # Pillow: ImageMath can crash on a crafted image. Isopod never uses ImageMath, and no
           # Pillow release has the fix yet (GHSA-rr9w-vmjp-9cg9).
           if [[ ! "$(date -u +%F)" > "2027-01-22" ]]; then ignore+=(--ignore-vuln CVE-2026-137940); fi
-          pipx run pip-audit==2.10.1 -r backend/requirements.txt --desc "${ignore[@]}"
+          # requirements.txt lists every package, so nothing has to be resolved here. Without the conditions
+          # ("; sys_platform == 'win32'"), the ones this runner wouldn't install are checked too.
+          sed -E 's/ ; [^\]*/ /' backend/requirements.txt > "$RUNNER_TEMP/requirements.txt"
+          pipx run pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip --desc "${ignore[@]}"
 
   js-deps:
     name: JavaScript dependencies

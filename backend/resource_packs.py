@@ -20,10 +20,10 @@ class PackError(RuntimeError):
 
 
 async def find_pack_file(client: httpx.AsyncClient, pack_id: str, mc_version: str) -> dict:
-    """Modrinth's entry for the pack's newest file for this Minecraft version, or else its newest file."""
-    print(f"  Resolving {pack_id} for MC {mc_version}...")
+    """Modrinth's entry for the pack's newest file for this Minecraft version ("" for any), or else its newest file."""
+    print(f"  Resolving {pack_id} for MC {mc_version or 'any'}...")
     # Don't filter by loader: most resource packs have no loader tag
-    for params in ({"game_versions": json.dumps([mc_version])}, None):
+    for params in ([{"game_versions": json.dumps([mc_version])}] if mc_version else []) + [None]:
         res = await client.get(f"https://api.modrinth.com/v2/project/{pack_id}/version", params=params)
         if res.status_code == 404:
             raise PackError("Modrinth doesn't have it.")
