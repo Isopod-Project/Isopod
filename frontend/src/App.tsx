@@ -12,6 +12,8 @@ import { Switch } from "./components/Switch";
 import { Choices } from "./components/Choices";
 import { choice } from "./lib/choices";
 import { escapeTaken, isOnTop } from "./lib/layers";
+import { useMedia } from "./lib/media";
+import { CoveringLayer } from "./components/CoveringLayer";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { remember, remembered } from "./lib/storage";
@@ -67,7 +69,8 @@ const withKnownIds = (env: Record<string, string>, key: string, found: any[]) =>
 };
 
 // The same as Tailwind's max-md
-const PHONE = "(width < 48rem)";
+// The same as the phone: variant in index.css
+const PHONE = "(width < 48rem), (height < 30rem)";
 
 const EMBEDDED_TABS = ["logs", "mods", "files", "properties", "backups"];
 
@@ -2228,7 +2231,7 @@ export default function App() {
    // On phones the tabs are in a row that scrolls sideways
    useEffect(() => {
       document.querySelectorAll('.modal-nav > [aria-current="page"], [role="tab"][aria-selected="true"]').forEach(tab => tab.scrollIntoView({ block: "nearest", inline: "center" }));
-   }, [editTab, settingsTab, isEditModalOpen, isSettingsModalOpen]);
+   }, [editTab, settingsTab, addTab, isEditModalOpen, isSettingsModalOpen, isAddModalOpen]);
 
    const openFileMenu = (file: any, x: number, y: number) => {
       if (!selectedFileNames.includes(file.name)) setSelectedFileNames([file.name]);
@@ -3809,6 +3812,11 @@ export default function App() {
    };
 
 
+   // On phones the side panel covers everything else, like a window
+   const isPhone = useMedia(PHONE);
+   const panelRef = useRef<HTMLElement>(null);
+   const panelCovers = isPhone && !!selectedInstance && !consoleLayout;
+
    // Spotlight tours (#302). Steps call these through a ref so they always get the current state.
    const tourActions = useRef<TourActions>({ closeOverlays: () => {}, selectFirstServer: () => {}, openSettings: () => {} });
    useLayoutEffect(() => {
@@ -3821,9 +3829,10 @@ export default function App() {
             if (isExportModalOpen) closeExport();
             if (isVersionModalOpen) setIsVersionModalOpen(false);
             if (isEditModalOpen) closeEditModal();
+            if (panelCovers) setSelectedId(null); // What the tour points at can be behind it
          },
          selectFirstServer: () => {
-            if (!selectedId && instances.length > 0) setSelectedId(instances[0].id);
+            if (instances.length > 0) setSelectedId(prev => prev ?? instances[0].id);
          },
          openSettings: (tab) => {
             if (isSettingsModalOpen) setSettingsTab(tab);
@@ -3951,8 +3960,8 @@ export default function App() {
 
             {consoleLayout && selectedInstance ? (
             /* Console view (#210): the selected server's console and tabs, with a server list to switch */
-            <main className={`flex-1 min-h-0 flex max-lg:flex-col gap-3 p-3 max-md:p-0 max-md:gap-0 ${catMode ? "bg-transparent" : "bg-page"}`}>
-               <nav aria-label="Servers" data-tour="server-list" className="lg:w-48 shrink-0 flex lg:flex-col gap-1 max-lg:overflow-x-auto max-md:p-2 lg:overflow-y-auto">
+            <main className={`flex-1 min-h-0 flex max-lg:flex-col gap-3 p-3 phone:p-0 phone:gap-0 ${catMode ? "bg-transparent" : "bg-page"}`}>
+               <nav aria-label="Servers" data-tour="server-list" className="lg:w-48 shrink-0 flex lg:flex-col gap-1 max-lg:overflow-x-auto phone:p-2 lg:overflow-y-auto">
                   <button
                      onClick={() => selectServer(null)}
                      className="flex items-center gap-2 px-2 py-1.5 lg:mb-1 max-lg:shrink-0 rounded text-xs font-medium text-muted hover:text-strong hover:bg-hover-strong transition-colors"
@@ -3982,7 +3991,7 @@ export default function App() {
                      title="Actions"
                      aria-label={`Actions for ${selectedInstance.name}`}
                      aria-haspopup="menu"
-                     className="md:hidden sticky right-0 ml-auto shrink-0 p-2 rounded bg-control text-body"
+                     className="not-phone:hidden sticky right-0 ml-auto shrink-0 p-2 rounded bg-control text-body"
                   >
                      <MoreVertical className="w-4 h-4" />
                   </button>
@@ -4122,7 +4131,8 @@ export default function App() {
             )}
          </div>
 
-         <aside className={`w-60 lg:w-[280px] flex-shrink-0 max-md:absolute max-md:inset-0 max-md:w-full max-md:z-40 max-md:overflow-y-auto ${!selectedInstance ? "max-lg:hidden" : consoleLayout ? "max-md:hidden" : ""} ${catMode ? "bg-transparent" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 md:relative animate-in slide-in-from-right duration-300`}>
+         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 phone:absolute phone:inset-0 phone:w-full phone:z-40 phone:overflow-y-auto ${!selectedInstance ? "max-lg:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
+            {panelCovers && <CoveringLayer of={panelRef} onEscape={() => selectServer(null)} />}
             {selectedInstance ? (
                <>
                   <div className="p-6 flex flex-col items-center border-b border-line relative group">
@@ -4133,14 +4143,14 @@ export default function App() {
                         aria-label={`More actions for ${selectedInstance.name}`}
                         aria-haspopup="menu"
                         aria-expanded={contextMenu?.instanceId === selectedInstance.id}
-                        className="absolute top-4 left-4 p-1 rounded-full bg-panel border border-line text-muted hover:text-strong hover:bg-hover transition max-md:p-2.5 shadow-lg"
+                        className="absolute top-4 left-4 p-1 rounded-full bg-panel border border-line text-muted hover:text-strong hover:bg-hover transition phone:p-2.5 shadow-lg"
                      >
                         <MoreVertical className="w-3.5 h-3.5" />
                      </button>
                      <button
                         onClick={() => selectServer(null)}
                         title="Close"
-                        className="absolute top-4 right-4 p-1 rounded-full bg-panel border border-line text-faint hover:text-strong hover:bg-hover transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-md:opacity-100 max-md:p-2.5 shadow-lg"
+                        className="absolute top-4 right-4 p-1 rounded-full bg-panel border border-line text-faint hover:text-strong hover:bg-hover transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 phone:opacity-100 phone:p-2.5 shadow-lg"
                      >
                         <X className="w-3.5 h-3.5" />
                      </button>
@@ -4318,7 +4328,7 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-4 flex flex-col gap-1.5 flex-1 overflow-auto max-md:shrink-0 max-md:overflow-visible">
+                  <div className="p-4 flex flex-col gap-1.5 flex-1 overflow-auto phone:shrink-0 phone:overflow-visible">
                      {selectedStatus?.is_running ? (
                         <div data-tour="server-power" className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">
@@ -4341,7 +4351,7 @@ export default function App() {
                            </div>
                            <button
                               onClick={(e: React.MouseEvent) => handleKill(selectedInstance.id, e)}
-                              className="flex items-center justify-center gap-2 px-3 py-2 max-md:py-2.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-sm"
+                              className="flex items-center justify-center gap-2 px-3 py-2 phone:py-2.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-sm"
                               title="Powers the server off at once without saving. Use only if it's stuck"
                            >
                               <Skull className="w-3.5 h-3.5" />
@@ -4364,7 +4374,7 @@ export default function App() {
                      <button
                         onClick={openEditModal}
                         data-tour="server-edit"
-                        className="flex items-center gap-3 px-3 py-1.5 max-md:py-3 rounded hover:bg-hover text-soft transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Edit className="w-4 h-4" /> Edit
                      </button>
@@ -4375,20 +4385,20 @@ export default function App() {
                            setEditTab("files");
                            fetchFileList(selectedInstance.id);
                         }}
-                        className="flex items-center gap-3 px-3 py-1.5 max-md:py-3 rounded hover:bg-hover text-soft transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Folder className="w-4 h-4" /> Files
                      </button>
                      <button
                         onClick={() => handleExport(selectedInstance.id)}
-                        className="flex items-center gap-3 px-3 py-1.5 max-md:py-3 rounded hover:bg-hover text-soft transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Share className="w-4 h-4 text-info" /> Export
                      </button>
                      <div className="h-px bg-control my-2"></div>
                      <button
                         onClick={() => setDeleteTarget(selectedInstance.id)}
-                        className="flex items-center gap-3 px-3 py-1.5 max-md:py-3 rounded hover:bg-danger/15 text-danger transition-colors"
+                        className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-danger/15 text-danger transition-colors"
                      >
                         <Trash2 className="w-4 h-4" /> Delete
                      </button>
@@ -4428,11 +4438,11 @@ export default function App() {
          </aside>
 
          {isAddModalOpen && (
-            <div className="absolute inset-0 z-[100] flex items-center justify-center bg-overlay p-6 max-md:p-0">
-               <DialogPanel label="Add Instance" className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] max-md:h-full max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div className="absolute inset-0 z-[100] flex items-center justify-center bg-overlay p-6 phone:p-0">
+               <DialogPanel label="Add Instance" className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
 
                   {/* Top Bar: Name, Icon, Group, Port */}
-                  <div className="px-6 max-md:px-3 py-5 max-md:py-3 border-b border-line bg-raised flex items-center max-md:items-start gap-6 max-md:gap-3">
+                  <div className="px-6 phone:px-3 py-5 phone:py-3 border-b border-line bg-raised flex items-center phone:items-start gap-6 phone:gap-3">
                      <button
                         type="button"
                         aria-label="Choose an icon"
@@ -4446,8 +4456,8 @@ export default function App() {
                         </div>
                      </button>
                      <div className="flex-1 min-w-0 space-y-3">
-                        <div className="flex max-md:flex-wrap items-center gap-4 max-md:gap-2">
-                           <div className="flex-1 max-md:min-w-48">
+                        <div className="flex phone:flex-wrap items-center gap-4 phone:gap-2">
+                           <div className="flex-1 phone:min-w-48">
                               <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Instance Name</label>
                               <input aria-label="Instance Name"
                                  autoFocus
@@ -4476,8 +4486,8 @@ export default function App() {
                               <PortRangeWarning port={Number(newPort)} bedrock={addingBedrock} />
                            </div>
                         </div>
-                        <div className="flex max-md:flex-wrap items-start gap-4 max-md:gap-2">
-                        <div className="flex-1 max-md:min-w-32">
+                        <div className="flex phone:flex-wrap items-start gap-4 phone:gap-2">
+                        <div className="flex-1 phone:min-w-32">
                            <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Group</label>
                            <select
                               aria-label="Group"
@@ -4509,7 +4519,7 @@ export default function App() {
                      </div>
                   </div>
 
-                  <div className="flex-1 flex max-md:flex-col overflow-hidden">
+                  <div className="flex-1 flex phone:flex-col overflow-hidden">
                      {/* Sidebar - Only show in Step 1 */}
                      {addStep === 1 && (
                         <div className="modal-nav w-48 max-lg:w-40 bg-panel border-r border-line p-2 flex flex-col gap-1">
@@ -4522,7 +4532,7 @@ export default function App() {
                            ].map((tab) => (
                               <button
                                  key={tab.id}
-                                 aria-current={settingsTab === tab.id ? "page" : undefined}
+                                 aria-current={addTab === tab.id ? "page" : undefined}
                                  onClick={() => {
                                     setAddTab(tab.id as any);
                                     // The import would be called what the modpack is called
@@ -4560,7 +4570,7 @@ export default function App() {
                         {addStep === 1 ? (
                            <>
                               {addTab === "custom" && (
-                                 <div className="flex flex-col h-full overflow-hidden">
+                                 <div className="flex flex-col h-full overflow-hidden phone:overflow-y-auto">
                                     {/* Top Half: Minecraft Version Selection */}
                                     {isBedrockType(selectedAddLoader) ? (
                                     <div className="flex-1 flex flex-col p-4 overflow-auto border-b border-line">
@@ -4574,7 +4584,7 @@ export default function App() {
                                        />
                                     </div>
                                     ) : (
-                                    <div className="flex-1 flex flex-col p-4 overflow-hidden border-b border-line">
+                                    <div className="flex-1 phone:min-h-60 flex flex-col p-4 overflow-hidden border-b border-line">
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Layers className="w-4 h-4 text-accent-text" />
@@ -4669,7 +4679,7 @@ export default function App() {
                                     )}
 
                                     {/* Bottom Half: Mod Loader selection */}
-                                    <div className="flex-1 flex flex-col p-4 bg-sunken overflow-hidden">
+                                    <div className="flex-1 phone:min-h-60 flex flex-col p-4 bg-sunken overflow-hidden">
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Cpu className="w-4 h-4 text-accent-text" />
@@ -5202,9 +5212,9 @@ export default function App() {
                   )}
 
                   {/* Bottom Actions */}
-                  <div className="p-4 max-md:px-3 bg-raised border-t border-line flex max-md:flex-wrap justify-between items-center gap-2 px-6 [&_button]:whitespace-nowrap max-md:[&_button]:px-3">
+                  <div className="p-4 phone:px-3 bg-raised border-t border-line flex phone:flex-wrap justify-between items-center gap-2 px-6 [&_button]:whitespace-nowrap phone:[&_button]:px-3">
                      <div className="flex items-center gap-4">
-                        <HelpButton topic={`new-${addTab}`} label="Help" className="text-xs font-medium max-md:[&>span]:hidden" />
+                        <HelpButton topic={`new-${addTab}`} label="Help" className="text-xs font-medium phone:[&>span]:hidden" />
                         {addStep === 2 && <ServerPropertyErrorSummary errors={newPropertyErrors} />}
                         {isCreating && addTab === 'import' && (
                            <div className="flex flex-col gap-1.5 w-64 md:w-80">
@@ -5266,12 +5276,12 @@ export default function App() {
          {((isEditModalOpen && (selectedInstance || isGlobalBrowser)) || (embeddedEditor && editorSlot && selectedInstance)) && placeEditor(
             <div
                onMouseDown={embeddedEditor ? undefined : onBackdrop(closeEditModal)}
-               className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-overlay p-6 max-md:p-0"}
+               className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-overlay p-6 phone:p-0"}
                data-testid={embeddedEditor ? "console-view" : undefined}
             >
                <EditorFrame {...(embeddedEditor ? {} : { label: isGlobalBrowser ? "All Files" : `Editing: ${selectedInstance?.name}` })} className={embeddedEditor
                   ? "bg-surface border border-line rounded-lg w-full h-full flex flex-col overflow-hidden"
-                  : "bg-surface border border-line rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] max-md:h-full max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
+                  : "bg-surface border border-line rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
                   {embeddedEditor ? (
                      /* Console view: the tabs that live on the main page */
                      <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-line bg-raised overflow-x-auto overflow-y-hidden">
@@ -5317,7 +5327,7 @@ export default function App() {
                      </div>
                   ) : (
                   /* Header */
-                  <div className="px-6 max-md:px-3 py-4 max-md:py-2 border-b border-line flex justify-between items-center gap-4 bg-raised">
+                  <div className="px-6 phone:px-3 py-4 phone:py-2 border-b border-line flex justify-between items-center gap-4 bg-raised">
                      <div className="flex items-center gap-3 min-w-0">
                         <div className="p-1.5 bg-accent-line/10 rounded border border-accent-line/30 shrink-0">
                            <Edit className="w-5 h-5 text-accent-text" />
@@ -5328,7 +5338,7 @@ export default function App() {
                                  {isGlobalBrowser ? "All Files" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
                               </h2>
                               {!isGlobalBrowser && selectedInstance && (
-                                 <div className="flex max-md:hidden items-center gap-2 bg-inset border border-line px-2.5 py-0.5 rounded-full shrink-0">
+                                 <div className="flex phone:hidden items-center gap-2 bg-inset border border-line px-2.5 py-0.5 rounded-full shrink-0">
                                     <span className="relative flex h-2 w-2">
                                        {statuses[selectedInstance.id]?.is_ready && !statuses[selectedInstance.id]?.is_paused && (
                                           <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-ok-mark"></span>
@@ -5361,10 +5371,10 @@ export default function App() {
                   </div>
                   )}
 
-                  <div className="flex max-md:flex-col flex-1 overflow-hidden">
+                  <div className="flex phone:flex-col flex-1 overflow-hidden">
                      {/* Left Sidebar Tabs */}
                      {!embeddedEditor && (
-                     <div className="shrink-0 w-56 max-lg:w-48 max-md:w-full bg-panel border-r max-md:border-r-0 max-md:border-b border-line p-4 max-lg:p-2 flex flex-col justify-between min-h-0">
+                     <div className="shrink-0 w-56 max-lg:w-48 phone:w-full bg-panel border-r phone:border-r-0 phone:border-b border-line p-4 max-lg:p-2 flex flex-col justify-between min-h-0">
                         {/* Tabs scroll on short windows so Save Changes below always stays visible */}
                         <div className="modal-nav flex flex-col gap-1.5 min-h-0 overflow-y-auto">
                            {/* All Files isn't about a server */}
@@ -5481,7 +5491,7 @@ export default function App() {
                            </>)}
                         </div>
 
-                        <div className={`mt-auto pt-4 max-md:pt-2 flex flex-col gap-2 shrink-0 ${configChanged ? "" : "max-md:hidden"}`}>
+                        <div className={`mt-auto pt-4 phone:pt-2 flex flex-col gap-2 shrink-0 ${configChanged ? "" : "phone:hidden"}`}>
                            {!isGlobalBrowser && configChanged && (
                               <div className="text-[11px] text-warn font-bold mb-1 flex items-center gap-1">
                                  <AlertCircle className="w-3 h-3" /> Unsaved Changes
@@ -5529,10 +5539,11 @@ export default function App() {
                         )}
 
                         {editTab === "logs" && logView === "console" && (
-                           <div className="flex flex-col h-full bg-inset overflow-hidden">
+                           // Scrolls when the window is too short for a readable log
+                           <div className="flex flex-col h-full bg-inset overflow-y-auto [&>*]:shrink-0">
                               {/* Header with Title, Checkboxes, and Actions */}
-                              <div className="flex flex-wrap justify-between items-center gap-3 px-5 max-md:px-3 py-3 max-md:py-2 max-md:gap-2 border-b border-line-soft bg-surface">
-                                 <div className="flex flex-wrap items-center gap-5 max-md:gap-x-3 max-md:gap-y-2">
+                              <div className="flex flex-wrap justify-between items-center gap-3 px-5 phone:px-3 py-3 phone:py-2 phone:gap-2 border-b border-line-soft bg-surface">
+                                 <div className="flex flex-wrap items-center gap-5 phone:gap-x-3 phone:gap-y-2">
                                     <div className="flex items-center gap-2">
                                        <Terminal className="w-5 h-5 text-accent-text" />
                                        <span className="text-base font-bold text-strong">Console</span>
@@ -5587,7 +5598,7 @@ export default function App() {
                                        title="Copy log output to clipboard"
                                     >
                                        {logCopied ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-                                       <span className="max-md:sr-only">{logCopied ? "Copied" : "Copy"}</span>
+                                       <span className="phone:sr-only">{logCopied ? "Copied" : "Copy"}</span>
                                     </button>
                                     <button
                                        onClick={handleClearLogs}
@@ -5595,7 +5606,7 @@ export default function App() {
                                        title="Clear console view"
                                     >
                                        <Trash2 className="w-3.5 h-3.5" />
-                                       <span className="max-md:sr-only">Clear</span>
+                                       <span className="phone:sr-only">Clear</span>
                                     </button>
                                     <button
                                        onClick={() => {
@@ -5607,15 +5618,15 @@ export default function App() {
                                        title="Reconnect to the server's live output"
                                     >
                                        <RefreshCw className={`w-3.5 h-3.5 ${isLogsLoading ? 'animate-spin text-accent-text' : ''}`} />
-                                       <span className="max-md:sr-only">Refresh</span>
+                                       <span className="phone:sr-only">Refresh</span>
                                     </button>
                                  </div>
                               </div>
 
-                              <div className="max-md:hidden"><ConsoleLogo /></div>
+                              <div className="phone:hidden"><ConsoleLogo /></div>
 
                               {/* Console Log Pre View */}
-                              <div className="relative flex-1 min-h-0 flex flex-col">
+                              <div className="relative flex-1 min-h-40 flex flex-col">
                               <pre
                                  ref={scrollRef}
                                  data-testid="console-output"
@@ -6655,10 +6666,10 @@ export default function App() {
                                                 <thead>
                                                    <tr className="bg-surface border-b border-line text-[11px] font-bold text-muted sticky top-0 z-10 select-none">
                                                       <th className="px-2 py-2 w-16 text-center">Enable</th>
-                                                      <th className="px-2 py-2 w-14 text-center max-md:hidden">Image</th>
+                                                      <th className="px-2 py-2 w-14 text-center phone:hidden">Image</th>
                                                       <th className="px-3 py-2">Name</th>
                                                       <th className="px-3 py-2 w-28">Version</th>
-                                                      <th className="px-3 py-2 w-36 max-md:hidden">Last Modified</th>
+                                                      <th className="px-3 py-2 w-36 phone:hidden">Last Modified</th>
                                                    </tr>
                                                 </thead>
                                                 <tbody className="divide-y divide-line-soft">
@@ -6724,7 +6735,7 @@ export default function App() {
                                                                </td>
 
                                                                {/* Mod Thumbnail Image */}
-                                                               <td className="px-2 py-2 max-md:hidden text-center">
+                                                               <td className="px-2 py-2 phone:hidden text-center">
                                                                   <div className="w-8 h-8 rounded bg-raised border border-line overflow-hidden flex items-center justify-center mx-auto shadow-sm">
                                                                      {displayIcon ? (
                                                                         <img src={displayIcon} alt="" className="w-full h-full object-cover" />
@@ -6770,7 +6781,7 @@ export default function App() {
                                                                </td>
 
                                                                {/* Last Modified */}
-                                                               <td className="px-3 py-2 max-md:hidden font-mono text-[11px] text-muted whitespace-nowrap">
+                                                               <td className="px-3 py-2 phone:hidden font-mono text-[11px] text-muted whitespace-nowrap">
                                                                   {mod.source === "pending" ? (
                                                                      <span className="text-warn font-semibold bg-warn/10 px-1.5 py-0.5 rounded border border-warn/20 text-[11px]">
                                                                         Installing...
@@ -7232,7 +7243,7 @@ export default function App() {
                                           </div>
                                           <span className="text-[11px] text-faint italic">All selected packs will be automatically bundled and served to players via MCPacks.</span>
                                        </div>
-                                       <div className="flex flex-col gap-2 max-md:w-full md:min-w-[300px]">
+                                       <div className="flex flex-col gap-2 phone:w-full md:min-w-[300px]">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest px-1">Bundle Install Message</label>
                                           <input
                                              type="text"
@@ -7654,9 +7665,9 @@ export default function App() {
                                              className="w-3.5 h-3.5 rounded bg-inset border-line-strong text-accent-text focus:ring-0 cursor-pointer"
                                           />
                                        </div>
-                                       <div className="col-span-6 max-md:col-span-8">Name</div>
-                                       <div className="col-span-2 max-md:hidden">Size</div>
-                                       <div className="col-span-3 max-md:sr-only">Modified</div>
+                                       <div className="col-span-6 phone:col-span-8">Name</div>
+                                       <div className="col-span-2 phone:hidden">Size</div>
+                                       <div className="col-span-3 phone:sr-only">Modified</div>
                                     </div>
 
                                     {/* Table Body */}
@@ -7868,7 +7879,7 @@ export default function App() {
                                                    </div>
 
                                                    {/* Name column */}
-                                                   <div className="col-span-6 max-md:col-span-8 flex items-center gap-2.5 min-w-0 pr-2">
+                                                   <div className="col-span-6 phone:col-span-8 flex items-center gap-2.5 min-w-0 pr-2">
                                                       {file.is_dir ? (
                                                          <Folder className="w-4 h-4 text-warn fill-current shrink-0" />
                                                       ) : (
@@ -7919,13 +7930,13 @@ export default function App() {
                                                    </div>
 
                                                    {/* Size column */}
-                                                   <div className="col-span-2 max-md:hidden text-xs text-muted flex items-center">
+                                                   <div className="col-span-2 phone:hidden text-xs text-muted flex items-center">
                                                       {file.is_dir ? '--' : (file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${(file.size / 1024).toFixed(1)} KB`)}
                                                    </div>
 
                                                    {/* Modified column */}
-                                                   <div className="col-span-3 text-xs text-faint flex items-center justify-between max-md:justify-end md:pr-2">
-                                                      <span className="max-md:hidden">{new Date(file.modified * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>
+                                                   <div className="col-span-3 text-xs text-faint flex items-center justify-between phone:justify-end md:pr-2">
+                                                      <span className="phone:hidden">{new Date(file.modified * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>
                                                       <div className="flex items-center gap-1">
                                                          <button
                                                             onClick={(e) => {
@@ -8216,14 +8227,14 @@ export default function App() {
                                     </label>}
                                     {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
                                     {!editingBedrock && (
-                                       <div className="bg-surface border border-line rounded-lg p-4 flex max-md:flex-col items-start justify-between gap-4">
+                                       <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-start justify-between gap-4">
                                           <div>
                                              <label className="text-sm font-bold text-strong">RAM</label>
                                              <p className="text-xs text-faint">
                                                 Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods. Takes effect the next time the server starts.
                                              </p>
                                           </div>
-                                          <div className="shrink-0 max-w-sm max-md:max-w-full">
+                                          <div className="shrink-0 max-w-sm phone:max-w-full">
                                              <MemoryPicker
                                                 instanceId={selectedInstance?.id}
                                                 value={config.environment.MAX_MEMORY || config.environment.MEMORY || ""}
@@ -8233,7 +8244,7 @@ export default function App() {
                                           </div>
                                        </div>
                                     )}
-                                    <div className="bg-surface border border-line rounded-lg p-4 flex max-md:flex-col items-center max-md:items-start justify-between gap-4">
+                                    <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-center phone:items-start justify-between gap-4">
                                        <div>
                                           <label htmlFor="restart-policy" className="text-sm font-bold text-strong">Restart automatically</label>
                                           <p className="text-xs text-faint">
@@ -8474,8 +8485,8 @@ export default function App() {
             </div>
          )}
          {isVersionModalOpen && (
-            <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-overlay p-6 max-md:p-0">
-               <DialogPanel labelledBy="version-dialog-title" className="bg-panel border border-line rounded-xl shadow-2xl w-full max-w-2xl max-h-full max-md:h-full max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+            <div onMouseDown={onBackdrop(() => setIsVersionModalOpen(false))} className="absolute inset-0 z-[60] flex items-center justify-center bg-overlay p-6 phone:p-0">
+               <DialogPanel labelledBy="version-dialog-title" className="bg-panel border border-line rounded-xl shadow-2xl w-full max-w-2xl max-h-full phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
                   <div className="shrink-0 p-6 border-b border-line flex justify-between items-center bg-surface">
                      <div className="flex items-center gap-3">
                         <Database className="w-6 h-6 text-accent-text" />
@@ -8619,17 +8630,17 @@ export default function App() {
          )}
 
          {isSettingsModalOpen && (
-            <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-overlay p-6 max-md:p-0">
-               <DialogPanel labelledBy="settings-title" className="bg-surface border border-line rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] max-md:h-full max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-body">
+            <div onMouseDown={onBackdrop(closeSettings)} className="absolute inset-0 z-[110] flex items-center justify-center bg-overlay p-6 phone:p-0">
+               <DialogPanel labelledBy="settings-title" className="bg-surface border border-line rounded-xl shadow-2xl w-full max-w-4xl h-[70vh] phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200 text-body">
                   {/* Header */}
-                  <div className="px-6 py-5 border-b border-line bg-raised flex justify-between items-center">
+                  <div className="px-6 phone:px-3 py-5 phone:py-2 border-b border-line bg-raised flex justify-between items-center">
                      <div className="flex items-center gap-3">
                         <div className="p-2 bg-accent-line/10 rounded-lg text-accent-text">
                            <Settings className="w-6 h-6" />
                         </div>
                         <div>
                            <h2 id="settings-title" className="text-xl font-bold text-strong">Application Settings</h2>
-                           <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5">Global Configuration & Defaults</p>
+                           <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5 phone:hidden">Global Configuration & Defaults</p>
                         </div>
                      </div>
                      <div className="flex items-center gap-2">
@@ -8644,7 +8655,7 @@ export default function App() {
                      </div>
                   </div>
 
-                  <div className="flex-1 flex max-md:flex-col overflow-hidden">
+                  <div className="flex-1 flex phone:flex-col overflow-hidden">
                      {/* Sidebar */}
                      <div data-testid="settings-tabs" className="modal-nav w-56 max-lg:w-44 bg-panel border-r border-line p-3 flex flex-col gap-1.5">
                         <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-2">Preferences</h5>
@@ -8868,7 +8879,7 @@ export default function App() {
                                  </div>
                                  <div className="flex flex-col gap-2">
                                     <label className="text-[11px] font-bold text-faint uppercase tracking-widest">Default Mod Loader</label>
-                                    <div className="grid grid-cols-5 max-md:grid-cols-3 gap-2">
+                                    <div className="grid grid-cols-5 phone:grid-cols-3 gap-2">
                                        {['VANILLA', 'FABRIC', 'FORGE', 'QUILT', 'NEOFORGE'].map((loader) => (
                                           <button
                                              key={loader}
@@ -8884,7 +8895,7 @@ export default function App() {
 
                                  <div className="flex flex-col gap-3 pt-2 text-body">
                                     <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Default RAM Allocation</label>
-                                    <div className="flex max-md:flex-col gap-3">
+                                    <div className="flex phone:flex-col gap-3">
                                        <input
                                           type="text"
                                           value={globalSettings.defaultMemory}
@@ -9175,7 +9186,7 @@ export default function App() {
                   </div>
 
                   {/* Footer */}
-                  <div className="p-6 bg-raised border-t border-line flex justify-between items-center px-8 shadow-inner">
+                  <div className="p-6 px-8 phone:px-3 phone:py-2 bg-raised border-t border-line flex justify-between items-center shadow-inner">
                      <div className="flex items-center gap-3">
                         {globalSettingsDirty && (
                            <div className="flex items-center gap-2 text-warn text-xs font-bold">

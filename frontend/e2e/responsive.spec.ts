@@ -32,6 +32,15 @@ const expectToFit = async (page: Page) => {
   expect(await cutOff(page)).toEqual([])
 }
 
+/** Buttons and fields that something else covers or cuts off, also after scrolling to them */
+const unreachable = (area: Locator) => area.evaluate((root) => [...root.querySelectorAll<HTMLElement>("button:not(:disabled), select, input:not([type=file])")].filter((e) => {
+  if (e.getClientRects().length === 0 || e.matches(".sr-only, .sr-only *")) return false
+  e.scrollIntoView({ block: "center", inline: "center" })
+  const { left, top, width, height } = e.getBoundingClientRect()
+  const hit = document.elementFromPoint(left + width / 2, top + height / 2)
+  return !hit || !(e.contains(hit) || hit.contains(e) || e.closest("label")?.contains(hit))
+}).map((e) => e.outerHTML.slice(0, 160)))
+
 const height = async (target: Locator) => (await target.boundingBox())!.height
 
 for (const [width, tall] of [[360, 740], [430, 932], [768, 1024], [900, 1400], [1366, 768]]) {
@@ -90,6 +99,55 @@ for (const [width, tall] of [[360, 740], [430, 932], [768, 1024], [900, 1400], [
   })
 }
 
+// Phones held sideways, or with the keyboard open
+for (const [width, tall] of [[390, 500], [844, 390]]) {
+  test(`every control can be reached at ${width}x${tall}`, async ({ page }) => {
+    test.slow()
+    await open(page, width, tall)
+    await tile(page, "Alpha Server").click()
+    expect(await unreachable(panel(page))).toEqual([])
+    await panel(page).getByRole("button", { name: "Edit", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    for (const name of EDIT_TABS) {
+      await dialog.getByRole("button", { name, exact: true }).first().click()
+      await expectToFit(page)
+      expect(await unreachable(dialog), name).toEqual([])
+    }
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(panel(page)).toBeHidden()
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click()
+    for (const name of SETTINGS_TABS) {
+      await dialog.getByRole("button", { name, exact: true }).click()
+      expect(await unreachable(dialog), name).toEqual([])
+    }
+    await page.keyboard.press("Escape")
+
+    await page.getByRole("button", { name: "Add Instance" }).first().click()
+    for (const name of ["Import", "Modrinth", "CurseForge", "Custom"]) {
+      await dialog.getByRole("button", { name, exact: true }).click()
+      expect(await unreachable(dialog), name).toEqual([])
+    }
+    const version = dialog.getByText("1.21.1", { exact: true })
+    await version.scrollIntoViewIfNeeded()
+    await expect(version).toBeInViewport({ ratio: 1 })
+    await page.getByPlaceholder("e.g. My Modded World").fill("New one")
+    await page.getByRole("button", { name: "Next" }).click()
+    expect(await unreachable(dialog)).toEqual([])
+  })
+
+  test(`the console can be read and used at ${width}x${tall}`, async ({ page }) => {
+    await open(page, width, tall, "console")
+    await tile(page, "Alpha Server").click()
+    const output = page.getByTestId("console-output")
+    await output.scrollIntoViewIfNeeded()
+    expect(await height(output)).toBeGreaterThanOrEqual(150)
+    expect(await unreachable(page.getByRole("main"))).toEqual([])
+  })
+}
+
 test.describe("on a phone", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
 
@@ -120,6 +178,35 @@ test.describe("on a phone", () => {
     await rename.tap()
     await expect(page.getByRole("alertdialog")).toBeVisible()
     await expectToFit(page)
+  })
+
+  test("the open panel is like a window: Tab stays in it, Escape closes it, and nothing shows through", async ({ page }) => {
+    await open(page, 390, 844)
+    await page.getByTitle("Meow").tap()
+    await tile(page, "Alpha Server").focus()
+    await page.keyboard.press("Enter")
+    await expect(panel(page)).toBeVisible()
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press("Tab")
+      expect(await panel(page).evaluate((e) => e.contains(document.activeElement))).toBe(true)
+    }
+    expect(await panel(page).evaluate((e) => getComputedStyle(e).backgroundColor)).not.toMatch(/, 0\)|transparent/)
+    await page.keyboard.press("Escape")
+    await expect(panel(page)).toBeHidden()
+    await expect(tile(page, "Alpha Server")).toBeFocused()
+  })
+
+  test("the walkthrough closes the panel for what's behind it", async ({ page }) => {
+    await open(page, 390, 844)
+    await page.getByRole("button", { name: "Settings", exact: true }).tap()
+    await page.getByRole("button", { name: "Replay" }).tap()
+    const card = page.getByRole("dialog", { name: /.*/ }).last()
+    for (const title of ["Add a server", "Your servers", "Start and stop", "Edit a server", "Settings", "Help"]) {
+      await expect(card.getByText(title, { exact: true })).toBeVisible()
+      if (title === "Start and stop" || title === "Edit a server") await expect(panel(page)).toBeVisible()
+      else await expect(panel(page)).toBeHidden()
+      await card.getByRole("button", { name: /^(Next|Done|Finish)/ }).tap()
+    }
   })
 
   test("Save Changes shows up once there is something to save", async ({ page }) => {
