@@ -16,6 +16,8 @@ async function open(page: Page, width: number, height: number, layout = "instanc
   ] } }))
   await page.goto("/")
   await expect(tile(page, "Beta Server")).toBeVisible()
+  // Fonts differ between systems, and Linux has wider ones
+  await page.addStyleTag({ content: "* { letter-spacing: 0.4px !important }" })
 }
 
 /** Visible buttons and fields that are partly off the screen, apart from in rows and tables that scroll sideways */

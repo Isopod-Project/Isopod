@@ -8393,8 +8393,8 @@ export default function App() {
 
                            {/* Status Bar Controls & Metadata */}
                            <div className="flex items-center justify-between flex-wrap gap-3">
-                              {/* Left: Server Status & Metadata */}
-                              <div className="flex flex-wrap items-center gap-3">
+                              {/* Left: Server Status & Metadata. A low window has no room for a second line. */}
+                              <div className="flex items-center gap-3 max-w-full overflow-x-auto [@media(height>=40rem)]:flex-wrap">
                                  {/* Status Badge */}
                                  <div className={`flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold transition-colors ${isPaused
                                        ? 'bg-info/10 border-info/30 text-info'
