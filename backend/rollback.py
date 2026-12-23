@@ -367,13 +367,16 @@ def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str
     def stem(file: Optional[str]) -> str:
         return re.sub(r"\.jar$", "", (file or "").lower())
 
+    def plain(name: str) -> str:
+        return re.sub(r"[\W_]", "", name)
+
     def without_version(file: Optional[str]) -> str:
-        return re.split(r"[-_+ .]v?\d+(?![a-z0-9])", stem(file))[0]
+        return plain(re.sub(r"(?<![a-z0-9])(?:mc|v)?\d+(?:\.[a-z0-9]+)*(?![a-z0-9])", "", stem(file)))
 
     def own_id(jar_id: Optional[str], file: Optional[str]) -> str:
         # A jar without an ID goes by its file's name, which the next version changes
         name = stem(file)
-        from_name = (jar_id or "").lower() == name.replace(" ", "-") and without_version(file) != name
+        from_name = (jar_id or "").lower() == name.replace(" ", "-") and without_version(file) != plain(name)
         return "" if from_name else (jar_id or "").lower()
 
     name = filename[:-len(".disabled")] if filename.lower().endswith(".disabled") else filename
@@ -386,7 +389,7 @@ def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str
     # Two projects can use the same ID, and some jars have none
     if len(found) != 1:
         found = [pid for pid in found or records if (found or not jar_id or not ids[pid])
-                 and without_version(records[pid].get("file")) == without_version(name)]
+                 and without_version(name) and without_version(records[pid].get("file")) == without_version(name)]
     return found[0] if len(found) == 1 else None
 
 

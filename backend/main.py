@@ -5809,6 +5809,13 @@ def _scan_mod_files_on_disk(
     if not os.path.exists(mods_dir):
         return mods, seen_ids
     on_disk = {name.lower().removesuffix(".disabled") for name in os.listdir(mods_dir)}
+
+    def came_from(fname: str, jar_id: Optional[str], known: Dict[str, dict]) -> Optional[str]:
+        pid = rollback.project_for_file(fname, jar_id, known)
+        # Another build of a mod that's here too, such as a fork
+        own = (known[pid].get("file") or "").lower() if pid else ""
+        return None if own in on_disk and own != fname.lower().removesuffix(".disabled") else pid
+
     # Projects whose own file is here, so a file with a similar name is another mod's
     present = {mid for mid, rec in records.items() if (rec.get("file") or "").lower() in on_disk}
 
@@ -5832,7 +5839,7 @@ def _scan_mod_files_on_disk(
 
             mod_id = jar_meta["id"] or fname
             # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
-            cf_pid = rollback.project_for_file(fname, jar_meta["id"], cf_records)
+            cf_pid = came_from(fname, jar_meta["id"], cf_records)
             if cf_pid:
                 mod_id = cf_pid
             seen_ids.add(mod_id.lower())
@@ -5840,7 +5847,7 @@ def _scan_mod_files_on_disk(
 
             clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
             cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
-            recorded = None if cf_pid else rollback.project_for_file(fname, jar_meta["id"], records)
+            recorded = None if cf_pid else came_from(fname, jar_meta["id"], records)
             if recorded not in configured:
                 recorded = None
             modrinth_slug = configured[recorded] if recorded else \
@@ -5909,6 +5916,93 @@ def _scan_mod_files_on_disk(
     return mods, seen_ids
 
 
+async def link_modrinth_files(client: httpx.AsyncClient, instance_path: str, mods_dir: str, mids: List[str],
+                              files: List[Tuple[str, Optional[str]]]) -> Optional[set]:
+    """Record which of the mod files (name, the jar's mod ID) came from these Modrinth projects, asking Modrinth by hash.
+    It's for files from before Isopod recorded that, and for settings that went from a project's ID to its short name.
+    Returns the projects (lowercase) it found a file for, or None if Modrinth couldn't say."""
+    records = modrinth_installed_files(instance_path)
+    cf_records = cf_installed_files(instance_path)
+    present, unknown = set(), {}
+    for name, jar_id in files:
+        project = rollback.project_for_file(name, jar_id, records)
+        if project:
+            present.add(project)
+        elif not rollback.project_for_file(name, jar_id, cf_records):
+            unknown[name] = jar_id
+    mids = [mid for mid in mids if mid.lower() not in present]
+    moved = {records[pid]["project"]: pid for pid in present if records[pid].get("project")}
+    if not mids or not (unknown or moved):
+        return set()
+
+    def sha1s() -> Dict[str, str]:
+        hashes = {}
+        for name in unknown:
+            try:
+                with safe_files.open_mod(os.path.join(mods_dir, name)) as f:
+                    hashes[hashlib.file_digest(f, lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()] = name
+            except OSError as e:
+                print(f"Couldn't read {name}: {e}")
+        return hashes
+
+    try:
+        hashes = await content_limits.run_bounded(sha1s, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
+        published = {}
+        if hashes:
+            res = await client.post("https://api.modrinth.com/v2/version_files", json={"hashes": list(hashes), "algorithm": "sha1"})
+            res.raise_for_status()
+            published = {v["project_id"]: hashes[h] for h, v in res.json().items() if h in hashes and v.get("project_id")}
+        if not published and not moved:
+            return set()
+        res = await client.get("https://api.modrinth.com/v2/projects", params={"ids": json.dumps(mids)})
+        res.raise_for_status()
+        projects = {key.lower(): p["id"] for p in res.json() for key in (p["id"], p.get("slug")) if key}
+    except Exception as e:
+        print(f"Couldn't look up mod files on Modrinth: {e}")
+        return None
+    linked = set()
+    for mid in (m.lower() for m in mids):
+        project = projects.get(mid)
+        if project in moved:
+            before = moved.pop(project)
+            record_cf_file(instance_path, mid, records[before], "modrinth_files")
+            record_cf_file(instance_path, before, None, "modrinth_files")
+        elif project in published:
+            name = published.pop(project)
+            record_cf_file(instance_path, mid, {"file": re.sub(r"\.disabled$", "", name, flags=re.I), "mod_id": unknown[name], "project": project}, "modrinth_files")
+        else:
+            continue
+        linked.add(mid)
+    return linked
+
+
+# What each server's mod list last asked Modrinth about, and when: the answer is the same until something changes
+_links_looked_up: Dict[str, Tuple[tuple, float]] = {}
+
+async def link_listed_mods(instance_path: str, mods_dir: str, mids: List[str]) -> bool:
+    """For a mod list that shows configured mods without a file: whether one of the files turned out to be theirs."""
+    def mod_files() -> List[Tuple[str, Optional[str]]]:
+        found = []
+        for entry in os.scandir(mods_dir) if os.path.isdir(mods_dir) else ():
+            if entry.is_file() and entry.name.lower().endswith((".jar", ".jar.disabled")):
+                try:
+                    found.append((entry.name, parse_mod_jar_metadata(entry.path).get("id")))
+                except Exception as e:
+                    print(f"Error reading mod file {entry.name}: {e}")
+        return found
+    try:
+        files = await content_limits.run_bounded(mod_files, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
+    except content_limits.ContentLimitError:
+        return False
+    question = (sorted(mids), sorted(name for name, _ in files))
+    asked, when = _links_looked_up.get(instance_path, (None, 0.0))
+    if not files or asked == question and time.monotonic() - when < 600:
+        return False
+    _links_looked_up[instance_path] = (question, time.monotonic())
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        return bool(await link_modrinth_files(client, instance_path, mods_dir, mids, files))
+
+
 @app.get("/api/instances/{instance_id}/mods")
 async def list_instance_mods(instance_id: str):
     """List all mods installed in an instance with enable/disable state and file metadata."""
@@ -5946,27 +6040,33 @@ async def list_instance_mods(instance_id: str):
                 pack_modrinth_by_file[str(pm["filename"]).lower()] = str(slug_or_id)
 
     # 1. Physical mod files on disk (offloaded to bounded worker pool with deadline, #222)
-    scan_budget = content_limits.ArchiveBudget(
-        max_members=content_limits.JAR_MAX_MEMBERS,
-        max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
-        max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
-        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
-        label="Mod list scan",
-    )
-    try:
-        mods, seen_ids = await content_limits.run_bounded(
-            _scan_mod_files_on_disk,
-            mods_dir,
-            cf_records,
-            scan_budget,
-            m_enabled + m_disabled,
-            pack_modrinth_by_file,
-            modrinth_installed_files(base_path),
-            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
-            budget=scan_budget,
+    async def scan():
+        scan_budget = content_limits.ArchiveBudget(
+            max_members=content_limits.JAR_MAX_MEMBERS,
+            max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+            max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+            deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+            label="Mod list scan",
         )
-    except content_limits.ContentLimitError as e:
-        raise HTTPException(status_code=e.status_code, detail=str(e))
+        try:
+            return await content_limits.run_bounded(
+                _scan_mod_files_on_disk,
+                mods_dir,
+                cf_records,
+                scan_budget,
+                m_enabled + m_disabled,
+                pack_modrinth_by_file,
+                modrinth_installed_files(base_path),
+                timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                budget=scan_budget,
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+
+    mods, seen_ids = await scan()
+    without_file = [mid for mid in m_enabled + m_disabled if mid.lower() not in seen_ids]
+    if without_file and mods and await link_listed_mods(base_path, mods_dir, without_file):
+        mods, seen_ids = await scan()
 
     # 2. Correlate with docker-compose.yml environment mods (Modrinth)
     try:
@@ -6587,34 +6687,9 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
     downloaded, reasons = [], {}
     modrinth_records = modrinth_installed_files(path)
-    file_projects = {name: rollback.project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files}
-    recorded = set(file_projects.values())
+    recorded = {rollback.project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files}
     # Files from before Isopod recorded where they come from, or that didn't come from it
-    unknown = [(name, jar_id) for name, jar_id in existing_files if not file_projects[name]]
-    known_to_modrinth = None
-
-    def sha1s() -> Dict[str, str]:
-        hashes = {}
-        for name, _ in unknown:
-            try:
-                with safe_files.open_mod(os.path.join(mods_dir, name)) as f:
-                    hashes[hashlib.file_digest(f, lambda: hashlib.sha1(usedforsecurity=False)).hexdigest()] = name
-            except OSError as e:
-                print(f"Couldn't read {name}: {e}")
-        return hashes
-
-    async def files_by_project() -> Optional[Dict[str, str]]:
-        """The unknown files Modrinth published, by project ID, or None if it can't say."""
-        nonlocal known_to_modrinth
-        if known_to_modrinth is None and unknown:
-            hashes = await content_limits.run_bounded(sha1s, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
-            try:
-                res = await client.post("https://api.modrinth.com/v2/version_files", json={"hashes": list(hashes), "algorithm": "sha1"})
-                if res.status_code == 200:
-                    known_to_modrinth = {v["project_id"]: hashes[h] for h, v in res.json().items() if h in hashes and v.get("project_id")}
-            except (httpx.HTTPError, ValueError) as e:
-                print(f"Couldn't look up mod files on Modrinth: {e}")
-        return known_to_modrinth if unknown else {}
+    unknown = [(name, jar_id) for name, jar_id in existing_files if not rollback.project_for_file(name, jar_id, modrinth_records)]
 
     async def record_modrinth(mid: str, file_path: str, project: Optional[str]) -> None:
         jar_id = (await content_limits.run_bounded(
@@ -6634,11 +6709,11 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
     async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
         # 1. Modrinth
-        for entry in m_enabled + m_disabled:
-            mid = rollback.modrinth_entry_id(entry)
-            if mid.lower() in recorded:
-                continue
-            if any(_is_from_project(name, jar_id, mid) for name, jar_id in unknown):
+        without_file = {entry: mid for entry in m_enabled + m_disabled for mid in [rollback.modrinth_entry_id(entry)]
+                        if mid.lower() not in recorded and not any(_is_from_project(name, jar_id, mid) for name, jar_id in unknown)}
+        linked = await link_modrinth_files(client, path, mods_dir, list(without_file.values()), existing_files)
+        for entry, mid in without_file.items():
+            if is_mod_on_disk(mid) if linked is None else mid.lower() in linked:
                 continue
             is_disabled = entry in m_disabled
             pin = entry[len(mid) + 1:] if entry != mid else ""
@@ -6656,19 +6731,6 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
                 if versions:
                     chosen = versions[0]
-                    # The settings can go from a project's ID to its short name while its file stays
-                    before = next((pid for pid in recorded if pid and chosen.get("project_id")
-                                   and modrinth_records[pid].get("project") == chosen["project_id"]), None)
-                    if before:
-                        record_cf_file(path, mid.lower(), modrinth_records[before], "modrinth_files")
-                        record_cf_file(path, before, None, "modrinth_files")
-                        continue
-                    by_project = await files_by_project()
-                    if by_project is None and is_mod_on_disk(mid):
-                        continue
-                    if (by_project or {}).get(chosen.get("project_id")):
-                        await record_modrinth(mid, os.path.join(mods_dir, by_project[chosen["project_id"]]), chosen["project_id"])
-                        continue
                     files = chosen.get("files", [])
                     primary = next((f for f in files if f.get("primary")), files[0] if files else None)
                     if primary and primary.get("url"):

@@ -76,7 +76,7 @@ class ServerCase(unittest.TestCase):
         os.makedirs(self.mods)
         self.compose = os.path.join(self.path, "docker-compose.yml")
         self.write_env(TYPE="FABRIC", VERSION="1.21")
-        self.api, self.files = {}, {}
+        self.api, self.files, self.asked = {}, {}, []
         self.published = {}  # Project IDs by the SHA-1 of their files
         factory = httpx.AsyncClient
         self.enterContext(mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: factory(
@@ -91,6 +91,10 @@ class ServerCase(unittest.TestCase):
         if request.url.host == "cdn.test":
             content = self.files[request.url.path]
             return httpx.Response(200, stream=content) if isinstance(content, Broken) else httpx.Response(200, content=content)
+        self.asked.append(request.url.path)
+        if request.url.path == "/v2/projects":
+            return httpx.Response(200, json=[{"id": self.api[m][0]["project_id"], "slug": m} for m in json.loads(request.url.params["ids"])
+                                             if m in self.api and "project_id" in self.api[m][0]])
         if request.url.path == "/v2/version_files":
             if self.published is None:
                 return httpx.Response(503)
@@ -200,12 +204,37 @@ class ModTests(ServerCase):
                 self.assertEqual(self.resync(), ["other"])
                 self.assertIn(("lmd", name, name.endswith(".jar")), self.listed())
 
+    def test_opening_the_list_links_the_files_from_before(self):
+        jar = self.lmd()
+        self.api["lmd"][0]["project_id"] = "AbCd1234"
+        with open(os.path.join(self.mods, "LetMeDespawn-1.0.jar"), "wb") as f:
+            f.write(jar)
+        waiting = ("other", "other.jar", True)
+        self.published = None
+        for _ in range(2):  # Asked once, also if Modrinth can't say
+            self.assertEqual(self.listed(), [("letmedespawn", "LetMeDespawn-1.0.jar", True), ("lmd", "lmd.jar", True), waiting])
+        self.assertEqual(self.asked, ["/v2/version_files"])
+        self.published = {sha(jar, "sha1"): "AbCd1234"}
+        main._links_looked_up.clear()
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar", True), waiting])
+        main.toggle_instance_mod("one", main.ToggleModRequest(filename="LetMeDespawn-1.0.jar", mod_id="lmd", enabled=False))
+        self.assertEqual(self.env("MODRINTH_PROJECTS", "MODRINTH_DISABLED"), ["other", "lmd"])
+
+    def test_a_fork_is_not_the_project_whose_file_is_there(self):
+        jar = self.lmd()
+        self.resync()
+        with open(os.path.join(self.mods, "MyFork-1.jar.disabled"), "wb") as f:
+            f.write(jar)
+        self.assertEqual(self.listed(), [("letmedespawn", "MyFork-1.jar.disabled", False), ("lmd", "LetMeDespawn-1.0.jar", True), ("other", "other.jar", True)])
+
     def test_names_decide_when_modrinth_cannot_say_whose_a_file_is(self):
         self.modrinth("somemod", JAR)
         with open(os.path.join(self.mods, "my-somemod.jar"), "wb") as f:
             f.write(JAR)
         self.published = None
         self.assertEqual(self.sync("somemod")["downloaded"], [])
+        self.assertEqual(self.sync("somemod", "one", "two")["downloaded"], [])
+        self.assertEqual(self.asked.count("/v2/version_files"), 2)  # Once each time
         self.published = {}
         self.assertEqual(self.sync("somemod")["downloaded"], ["somemod"])
 
@@ -236,7 +265,9 @@ class ModTests(ServerCase):
                    "some": {"file": "Some Mod-1.jar", "mod_id": "some-mod-1"}}
         for file, jar_id, project in (("a-2.jar", "shared", "alpha"), ("b-2.jar.disabled", "shared", "beta"), ("c-1.jar", "shared", None),
                                       ("LetMeDespawn-2.0.jar", "LetMeDespawn-2.0", "lmd"), ("LetMeDespawn-2.0.jar", None, "lmd"), ("LetMeSpawn-2.0.jar", "LetMeSpawn-2.0", None), ("LetMeDespawn-2fa-1.jar", "letmedespawn-2fa-1", None),
-                                      ("Some Mod-2.jar", "some-mod-2", "some")):
+                                      ("Some Mod-2.jar", "some-mod-2", "some"),
+                                      ("[1.20.1] Some Mod.jar", "[1.20.1]-some-mod", "some"), ("[1.20.1] Bravo.jar", "[1.20.1]-bravo", None),
+                                      ("1.20.1.jar", "1.20.1", None)):
             self.assertEqual(rollback.project_for_file(file, jar_id, records), project, file)
 
     def test_a_mod_that_is_not_configured_keeps_its_own_id(self):
