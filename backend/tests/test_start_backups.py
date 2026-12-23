@@ -118,6 +118,26 @@ class StartBackupTests(StartBackupCase):
         self.assertIn("level.dat", self.start(minutes=60))
         self.assertEqual(self.names(), good)
 
+    @unittest.skipIf(os.name == "nt", "needs links")
+    def test_one_of_several_worlds_without_its_level(self):
+        for parent in ("", "worlds"):
+            for target in ("/etc/hostname", "/missing"):
+                with self.subTest(parent=parent, target=target):
+                    self.server = self.add_server(f"several{len(parent)}{len(target)}", world=False)
+                    self.use(on_start=True, keep=1)
+                    worlds = [os.path.join(self.server, "data", parent, name) for name in ("one", "two")]
+                    for world in worlds:
+                        os.makedirs(world)
+                        with open(os.path.join(world, "level.dat"), "w", encoding="utf-8") as f:
+                            f.write("level")
+                    self.start()
+                    good = self.names()
+                    self.assertEqual(len(good), 1)
+                    os.remove(os.path.join(worlds[1], "level.dat"))
+                    os.symlink(target, os.path.join(worlds[1], "level.dat"))
+                    self.assertIn("two/level.dat", self.start(minutes=60))
+                    self.assertEqual(self.names(), good)
+
     def test_two_backups_at_once_leave_the_newest(self):
         real, both = backups._prune, threading.Barrier(2)
 

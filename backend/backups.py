@@ -377,6 +377,17 @@ class IncompleteWorldError(ValueError):
     pass
 
 
+def _linked_levels(data_dir: str) -> List[str]:
+    """Each level.dat that's a link. Backups leave links out, and a world like that may not even count as one."""
+    found = []
+    for parent in ("", "worlds/"):
+        folder = os.path.join(data_dir, parent)
+        if os.path.isdir(folder) and safe_files.is_inside(data_dir, folder):
+            found += [f"{parent}{e.name}/level.dat" for e in os.scandir(folder)
+                      if e.is_dir(follow_symlinks=False) and os.path.islink(os.path.join(e.path, "level.dat"))]
+    return sorted(found)
+
+
 def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str], check: Callable[[], None]) -> bool:
     try:
         newest = list_backups(instance_path)[0]["name"]
@@ -407,6 +418,10 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
     whole_worlds = [w for w in worlds if os.path.isfile(os.path.join(data_dir, w, "level.dat"))]
     if "worlds" in worlds:
         whole_worlds += [f"worlds/{name}" for name in bedrock.world_names(data_dir)]
+
+    linked = _linked_levels(data_dir)
+    if linked:
+        raise IncompleteWorldError(f"{linked[0]} is a link to another file, so its world can't be backed up.")
 
     def check_cancelled() -> None:
         if cancelled and cancelled.is_set():

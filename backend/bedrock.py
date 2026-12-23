@@ -385,7 +385,7 @@ def _has_level(world: str, dir_fd: Optional[int]) -> bool:
 
 
 def world_names(data_dir: str) -> List[str]:
-    """The Bedrock worlds in data/worlds/."""
+    """The Bedrock worlds in data/worlds/, apart from any whose level.dat is a link."""
     worlds = os.path.join(data_dir, "worlds")
     try:
         with safe_files.open_folder(data_dir, worlds) as at:
