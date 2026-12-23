@@ -56,7 +56,7 @@ fi
 echo "📦 Checking Python dependencies..."
 if [ -f "backend/requirements.txt" ]; then
     # Using default cache location which is mapped to a volume
-    pip install -r backend/requirements.txt
+    pip install --require-hashes --only-binary=:all: -r backend/requirements.txt
 fi
 
 # 2. Build Frontend (if source exists)

@@ -400,6 +400,35 @@ Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go th
 
 ---
 
+## Pinned Dependencies
+
+Python packages and the downloaded Docker programs have to match a SHA-256 in the repository, or the build fails. CI checks both architectures (amd64 and arm64). Debian's packages aren't pinned: `apt` checks their signatures, and each build takes the newest security fixes.
+
+### Python packages
+
+`backend/requirements.in` lists the packages Isopod uses. `backend/requirements.txt` is made from it, and has the exact version and hashes of these and of every package they need. Don't edit it by hand. You need [uv](https://docs.astral.sh/uv/).
+
+| After or for | Run |
+| --- | --- |
+| Changing `requirements.in` | `python scripts/lock_python.py` |
+| Updating everything the packages need | `python scripts/lock_python.py --upgrade` |
+| Updating one of those, such as `starlette` | `uv pip compile --universal --python-version 3.11 --generate-hashes requirements.in -o requirements.txt -P starlette` in `backend/` |
+
+Look at which versions changed, then run `python scripts/test_backend.py --docker --build`. Dependabot changes both files. CI fails if they don't belong together.
+
+### Docker CLI and Compose
+
+The Dockerfile has the version of the Docker CLI and a digest for each architecture. Docker Compose is compiled from a pinned commit, whose modules Go checks against `go.sum` and its checksum database. The development image downloads Compose with pinned digests.
+
+```bash
+python scripts/pinned_downloads.py --update DOCKER_CLI 29.10.2   # new version and digests
+python scripts/pinned_downloads.py                               # check all of them
+```
+
+Docker publishes no digests for the CLI archives, so the script writes down what it downloads. Compare the digest with a download from another network before committing it. For Compose it also compares with the published one. Raise `docker/image-rev` if the last release has the same number, because **Update Now** can't change these programs.
+
+---
+
 ## 🛠️ Tech Stack
 - **Backend**: FastAPI (Python 3.15)
 - **Frontend**: React + Vite (TypeScript)
