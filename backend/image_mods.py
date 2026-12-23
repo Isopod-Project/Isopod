@@ -1,0 +1,54 @@
+"""The server image's list of the Modrinth files it downloaded (#392).
+
+At each start the image downloads the newest version of every mod in MODRINTH_PROJECTS, or the one
+it's pinned to, and then deletes the files on its list that it didn't get this time. It doesn't
+know a file Isopod downloaded, or one that was turned off for a while, so the old version stayed
+next to the new one. Putting such a file on the list makes the image replace it, and only once
+the new version is there.
+"""
+import os
+import re
+from datetime import datetime, timezone
+from typing import Callable, Dict, Iterable, Optional
+
+from . import rollback, safe_files
+
+MANIFEST = ".modrinth-manifest.json"
+
+
+def hand_over(data_dir: str, mods_dir: str, records: Dict[str, dict], enabled: Iterable[str],
+              jar_id: Callable[[str], Optional[str]]) -> Dict[str, dict]:
+    """List the files recorded for these projects as the image's own. Only those: a file the user added
+    is never deleted. Returns new records for the mods the image replaced since the last time."""
+    path = os.path.join(data_dir, MANIFEST)
+    if not records or os.path.dirname(os.path.abspath(mods_dir)) != os.path.abspath(data_dir) or not os.path.isdir(mods_dir):
+        return {}
+    try:
+        manifest = safe_files.read_json(path)
+    except FileNotFoundError:
+        manifest = {"@type": "me.itzg.helpers.modrinth.ModrinthManifest", "files": [], "projects": []}
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+        return {}
+    folder = os.path.basename(mods_dir)
+    listed = [f for f in manifest["files"] if isinstance(f, str)]
+    on_disk = {e.name for e in os.scandir(mods_dir) if e.is_file(follow_symlinks=False)}
+    here = {re.sub(r"\.disabled$", "", name) for name in on_disk}
+
+    replaced = {}
+    recorded = {rec.get("file") for rec in records.values()}
+    for name in (f.removeprefix(f"{folder}/") for f in listed if f.startswith(f"{folder}/")):
+        if name not in here or name in recorded:
+            continue
+        mod_id = jar_id(os.path.join(mods_dir, name if name in on_disk else f"{name}.disabled"))
+        project = rollback.project_for_file(name, mod_id, records)
+        if project and records[project].get("file") not in here:
+            replaced[project] = {**records[project], "file": name, "mod_id": mod_id}
+
+    now = {**records, **replaced}
+    files = [f"{folder}/{now[mid]['file']}" for mid in enabled if mid in now and now[mid].get("file") in on_disk]
+    new = [f for f in files if f not in listed]
+    if new:
+        manifest["files"] = listed + new
+        manifest["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        safe_files.write_json(path, manifest)
+    return replaced

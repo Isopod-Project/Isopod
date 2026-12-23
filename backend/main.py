@@ -63,6 +63,7 @@ from . import self_update
 from . import server_properties
 from . import server_versions
 from . import safe_files
+from . import image_mods
 from . import state_files
 from . import server_operations
 import threading
@@ -1079,8 +1080,23 @@ async def start_server(instance_id: str, expected_stops: Optional[int] = None):
     with server_operations.operation(path, "start", expected_stops=expected_stops) as operation:
         return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
 
+def hand_over_mods(path: str) -> None:
+    """Let the server image replace the Modrinth mods Isopod downloaded when it gets a newer version (#392)."""
+    try:
+        enabled = [rollback.modrinth_entry_id(x).lower() for x in (read_compose_env(path).get("MODRINTH_PROJECTS") or "").split(",") if x.strip()]
+        records = modrinth_installed_files(path)
+        if records:
+            replaced = image_mods.hand_over(os.path.join(path, "data"), get_instance_mods_dir(os.path.basename(path), create=False), records, enabled,
+                                            lambda file: parse_mod_jar_metadata(file).get("id"))
+            if replaced:
+                record_files(path, replaced, "modrinth_files")
+    except Exception as e:
+        # Worst case two versions of a mod are there, which is no reason not to start
+        print(f"Couldn't hand the mods of {os.path.basename(path)} to the server image: {e}")
+
 def _compose_up(path: str, config: dict, operation: server_operations.Operation) -> subprocess.CompletedProcess:
     operation.raise_if_cancelled()
+    hand_over_mods(path)
     # The server runs as its own user and can't chown /data itself (#237)
     server_hardening.prepare_data_dir(os.path.join(path, "data"))
     timeout = server_operations.START_TIMEOUT
