@@ -60,7 +60,7 @@ Review everything since the previous release, `git diff <last-tag>..main`, with 
   - The CurseForge API key (`CURSEFORGE_API_KEY`) is only sent to `api.curseforge.com`, per request, and never written to an instance's `docker-compose.yml`. IDs placed in CurseForge URLs are checked to be numeric.
 - [ ] **`isopod-compose*.yml`, `Dockerfile`, `docker/`:** no new ports, mounts, capabilities, or privileges without a reason in the PR, and no `privileged: true`. New capabilities go in the table in [ADR 0001](adr/0001-unprivileged-docker-in-docker.md).
 - [ ] **Network exposure:** no new routes in `auth.PUBLIC_PATHS` or outside `/api` that skip the login, and no CORS or bind-address changes.
-- [ ] **Self-update:** bundles only come from this repo's release assets and pass their checksum. Changes to the `Dockerfile`, `docker/entrypoint.sh`, or the compose file raise `docker/image-rev`.
+- [ ] **Self-update:** bundles only come from this repo's release assets, pass their checksum, and are signed by the release workflow for that tag ([ADR 0004](adr/0004-signed-update-bundles.md)). Nothing skips that check. The workflow's `publish` job is the only one with signing rights and runs no project code. Changes to the `Dockerfile`, `docker/entrypoint.sh`, or the compose file raise `docker/image-rev`.
 - [ ] **New dependencies:** maintained, widely used, and spelled correctly (no typosquats).
 - [ ] **No secrets,** tokens, or personal paths committed.
 
@@ -106,7 +106,7 @@ Pick **WAPT / BugHunting** when it asks for the engagement type, so it covers th
 | `hunt-rce` | Docker SDK calls, server start options, console commands, compose generation |
 | `hunt-ssrf` | modpack, plugin and server jar downloads |
 | `hunt-api-misconfig`, `hunt-idor`, `hunt-business-logic` | `/api` routes, instance IDs, self-update |
-| `supply-chain-attack-recon` | self-update bundles and checksums |
+| `supply-chain-attack-recon` | self-update bundles, checksums and signatures |
 
 For a release, also aim it at what changed: give it `git diff <last-tag>..main --stat` and ask it to start there.
 

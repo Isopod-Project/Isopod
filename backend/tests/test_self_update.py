@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from backend import self_update
+from backend import self_update, update_signature
 
 REPO = "Isopod-Project/Isopod"
 TAG = "v9.0.0"
@@ -41,6 +41,15 @@ class FindBundleTests(unittest.TestCase):
         bundle = self_update.find_bundle(release(), REPO, machine="x86_64")
         self.assertEqual(bundle["name"], f"isopod-app-{TAG}-amd64.tar.gz")
 
+    def test_finds_the_signature_only_in_the_release(self):
+        names = [f"isopod-app-{TAG}-amd64.tar.gz", f"isopod-app-{TAG}-amd64.tar.gz.sha256", f"isopod-app-{TAG}.sigstore.json"]
+        bundle = self_update.find_bundle(release(names), REPO, machine="x86_64")
+        self.assertEqual(bundle["signature_url"], f"https://github.com/{REPO}/releases/download/{TAG}/isopod-app-{TAG}.sigstore.json")
+        elsewhere = release(names)
+        elsewhere["assets"][2]["browser_download_url"] = "https://evil.example/signature"
+        for other in (release(names[:2]), elsewhere):
+            self.assertIsNone(self_update.find_bundle(other, REPO, machine="x86_64")["signature_url"])
+
     def test_no_bundle_for_another_architecture(self):
         self.assertIsNone(self_update.find_bundle(release(), REPO, machine="aarch64"))
 
@@ -62,10 +71,12 @@ class InstallTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = self_update.app_root(self.tmp.name)
-        self.bundle = {"tag": TAG, "name": "b.tar.gz", "url": "bundle", "sha256_url": "sum"}
+        self.bundle = {"tag": TAG, "name": "b.tar.gz", "url": "bundle", "sha256_url": "sum", "signature_url": "signature", "repo": REPO}
+        self.signature = mock.Mock()
         for p in (
             mock.patch.object(self_update, "image_rev", return_value=1),
             mock.patch.object(self_update, "_smoke_test"),
+            mock.patch.object(update_signature, "check", self.signature),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -73,8 +84,8 @@ class InstallTests(unittest.TestCase):
     def run_install(self, data, checksum=None):
         checksum = checksum if checksum is not None else hashlib.sha256(data).hexdigest()
 
-        def download(url, dest):
-            content = data if url == "bundle" else f"{checksum}  b.tar.gz\n".encode()
+        def download(url, dest, max_bytes=0):
+            content = {"bundle": data, "sum": f"{checksum}  b.tar.gz\n".encode(), "signature": b"signed"}[url]
             with open(dest, "wb") as f:
                 f.write(content)
             return hashlib.sha256(content).hexdigest()
@@ -99,6 +110,23 @@ class InstallTests(unittest.TestCase):
             self.run_install(bundle_bytes(), checksum="0" * 64)
         self.assert_not_pending()
         self.assertEqual(os.listdir(os.path.join(self.root, "versions")), [])
+
+    def test_checks_who_signed_exactly_this_file_for_this_version(self):
+        data = bundle_bytes()
+        self.run_install(data)
+        self.signature.assert_called_once_with(b"signed", "b.tar.gz", hashlib.sha256(data).hexdigest(), REPO, f"refs/tags/{TAG}")
+
+    def test_nothing_is_unpacked_without_the_right_signature(self):
+        missing = dict(self.bundle, signature_url=None)
+        for bundle, error, message in ((self.bundle, update_signature.SignatureError("other"), "wasn't signed by Isopod's release workflow"),
+                                       (self.bundle, update_signature.SignatureServiceError("down"), "couldn't reach Sigstore"),
+                                       (missing, None, "has no signature")):
+            with self.subTest(message), mock.patch.object(self_update, "_unpack") as unpack:
+                self.bundle, self.signature.side_effect = bundle, error
+                with self.assertRaisesRegex(self_update.UpdateError, message):
+                    self.run_install(bundle_bytes())
+                unpack.assert_not_called()
+                self.assert_not_pending()
 
     def test_wrong_version_is_refused(self):
         with self.assertRaises(self_update.UpdateError):

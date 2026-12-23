@@ -133,6 +133,16 @@ After you first log in, a card in the bottom-left corner offers a short walkthro
 ## 🔄 Updating Isopod
 **Settings → Updates** tells you when a new release is out and shows its release notes. Click **Update Now** to install it. Servers running on host Docker stay online. On Docker-in-Docker installs, running servers save and stop first, and servers set to restart come back afterwards. If the new version fails to start, Isopod goes back to the one you had and tells you.
 
+Before it installs an update, Isopod checks that the project's own release workflow on GitHub built it for exactly that version. It asks [Sigstore](https://www.sigstore.dev), a public signing service, for the keys. If the check fails, nothing changes, and the message says why:
+
+| Message | What to do |
+| --- | --- |
+| **This release has no signature** | A new release gets it a few minutes after it's published. Try again later. |
+| **Isopod couldn't reach Sigstore** | The machine needs to reach `tuf-repo-cdn.sigstore.dev`. Try again, or use the commands below. |
+| **This update wasn't signed by Isopod's release workflow** | The files may have been changed. Don't install it, and [report it](https://github.com/Isopod-Project/Isopod/security). |
+
+Versions up to v0.5.0 don't have this check yet; it starts with the update after that.
+
 Some releases change the container itself, and installs from before v0.5.0 don't have this updater yet. In those cases the tab shows these commands instead, to run on the machine hosting Isopod, in the folder you cloned it into:
 
 ```bash

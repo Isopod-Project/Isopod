@@ -6,7 +6,7 @@ So each release attaches a bundle per architecture (`isopod-app-<tag>-<arch>.tar
 
 ## How an update runs
 
-1. `backend/self_update.py` downloads the bundle from the release, checks its SHA-256, unpacks it under `SERVERS_DIR/.isopod-app/versions/<tag>`, and imports the new code as a smoke test. Any failure stops here with nothing changed.
+1. `backend/self_update.py` downloads the bundle from the release, checks its SHA-256 and its signature, unpacks it under `SERVERS_DIR/.isopod-app/versions/<tag>`, and imports the new code as a smoke test. Any failure stops here with nothing changed.
 2. It writes the tag to `pending`, stops the inner Docker daemon so servers save and shut down, and exits. The compose file's `restart: unless-stopped` starts the container again.
 3. `docker/entrypoint.sh` boots the pending version and creates `tried`. Once the app reaches startup, it promotes the version to `active`.
 4. If the container restarts with `tried` still there, that version never started. The entrypoint records it in `failed` and boots `active`, or the image's own version.
@@ -16,6 +16,6 @@ The entrypoint only uses a bundle newer than the image, so a manual rebuild alwa
 ## Limits
 
 - A bundle can't change the image: the Dockerfile, the entrypoint, or the compose file. A release that changes any of them must raise `docker/image-rev`, and images on a lower revision get the manual commands. Installs older than this feature need one manual rebuild to get it.
-- The checksum sits next to the bundle, so it catches corruption, not a compromised GitHub account or release. That's the same trust a `git pull` and rebuild places in the repository, but it isn't signed.
+- The checksum sits next to the bundle, so it only catches a damaged download. Who built the bundle is checked with its signature, see [ADR 0004](0004-signed-update-bundles.md).
 - Servers set to never restart stay stopped after an update.
 - Running without a restart policy means Isopod doesn't come back on its own after an update.

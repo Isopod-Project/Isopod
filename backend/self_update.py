@@ -25,6 +25,8 @@ from typing import Optional
 
 import httpx
 
+from . import update_signature
+
 APP_DIR_NAME = ".isopod-app"
 IMAGE_REV_FILE = "/etc/isopod-image-rev"
 DOCKERD_PID_FILE = "/var/run/docker.pid"
@@ -32,6 +34,7 @@ TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 STABLE_VERSION_RE = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
 ARCHES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024
+MAX_SMALL_FILE_BYTES = 1024 * 1024  # the checksum and the signature
 # Same as dockerd's --shutdown-timeout in the entrypoint, plus some room
 DOCKERD_STOP_SECONDS = 90
 SMOKE_TEST_SECONDS = 120
@@ -81,14 +84,17 @@ def find_bundle(release: dict, repo: str, machine: Optional[str] = None) -> Opti
     urls = {a.get("name"): a.get("browser_download_url") or "" for a in release.get("assets") or []}
     if urls.get(name) != prefix + name or urls.get(name + ".sha256") != prefix + name + ".sha256":
         return None
-    return {"tag": tag, "name": name, "url": urls[name], "sha256_url": urls[name + ".sha256"]}
+    signature = f"isopod-app-{tag}.sigstore.json"
+    return {"tag": tag, "name": name, "url": urls[name], "sha256_url": urls[name + ".sha256"], "repo": repo,
+            # Without one, installing it says why it's refused
+            "signature_url": urls[signature] if urls.get(signature) == prefix + signature else None}
 
 
 def can_install(release: dict, repo: str) -> bool:
     return image_rev() is not None and find_bundle(release, repo) is not None
 
 
-def _download(url: str, dest: str) -> str:
+def _download(url: str, dest: str, max_bytes: int = MAX_BUNDLE_BYTES) -> str:
     """Save url to dest and return its SHA-256."""
     digest = hashlib.sha256()
     size = 0
@@ -98,11 +104,27 @@ def _download(url: str, dest: str) -> str:
         with open(dest, "wb") as out:
             for chunk in res.iter_bytes():
                 size += len(chunk)
-                if size > MAX_BUNDLE_BYTES:
+                if size > max_bytes:
                     raise UpdateError("The update is larger than expected, so it wasn't installed.")
                 digest.update(chunk)
                 out.write(chunk)
     return digest.hexdigest()
+
+
+def _check_signature(bundle: dict, sha256: str, work: str) -> None:
+    path = os.path.join(work, "signature.json")
+    _download(bundle["signature_url"], path, MAX_SMALL_FILE_BYTES)
+    with open(path, "rb") as f:
+        signature = f.read()
+    try:
+        update_signature.check(signature, bundle["name"], sha256, bundle["repo"], f"refs/tags/{bundle['tag']}")
+    except update_signature.SignatureServiceError as e:
+        print(f"Update: couldn't reach Sigstore: {e}")
+        raise UpdateError("Isopod couldn't reach Sigstore to check who built this update, so it wasn't installed. Try again later.")
+    except update_signature.SignatureError as e:
+        print(f"Update: refused the signature of {bundle['name']}: {e}")
+        raise UpdateError("This update wasn't signed by Isopod's release workflow, so it wasn't installed. Its files may have been "
+                          "changed. Don't install it by hand either until you know why.")
 
 
 def _unpack(bundle: str, dest: str) -> None:
@@ -159,16 +181,22 @@ def install(bundle: dict, servers_dir: str) -> None:
     rev = image_rev()
     root = app_root(servers_dir)
     versions = os.path.join(root, "versions")
+    if not bundle.get("signature_url"):
+        raise UpdateError("This release has no signature, so it wasn't installed. A new release gets one a few minutes after it's published. "
+                          "If it still has none later, don't install it until you know why.")
     os.makedirs(versions, exist_ok=True)
 
     with tempfile.TemporaryDirectory(dir=root, prefix="download-") as work:
         archive = os.path.join(work, bundle["name"])
         checksum_file = archive + ".sha256"
-        _download(bundle["sha256_url"], checksum_file)
+        _download(bundle["sha256_url"], checksum_file, MAX_SMALL_FILE_BYTES)
         with open(checksum_file, "r", encoding="utf-8") as f:
             expected = f.read().split()[0].lower() if os.path.getsize(checksum_file) else ""
-        if _download(bundle["url"], archive) != expected:
+        sha256 = _download(bundle["url"], archive)
+        if sha256 != expected:
             raise UpdateError("The download didn't match its checksum, so it wasn't installed.")
+        # Before anything in it is unpacked or run
+        _check_signature(bundle, sha256, work)
 
         unpacked = os.path.join(work, "unpacked")
         _unpack(archive, unpacked)
