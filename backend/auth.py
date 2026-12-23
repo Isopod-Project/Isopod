@@ -679,9 +679,10 @@ def _validate_new_password(password: str) -> None:
         raise HTTPException(status_code=400, detail=f"Password must be at most {MAX_PASSWORD_LENGTH} characters.")
 
 
-def _set_session_cookie(request: Request, response: Response, tokens: Tuple[str, str]) -> None:
+def _set_session_cookie(request: Request, response: Response, tokens: Tuple[str, str], public_origin: Optional[str]) -> None:
     """Set the session cookie and the device cookie from a (session, device) token pair."""
     token, device = tokens
+    secure = security.came_over_https(request.url.scheme, request.headers.get("origin"), request.headers.get("host"), public_origin)
     for name, value, ttl in ((SESSION_COOKIE, token, SESSION_TTL), (DEVICE_COOKIE, device, DEVICE_TTL)):
         response.set_cookie(
             name,
@@ -690,11 +691,11 @@ def _set_session_cookie(request: Request, response: Response, tokens: Tuple[str,
             path="/",
             httponly=True,
             samesite="strict",
-            secure=request.url.scheme == "https",
+            secure=secure,
         )
 
 
-def create_router(store: AuthStore) -> APIRouter:
+def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIRouter:
     router = APIRouter(prefix="/api/auth")
 
     @router.get("/status")
@@ -712,7 +713,7 @@ def create_router(store: AuthStore) -> APIRouter:
         if not USERNAME_RE.match(username):
             raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
         _validate_new_password(creds.password)
-        _set_session_cookie(request, response, store.setup(username, creds.password, creds.setup_code, request.headers.get("user-agent")))
+        _set_session_cookie(request, response, store.setup(username, creds.password, creds.setup_code, request.headers.get("user-agent")), public_origin)
         return {"username": username}
 
     @router.post("/login")
@@ -720,7 +721,7 @@ def create_router(store: AuthStore) -> APIRouter:
         client = request.client.host if request.client else "unknown"
         tokens = store.login(creds.username, creds.password, client, request.cookies.get(DEVICE_COOKIE),
                              request.headers.get("user-agent"))
-        _set_session_cookie(request, response, tokens)
+        _set_session_cookie(request, response, tokens, public_origin)
         return {"username": store.username_for(tokens[0])}
 
     @router.post("/logout")
@@ -736,7 +737,7 @@ def create_router(store: AuthStore) -> APIRouter:
         _validate_new_password(change.new_password)
         token = store.change_password(request.cookies.get(SESSION_COOKIE) or "", change.current_password, change.new_password,
                                       request.headers.get("user-agent"))
-        _set_session_cookie(request, response, token)
+        _set_session_cookie(request, response, token, public_origin)
         return {"ok": True}
 
     @router.get("/sessions")

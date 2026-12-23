@@ -43,6 +43,8 @@ services:
       - SERVERS_DIR=/servers
       # CurseForge API key (https://console.curseforge.com), needed for CurseForge search and modpacks
       - CURSEFORGE_API_KEY=${CURSEFORGE_API_KEY:-}
+      # The address people open when a proxy adds HTTPS, such as https://isopod.example.com
+      - ISOPOD_PUBLIC_URL=${ISOPOD_PUBLIC_URL:-}
     labels:
       icon: "https://raw.githubusercontent.com/Isopod-Project/Isopod/main/assets/logo.png"
       title: "Isopod"
