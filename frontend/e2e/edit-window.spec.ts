@@ -81,6 +81,30 @@ test.describe("Edit window saving", () => {
     expect(configPuts).toEqual([])
   })
 
+  test("saving after a modpack's mod was turned off or removed keeps it out of the pack", async ({ page }) => {
+    await page.route("**/api/instances/*/mods/toggle", (route) => route.fulfill({ json: { environment: { MODRINTH_EXCLUDE_FILES: "apple.jar" } } }))
+    await page.route("**/api/instances/*/mods/delete", (route) => route.fulfill({ json: { environment: { MODRINTH_EXCLUDE_FILES: "apple.jar,pear.jar" } } }))
+    await openEdit(page)
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    const save = async (value: string) => {
+      await page.getByRole("button", { name: "Configuration" }).click()
+      await page.getByLabel("Value of MOTD").fill(value)
+      await page.getByRole("button", { name: "Save Changes" }).click()
+      await page.getByRole("button", { name: "Save", exact: true }).click()
+    }
+    const apple = page.getByRole("row", { name: /Apple/ })
+    await apple.dblclick()
+    await save("One")
+    await expect.poll(() => configPuts.map((put: any) => put.environment.MODRINTH_EXCLUDE_FILES)).toEqual(["apple.jar"])
+
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await apple.click()
+    await page.keyboard.press("Delete")
+    await page.getByRole("button", { name: "Remove", exact: true }).last().click()
+    await save("Two")
+    await expect.poll(() => configPuts.map((put: any) => put.environment.MODRINTH_EXCLUDE_FILES)).toEqual(["apple.jar", "apple.jar,pear.jar"])
+  })
+
   test("adding a mod from search installs it right away, leaving other edits unsaved", async ({ page }) => {
     await openEdit(page)
     await page.getByRole("button", { name: "Configuration" }).click()

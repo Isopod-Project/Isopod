@@ -272,14 +272,14 @@ A modpack is made for players, so some of its mods only work on a client and can
 | **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names | Well-known client-only mods, from a fixed list |
 | **Configs** | The pack's shared files (`overrides`), then its files for servers (`server-overrides`), which win. Both are applied again on an update | The configs in the pack |
 
-The server image has a list of client-only mods of its own, so it can leave out a few more. A mod that's left out doesn't appear in the **Mods** tab once the pack is installed.
+The server image has a list of client-only mods of its own, so it can leave out a few more. In the **Mods** tab, a mod that's left out is either missing or shown as turned off.
 
 **If a client-only mod slips through**, the server usually crashes while starting:
-1. Open **Edit → Logs → Crash Report**. It names the mods it suspects.
+1. Open **Edit → Logs → Crash Report** and look for suspected mods. If it names none, or there is no report, look for the error in the **Console**.
 2. Open the **Mods** tab and turn that mod off, or remove it. For a Modrinth pack that lasts through later starts and updates of the pack.
 3. Start the server again.
 
-**If a mod is missing that the server needs**, search for it in the **Mods** tab and add it like any other mod.
+**If a mod is missing that the server needs**, turn it on in the **Mods** tab. If it isn't in the list, search for it and add it like any other mod.
 
 ## 📦 Updating a Modrinth Modpack
 Servers created from a Modrinth modpack get a **Modpack** tab in the Edit window. It shows the pack, the version the server is on, and every version with its changelog.
