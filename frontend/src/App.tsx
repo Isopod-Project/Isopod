@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -8,6 +8,8 @@ import { HelpButton } from "./components/HelpButton";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { serverTypeName } from "./lib/serverTypes";
+import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt } from "./lib/dialogs";
+import { Toast, useToast } from "./components/Toast";
 import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
 import { useTours } from "./components/useTours";
 import { WELCOME_TOUR, type TourActions } from "./lib/tours";
@@ -219,20 +221,20 @@ export default function App() {
    const [contextMenu, setContextMenu] = useState<{ x: number; y: number; instanceId: string } | null>(null);
 
    // Dialog state
-   const [dialog, setDialog] = useState<{
+   const { toast, showToast, closeToast } = useToast();
+   const [dialog, setDialog] = useState<DialogButtons & {
       title: string;
       message: string;
       type: "alert" | "confirm" | "prompt" | "select";
       options?: string[];
       defaultValue?: string;
-      confirmLabel?: string;
-      cancelLabel?: string;
+      kind?: AlertKind;
       onResult: (result: any) => void;
    } | null>(null);
 
-   const showAlert = (message: string, title = "Alert") => {
+   const showAlert: ShowAlert = (message, title = "Alert", kind = "error") => {
       return new Promise<void>((resolve) => {
-         setDialog({ title, message, type: "alert", onResult: () => { setDialog(null); setTimeout(resolve, 50); } });
+         setDialog({ title, message, type: "alert", kind, onResult: () => { setDialog(null); setTimeout(resolve, 50); } });
       });
    };
 
@@ -250,15 +252,15 @@ export default function App() {
    const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
    const deletingServer = useRef(false);
 
-   const showConfirm = (message: string, title = "Confirm", labels: { confirmLabel?: string; cancelLabel?: string } = {}) => {
+   const showConfirm: ShowConfirm = (message, title = "Confirm", buttons = {}) => {
       return new Promise<boolean>((resolve) => {
-         setDialog({ title, message, type: "confirm", ...labels, onResult: (res) => { setDialog(null); setTimeout(() => resolve(!!res), 50); } });
+         setDialog({ title, message, type: "confirm", ...buttons, onResult: (res) => { setDialog(null); setTimeout(() => resolve(!!res), 50); } });
       });
    };
 
-   const showPrompt = (message: string, defaultValue = "", title = "Prompt") => {
+   const showPrompt: ShowPrompt = (message, defaultValue = "", title = "Prompt", buttons = {}) => {
       return new Promise<string | null>((resolve) => {
-         setDialog({ title, message, type: "prompt", defaultValue, onResult: (res) => { setDialog(null); setTimeout(() => resolve(res), 50); } });
+         setDialog({ title, message, type: "prompt", defaultValue, ...buttons, onResult: (res) => { setDialog(null); setTimeout(() => resolve(res), 50); } });
       });
    };
 
@@ -278,7 +280,6 @@ export default function App() {
       message: string;
       errorDetails?: string;
    } | null>(null);
-   const [updateSuccessToast, setUpdateSuccessToast] = useState<string | null>(null);
    const [isVerbose, setIsVerbose] = useState(false);
 
    // Modal states
@@ -487,7 +488,7 @@ export default function App() {
    const openFolderRef = useRef<{ id: string | null; path: string } | null>(null);
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
-   const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean, notice: string } | null>(null);
+   const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean } | null>(null);
    const [isGlobalBrowser, setIsGlobalBrowser] = useState(false);
 
    // Enhanced File Explorer State (#59)
@@ -643,7 +644,7 @@ export default function App() {
    const handleRename = async (id: string) => {
       const inst = instances.find(i => i.id === id);
       if (statuses[id]?.is_running) {
-         await showAlert("Stop the server before renaming it.", "Rename Instance");
+         await showAlert("Stop the server before renaming it.", "Rename Instance", "info");
          return;
       }
       const newName = await showPrompt("Enter new name for instance:", inst?.name, "Rename Instance");
@@ -790,7 +791,7 @@ export default function App() {
          }
          setTimeout(() => fetchStatus(id), 2000);
          const { warning } = await res.json().catch(() => ({}));
-         if (warning) await showAlert(warning, "Resource Packs Not Updated");
+         if (warning) await showAlert(warning, "Resource Packs Not Updated", "warning");
       } catch (e) {
          console.error(e);
          await showAlert(`Start Error: ${e instanceof Error ? e.message : String(e)}`, "Start Failed");
@@ -821,7 +822,7 @@ export default function App() {
 
    const handleKill = async (id: string, e: React.MouseEvent) => {
       e.stopPropagation();
-      const confirmed = await showConfirm("Stopping the server is better, only use if it's hung. Are you sure you want to forcefully kill this server?", "Force Kill Server");
+      const confirmed = await showConfirm("Stopping the server is better, only use if it's hung. Are you sure you want to forcefully kill this server?", "Force Kill Server", { confirmLabel: "Force kill", destructive: true });
       if (!confirmed) return;
       try {
          setStatuses((prev: Record<string, InstanceStatus>) => ({
@@ -1062,12 +1063,11 @@ export default function App() {
             setImportStatus("");
             if (iconError) {
                const baseMsg = data?.warning ? `Instance imported. ${data.warning}` : "Instance imported.";
-               await showAlert(`${baseMsg} However, the custom icon was rejected: ${iconError}`, "Icon Upload Failed");
+               await showAlert(`${baseMsg} However, the custom icon was rejected: ${iconError}`, "Icon Upload Failed", "warning");
+            } else if (data?.warning) {
+               await showAlert(`Instance imported. ${data.warning}`, "Imported with changes", "warning");
             } else {
-               await showAlert(
-                  data?.warning ? `Instance imported. ${data.warning}` : "Instance imported successfully!",
-                  data?.warning ? "Imported with changes" : "Success",
-               );
+               showToast("Instance imported.");
             }
             setIsCreating(false);
             return;
@@ -1135,7 +1135,7 @@ export default function App() {
 
          await fetchInstances();
          if (iconError) {
-            await showAlert(`Instance created, but its custom icon was rejected: ${iconError}`, "Icon Upload Failed");
+            await showAlert(`Instance created, but its custom icon was rejected: ${iconError}`, "Icon Upload Failed", "warning");
          }
       } catch (e) {
          console.error(e);
@@ -1300,7 +1300,7 @@ export default function App() {
 
    const handleDeleteGroup = async (groupName: string) => {
       if (groupName === "No group") return;
-      const confirmed = await showConfirm(`Ungroup the servers in "${groupName}"? The group goes away, and its servers stay.`, "Ungroup");
+      const confirmed = await showConfirm(`Ungroup the servers in "${groupName}"? The group goes away, and its servers stay.`, "Ungroup", { confirmLabel: "Ungroup" });
       if (!confirmed) return;
       try {
          const res = await fetch(`/api/groups/${encodeURIComponent(groupName)}`, { method: "DELETE" });
@@ -1493,6 +1493,12 @@ export default function App() {
       return "Saved";
    };
 
+   // Saved users may still have to reach the running server
+   const showSyncResult = async (message: string, sync: UserPermissionSync | null) => {
+      if (sync?.status === "pending_retry" || sync?.status === "restart_required") await showAlert(message, permissionSyncAlertTitle(sync), "warning");
+      else showToast(message);
+   };
+
    const saveInstanceUsers = async (id: string) => {
       if (!usersLoaded || savedUsers?.id !== id) return;
       setIsUsersSaving(true);
@@ -1516,8 +1522,8 @@ export default function App() {
             if (selectedIdRef.current === id) setUserPermissionSync(sync);
             const message = sync?.summary || data.message || (isBedrockType(config.environment?.["TYPE"])
                ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.")
-               : "User management and whitelist saved successfully.");
-            await showAlert(message, permissionSyncAlertTitle(sync));
+               : "Users and whitelist saved.");
+            await showSyncResult(message, sync);
          } else {
             const data = await res.json().catch(() => null);
             throw new Error(data?.detail || "Failed to save user configuration");
@@ -1540,7 +1546,7 @@ export default function App() {
          }
          const sync: UserPermissionSync | null = data.live_sync || null;
          if (selectedIdRef.current === id) setUserPermissionSync(sync);
-         await showAlert(sync?.summary || data.message || "Permission sync updated.", permissionSyncAlertTitle(sync));
+         await showSyncResult(sync?.summary || data.message || "Permission sync updated.", sync);
       } catch (e: any) {
          await showAlert("Error retrying live permission sync: " + e.message, "Sync Retry Failed");
       } finally {
@@ -1693,7 +1699,7 @@ export default function App() {
       const updatedConfig = { ...config, environment: finalEnv };
 
       if (JSON.stringify(updatedConfig) === originalConfig) {
-         await showAlert("No changes to save.", "Settings");
+         await showAlert("No changes to save.", "Settings", "info");
          return;
       }
 
@@ -1704,13 +1710,13 @@ export default function App() {
       let shouldRestartAfter = false;
 
       if (isRunning) {
-         const confirmed = await showConfirm("Apply changes and restart the server now?", "Apply Configuration");
+         const confirmed = await showConfirm("Apply changes and restart the server now?", "Apply Configuration", { confirmLabel: "Save and restart" });
          if (confirmed) {
             proceed = true;
             shouldRestartAfter = true;
          }
       } else {
-         const confirmed = await showConfirm("Save changes to instance configuration?", "Save Configuration");
+         const confirmed = await showConfirm("Save changes to instance configuration?", "Save Configuration", { confirmLabel: "Save" });
          if (confirmed) {
             proceed = true;
          }
@@ -1738,19 +1744,17 @@ export default function App() {
          const notDownloaded = failedDownloads(saved, modText);
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
+            showToast("Changes saved. Restarting the server.");
             // The restart can show a message too, and there's only room for one at a time
             await handleRestart(selectedId);
-            if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`);
+            if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`, "warning");
          } else if (notDownloaded) {
-            await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`);
+            await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`, "warning");
             fetchStatus(selectedId);
          } else {
-            await showAlert(
-               saved.snapshot
-                  ? "Changes saved. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
-                  : "Changes saved explicitly.",
-               "Configuration",
-            );
+            showToast(saved.snapshot
+               ? "Changes saved. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
+               : "Changes saved.");
             fetchStatus(selectedId);
          }
 
@@ -1767,6 +1771,7 @@ export default function App() {
          `Roll back to ${snapshot.reason.replace(/^Before/, "before")}? This puts the world, mods, config, and server settings back to how they were then. Everything since is lost.` +
             (isRunning ? " The server will be stopped first." : ""),
          "Restore Previous State",
+         { confirmLabel: "Restore", destructive: true },
       );
       if (!confirmed) return;
       try {
@@ -1776,7 +1781,7 @@ export default function App() {
          }
          const res = await fetch(`/api/instances/${id}/backups/${encodeURIComponent(snapshot.name)}/restore`, { method: "POST" });
          if (!res.ok) throw await responseError(res, "Restore failed");
-         await showAlert("Restored the previous state. Start the server when you're ready.", "Restore Previous State");
+         showToast("Restored the previous state. Start the server when you're ready.");
       } catch (e) {
          console.error("Snapshot restore failed", e);
          await showAlert(errorMessage(e), "Restore Failed");
@@ -1824,7 +1829,7 @@ export default function App() {
             fetchStatus(id);
          }, 2000);
          const { warning } = await startRes.json().catch(() => ({}));
-         if (warning) await showAlert(warning, "Resource Packs Not Updated");
+         if (warning) await showAlert(warning, "Resource Packs Not Updated", "warning");
       } catch (e) {
          console.error("Restart failed", e);
          fetchStatus(id);
@@ -1954,7 +1959,7 @@ export default function App() {
          const res = await fetch(url);
          if (!res.ok) throw new Error("Could not read file");
          const data = await res.json();
-         setViewingFile({ name, instanceId: id, path, content: data.content, original: data.content, saving: false, notice: "" });
+         setViewingFile({ name, instanceId: id, path, content: data.content, original: data.content, saving: false });
       } catch (e: any) {
          await showAlert(e.message, "File Error");
       }
@@ -1977,8 +1982,9 @@ export default function App() {
             data.synced_env?.length > 0 && `Also updated in the server's settings: ${data.synced_env.join(", ")}`,
          ].filter(Boolean).join(" ");
          setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
-            ? { ...current, original: file.content, saving: false, notice: current.content === file.content ? notice : "" }
+            ? { ...current, original: file.content, saving: false }
             : current);
+         showToast(notice);
       } catch (error) {
          setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
          await showAlert(error instanceof Error ? error.message : "Could not save file", "File Error");
@@ -2014,6 +2020,7 @@ export default function App() {
             throw new Error(err.detail || "Failed to create");
          }
          setInlineEditing(null);
+         showToast(`Created ${name.trim()}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Create Error");
@@ -2038,18 +2045,21 @@ export default function App() {
             throw new Error(err.detail || "Failed to rename");
          }
          setInlineEditing(null);
+         showToast(`Renamed ${oldName} to ${newName.trim()}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Rename Error");
       }
    };
 
+   const countFiles = (names: string[]) => names.length === 1 ? names[0].split("/").pop() : `${names.length} items`;
+
    const handleDeleteFilesOrFolders = async (names: string[]) => {
       if (!names || names.length === 0) return;
       const msg = names.length === 1 
          ? `Are you sure you want to delete "${names[0]}"?`
          : `Are you sure you want to delete ${names.length} items?`;
-      const confirmed = await showConfirm(msg, "Delete");
+      const confirmed = await showConfirm(msg, "Delete", { confirmLabel: "Delete", destructive: true });
       if (!confirmed) return;
 
       const base = getFileApiBase();
@@ -2065,6 +2075,7 @@ export default function App() {
             throw new Error(err.detail || "Failed to delete");
          }
          setSelectedFileNames([]);
+         showToast(`Deleted ${countFiles(names)}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Delete Error");
@@ -2126,6 +2137,7 @@ export default function App() {
             setFileClipboard(null);
          }
          setSelectedFileNames([]);
+         showToast(`${action === "cut" ? "Moved" : "Copied"} ${countFiles(sourceRelPaths)}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, `${action === "cut" ? "Move" : "Copy"} Error`);
@@ -2160,6 +2172,7 @@ export default function App() {
             const err = await res.json().catch(() => ({ detail: "Upload failed" }));
             throw new Error(err.detail || "Upload failed");
          }
+         showToast(`Uploaded ${countFiles(Array.from(files, f => f.name))}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Upload Error");
@@ -2360,7 +2373,8 @@ export default function App() {
          const lines = [];
          if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing ${downloaded.length === 1 ? modText`mod` : modText`mods`}: ${downloaded.join(", ")}.`);
          if (failed) lines.push(failed);
-         await showAlert(lines.length ? lines.join("\n") : modText`All configured mods are already installed.`, failed ? modText`Mod Sync Incomplete` : modText`Mod Sync`);
+         if (failed) await showAlert(lines.join("\n"), modText`Mod Sync Incomplete`, "warning");
+         else showToast(lines.length ? lines.join("\n") : modText`All configured mods are already installed.`);
       } catch (e) {
          console.error("Error syncing mods", e);
          await showAlert(modText`Could not check mods: ${errorMessage(e)}`, modText`Mod Sync Failed`);
@@ -2481,8 +2495,8 @@ export default function App() {
    const deleteMods = async (mods: InstanceModItem[]) => {
       if (!selectedId || mods.length === 0) return;
       const confirmed = mods.length === 1
-         ? await showConfirm(modText`Are you sure you want to remove "${mods[0].name}"? This will delete the mod file.`, modText`Remove Mod`)
-         : await showConfirm(modText`Are you sure you want to remove ${mods.length} mods? This will delete their mod files.`, modText`Remove Mods`);
+         ? await showConfirm(modText`Are you sure you want to remove "${mods[0].name}"? This will delete the mod file.`, modText`Remove Mod`, { confirmLabel: "Remove", destructive: true })
+         : await showConfirm(modText`Are you sure you want to remove ${mods.length} mods? This will delete their mod files.`, modText`Remove Mods`, { confirmLabel: "Remove", destructive: true });
       if (!confirmed) return;
 
       const removed: InstanceModItem[] = [];
@@ -2536,7 +2550,7 @@ export default function App() {
             throw new Error(errData.detail || "Upload failed");
          }
          await fetchInstanceMods(selectedId);
-         await showAlert(modText`Mod "${file.name}" uploaded successfully!`, modText`Mod Added`);
+         showToast(modText`Mod "${file.name}" uploaded.`);
       } catch (e: any) {
          console.error("Upload error", e);
          await showAlert(modText`Failed to upload mod: ${e.message}`, "Upload Error");
@@ -2549,14 +2563,14 @@ export default function App() {
 
    const exportModsList = () => {
       if (instanceMods.length === 0) {
-         showAlert(modText`No mods installed to export.`, "Export List");
+         showAlert(modText`No mods installed to export.`, "Export List", "info");
          return;
       }
       const text = instanceMods
          .map(m => `${m.name} (${m.version || 'unknown'}) [${m.enabled ? 'Enabled' : 'Disabled'}]`)
          .join('\n');
       navigator.clipboard.writeText(text);
-      showAlert(instanceMods.length === 1 ? modText`Copied a list of 1 mod to the clipboard.` : modText`Copied a list of ${instanceMods.length} mods to the clipboard.`, "Export List");
+      showToast(instanceMods.length === 1 ? modText`Copied a list of 1 mod to the clipboard.` : modText`Copied a list of ${instanceMods.length} mods to the clipboard.`);
    };
 
    const filteredInstanceMods = useMemo(() => {
@@ -2745,7 +2759,7 @@ export default function App() {
    };
 
    const performSystemUpdate = async () => {
-      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Servers on host Docker stay online. With Docker-in-Docker, running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod");
+      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Servers on host Docker stay online. With Docker-in-Docker, running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod", { confirmLabel: "Update" });
       if (!confirmed) return;
 
       setIsSettingsModalOpen(false);
@@ -2943,7 +2957,7 @@ export default function App() {
          }
          if (unfit) {
             const names = unfit.ids.map(x => x === res.id ? res.name || x : modMetaCache[x.toLowerCase()]?.name || x);
-            await showAlert(`${names.join(", ")} ${names.length === 1 ? "has" : "have"} no file for ${unfit.server}, and the server can't start without one. Nothing was added.`, modText`Mod Doesn't Fit`);
+            await showAlert(`${names.join(", ")} ${names.length === 1 ? "has" : "have"} no file for ${unfit.server}, and the server can't start without one. Nothing was added.`, modText`Mod Doesn't Fit`, "warning");
             return;
          }
          if (deletionsOf(id) !== deleted) return;
@@ -2957,7 +2971,7 @@ export default function App() {
          applySavedEnv(id, addIds);
          fetchStatus(id);
          const failed = failedDownloads(data, modText);
-         if (failed) await showAlert(`Added to the server.\n${failed}`, modText`Mod Download Incomplete`);
+         if (failed) await showAlert(`Added to the server.\n${failed}`, modText`Mod Download Incomplete`, "warning");
       } catch (e) {
          console.error("Error installing mod", e);
          await showAlert(`Could not install ${res.name || res.id}: ${errorMessage(e)}`, "Install Failed");
@@ -2989,7 +3003,7 @@ export default function App() {
          toAdd = [...new Set([res.id, ...depIds])];
       } catch (e) {
          console.error("Failed to fetch dependencies", e);
-         const install = await showConfirm(`Couldn't look up what ${res.name || res.id} needs: ${errorMessage(e)}\n\nInstall it without its dependencies?`, "Dependencies Unavailable");
+         const install = await showConfirm(`Couldn't look up what ${res.name || res.id} needs: ${errorMessage(e)}\n\nInstall it without its dependencies?`, "Dependencies Unavailable", { confirmLabel: "Install" });
          if (!install) return;
       }
       return installModsNow(toAdd, res, provider, deleted);
@@ -3032,7 +3046,7 @@ export default function App() {
          const discard = await showConfirm(
             `Discard ${unsaved} unsaved change${unsaved === 1 ? "" : "s"}?`,
             "Unsaved Changes",
-            { confirmLabel: "Discard", cancelLabel: "Keep editing" },
+            { confirmLabel: "Discard", cancelLabel: "Keep editing", destructive: true },
          );
          if (!discard) return;
       }
@@ -3204,6 +3218,7 @@ export default function App() {
          if (updatedSettings.defaultLoader) setSelectedAddLoader(updatedSettings.defaultLoader.toUpperCase());
          if (updatedSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(updatedSettings.defaultWhitelistEnabled);
          if (updatedSettings.defaultWhitelistUsers) setModalWhitelistUsers(updatedSettings.defaultWhitelistUsers);
+         showToast("Settings saved.");
       } catch (e) {
          console.error(e);
          if (closedWhileSaving.current) {
@@ -3248,8 +3263,7 @@ export default function App() {
          localStorage.removeItem("isopod_just_updated");
          const targetVer = localStorage.getItem("isopod_target_version") || "";
          localStorage.removeItem("isopod_target_version");
-         setUpdateSuccessToast(targetVer ? `Successfully updated to ${targetVer}!` : "Successfully updated to the latest version!");
-         setTimeout(() => setUpdateSuccessToast(null), 6000);
+         showToast(targetVer ? `Isopod was updated to ${targetVer}.` : "Isopod was updated to the latest version.");
          checkSystemUpdates(true);
       } else {
          checkSystemUpdates();
@@ -3622,7 +3636,7 @@ export default function App() {
       const discard = await showConfirm(
          `Discard ${unsaved} unsaved change${unsaved === 1 ? "" : "s"}?`,
          "Unsaved Changes",
-         { confirmLabel: "Discard", cancelLabel: "Keep editing" },
+         { confirmLabel: "Discard", cancelLabel: "Keep editing", destructive: true },
       );
       // Or they'd be back when this server is opened again
       if (discard) discardChanges();
@@ -5440,7 +5454,7 @@ export default function App() {
                         )}
 
                         {editTab === "logs" && logView === "crash" && selectedInstance && (
-                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showAlert={showAlert} showConfirm={showConfirm} />
+                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showToast={showToast} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
 
                         {editTab === "logs" && logView === "console" && (
@@ -6422,7 +6436,7 @@ export default function App() {
                               failure={selectedStatus?.backup_failure}
                               disk={diskSpace?.disks.find(d => d.name === "backups") || diskSpace?.disks[0]}
                               onBackedUp={() => fetchStatus(selectedId)}
-                              showAlert={showAlert}
+                              showToast={showToast} showAlert={showAlert}
                               showConfirm={showConfirm}
                            />
                         )}
@@ -6432,7 +6446,7 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
-                              showAlert={showAlert}
+                              showToast={showToast} showAlert={showAlert}
                               onUpdated={(result) => handleModpackUpdated(selectedId, result)}
                            />
                         )}
@@ -7518,15 +7532,14 @@ export default function App() {
                                              <Download className="w-4 h-4" />
                                           </button>
                                           <button aria-label="Close file" disabled={viewingFile.saving} onClick={async () => {
-                                             if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes")) setViewingFile(null);
+                                             if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes", { confirmLabel: "Discard", cancelLabel: "Keep editing", destructive: true })) setViewingFile(null);
                                           }} className="p-1 hover:bg-hover rounded text-faint hover:text-strong transition">
                                              <X className="w-5 h-5" />
                                           </button>
                                        </div>
                                     </div>
-                                    {viewingFile.notice && <div role="status" className="px-4 py-2 text-xs text-warn">{viewingFile.notice}</div>}
                                     <FileEditor key={viewingFile.path} fileName={viewingFile.name} value={viewingFile.content} readOnly={isGlobalBrowser || !viewingFile.instanceId}
-                                       onChange={content => setViewingFile(current => current && { ...current, content, notice: "" })}
+                                       onChange={content => setViewingFile(current => current && { ...current, content })}
                                        onSave={saveViewingFile} />
                                  </div>
                               ) : (
@@ -8462,6 +8475,7 @@ export default function App() {
             <DeleteServerDialog
                id={deleteTarget}
                name={instances.find(i => i.id === deleteTarget)?.name || deleteTarget}
+               onExport={() => { const id = deleteTarget; setDeleteTarget(null); if (id) handleExport(id); }}
                onCancel={() => setDeleteTarget(null)}
                onDelete={(permanent) => handleDelete(deleteTarget, permanent)}
             />
@@ -8888,7 +8902,7 @@ export default function App() {
 
                         {settingsTab === "account" && <AccountSettings />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
-                        {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
+                        {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "advanced" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
@@ -9255,15 +9269,17 @@ export default function App() {
          )}
          {dialog && (
             <div onMouseDown={onBackdrop(() => dialog.onResult(null))} className="fixed inset-0 z-[2000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200">
-               <div className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
+               <div role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-message" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in duration-200">
                   <div className="px-6 py-4 border-b border-line bg-surface flex items-center gap-3 shrink-0">
-                     {dialog.type === 'alert' && <AlertCircle className="w-5 h-5 text-warn" />}
-                     {dialog.type === 'confirm' && <HelpCircle className="w-5 h-5 text-accent-text" />}
+                     {dialog.type === 'alert' && (dialog.kind === "info"
+                        ? <Info className="w-5 h-5 text-accent-text" />
+                        : <AlertCircle className={`w-5 h-5 ${dialog.kind === "warning" ? "text-warn" : "text-danger"}`} />)}
+                     {dialog.type === 'confirm' && (dialog.destructive ? <AlertCircle className="w-5 h-5 text-danger" /> : <HelpCircle className="w-5 h-5 text-accent-text" />)}
                      {dialog.type === 'prompt' && <Edit className="w-5 h-5 text-accent-text" />}
-                     <h3 className="font-bold text-strong tracking-wide uppercase text-[10px] truncate min-w-0" title={dialog.title}>{dialog.title}</h3>
+                     <h3 id="dialog-title" className="font-bold text-strong tracking-wide uppercase text-[10px] truncate min-w-0" title={dialog.title}>{dialog.title}</h3>
                   </div>
                   <div className="p-6 overflow-y-auto max-h-[60vh] scrollbar-custom">
-                     <p className="text-soft text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{dialog.message}</p>
+                     <p id="dialog-message" className="text-soft text-sm leading-relaxed mb-4 whitespace-pre-wrap break-words">{dialog.message}</p>
                      {dialog.type === 'prompt' && (
                         <input
                            autoFocus
@@ -9297,6 +9313,7 @@ export default function App() {
                   <div className="px-6 py-4 bg-surface border-t border-line flex justify-end gap-3">
                      {(dialog.type === 'confirm' || dialog.type === 'prompt' || dialog.type === 'select') && (
                         <button
+                           autoFocus={dialog.type === 'confirm' && dialog.destructive}
                            onClick={() => dialog.onResult(null)}
                            className="px-4 py-2 text-[10px] font-bold text-muted hover:text-strong transition-colors uppercase tracking-widest"
                         >
@@ -9304,7 +9321,7 @@ export default function App() {
                         </button>
                      )}
                      <button
-                        autoFocus={dialog.type !== 'prompt' && dialog.type !== 'select'}
+                        autoFocus={dialog.type === 'alert' || (dialog.type === 'confirm' && !dialog.destructive)}
                         onClick={() => {
                            if (dialog.type === 'prompt') {
                               const input = document.getElementById('dialog-input') as HTMLInputElement;
@@ -9316,7 +9333,7 @@ export default function App() {
                               dialog.onResult(true);
                            }
                         }}
-                        className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid font-bold rounded text-[10px] transition-all shadow-lg shadow-accent-line/15 uppercase tracking-widest"
+                        className={`px-6 py-2 text-on-solid font-bold rounded text-[10px] transition-all shadow-lg uppercase tracking-widest ${dialog.destructive ? "bg-danger-solid hover:bg-danger-solid-hover" : "bg-accent hover:bg-accent-hover shadow-accent-line/15"}`}
                      >
                         {dialog.confirmLabel || "OK"}
                      </button>
@@ -9556,24 +9573,7 @@ export default function App() {
             </div>
          )}
 
-         {/* Post-Update Success Toast */}
-         {updateSuccessToast && (
-            <div className="fixed bottom-6 right-6 z-[90] bg-raised border border-ok text-ok px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-bottom-5 fade-in duration-300">
-               <div className="w-7 h-7 rounded-full bg-ok/20 border border-ok/40 flex items-center justify-center text-ok shrink-0">
-                  <Check className="w-4 h-4" />
-               </div>
-               <div className="flex flex-col pr-2">
-                  <span className="text-xs font-bold text-strong">System Updated</span>
-                  <span className="text-[11px] text-ok">{updateSuccessToast}</span>
-               </div>
-               <button
-                  onClick={() => setUpdateSuccessToast(null)}
-                  className="p-1 hover:bg-ok/20 rounded text-ok hover:text-strong transition"
-               >
-                  <X className="w-4 h-4" />
-               </button>
-            </div>
-         )}
+         <Toast message={toast} onClose={closeToast} />
 
          {tours.offer && !tours.active && (
             <TourOfferCard offer={tours.offer} onStart={tours.acceptOffer} onDismiss={tours.dismissOffer} />

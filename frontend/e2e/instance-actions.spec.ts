@@ -214,7 +214,7 @@ test.describe("Sidebar actions on a running server", () => {
     expect(kills).toHaveLength(0)
 
     await sidebar(page).getByRole("button", { name: "Force Kill" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Force kill", exact: true }).click()
     await expect.poll(() => kills.length).toBe(1)
   })
 
@@ -232,7 +232,7 @@ test.describe("Sidebar actions on a running server", () => {
       // Never answers, so the server stays mid-transition.
       await page.route(/\/api\/instances\/alpha\/(stop|kill)$/, () => {})
       await sidebar(page).getByRole("button", { name: action, exact: true }).click()
-      if (action === "Force Kill") await page.getByRole("button", { name: "OK" }).click()
+      if (action === "Force Kill") await page.getByRole("alertdialog").getByRole("button", { name: "Force kill", exact: true }).click()
       const bar = sidebar(page).getByRole("progressbar")
       await expect(bar).toBeVisible()
       await expect(bar).not.toHaveAttribute("aria-valuenow")

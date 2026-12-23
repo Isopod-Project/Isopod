@@ -92,6 +92,6 @@ test("Ungroup asks first, and removes only the group (#109)", async ({ page }) =
   await page.getByTitle("Ungroup").click()
   await expect(page.getByText('Ungroup the servers in "Survival"? The group goes away, and its servers stay.')).toBeVisible()
   expect(deleted).toEqual([])
-  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Ungroup", exact: true }).click()
   await expect.poll(() => deleted).toEqual(["DELETE /api/groups/Survival"])
 })

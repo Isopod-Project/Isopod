@@ -38,9 +38,8 @@ async function openEdit(page: Page, env: Record<string, string> = ENV) {
 async function saveAndConfirm(page: Page) {
   await page.getByRole("button", { name: "Save Changes" }).click()
   await expect(page.getByText("Save changes to instance configuration?")).toBeVisible()
-  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(() => configPuts.length).toBe(1)
-  await page.getByRole("button", { name: "OK" }).click()
   return configPuts[0].environment
 }
 
@@ -285,7 +284,7 @@ test.describe("Versions tab", () => {
     await page.getByText("1.21.1", { exact: true }).click()
     await page.getByRole("button", { name: "Change to 1.21.1" }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect(page.getByText("Some Mods Weren't Downloaded")).toBeVisible()
     await expect(page.getByText("sodium: It doesn't match its hash.")).toBeVisible()
   })
@@ -304,7 +303,7 @@ test.describe("Versions tab", () => {
     await page.getByRole("button", { name: "Change to 1.21.1" }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
     await expect(page.getByText("Apply changes and restart the server now?")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save and restart", exact: true }).click()
     await expect(page.getByText(/Docker is busy/)).toBeVisible()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText("sodium: It doesn't match its hash.")).toBeVisible()
@@ -500,7 +499,7 @@ test.describe("Configuration tab", () => {
     )
     await page.getByLabel("Value of MOTD").fill("Welcome")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect(page.getByText(/Save Error: .*Disk full/)).toBeVisible()
   })
 })
@@ -790,9 +789,7 @@ test.describe("User Management tab", () => {
 
   async function save(page: Page) {
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Saved and Applied Live")).toBeVisible()
     await expect(page.getByText("Permissions saved and applied to the running server.")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
     return saves[0]
   }
 
@@ -850,7 +847,7 @@ test.describe("Mods tab files", () => {
     const chooser = page.waitForEvent("filechooser")
     await page.getByRole("button", { name: "Add File" }).click()
     await (await chooser).setFiles({ name: "banana.jar", mimeType: "application/java-archive", buffer: Buffer.from("PK") })
-    await expect(page.getByText('Mod "banana.jar" uploaded successfully!')).toBeVisible()
+    await expect(page.getByText('Mod "banana.jar" uploaded.')).toBeVisible()
     expect(upload).toContain('filename="banana.jar"')
   })
 

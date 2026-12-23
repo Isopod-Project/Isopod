@@ -44,7 +44,7 @@ test.describe("Auto-pause", () => {
     await page.getByLabel("Sleep when empty").check()
     await page.getByLabel("Minutes before sleeping").fill("15")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ ENABLE_AUTOPAUSE: "TRUE", AUTOPAUSE_TIMEOUT_EST: "900" })

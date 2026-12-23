@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, ChevronRight, ExternalLink, Package, RefreshCw } from "lucide-react";
 import { HelpButton } from "./HelpButton";
+import type { ShowAlert, ShowToast } from "../lib/dialogs";
 
 interface ModpackVersion {
    id: string;
@@ -37,7 +38,8 @@ export interface ModpackUpdateResult {
 interface ModpackPanelProps {
    instanceId: string;
    isRunning: boolean;
-   showAlert: (message: string, title?: string) => Promise<void>;
+   showAlert: ShowAlert;
+   showToast: ShowToast;
    onUpdated: (result: ModpackUpdateResult) => void;
 }
 
@@ -147,7 +149,7 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
    );
 }
 
-export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: ModpackPanelProps) {
+export function ModpackPanel({ instanceId, isRunning, showAlert, showToast, onUpdated }: ModpackPanelProps) {
    const [status, setStatus] = useState<ModpackStatus | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
@@ -190,9 +192,9 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, onUpdated }: Mo
          if (result.restart_error) {
             await showAlert(`The modpack is set to ${result.version_number}, but the server didn't restart: ${result.restart_error}`, "Restart Failed");
          } else if (result.restarted) {
-            await showAlert(`The modpack is set to ${result.version_number}. The server is restarting and will install it now.`, "Modpack Updated");
+            showToast(`The modpack is set to ${result.version_number}. The server is restarting and will install it now.`);
          } else {
-            await showAlert(`The modpack is set to ${result.version_number}. It installs the next time the server starts.`, "Modpack Updated");
+            showToast(`The modpack is set to ${result.version_number}. It installs the next time the server starts.`);
          }
       } catch (e) {
          setTarget(null);

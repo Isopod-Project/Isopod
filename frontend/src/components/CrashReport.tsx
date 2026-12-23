@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, History, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
 import { crashLabel, crashSummary, type CrashInfo } from "../lib/crash";
+import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
 
 interface CrashReportData {
    report: {
@@ -54,8 +55,9 @@ interface RollbackInfo {
 }
 
 interface Dialogs {
-   showAlert: (message: string, title?: string) => Promise<void>;
-   showConfirm: (message: string, title?: string) => Promise<boolean>;
+   showAlert: ShowAlert;
+   showConfirm: ShowConfirm;
+   showToast: ShowToast;
 }
 
 const STATUS_LABELS: Record<SuggestionStatus, string> = {
@@ -80,7 +82,7 @@ async function errorDetail(res: Response, fallback: string) {
 }
 
 /** What Isopod can say about rolling back each suspect mod, and the two rollback scopes it offers. */
-function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm }: { instanceId: string; info: RollbackInfo; onDone: () => void } & Dialogs) {
+function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm, showToast }: { instanceId: string; info: RollbackInfo; onDone: () => void } & Dialogs) {
    const [busy, setBusy] = useState<string | null>(null);
 
    const rollBack = async (s: RollbackSuggestion) => {
@@ -91,6 +93,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
          `Put these mod files back as they were in the snapshot "${snapshotLabel(s.snapshot)}":\n\n${files}\n\n` +
          `Only these files change. The world, config, and other mods stay as they are. Isopod takes a snapshot first so you can undo this. The server must be stopped.${pinned}`,
          "Roll Back Mod",
+         { confirmLabel: "Roll back" },
       );
       if (!confirmed) return;
       setBusy(s.id);
@@ -102,7 +105,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
          });
          if (!res.ok) throw new Error(await errorDetail(res, "Rollback failed"));
          const data: { restored: { name: string; version: string }[] } = await res.json();
-         await showAlert(`Rolled back ${data.restored.map(r => `${r.name} to ${version(r.version)}`).join(", ")}. Start the server to test it.`, "Mod Rolled Back");
+         showToast(`Rolled back ${data.restored.map(r => `${r.name} to ${version(r.version)}`).join(", ")}. Start the server to test it.`);
          onDone();
       } catch (e) {
          await showAlert((e as Error).message, "Rollback Error");
@@ -116,13 +119,14 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm 
          `Restore the whole snapshot "${snapshotLabel(snap)}"? This puts the world, mods, config, and server settings back to how they were. ` +
          "Everything since then is lost, including world progress. The server must be stopped.",
          "Restore Snapshot",
+         { confirmLabel: "Restore", destructive: true },
       );
       if (!confirmed) return;
       setBusy(snap.name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(snap.name)}/restore`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         await showAlert(`Restored ${snap.name}.`, "Snapshot Restored");
+         showToast(`Restored ${snap.name}.`);
          onDone();
       } catch (e) {
          await showAlert((e as Error).message, "Restore Error");
@@ -238,7 +242,7 @@ const lineClass = (line: string) => {
    return "text-soft";
 };
 
-export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm }: { instanceId: string; onBack: () => void } & Dialogs) {
+export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, showToast }: { instanceId: string; onBack: () => void } & Dialogs) {
    const [data, setData] = useState<CrashReportData | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
@@ -315,7 +319,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm }:
                   </div>
 
                   {data?.rollback && data.rollback.suggestions.length > 0 && (
-                     <RollbackSuggestions instanceId={instanceId} info={data.rollback} onDone={load} showAlert={showAlert} showConfirm={showConfirm} />
+                     <RollbackSuggestions instanceId={instanceId} info={data.rollback} onDone={load} showAlert={showAlert} showConfirm={showConfirm} showToast={showToast} />
                   )}
 
                   <pre aria-label="Crash report text" className="text-[11px] font-mono bg-sunken border border-line-soft rounded-lg p-4 overflow-auto whitespace-pre-wrap break-all">

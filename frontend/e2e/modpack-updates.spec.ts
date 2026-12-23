@@ -183,7 +183,6 @@ test.describe("Modpack updates", () => {
     await page.getByRole("button", { name: "Update to Latest" }).click()
     await confirmDialog(page).getByRole("button", { name: "Update" }).click()
     await expect(page.getByText("It installs the next time the server starts.")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Save Changes" })).toBeDisabled()
   })

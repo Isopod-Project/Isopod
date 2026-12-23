@@ -69,7 +69,7 @@ test.describe("Plugin server types in the Edit window", () => {
     await page.getByText("Purpur", { exact: true }).click()
     await page.getByText("2416", { exact: true }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "PURPUR", PURPUR_BUILD: "2416" })
@@ -129,7 +129,7 @@ test.describe("Plugin server types in the Edit window", () => {
     await page.getByRole("button", { name: "View Folder" }).click()
     await opened
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect(page.getByRole("button", { name: "Plugins", exact: true })).toBeVisible()
   })
 

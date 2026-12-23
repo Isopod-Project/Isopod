@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { formatBytes } from "../lib/utils";
+import type { ShowConfirm, ShowToast } from "../lib/dialogs";
 
 // Servers deleted in the last days, which can still be restored (#323)
 
@@ -18,7 +19,8 @@ type DeletedServer = {
 
 type Props = {
    onRestored: () => void;
-   confirm: (message: string, title: string, labels: { confirmLabel: string }) => Promise<boolean>;
+   confirm: ShowConfirm;
+   showToast: ShowToast;
 };
 
 function timeLeft(seconds: number) {
@@ -40,7 +42,7 @@ async function request(url: string, method = "GET") {
    return body;
 }
 
-export function DeletedServers({ onRestored, confirm }: Props) {
+export function DeletedServers({ onRestored, confirm, showToast }: Props) {
    const [servers, setServers] = useState<DeletedServer[] | null>(null);
    const [busy, setBusy] = useState<string | null>(null);
    const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -80,7 +82,7 @@ export function DeletedServers({ onRestored, confirm }: Props) {
 
    const remove = async (chosen: DeletedServer[]) => {
       const what = chosen.length === 1 ? chosen[0].name : `all ${chosen.length} deleted servers`;
-      if (!await confirm(`Remove ${what} with all worlds and backups? This can't be undone.`, "Remove permanently", { confirmLabel: "Remove" })) return;
+      if (!await confirm(`Remove ${what} with all worlds and backups? This can't be undone.`, "Remove permanently", { confirmLabel: "Remove", destructive: true })) return;
       await run(chosen.length === 1 ? chosen[0].token : "all", async () => {
          const problems: string[] = [];
          for (const server of chosen) {

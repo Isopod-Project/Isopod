@@ -164,7 +164,8 @@ test.describe("Files tab", () => {
     await row(page, "server.properties").click({ modifiers: ["ControlOrMeta"] })
     await page.getByTitle("Delete selected items").click()
     await expect(page.getByText("Are you sure you want to delete 2 items?")).toBeVisible()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click()
+    await expect(page.getByRole("status").getByText("Deleted 2 items.")).toBeVisible()
     await expect.poll(() => posts.filter((p) => p.action === "delete")).toHaveLength(1)
     const { paths } = posts.find((p) => p.action === "delete")!.body as { paths: string[] }
     expect(paths.sort()).toEqual(["eula.txt", "server.properties"])
