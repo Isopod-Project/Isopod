@@ -1060,10 +1060,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             
         instance_compose.write_yaml(compose_path, config)
 
-    mc_version = await real_mc_version(env.get("VERSION") or "latest")
-    
     m_ids_str = env.get("RESOURCE_PACKS_MODRINTH", "")
-    pack_list_key = f"{m_ids_str}|{mc_version}"
     pack_problems: List[str] = []
     
     if m_ids_str:
@@ -1076,6 +1073,13 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
         last_key = ""
         if os.path.exists(hash_file):
             with open(hash_file, "r") as f: last_key = f.read().strip()
+
+        set_version = env.get("VERSION")
+        mc_version = await real_mc_version(set_version or "latest")
+        pack_list_key = f"{m_ids_str}|{mc_version}"
+        if not mc_version and str(set_version or "latest").strip().lower() == "latest" and last_key.rpartition("|")[0] == m_ids_str:
+            # The newest release couldn't be looked up; the bundle from before is still the best one
+            pack_list_key = last_key
             
         if pack_list_key != last_key:
             print(f"--- Bundling Needed for {instance_id} ---")
@@ -1119,7 +1123,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
                                 config['services'][first_service]['environment'] = env
                                 # Save back to compose so it persists, unless other packs were saved meanwhile
                                 saved = read_compose_env(path)
-                                if f"{saved.get('RESOURCE_PACKS_MODRINTH', '')}|{saved.get('VERSION', '1.20.4')}" == pack_list_key:
+                                if (saved.get("RESOURCE_PACKS_MODRINTH", ""), str(saved.get("VERSION"))) == (m_ids_str, str(set_version)):
                                     set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
                                     # Update cache key
                                     with open(hash_file, "w") as f: f.write(pack_list_key)
@@ -2630,11 +2634,20 @@ async def get_mc_versions():
     if cached_versions["data"] and (now - cached_versions["time"] < 3600):
         return cached_versions["data"]
         
-    async with httpx.AsyncClient() as client:
-        res = await client.get(VERSION_MANIFEST_URL)
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(VERSION_MANIFEST_URL)
         data = res.json()
-        cached_versions = {"time": now, "data": data}
-        return data
+        release = data["latest"]["release"]
+        if res.status_code != 200 or not data["versions"] or not isinstance(release, str) or not release:
+            raise ValueError(f"unexpected answer ({res.status_code})")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        print(f"Couldn't load the Minecraft version list: {type(e).__name__}: {e}")
+        if cached_versions["data"]:
+            return cached_versions["data"]
+        raise HTTPException(status_code=502, detail="Couldn't load the list of Minecraft versions.") from e
+    cached_versions = {"time": now, "data": data}
+    return data
 
 
 async def real_mc_version(version) -> str:
@@ -2646,7 +2659,7 @@ async def real_mc_version(version) -> str:
     if version.lower() != "latest":
         return version
     try:
-        return str((await asyncio.wait_for(get_mc_versions(), 10))["latest"]["release"])
+        return (await asyncio.wait_for(get_mc_versions(), 10))["latest"]["release"]
     except Exception as e:
         print(f"Couldn't look up the newest Minecraft release: {type(e).__name__}")
         return ""
@@ -5104,12 +5117,13 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
         try:
             async with httpx.AsyncClient() as client:
                 project_id = url_segment(project_id, "project ID")
-                res = await client.get(f"https://api.modrinth.com/v2/project/{project_id}/version")
+                # Those of the file that gets downloaded
+                res, versions = await modrinth_versions(client, project_id, await real_mc_version(mc_version), instance_mod_loader({"TYPE": loader}))
                 if res.status_code == 200:
-                    versions = res.json()
                     if versions:
                         # Modrinth returns UUIDs in project_id. We want slugs for consistency with search hits.
-                        dep_ids = [d["project_id"] for d in versions[0].get("dependencies", []) if d.get("dependency_type") == "required"]
+                        dep_ids = [d["project_id"] for d in versions[0].get("dependencies", [])
+                                   if d.get("dependency_type") == "required" and d.get("project_id")]
                         if not dep_ids:
                             return []
                         
@@ -6183,6 +6197,32 @@ def delete_bedrock_addon(instance_id: str, req: AddonRequest):
     return {"message": "Add-on removed"}
 
 
+# Server TYPE -> the Modrinth loader categories whose mods it runs, besides plugin servers
+MODRINTH_MOD_LOADERS = {
+    "FABRIC": ["fabric", "quilt"],
+    "QUILT": ["quilt", "fabric"],
+    "NEOFORGE": ["neoforge", "forge"],
+    "FORGE": ["forge"],
+}
+
+
+async def modrinth_versions(client: httpx.AsyncClient, project_id: str, mc_version: str, server_type: str) -> Tuple[httpx.Response, list]:
+    """Modrinth's last answer and a project's versions, newest first: those for this Minecraft version ("" for any)
+    and server type, else those for the server type, else all of them."""
+    loaders = PLUGIN_SERVER_LOADERS.get(server_type) or MODRINTH_MOD_LOADERS.get(server_type)
+    if not loaders and server_type != "VANILLA" and server_type.lower() not in MODPACK_SERVER_TYPES:
+        loaders = [server_type.lower()]
+    filters = {"loaders": json.dumps(loaders)} if loaders else {}
+    tries = [{**filters, "game_versions": json.dumps([mc_version])}] if mc_version else []
+    tries += [filters] if filters else []
+    for params in [*tries, {}]:
+        res = await client.get(f"https://api.modrinth.com/v2/project/{project_id}/version", params=params)
+        versions = res.json() if res.status_code == 200 else None
+        if versions and isinstance(versions, list):
+            return res, versions
+    return res, []
+
+
 async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = None):
     """
     Download missing configured mod jar files for an instance directly into data/mods/ 
@@ -6209,19 +6249,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
             env = env_raw
 
     mc_version = await real_mc_version(env.get("VERSION") or "latest")
-    raw_loader = env.get("TYPE", "VANILLA").strip().lower()
-    if is_plugin_server(raw_loader):
-        mod_loaders = PLUGIN_SERVER_LOADERS[raw_loader.upper()]
-    elif raw_loader == "fabric":
-        mod_loaders = ["fabric", "quilt"]
-    elif raw_loader == "quilt":
-        mod_loaders = ["quilt", "fabric"]
-    elif raw_loader == "neoforge":
-        mod_loaders = ["neoforge", "forge"]
-    elif raw_loader == "forge":
-        mod_loaders = ["forge"]
-    else:
-        mod_loaders = [raw_loader] if raw_loader != "vanilla" else []
+    server_type = instance_mod_loader(env)
 
     # Collect existing mod files and parsed stems on disk (in bounded worker pool, #222)
     def _collect_existing_mods():
@@ -6282,28 +6310,10 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     if not versions:
                         reasons[mid] = f"Modrinth didn't give the pinned version {pin} ({res.status_code})."
                         continue
-                params = {}
-                if mod_loaders:
-                    params["loaders"] = json.dumps(mod_loaders)
-                if mc_version:
-                    params["game_versions"] = json.dumps([mc_version])
-
                 if not versions:
-                    res = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version", params=params)
-                    if res.status_code == 200:
-                        versions = res.json()
+                    res, versions = await modrinth_versions(client, mid, mc_version, server_type)
 
-                if not versions and mod_loaders:
-                    res = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version", params={"loaders": json.dumps(mod_loaders)})
-                    if res.status_code == 200:
-                        versions = res.json()
-
-                if not versions:
-                    res = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version")
-                    if res.status_code == 200:
-                        versions = res.json()
-
-                if versions and isinstance(versions, list) and len(versions) > 0:
+                if versions:
                     chosen = versions[0]
                     files = chosen.get("files", [])
                     primary = next((f for f in files if f.get("primary")), files[0] if files else None)
@@ -6342,7 +6352,6 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         c_enabled = [x.strip() for x in env.get("CURSEFORGE_FILES", "").split(",") if x.strip()]
         c_disabled = [x.strip() for x in env.get("CURSEFORGE_DISABLED", "").split(",") if x.strip()]
         cf_records = cf_installed_files(path)
-        server_type = instance_mod_loader(env)
         for cid in c_enabled + c_disabled:
             if not cid.isdigit():
                 continue

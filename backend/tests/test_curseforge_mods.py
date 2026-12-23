@@ -115,7 +115,7 @@ class ModrinthSearchTest(unittest.TestCase):
 class LatestVersionTest(unittest.TestCase):
     """Modrinth and CurseForge don't know "latest" as a version (#357)."""
 
-    def asked(self, call, manifest=lambda: {"latest": {"release": "26.4.1", "snapshot": "26w50a"}}, answer=None):
+    def asked(self, call, manifest=lambda: {"latest": {"release": "26.4.1", "snapshot": "26w50a"}, "versions": [{"id": "26.4.1"}]}, answer=None):
         """The requests that call makes to Modrinth and CurseForge."""
         requests = []
 
@@ -144,13 +144,30 @@ class LatestVersionTest(unittest.TestCase):
     def test_searches_without_a_version_when_the_newest_is_unknown(self):
         def offline():
             raise httpx.ConnectError("no network")
-        for manifest in (offline, lambda: {}, lambda: None):
+        for manifest in (offline, lambda: {}, lambda: None, lambda: {"latest": {"release": None}, "versions": [{"id": "x"}]}):
             (request,) = self.asked(lambda: main.search_modrinth(q="x", mc_version="latest"), manifest)
             self.assertNotIn("versions:", request.url.params["facets"])
 
     def test_dependencies_use_the_newest_release(self):
         first = self.asked(lambda: main.get_mod_dependencies("curseforge", "5", "LATEST", "FABRIC"))[0]
         self.assertEqual(first.url.params["gameVersion"], "26.4.1")
+        first = self.asked(lambda: main.get_mod_dependencies("modrinth", "chunky", "LATEST", "PURPUR"))[0]
+        self.assertEqual(json.loads(first.url.params["game_versions"]), ["26.4.1"])
+        self.assertIn("purpur", json.loads(first.url.params["loaders"]))
+
+    def test_a_bad_answer_isnt_kept_as_the_version_list(self):
+        good = {"latest": {"release": "26.4.1"}, "versions": [{"id": "26.4.1"}]}
+        answers = [httpx.Response(503, json=good), httpx.Response(200, json={"error": "x"}), httpx.Response(200, json=good), httpx.Response(503, json={})]
+        real = httpx.AsyncClient
+        with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: real(transport=httpx.MockTransport(lambda r: answers.pop(0)))), \
+                mock.patch.object(main, "cached_versions", {"time": 0, "data": None}):
+            for _ in range(2):
+                with self.assertRaises(main.HTTPException):
+                    run(main.get_mc_versions())
+            self.assertEqual(run(main.get_mc_versions()), good)
+            main.cached_versions["time"] = 0
+            self.assertEqual(run(main.get_mc_versions()), good)  # the old list is better than none
+        self.assertEqual(answers, [])
 
 
 class ClientOnlyTest(unittest.TestCase):
