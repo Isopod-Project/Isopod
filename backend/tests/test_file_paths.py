@@ -240,7 +240,7 @@ class ModFilenameTests(FilePathTestCase):
             if request.url.host == "cdn.modrinth.com":
                 return httpx.Response(200, content=b"jar")
             return httpx.Response(200, json=[{"files": [{"primary": True, "url": "https://cdn.modrinth.com/x.jar", "filename": filename,
-                                                              "hashes": {"sha1": hashlib.sha1(b"jar").hexdigest()}}]}])
+                                                              "hashes": {"sha1": hashlib.sha1(b"jar", usedforsecurity=False).hexdigest()}}]}])
         factory = httpx.AsyncClient
         with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: factory(transport=httpx.MockTransport(handler), **kw)):
             return asyncio.run(main.sync_instance_mods_to_disk("inst", {"TYPE": "FABRIC", "MODRINTH_PROJECTS": "somemod"}))
