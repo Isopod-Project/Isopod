@@ -62,6 +62,28 @@ test.describe("CurseForge mod search", () => {
     await expect(page.getByRole("heading", { name: "Sodium" })).toHaveCount(0)
   })
 
+  test("a failed search doesn't leave mods for other filters on screen", async ({ page, errors }) => {
+    errors.expect(/status of 502/, /Mod search failed/)
+    await expect(page.getByRole("heading", { name: "Sodium" })).toBeVisible()
+    await page.route("**/api/mods/search/modrinth**loader=FORGE**", (route) => route.fulfill({ status: 502, json: { detail: "Modrinth didn't answer." } }))
+    await page.locator("select").filter({ hasText: "Any Loader" }).selectOption("FORGE")
+    await expect(page.getByRole("heading", { name: "Search Failed" })).toBeVisible()
+    await page.getByRole("button", { name: "OK", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "Sodium" })).toHaveCount(0)
+    await expect(page.getByText("The search failed. Click Search to try again.")).toBeVisible()
+    await page.locator("select").filter({ hasText: "Any Loader" }).selectOption("FABRIC")
+    await expect(page.getByRole("heading", { name: "Sodium" })).toBeVisible()
+  })
+
+  test("switching back before CurseForge answers shows the Modrinth mods again", async ({ page }) => {
+    await expect(page.getByRole("heading", { name: "Sodium" })).toBeVisible()
+    await page.route("**/api/mods/search/curseforge**", () => {})
+    await page.getByRole("button", { name: "CurseForge" }).click()
+    await expect(page.getByRole("heading", { name: "Sodium" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Modrinth", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "Sodium" })).toBeVisible()
+  })
+
   test("installing with dependencies adds every project to CURSEFORGE_FILES", async ({ page }) => {
     await page.getByRole("button", { name: "CurseForge" }).click()
     await page.getByRole("button", { name: "Add with Deps" }).first().click()
