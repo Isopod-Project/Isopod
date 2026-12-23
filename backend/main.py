@@ -6028,6 +6028,16 @@ async def link_modrinth_files(client: httpx.AsyncClient, instance_path: str, mod
 _links_looked_up: Dict[str, Tuple[tuple, float]] = {}
 _link_locks: Dict[str, asyncio.Lock] = {}
 
+def _link_question(mods_dir: str, mids: List[str], names: List[str]) -> tuple:
+    """What's asked, which is something else once a file changes."""
+    def version(name: str) -> Tuple[int, int]:
+        try:
+            st = os.lstat(os.path.join(mods_dir, name))
+            return st.st_size, st.st_mtime_ns
+        except OSError:
+            return 0, 0
+    return sorted(mids), sorted((name, version(name)) for name in names)
+
 def _asked_lately(instance_path: str, question: tuple) -> bool:
     asked, when = _links_looked_up.get(instance_path, (None, 0.0))
     return asked == question and time.monotonic() - when < 600
@@ -6043,7 +6053,7 @@ async def link_listed_mods(instance_path: str, mods_dir: str, mids: List[str], n
             except Exception as e:
                 print(f"Error reading mod file {name}: {e}")
         return found
-    question = (sorted(mids), sorted(names))
+    question = _link_question(mods_dir, mids, names)
     # A second request for the list waits for the first one's answer
     async with _link_locks.setdefault(instance_path, asyncio.Lock()):
         if _asked_lately(instance_path, question) or modrinth_installed_files(instance_path) != records:
@@ -6778,7 +6788,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
     async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
         # 1. Modrinth
-        question = (sorted(unrecorded), sorted(name for name, _ in existing_files))
+        question = _link_question(mods_dir, unrecorded, [name for name, _ in existing_files])
         linked = set()
         if without_file or not _asked_lately(path, question):
             linked = await link_modrinth_files(client, path, mods_dir, unrecorded, existing_files)

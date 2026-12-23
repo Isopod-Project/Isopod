@@ -308,6 +308,10 @@ class ModTests(ServerCase):
         for look in (self.listed, self.resync, self.listed):
             look()
         self.assertEqual(self.asked, ["/v2/version_files"])
+        with open(os.path.join(self.mods, "Chunky-Paper-1.4.jar"), "ab") as f:
+            f.write(b"x")
+        self.listed()
+        self.assertEqual(self.asked, ["/v2/version_files"] * 2)
 
     def test_a_start_hands_over_the_mods_it_starts_with(self):
         self.lmd()
