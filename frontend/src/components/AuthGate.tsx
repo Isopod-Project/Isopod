@@ -210,6 +210,8 @@ function ActiveLogins({ version }: { version: number }) {
          if (res.status === 401) return window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
          // 404: that login has ended already, which the new list shows
          if (!res.ok && res.status !== 404) throw new Error(await errorDetail(res, "Couldn't sign out."));
+         // Also when loading the new list fails
+         setLogins((prev) => prev && prev.filter((login) => login.current || (path !== "end-others" && login.id !== path)));
          await load();
       } catch (e) {
          setError(e instanceof TypeError ? "Can't reach Isopod." : (e as Error).message);

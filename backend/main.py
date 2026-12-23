@@ -4216,9 +4216,9 @@ async def stream_console(instance_id: str, request: Request):
     get_instance_path(instance_id)
     token = request.cookies.get(auth.SESSION_COOKIE)
 
-    def logged_in() -> bool:
+    async def logged_in() -> bool:
         try:
-            return auth_store.username_for(token) is not None
+            return await asyncio.to_thread(auth_store.username_for, token) is not None
         except auth.AuthStoreError:
             return False
     return StreamingResponse(

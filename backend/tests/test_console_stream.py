@@ -7,6 +7,8 @@ import threading
 import unittest
 from unittest import mock
 
+import anyio
+
 from backend import console_stream
 
 
@@ -228,7 +230,7 @@ class WhileAllowedTests(unittest.IsolatedAsyncioTestCase):
                 closed.append(True)
 
         with mock.patch.object(console_stream, "ACCESS_CHECK_SECONDS", 0.02):
-            stream = console_stream.while_allowed(events(), lambda: allowed[0])
+            stream = console_stream.while_allowed(events(), mock.AsyncMock(side_effect=lambda: allowed[0]))
             self.assertEqual(await anext(stream), "one")
             asyncio.get_running_loop().call_later(0.1, allowed.__setitem__, 0, False)
             self.assertIsNone(await asyncio.wait_for(anext(stream, None), 5))
@@ -242,7 +244,25 @@ class WhileAllowedTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(console_stream, "ACCESS_CHECK_SECONDS", 0.02):
             async with asyncio.timeout(5):
-                self.assertTrue([e async for e in console_stream.while_allowed(events(), lambda: False)])
+                self.assertTrue([e async for e in console_stream.while_allowed(events(), mock.AsyncMock(return_value=False))])
+
+    async def test_closes_the_source_when_its_request_is_cancelled(self):
+        closed = []
+
+        async def events(scope):
+            try:
+                yield "one"
+                scope.cancel()
+                yield "two"
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                closed.append(True)
+
+        with anyio.CancelScope() as scope:
+            async for _ in console_stream.while_allowed(events(scope), mock.AsyncMock(return_value=True)):
+                pass
+        self.assertEqual(closed, [True])
 
     async def test_passes_everything_on_and_closes_the_source_when_the_viewer_leaves(self):
         closed = []
@@ -254,8 +274,8 @@ class WhileAllowedTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 closed.append(True)
 
-        self.assertEqual([e async for e in console_stream.while_allowed(events(), lambda: True)], list("01234"))
-        stream = console_stream.while_allowed(events(), lambda: True)
+        self.assertEqual([e async for e in console_stream.while_allowed(events(), mock.AsyncMock(return_value=True))], list("01234"))
+        stream = console_stream.while_allowed(events(), mock.AsyncMock(return_value=True))
         await anext(stream)
         await stream.aclose()
         self.assertEqual(closed, [True, True])

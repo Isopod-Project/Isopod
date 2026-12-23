@@ -10,8 +10,10 @@ code in .isopod_setup_code next to the credentials file and prints it in the con
 only someone who can read the host's files or `docker logs` can create the admin. No API route
 returns it. Creating the admin deletes the file.
 """
+import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -53,6 +55,7 @@ OVERFLOW_FAILED_KEY = "overflow:addr"
 UNKNOWN_DEVICE = "Unknown device"
 # How often a login's last use is saved, so not every request writes the file
 LAST_USED_SECONDS = 5 * 60
+SESSION_INFO_KEYS = ("id", "device", "created", "last_used")
 
 # Setup code: 12 characters without look-alikes (0/O, 1/I/L), about 59 bits, shown as XXXX-XXXX-XXXX
 SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -95,6 +98,21 @@ def device_name(user_agent: Optional[str]) -> str:
     return " on ".join(filter(None, (browser, system))) or UNKNOWN_DEVICE
 
 
+def _valid_session_info(info, sessions: dict) -> dict:
+    """Only what the list of logins can use. It's extra: a damaged entry mustn't break the login it's about."""
+    def number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    def valid(entry):
+        return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] and number(entry.get("created"))
+                and (entry.get("device") is None or isinstance(entry["device"], str))
+                and (entry.get("last_used") is None or number(entry["last_used"])))
+    if not isinstance(info, dict):
+        return {}
+    return {session: {key: entry.get(key) for key in SESSION_INFO_KEYS}
+            for session, entry in info.items() if session in sessions and valid(entry)}
+
+
 def _normalize_code(code: str) -> str:
     return "".join(ch for ch in code.upper() if ch.isalnum())
 
@@ -122,6 +140,7 @@ class AuthStore:
     ):
         self.path = path
         self.code_path = code_path or os.path.join(os.path.dirname(os.path.abspath(path)), SETUP_CODE_FILE)
+        self._noted: Dict[str, float] = {}
         self._lock = threading.Lock()
         self._setup_lock = threading.Lock()
         self._max_concurrent_verifications = max(1, max_concurrent_verifications)
@@ -146,7 +165,7 @@ class AuthStore:
             data.setdefault("devices", {})
             # What the list of logins shows, by the same hashes as "sessions". Logins from before #327 have
             # nothing here until they're next used, and older versions ignore it.
-            data.setdefault("session_info", {})
+            data["session_info"] = _valid_session_info(data.get("session_info"), data["sessions"])
             return data
         except (OSError, ValueError, AttributeError) as e:
             raise AuthStoreError(f"Can't read {self.path}: {e}") from e
@@ -488,28 +507,37 @@ class AuthStore:
                 data["session_info"].pop(_token_hash(token), None)
                 self._save(data)
 
-    def username_for(self, token: Optional[str], user_agent: Optional[str] = None) -> Optional[str]:
-        """Who is logged in with this token, or None. With a user_agent, this counts as a use of the login."""
+    def username_for(self, token: Optional[str]) -> Optional[str]:
         if not token or len(token) > MAX_TOKEN_LENGTH:
             return None
         with self._lock:
             data = self._load()
             if data is None or not self._session_valid(data, token):
                 return None
-            if user_agent is not None:
-                self._note_use_locked(data, _token_hash(token), user_agent)
             return data["username"]
 
-    def _note_use_locked(self, data: dict, session: str, user_agent: str) -> None:
-        info = data["session_info"].get(session)
-        now = time.time()
-        if info and info["device"] and now - info["last_used"] < LAST_USED_SECONDS:
-            return
-        info = info or self._old_session_info(data, session)
-        data["session_info"][session] = {**info, "device": info["device"] or device_name(user_agent), "last_used": now}
+    def use_is_due(self, token: str) -> bool:
+        """Whether note_use should be called for this valid token. Says yes once per LAST_USED_SECONDS."""
+        session, now = _token_hash(token), time.time()
+        with self._lock:
+            if now - self._noted.get(session, 0) < LAST_USED_SECONDS:
+                return False
+            self._noted = {s: noted for s, noted in self._noted.items() if now - noted < LAST_USED_SECONDS}
+            self._noted[session] = now
+            return True
+
+    def note_use(self, token: str, user_agent: str) -> None:
+        """Save that a login was used, and by which browser if that isn't known. Writes the file, so not on the event loop."""
+        session = _token_hash(token)
         try:
-            self._save(data)
-        except OSError as e:
+            with self._lock:
+                data = self._load()
+                if data is None or not self._session_valid(data, token):
+                    return
+                info = data["session_info"].get(session) or self._old_session_info(data, session)
+                data["session_info"][session] = {**info, "device": info["device"] or device_name(user_agent), "last_used": time.time()}
+                self._save(data)
+        except (OSError, AuthStoreError) as e:
             # A full disk mustn't lock anyone out
             print(f"Auth: couldn't save a login's last use: {e}")
 
@@ -609,13 +637,16 @@ class AuthMiddleware:
             preflight = scope["type"] == "http" and scope.get("method") == "OPTIONS"
             if is_api and path not in PUBLIC_PATHS and not preflight:
                 try:
-                    user = self.store.username_for(_cookie(scope), security.header(scope, b"user-agent") or "")
+                    token = _cookie(scope)
+                    user = self.store.username_for(token)
                 except AuthStoreError:
                     await security.deny(scope, receive, send, 503, UNREADABLE)
                     return
                 if user is None:
                     await security.deny(scope, receive, send, 401, "Not logged in.")
                     return
+                if self.store.use_is_due(token):
+                    await asyncio.to_thread(self.store.note_use, token, security.header(scope, b"user-agent") or "")
                 scope.setdefault("state", {})["user"] = user
         await self.app(scope, receive, send)
 

@@ -264,6 +264,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual((logins[1]["device"], logins[1]["last_used"]), ("Unknown device", None))
         self.assertAlmostEqual(logins[1]["created"], time.time(), delta=60)
         # Its next use says which browser it is, under the same id
+        self.store._noted.clear()  # as after the update's restart
         self.assertEqual(old.get("/api/instances", headers={"user-agent": "X11; Linux x86_64 Chrome/140.0 Safari/537.36"}).status_code, 200)
         after = self.client.get("/api/auth/sessions").json()[1]
         self.assertEqual((after["id"], after["device"]), (logins[1]["id"], "Chrome on Linux"))
@@ -272,13 +273,33 @@ class AuthTests(unittest.TestCase):
 
     def test_last_use_is_saved_now_and_then_and_a_full_disk_locks_nobody_out(self):
         self.setup_admin()
+        self.client.get("/api/instances")
         with mock.patch.object(self.store, "_save", side_effect=OSError("disk full")) as save:
             self.client.get("/api/instances")
             save.assert_not_called()
             later = time.time() + auth.LAST_USED_SECONDS + 1
             with mock.patch.object(auth.time, "time", return_value=later), mock.patch("builtins.print"):
                 self.assertEqual(self.client.get("/api/instances").status_code, 200)
+                self.assertEqual(self.client.get("/api/instances").status_code, 200)
             save.assert_called_once()
+
+    def test_damaged_details_of_a_login_do_not_end_it(self):
+        self.setup_admin()
+        saved = self.read_file()
+        session = next(iter(saved["sessions"]))
+        good = saved["session_info"][session]
+        for broken in (None, [], {session: None}, {session: "x"}, {session: {}}, {session: {**good, "id": 5}},
+                       {session: {**good, "last_used": "x"}}, {session: {**good, "created": None}}):
+            with self.subTest(broken):
+                self.write_file({**saved, "session_info": broken})
+                self.assertEqual(self.client.get("/api/instances").status_code, 200)
+                self.assertEqual(len(self.client.get("/api/auth/sessions").json()), 1)
+        self.write_file({**saved, "session_info": {session: {**good, "last_used": None, "secret": "x"}}})
+        self.store._noted.clear()
+        self.assertEqual(self.client.get("/api/instances").status_code, 200)
+        (login,) = self.client.get("/api/auth/sessions").json()
+        self.assertEqual(set(login), {"id", "device", "created", "last_used", "current"})
+        self.assertIsNotNone(login["last_used"])
 
     def test_device_names(self):
         apple = "AppleWebKit/605.1.15 (KHTML, like Gecko)"

@@ -16,6 +16,8 @@ import time
 from datetime import datetime, timezone
 from typing import AsyncGenerator, Awaitable, Callable, Optional
 
+import anyio
+
 # How often to look for a container that isn't running yet
 POLL_SECONDS = 1.0
 # A comment line every so often keeps proxies from closing a quiet stream
@@ -113,7 +115,7 @@ async def _pump(container, follow: bool):
                 pass
 
 
-async def while_allowed(events: AsyncGenerator[str, None], allowed: Callable[[], bool]) -> AsyncGenerator[str, None]:
+async def while_allowed(events: AsyncGenerator[str, None], allowed: Callable[[], Awaitable[bool]]) -> AsyncGenerator[str, None]:
     """Pass events on until allowed() says no, also when none come. For a login that ends while the console is open (#327)."""
     checked = time.monotonic()
     upcoming = asyncio.ensure_future(anext(events, None))
@@ -122,7 +124,7 @@ async def while_allowed(events: AsyncGenerator[str, None], allowed: Callable[[],
             await asyncio.wait({upcoming}, timeout=ACCESS_CHECK_SECONDS)
             if time.monotonic() - checked >= ACCESS_CHECK_SECONDS:
                 checked = time.monotonic()
-                if not allowed():
+                if not await allowed():
                     return
             if upcoming.done():
                 item = upcoming.result()
@@ -131,9 +133,11 @@ async def while_allowed(events: AsyncGenerator[str, None], allowed: Callable[[],
                 yield item
                 upcoming = asyncio.ensure_future(anext(events, None))
     finally:
-        upcoming.cancel()
-        await asyncio.wait({upcoming})
-        await events.aclose()
+        # Shielded: when the viewer leaves, Starlette cancels every await in here too
+        with anyio.CancelScope(shield=True):
+            upcoming.cancel()
+            await asyncio.gather(upcoming, return_exceptions=True)
+            await events.aclose()
 
 
 async def stream(find_container: Callable[[], object], is_disconnected: Callable[[], Awaitable[bool]]):
