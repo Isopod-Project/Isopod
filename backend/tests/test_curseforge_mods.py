@@ -112,6 +112,66 @@ class ModrinthSearchTest(unittest.TestCase):
         self.assertEqual(self.search(lambda r: httpx.Response(200, json={"hits": []})), [])
 
 
+class LatestVersionTest(unittest.TestCase):
+    """Modrinth and CurseForge don't know "latest" as a version (#357)."""
+
+    def asked(self, call, manifest=lambda: {"latest": {"release": "26.4.1", "snapshot": "26w50a"}, "versions": [{"id": "26.4.1"}]}, answer=None):
+        """The requests that call makes to Modrinth and CurseForge."""
+        requests = []
+
+        def handler(request):
+            if str(request.url) == main.VERSION_MANIFEST_URL:
+                return httpx.Response(200, json=manifest())
+            requests.append(request)
+            return httpx.Response(200, json=answer or {"hits": [], "data": []})
+        real = httpx.AsyncClient
+        with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: real(transport=httpx.MockTransport(handler))), \
+                mock.patch.object(main, "cached_versions", {"time": 0, "data": None}), \
+                mock.patch.object(main, "cf_api_key", return_value="key"):
+            run(call())
+        return requests
+
+    def test_searches_use_the_newest_release(self):
+        for version, wanted in (("LATEST", "26.4.1"), ("latest", "26.4.1"), ("1.21.1", "1.21.1"), ("SNAPSHOT", None), ("", None), ("undefined", None)):
+            with self.subTest(version):
+                for kind in ("mod", "resourcepack"):
+                    (request,) = self.asked(lambda: main.search_modrinth(q="x", mc_version=version, loader="PAPER", class_type=kind))
+                    versions = [f for f in json.loads(request.url.params["facets"]) if f[0].startswith("versions:")]
+                    self.assertEqual(versions, [[f"versions:{wanted}"]] if wanted else [])
+                (request,) = self.asked(lambda: main.search_curseforge(q="x", mc_version=version))
+                self.assertEqual(request.url.params.get("gameVersion"), wanted)
+
+    def test_searches_without_a_version_when_the_newest_is_unknown(self):
+        def offline():
+            raise httpx.ConnectError("no network")
+        for manifest in (offline, lambda: {}, lambda: None, lambda: {"latest": {"release": None}, "versions": [{"id": "x"}]}):
+            (request,) = self.asked(lambda: main.search_modrinth(q="x", mc_version="latest"), manifest)
+            self.assertNotIn("versions:", request.url.params["facets"])
+
+    def test_dependencies_use_the_newest_release(self):
+        first = self.asked(lambda: main.get_mod_dependencies("curseforge", "5", "LATEST", "FABRIC"))[0]
+        self.assertEqual(first.url.params["gameVersion"], "26.4.1")
+        first = self.asked(lambda: main.get_mod_dependencies("modrinth", "chunky", "LATEST", "PURPUR"))[0]
+        self.assertEqual(json.loads(first.url.params["game_versions"]), ["26.4.1"])
+        self.assertIn("purpur", json.loads(first.url.params["loaders"]))
+
+    def test_a_bad_answer_isnt_kept_as_the_version_list(self):
+        good = {"latest": {"release": "26.4.1"}, "versions": [{"id": "26.4.1"}]}
+        answers = [httpx.Response(503, json=good), httpx.Response(200, json={"error": "x"}),
+                   httpx.Response(200, json={**good, "versions": {"error": "x"}}), httpx.Response(200, json={**good, "versions": ["x"]}),
+                   httpx.Response(200, json=good), httpx.Response(503, json={})]
+        real = httpx.AsyncClient
+        with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: real(transport=httpx.MockTransport(lambda r: answers.pop(0)))), \
+                mock.patch.object(main, "cached_versions", {"time": 0, "data": None}):
+            for _ in range(4):
+                with self.assertRaises(main.HTTPException):
+                    run(main.get_mc_versions())
+            self.assertEqual(run(main.get_mc_versions()), good)
+            main.cached_versions["time"] = 0
+            self.assertEqual(run(main.get_mc_versions()), good)  # the old list is better than none
+        self.assertEqual(answers, [])
+
+
 class ClientOnlyTest(unittest.TestCase):
     def test_file_tagged_client_without_server_is_client_only(self):
         self.assertTrue(main.cf_file_is_client_only({"gameVersions": ["Client", "Fabric", "1.21.1"]}))
