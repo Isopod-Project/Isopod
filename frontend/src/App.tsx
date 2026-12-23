@@ -472,6 +472,8 @@ export default function App() {
    }
    const [modListView, setModListView] = useState<"list" | "search">("list");
    const [installedModsMeta, setInstalledModsMeta] = useState<any[]>([]);
+   // Modrinth's project IDs -> the shorter names withKnownIds put in the settings instead
+   const shortNames = useRef<Record<string, string>>({});
    const latestModsMetaRef = useRef(0);
    const [modMetaCache, setModMetaCache] = useState<Record<string, { name?: string; icon_url?: string }>>({});
    const [isMetaLoading, setIsMetaLoading] = useState(false);
@@ -2449,7 +2451,10 @@ export default function App() {
          const res = await fetch(`/api/mods/metadata?modrinth_ids=${mIdsEnv}&modrinth_modpack=${modrinthModpack}`);
          const data = await res.json();
          // Auto-normalize Modrinth IDs (resolve UUIDs to slugs)
-         if (Array.isArray(data)) applySavedEnv(configFor, env => withKnownIds(env, "MODRINTH_PROJECTS", data));
+         if (Array.isArray(data)) {
+            for (const m of data) if (m.provider === "modrinth" && !m.unknown && m.requested_id) shortNames.current[m.requested_id.toLowerCase()] = m.id.toLowerCase();
+            applySavedEnv(configFor, env => withKnownIds(env, "MODRINTH_PROJECTS", data));
+         }
          if (request !== latestModsMetaRef.current) return;
          setInstalledModsMeta(data);
          if (Array.isArray(data)) {
@@ -2542,6 +2547,11 @@ export default function App() {
 
    const splitEnvList = (value?: string) => (value || "").split(',').map(s => s.trim()).filter(Boolean);
 
+   const projectOf = (id: string) => {
+      const project = envModId(id).toLowerCase();
+      return shortNames.current[project] ?? project;
+   };
+
    // Moves each mod's id between its provider's enabled and disabled lists (e.g. MODRINTH_PROJECTS and MODRINTH_DISABLED).
    // A mod not already listed is added only when it came from that provider.
    const moveModsInEnv = (env: Record<string, string>, mods: InstanceModItem[], targetEnabled: boolean) => {
@@ -2551,13 +2561,13 @@ export default function App() {
          let disList = splitEnvList(next[keys.disabled]);
          let changed = false;
          for (const mod of mods) {
-            const targetId = mod.id.toLowerCase();
-            const matched = enList.find(x => envModId(x).toLowerCase() === targetId)
-               || disList.find(x => envModId(x).toLowerCase() === targetId)
+            const targetId = projectOf(mod.id);
+            const matched = enList.find(x => projectOf(x) === targetId)
+               || disList.find(x => projectOf(x) === targetId)
                || (mod.provider === provider ? mod.id : null);
             if (!matched) continue;
-            enList = enList.filter(x => envModId(x).toLowerCase() !== targetId);
-            disList = disList.filter(x => envModId(x).toLowerCase() !== targetId);
+            enList = enList.filter(x => projectOf(x) !== targetId);
+            disList = disList.filter(x => projectOf(x) !== targetId);
             (targetEnabled ? enList : disList).push(matched);
             changed = true;
          }
@@ -2567,12 +2577,12 @@ export default function App() {
    };
 
    const removeModsFromEnv = (env: Record<string, string>, mods: InstanceModItem[]) => {
-      const targets = new Set(mods.flatMap(m => [m.id.toLowerCase(), m.filename.toLowerCase()]));
+      const targets = new Set(mods.flatMap(m => [projectOf(m.id), m.filename.toLowerCase()]));
       const next = { ...env };
       for (const keys of Object.values(MOD_ENV_KEYS)) {
          for (const key of [keys.enabled, keys.disabled]) {
             if (next[key]) {
-               next[key] = splitEnvList(next[key]).filter(x => !targets.has(envModId(x).toLowerCase())).join(',');
+               next[key] = splitEnvList(next[key]).filter(x => !targets.has(projectOf(x))).join(',');
             }
          }
       }

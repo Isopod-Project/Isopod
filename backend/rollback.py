@@ -361,17 +361,23 @@ def _environment_notes(env_now: Dict[str, str], env_then: Dict[str, str]) -> Tup
     return blockers, warnings
 
 
-def _managed_by(mid: str, mod: dict, env: Dict[str, str], cf_records: Dict[str, dict]) -> Optional[str]:
+def _managed_by(mid: str, mod: dict, env: Dict[str, str], cf_records: Dict[str, dict], modrinth_records: Dict[str, dict]) -> Optional[str]:
     """"modpack", "curseforge", or "modrinth" when the server downloads this mod itself, else None."""
     if env.get("MODRINTH_MODPACK") or (env.get("TYPE") or "").upper() in ("AUTO_CURSEFORGE", "CURSEFORGE", "FTBA"):
         return "modpack"
     stem = _filename_stem(mod["file"]).lower()
-    for rec in cf_records.values():
-        if (rec.get("file") or "").lower() == mod["file"].lower().removesuffix(".disabled") or (rec.get("mod_id") or "").lower() == mid:
-            return "curseforge"
+
+    def came_from(rec: dict) -> bool:
+        return (rec.get("file") or "").lower() == mod["file"].lower().removesuffix(".disabled") or (rec.get("mod_id") or "").lower() == mid
+
+    if any(came_from(rec) for rec in cf_records.values()):
+        return "curseforge"
     entries = [modrinth_entry_id(e).lower() for key in ("MODRINTH_PROJECTS", "MODRINTH_DISABLED")
                for e in (env.get(key) or "").split(",") if e.strip()]
     for entry in entries:
+        # A project can be called anything, so what Isopod recorded says more than the name (#390)
+        if came_from(modrinth_records.get(entry) or {}):
+            return "modrinth"
         if entry == mid or entry.replace("-", "").replace("_", "") == mid.replace("-", "").replace("_", "") or stem.startswith(entry):
             return "modrinth"
     return None
@@ -407,6 +413,7 @@ def suggest(
     history: List[dict],
     env_now: Dict[str, str],
     cf_records: Optional[Dict[str, dict]] = None,
+    modrinth_records: Optional[Dict[str, dict]] = None,
 ) -> List[dict]:
     """One suggestion per suspect, saying what the recorded history supports.
 
@@ -460,7 +467,7 @@ def suggest(
         members = []
         for gid in group:
             now_mod, then_mod = current.get(gid), previous[gid]
-            managed = _managed_by(gid, now_mod or then_mod, env_now, cf_records)
+            managed = _managed_by(gid, now_mod or then_mod, env_now, cf_records, modrinth_records or {})
             if managed in MANAGED_BLOCKERS:
                 blockers.append(f"{then_mod['name']}: {MANAGED_BLOCKERS[managed]}")
             members.append({

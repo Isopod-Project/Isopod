@@ -158,12 +158,38 @@ class ModTests(ServerCase):
         self.assertEqual(self.listed(), [("other", "other.jar", True)])
         self.assertEqual(set(main.modrinth_installed_files(self.path)), {"other"})
 
+    def test_a_mod_keeps_its_file_when_the_settings_get_its_short_name(self):
+        jar = self.lmd()
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="AbCd1234")
+        for name, version in (("AbCd1234", "1.0"), ("lmd", "2.0")):  # A newer one came out in between
+            self.modrinth(name, jar, jar, filename=f"LetMeDespawn-{version}.jar")
+            self.api[name][0]["project_id"] = "AbCd1234"
+        self.assertEqual(self.resync(), ["AbCd1234"])
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="lmd")
+        self.assertEqual(self.resync(), [])
+        self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar", True)])
+        self.assertEqual(set(main.modrinth_installed_files(self.path)), {"lmd"})
+
     def test_a_mod_turned_off_before_is_not_downloaded_again(self):
         jar = self.lmd()
         with open(os.path.join(self.mods, "LetMeDespawn-1.0.jar.disabled"), "wb") as f:
             f.write(jar)
         self.assertEqual(self.resync(), ["other"])
         self.assertEqual(self.listed(), [("lmd", "LetMeDespawn-1.0.jar.disabled", False), ("other", "other.jar", True)])
+
+    def test_mods_with_similar_names_stay_apart(self):
+        self.write_env(TYPE="FABRIC", VERSION="1.21", MODRINTH_PROJECTS="create,create-stuff")
+        for name in ("create-fabric-1.jar", "create-stuff-1.jar", "create-addon-1.jar"):
+            open(os.path.join(self.mods, name), "w").close()
+        self.assertEqual(self.listed(), [("create", "create-fabric-1.jar", True), ("create-addon-1", "create-addon-1.jar", True),
+                                         ("create-stuff", "create-stuff-1.jar", True)])
+
+    def test_projects_with_the_same_or_no_id_in_their_jars_stay_apart(self):
+        records = {"alpha": {"file": "a-1.jar", "mod_id": "shared"}, "beta": {"file": "b-1.jar", "mod_id": "shared"},
+                   "lmd": {"file": "LetMeDespawn-1.0.jar", "mod_id": "letmedespawn-1.0"}}
+        for file, jar_id, project in (("a-2.jar", "shared", "alpha"), ("b-2.jar.disabled", "shared", "beta"), ("c-1.jar", "shared", None),
+                                      ("LetMeDespawn-2.0.jar", "LetMeDespawn-2.0", "lmd"), ("LetMeDespawn-2.0.jar", None, "lmd"), ("LetMeSpawn-2.0.jar", "LetMeSpawn-2.0", None)):
+            self.assertEqual(main.project_for_file(file, jar_id, records), project, file)
 
     def test_a_mod_that_is_not_configured_keeps_its_own_id(self):
         self.lmd()

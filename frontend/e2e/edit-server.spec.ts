@@ -459,6 +459,35 @@ test("Modrinth's shorter names for installed mods aren't unsaved changes, and ow
   await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
 })
 
+test("a mod that's configured with its project ID stays off or removed after another save", async ({ page }) => {
+  const saves: Record<string, string>[] = []
+  await page.route("**/api/instances/beta/config", (route) => {
+    if (route.request().method() === "PUT") saves.push(route.request().postDataJSON().environment)
+    return route.fulfill({ json: { ...CONFIGS.beta, environment: { ...CONFIGS.beta.environment, MODRINTH_PROJECTS: "P7dR8mSH,AANobbMI,lithium" } } })
+  })
+  await page.route("**/api/mods/metadata?modrinth_ids=P7dR8mSH**", (route) => route.fulfill({ json: [["fabric-api", "P7dR8mSH"], ["sodium", "AANobbMI"], ["lithium", "lithium"]]
+    .map(([id, requested_id]) => ({ id, requested_id, name: id, provider: "modrinth" })) }))
+  const mods = [["P7dR8mSH", "Fabric API"], ["AANobbMI", "Sodium"]].map(([id, name]) => ({ id, name, filename: `${name}.jar`, version: "1", enabled: true, size: 1, modified: 0, modified_str: "", source: "file", provider: "modrinth" }))
+  await page.route("**/api/instances/beta/mods", (route) => route.fulfill({ json: mods }))
+  for (const change of ["toggle", "delete"]) await page.route(`**/api/instances/beta/mods/${change}`, (route) => route.fulfill({ json: {} }))
+  // Looked up again under the shorter names
+  const again = page.waitForResponse("**/api/mods/metadata?modrinth_ids=fabric-api,sodium,lithium&**")
+  await select(page, "Beta Server")
+  await aside(page).getByRole("button", { name: "Edit" }).click()
+  await again
+  await tab(page, "Mods")
+  await page.getByRole("row", { name: /Fabric API/ }).dblclick()
+  await page.getByRole("row", { name: /sodium/i }).click()
+  await page.keyboard.press("Delete")
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
+  await tab(page, "Versions")
+  await version(page).fill("1.21")
+  await page.getByRole("button", { name: "Save Changes" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(() => saves.length).toBe(1)
+  expect(saves[0]).toMatchObject({ MODRINTH_PROJECTS: "lithium", MODRINTH_DISABLED: "fabric-api" })
+})
+
 for (const where of ["Edit", "Add Instance"]) {
   test(`a version list that can't be loaded says so and can be tried again in ${where}`, async ({ page, errors }) => {
     errors.expect(/502/, /Failed to fetch MC versions/)

@@ -4891,7 +4891,7 @@ def mod_rollback_suggestions(instance_id: str, suspects: List[str], before: floa
     mods_dir, folder = _mods_folder(instance_id)
     current = rollback.read_mods_dir(mods_dir)
     history = _snapshot_history(path, folder, before)
-    suggestions = rollback.suggest(suspects, current, history, read_compose_env(path), cf_installed_files(path))
+    suggestions = rollback.suggest(suspects, current, history, read_compose_env(path), cf_installed_files(path), modrinth_installed_files(path))
     newest = history[0] if history else None
     return {
         "suggestions": suggestions,
@@ -4958,7 +4958,7 @@ async def _rollback_crash_mod(instance_id: str, path: str, req: ModRollbackReque
     def plan():
         current = rollback.read_mods_dir(mods_dir)
         history = _snapshot_history(path, folder, chosen["created"])
-        found = rollback.suggest([req.mod_id], current, history, read_compose_env(path), cf_installed_files(path))
+        found = rollback.suggest([req.mod_id], current, history, read_compose_env(path), cf_installed_files(path), modrinth_installed_files(path))
         return current, history, (found[0] if found else None)
 
     current, history, suggestion = await asyncio.to_thread(plan)
@@ -5724,7 +5724,7 @@ def cf_installed_files(instance_path: str) -> Dict[str, dict]:
     return dict(get_instance_meta(instance_path).get("curseforge_files") or {})
 
 def modrinth_installed_files(instance_path: str) -> Dict[str, dict]:
-    """Modrinth mods Isopod downloaded: the ID or slug they're configured with -> {file, mod_id}. A project
+    """Modrinth mods Isopod downloaded: the ID or slug they're configured with -> {file, mod_id, project}. A project
     can be called anything: Let Me Despawn's is lmd (#390)."""
     return dict(get_instance_meta(instance_path).get("modrinth_files") or {})
 
@@ -5743,15 +5743,26 @@ def record_cf_file(instance_path: str, project_id: str, record: Optional[dict], 
 def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
     """The ID of the project a mod file came from, or None. Matching the jar's mod ID too
     keeps the link after the server swaps the file for a newer version."""
+    def stem(file: Optional[str]) -> str:
+        return re.sub(r"\.jar$", "", (file or "").lower())
+
+    def without_version(file: Optional[str]) -> str:
+        return re.split(r"[-_+ .]v?\d", stem(file))[0]
+
+    def own_id(jar_id: Optional[str], file: Optional[str]) -> str:
+        # A jar without an ID goes by its file's name, which the next version changes
+        return "" if (jar_id or "").lower() == stem(file) else (jar_id or "").lower()
+
     name = filename[:-len(".disabled")] if filename.endswith(".disabled") else filename
     for pid, rec in records.items():
         if (rec.get("file") or "").lower() == name.lower():
             return pid
-    if jar_mod_id:
-        for pid, rec in records.items():
-            if (rec.get("mod_id") or "").lower() == jar_mod_id.lower():
-                return pid
-    return None
+    jar_id = own_id(jar_mod_id, name)
+    found = [pid for pid, rec in records.items() if own_id(rec.get("mod_id"), rec.get("file")) == jar_id]
+    # Two projects can use the same one
+    if not jar_id or len(found) > 1:
+        found = [pid for pid in found if without_version(records[pid].get("file")) == without_version(name)]
+    return found[0] if len(found) == 1 else None
 
 def cf_mod_url(pid: str, rec: Optional[dict]) -> Optional[str]:
     cached = mod_metadata_cache.get(pid)
@@ -5775,7 +5786,8 @@ def _match_reliable_modrinth_slug(
     clean_stem = base_fname[:-4].lower() if base_fname.lower().endswith(".jar") else base_fname.lower()
     mod_id_lower = (mod_id or "").lower()
     mod_id_norm = mod_id_lower.replace("-", "").replace("_", "")
-    for mid in modrinth_env_ids:
+    # The longest first: create-stuff-1.jar isn't from "create" if there's a "create-stuff"
+    for mid in sorted(modrinth_env_ids, key=len, reverse=True):
         entry_lower = mid.lower()
         entry_norm = entry_lower.replace("-", "").replace("_", "")
         if (
@@ -5787,6 +5799,18 @@ def _match_reliable_modrinth_slug(
         ):
             return mid
     return None
+
+
+# What a file name can have after the project's name, before the version
+_AFTER_PROJECT = re.compile(r"(?:[-_+.](?:paper|spigot|bukkit|purpur|folia|fabric|forge|neoforge|quilt|mc|minecraft|v?\d[\w.]*|all|universal))*", re.I)
+
+def _is_from_project(fname: str, jar_id: Optional[str], project: str) -> bool:
+    """Whether a file surely belongs to a project it was matched with by name, enough to turn that one off or remove it."""
+    def plain(name: str) -> str:
+        return re.sub(r"[-_]", "", name.lower())
+    stem = re.sub(r"\.jar(\.disabled)?$", "", fname.lower())
+    return plain(jar_id or "") == plain(project) or \
+        stem.startswith(project.lower()) and bool(_AFTER_PROJECT.fullmatch(stem[len(project):]))
 
 
 def _scan_mod_files_on_disk(
@@ -5842,7 +5866,8 @@ def _scan_mod_files_on_disk(
             if modrinth_slug:
                 seen_ids.add(modrinth_slug.lower())
                 # The same for a Modrinth one, so turning it off or removing it finds it in MODRINTH_PROJECTS (#390)
-                mod_id = configured.get(modrinth_slug.lower(), mod_id)
+                if recorded or _is_from_project(fname, jar_meta["id"], modrinth_slug):
+                    mod_id = configured.get(modrinth_slug.lower(), mod_id)
 
             icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
             url_rejected = bool(jar_meta.get("url_rejected"))
@@ -6542,20 +6567,23 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     def _collect_existing_mods():
         stems = set()
         ids = set()
+        files = []
         if os.path.exists(mods_dir):
             for entry in os.scandir(mods_dir):
                 if entry.is_file() and (entry.name.lower().endswith(".jar") or entry.name.lower().endswith(".jar.disabled")):
                     stem = entry.name.lower().replace(".disabled", "").replace(".jar", "")
                     stems.add(stem)
+                    jar_id = None
                     try:
-                        meta = parse_mod_jar_metadata(entry.path)
-                        if meta.get("id"):
-                            ids.add(meta["id"].lower())
+                        jar_id = parse_mod_jar_metadata(entry.path).get("id")
+                        if jar_id:
+                            ids.add(jar_id.lower())
                     except Exception:
                         pass
-        return stems, ids
+                    files.append((entry.name, jar_id))
+        return stems, ids, files
 
-    existing_stems, existing_ids = await content_limits.run_bounded(
+    existing_stems, existing_ids, existing_files = await content_limits.run_bounded(
         _collect_existing_mods,
         timeout=content_limits.DEFAULT_METADATA_DEADLINE,
     )
@@ -6575,15 +6603,16 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
     downloaded, reasons = [], {}
     modrinth_records = modrinth_installed_files(path)
+    recorded = {project_for_file(name, jar_id, modrinth_records) for name, jar_id in existing_files}
 
-    async def record_modrinth(mid: str, file_path: str) -> None:
+    async def record_modrinth(mid: str, file_path: str, project: Optional[str]) -> None:
         jar_id = (await content_limits.run_bounded(
             parse_mod_jar_metadata,
             file_path,
             timeout=content_limits.DEFAULT_METADATA_DEADLINE,
         )).get("id")
         name = os.path.basename(file_path)
-        record_cf_file(path, mid.lower(), {"file": name[:-len(".disabled")] if name.endswith(".disabled") else name, "mod_id": jar_id}, "modrinth_files")
+        record_cf_file(path, mid.lower(), {"file": name[:-len(".disabled")] if name.endswith(".disabled") else name, "mod_id": jar_id, "project": project}, "modrinth_files")
         if jar_id:
             existing_ids.add(jar_id.lower())
 
@@ -6596,8 +6625,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         # 1. Modrinth
         for entry in m_enabled + m_disabled:
             mid = rollback.modrinth_entry_id(entry)
-            rec = modrinth_records.get(mid.lower()) or {}
-            if (rec.get("mod_id") or "").lower() in existing_ids or (rec.get("file") or "").lower().replace(".jar", "") in existing_stems:
+            if mid.lower() in recorded:
                 continue
             if is_mod_on_disk(mid):
                 continue
@@ -6617,6 +6645,13 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
                 if versions:
                     chosen = versions[0]
+                    # The settings can go from a project's ID to its short name while its file stays
+                    before = next((pid for pid in recorded if pid and chosen.get("project_id")
+                                   and modrinth_records[pid].get("project") == chosen["project_id"]), None)
+                    if before:
+                        record_cf_file(path, mid.lower(), modrinth_records[before], "modrinth_files")
+                        record_cf_file(path, before, None, "modrinth_files")
+                        continue
                     files = chosen.get("files", [])
                     primary = next((f for f in files if f.get("primary")), files[0] if files else None)
                     if primary and primary.get("url"):
@@ -6631,7 +6666,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         # Turned on or off before Isopod recorded where files come from
                         other = mod_file_path(mods_dir, target_fname[:-len(".disabled")] if is_disabled else f"{target_fname}.disabled")
                         if other and os.path.isfile(other) and not os.path.exists(dest_path):
-                            await record_modrinth(mid, other)
+                            await record_modrinth(mid, other, chosen.get("project_id"))
                             continue
                         size = await content_limits.stream_download_to_file(
                             client,
@@ -6645,7 +6680,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         )
                         existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
                         existing_ids.add(mid.lower())
-                        await record_modrinth(mid, dest_path)
+                        await record_modrinth(mid, dest_path, chosen.get("project_id"))
                         downloaded.append(mid)
                         print(f"Synced Modrinth mod {mid} -> {target_fname} ({size} bytes)")
                         continue
