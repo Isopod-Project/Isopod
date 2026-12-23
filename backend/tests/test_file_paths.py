@@ -12,7 +12,7 @@ import zipfile
 from unittest import mock
 
 import httpx
-from fastapi import BackgroundTasks, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
 
 from backend import main
 
@@ -195,9 +195,34 @@ class DownloadTests(FilePathTestCase):
         self.assertFalse(any(n.startswith("out-dir") for n in names))
 
     def test_multi_item_zip_leaves_them_out_too(self):
-        names = self.zip_names(main.instance_download_files("inst", BackgroundTasks(), ".", "data"))
+        names = self.zip_names(main.instance_download_files("inst", BackgroundTasks(), ".", ["data"]))
         self.assertIn("data/server.properties", names)
         self.assertNotIn("data/out-file", names)
+
+    def test_names_with_commas_and_spaces(self):
+        names = ["a, b.txt", "c,d", " e", "100%&paths=x#.txt"]
+        os.makedirs(os.path.join(self.inst, "data", "c,d"))
+        for name in names:
+            path = os.path.join(self.inst, "data", name)
+            self.write(os.path.join(path, "in.txt") if os.path.isdir(path) else path, name)
+
+        async def get(url):
+            app = FastAPI()
+            app.get("/instances/{instance_id}")(main.instance_download_files)
+            app.get("/all")(main.global_download_files)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get(url[0], params={"paths": url[1]})
+        for url, prefix in (("/instances/inst", "data/"), ("/all", "inst/data/")):
+            with self.subTest(url=url):
+                response = asyncio.run(get((url, [prefix + name for name in names])))
+                self.assertEqual(response.status_code, 200)
+                with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+                    self.assertEqual(sorted(z.namelist()), sorted(["a, b.txt", "c,d/in.txt", " e", "100%&paths=x#.txt"]))
+                    self.assertEqual(z.read("a, b.txt"), b"a, b.txt")
+                # An empty name isn't the whole folder
+                with zipfile.ZipFile(io.BytesIO(asyncio.run(get((url, [prefix + "a, b.txt", "", " "]))).content)) as z:
+                    self.assertEqual(z.namelist(), ["a, b.txt"])
+                self.assertEqual(asyncio.run(get((url, ["", ""]))).status_code, 400)
 
     def test_single_link_download_is_refused(self):
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/out-file")

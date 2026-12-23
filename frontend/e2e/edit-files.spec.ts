@@ -185,6 +185,17 @@ test.describe("Files tab", () => {
     expect((await popup).url()).toContain("/api/instances/alpha/files/download?path=eula.txt")
   })
 
+  test("Download sends each selected name on its own, also with commas", async ({ page, context }) => {
+    await context.route("**/files/download?**", (route) => route.fulfill({ body: "zip" }))
+    await page.route("**/api/instances/alpha/files?**", (route) => route.fulfill({ json: { path: ".", items: ["a, b.txt", "c&d.txt"].map((name) => ({ name, is_dir: false, size: 1, modified: 0 })) } }))
+    await page.getByTitle("Refresh").click()
+    await row(page, "a, b.txt").click()
+    await row(page, "c&d.txt").click({ modifiers: ["ControlOrMeta"] })
+    const popup = context.waitForEvent("request", (request) => request.url().includes("/files/download"))
+    await page.getByTitle("Download selected items").click()
+    expect(new URL((await popup).url()).searchParams.getAll("paths").sort()).toEqual(["a, b.txt", "c&d.txt"])
+  })
+
   test("Copy and paste into another folder copies the file", async ({ page }) => {
     await row(page, "eula.txt").click()
     await page.getByTitle("Copy selected items").click()
