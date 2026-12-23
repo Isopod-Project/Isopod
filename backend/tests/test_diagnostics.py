@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from datetime import datetime, timezone
 from unittest import mock
 
 from backend import crashes, diagnostics, main, state_files
@@ -17,7 +18,7 @@ IDLE = {"Status": "exited", "ExitCode": 0, "OOMKilled": False}
 
 
 def docker_time(at: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S.5Z", time.gmtime(at))
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class FakeContainer:
