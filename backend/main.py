@@ -4732,8 +4732,15 @@ def _docker_time(value: Optional[str]) -> float:
         return 0
 
 def _safe_logs(container) -> str:
+    """The end of what a container printed since its last start. Docker keeps what it printed before that too."""
+    started = (container.attrs.get("State") or {}).get("StartedAt") or ""
+    since = _docker_time(started)
+    if since:
+        # A server that restarts itself can do that within the same second
+        fraction = re.match(r"\.\d{1,6}", started[19:])
+        since += float(fraction.group(0)) if fraction else 0
     try:
-        return container.logs(tail=200).decode("utf-8", errors="replace")
+        return container.logs(tail=200, **({"since": since} if since else {})).decode("utf-8", errors="replace")
     except Exception:
         return ""
 

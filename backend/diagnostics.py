@@ -226,8 +226,9 @@ SECRET_NAME_RE = re.compile(SECRET_NAME, re.I)
 # Colours, which could also split what the rules look for
 _ANSI = re.compile(r"\x1b\[[0-9;]{0,40}[A-Za-z]")
 # Quotes, also in JSON that's in a string itself
-_QUOTE = r"""(?:\\{0,3}["'])"""
-_VALUE = rf"""("(?:\\.|[^"\\\n]){{0,1000}}"|'(?:\\.|[^'\\\n]){{0,1000}}'|\\{{1,3}}"[^"\n]{{0,1000}}"|\\{{1,3}}'[^'\n]{{0,1000}}'|[^\s,;&}}\]]+)"""
+_QUOTE = r"""(?:\\{0,7}["'])"""
+# A quoted value ends at the same quote, with as many backslashes. Without one, the rest of the line goes.
+_VALUE = r"""(?:(?P<open>\\{0,7}["'])(?:[^\n]{0,4000}?(?<!\\)(?P=open)|[^\n]*)|[^\s,;&}\]]+)"""
 # Servers write these logs, so nothing here may take long on a line made for that: each repeat has a limit.
 _RULES = [
     # Cookies are logins, whatever they're called
@@ -238,34 +239,42 @@ _RULES = [
     # name=value, name: value, "name": "value"
     (re.compile(rf"(?i)({SECRET_NAME}[\w.-]{{0,40}}{_QUOTE}?\s{{0,3}}[:=]\s{{0,3}}){_VALUE}"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)(setup code: )\S+"), rf"\1{HIDDEN}"),
+    # Paper logs the commands of plugins that ask players for a password
+    (re.compile(r"(?i)((?<![\w/.])/(?:[\w-]{1,40}:)?(?:login|log|l|register|reg|unregister|unreg|changepassword|changepass|changepw|cp|authme|nlogin|2fa|totp) )[^\r\n]+"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)\b(bearer|basic) [\w.+/=~-]{8,}"), rf"\1 {HIDDEN}"),
     (re.compile(r"(?i)(discord(?:app)?\.com/api/webhooks/)\S+"), rf"\1{HIDDEN}"),
     # Logins in addresses
     (re.compile(r"(://)[^\s/@:]{1,200}:[^\s/@]{1,200}@"), rf"\1{HIDDEN}@"),
 ]
-# Bedrock's versions, such as 1.21.50.10, look the same. They stay unless something says it's an address.
+# Bedrock's versions, such as 1.21.50.10, look the same. They only stay where something says it's a version.
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
-_VERSION = re.compile(r"1\.(?:1[4-9]|2\d)\.")
-_BEFORE_VERSION = re.compile(r"(?:version[:=]?\s?|\bv|[a-z]-)$", re.I)
-_BEFORE_ADDRESS = re.compile(r"(?:/|\b(?:ips?|addr|address|host|client|remote)[\"']?\s?[:=]?\s?[\"']?)$", re.I)
-_IPV6 = re.compile(r"(?<![\w:.])(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}(?![\w:])", re.I)
+_BEFORE_VERSION = re.compile(r"(?:version[\"'\\:=\s]{0,8}|\bv|server-)$", re.I)
+_IPV6 = re.compile(r"(?<!\w)[0-9a-f:]{3,60}+(?!\w)", re.I)
 
 
 def _hide_ipv4(match: re.Match) -> str:
     text, start, end = match.string, match.start(), match.end()
-    before = text[max(0, start - 14):start]
-    if not _BEFORE_ADDRESS.search(before) and not re.match(r":\d", text[end:end + 2]) \
-            and (_VERSION.match(match.group(0)) or _BEFORE_VERSION.search(before)):
+    if not re.match(r":\d", text[end:end + 2]) and _BEFORE_VERSION.search(text[max(0, start - 16):start]):
         return match.group(0)
-    return _hide_address(match)
+    return "<public address>" if _is_public(match.group(0)) else match.group(0)
 
 
-def _hide_address(match: re.Match) -> str:
+def _hide_ipv6(match: re.Match) -> str:
+    text = match.group(0)
+    if text.count(":") < 2:
+        return text
+    # Java also writes the port behind it without brackets
+    address, _, port = text.rpartition(":")
+    if _is_public(text):
+        return "<public address>"
+    return f"<public address>:{port}" if _is_public(address) else text
+
+
+def _is_public(address: str) -> bool:
     try:
-        address = ipaddress.ip_address(match.group(0))
+        return ipaddress.ip_address(address).is_global
     except ValueError:
-        return match.group(0)
-    return "<public address>" if address.is_global else match.group(0)
+        return False
 
 
 def redact(text: str, secrets: Iterable[str] = ()) -> str:
@@ -275,7 +284,7 @@ def redact(text: str, secrets: Iterable[str] = ()) -> str:
         text = text.replace(secret, HIDDEN)
     for rule, replacement in _RULES:
         text = rule.sub(replacement, text)
-    return _IPV6.sub(_hide_address, _IPV4.sub(_hide_ipv4, text))
+    return _IPV6.sub(_hide_ipv6, _IPV4.sub(_hide_ipv4, text))
 
 
 def secret_values(env: Dict[str, object]) -> List[str]:
@@ -294,7 +303,9 @@ def secrets_in_properties(text: str) -> List[str]:
     values = [found[name] for name in ("rcon.password", "management-server-secret", "management-server-tls-keystore-password")
               if found.get(name)]
     # Java writes some characters with a backslash
-    return values + [_ESCAPED.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value) for value in values]
+    plain = [_ESCAPED.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], value) for value in values]
+    # and an emoji as two halves
+    return values + [value.encode("utf-16", "surrogatepass").decode("utf-16", "replace") for value in plain]
 
 
 def host_facts(info: dict) -> dict:
@@ -340,7 +351,8 @@ names and chat messages have not. Look through the files before you post them so
 def _redact_values(value, secrets: List[str]):
     """Like redact, for each text in a report, which has to stay valid JSON."""
     if isinstance(value, dict):
-        return {key: _redact_values(item, secrets) for key, item in value.items()}
+        return {key: item if isinstance(item, str) and "version" in key and _IPV4.fullmatch(item) else _redact_values(item, secrets)
+                for key, item in value.items()}
     if isinstance(value, list):
         return [_redact_values(item, secrets) for item in value]
     return redact(value, secrets) if isinstance(value, str) else value
