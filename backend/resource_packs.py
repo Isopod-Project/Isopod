@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import zipfile
 import httpx
@@ -58,9 +59,33 @@ async def download_pack(client: httpx.AsyncClient, pack_id: str, mc_version: str
         raise PackError("Modrinth's answer couldn't be read.") from e
 
 
-def _inside(root: str, rel_path: str) -> Optional[str]:
-    """root/rel_path, or None when the path would land outside root (zip slip)."""
-    return content_limits.safe_extract_target(root, rel_path)
+def _plan_unpacking(infos, target_dir: str, pack_name: str) -> list:
+    """Where each entry of a pack goes, as (entry, path) pairs, decided before anything is written (#219).
+
+    Every kind of pack goes through this one check. A pack with an entry that would land outside target_dir
+    is refused as a whole, like one with links: no real pack has those."""
+    # Some downloads have everything in a folder of its own. A pack with assets at the top isn't one of those,
+    # though it can have more in folders, for other Minecraft versions (overlays).
+    assets_root = ""
+    if not any(i.filename.startswith("assets/") for i in infos):
+        assets_root = next((i.filename.split("assets/")[0] for i in infos if "assets/" in i.filename), "")
+    plan = []
+    for info in infos:
+        name = info.filename
+        if name.startswith(assets_root):
+            inner = name[len(assets_root):]
+        elif name.endswith(("pack.mcmeta", "pack.png")):
+            inner = os.path.basename(name)
+        else:
+            inner = None  # next to the pack's folder, so not part of the pack
+        for path in (name, inner):
+            if path and set(re.split(r"[/\\]", path)) - {"", "."} and content_limits.safe_extract_target(target_dir, path) is None:
+                raise content_limits.ContentLimitError(
+                    f"Resource pack '{pack_name}' contains an unsafe path ({name}).", status_code=400)
+        target = content_limits.safe_extract_target(target_dir, inner) if inner else None
+        if target:
+            plan.append((info, target))
+    return plan
 
 
 def merge_resource_packs(
@@ -98,44 +123,12 @@ def merge_resource_packs(
                                     status_code=400,
                                 )
 
-                        # Detect nested folder structure (common in some downloads)
-                        assets_root = ""
-                        for info in infos:
-                            name = info.filename
-                            if "assets/" in name and not name.startswith("assets/"):
-                                assets_root = name.split("assets/")[0]
-                                break
-
-                        if assets_root:
-                            print(f"    -> Unpacking nested '{assets_root}' from {base_name}")
-                            for member in infos:
-                                if member.filename.startswith(assets_root):
-                                    rel_path = member.filename[len(assets_root):]
-                                    if not rel_path:
-                                        continue
-                                    target = _inside(temp_dir, rel_path)
-                                    if target is None:
-                                        print(f"    -> Skipping unsafe path {member.filename!r} in {base_name}")
-                                        continue
-                                    if member.is_dir():
-                                        os.makedirs(target, exist_ok=True)
-                                    else:
-                                        content_limits.extract_zip_member(zip_ref, member, target, shared_budget)
-                                elif any(member.filename.endswith(x) for x in ["pack.mcmeta", "pack.png"]):
-                                    target = _inside(temp_dir, os.path.basename(member.filename))
-                                    if target is not None and not member.is_dir():
-                                        content_limits.extract_zip_member(zip_ref, member, target, shared_budget)
-                        else:
-                            print(f"    -> Unpacking root assets from {base_name}")
-                            for member in infos:
-                                target = _inside(temp_dir, member.filename)
-                                if target is None:
-                                    print(f"    -> Skipping unsafe path {member.filename!r} in {base_name}")
-                                    continue
-                                if member.is_dir():
-                                    os.makedirs(target, exist_ok=True)
-                                else:
-                                    content_limits.extract_zip_member(zip_ref, member, target, shared_budget)
+                        print(f"    -> Unpacking {base_name}")
+                        for info, target in _plan_unpacking(infos, temp_dir, base_name):
+                            if info.is_dir():
+                                os.makedirs(target, exist_ok=True)
+                            else:
+                                content_limits.extract_zip_member(zip_ref, info, target, shared_budget)
                 except content_limits.ContentLimitError:
                     raise
                 except Exception as e:
