@@ -12,7 +12,7 @@ test.describe("Lost connection to the backend", () => {
     await page.route("**/api/instances", (route) => route.abort())
     await page.goto("/")
     await expect(page.getByText("Can't reach Isopod")).toBeVisible()
-    await expect(page.getByText(/No instances found/)).toHaveCount(0)
+    await expect(page.getByText(/No servers yet/)).toHaveCount(0)
 
     await page.unroute("**/api/instances")
     await page.getByRole("button", { name: "Retry" }).click()
