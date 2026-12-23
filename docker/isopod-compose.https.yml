@@ -39,6 +39,14 @@ services:
       - caddy-data:/data
       - caddy-config:/config
 
+networks:
+  default:
+    ipam:
+      config:
+        # Docker would pick a range from the same list as the Docker inside an isopod-compose.yml install, and a
+        # server's network with the same range there would cut Isopod or that server off. This one isn't on the list.
+        - subnet: 10.183.57.0/28
+
 volumes:
   caddy-data:
   caddy-config:

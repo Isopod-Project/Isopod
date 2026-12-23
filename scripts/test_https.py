@@ -73,6 +73,7 @@ def check(what: str, ok: bool, detail="") -> None:
 
 
 def run(base: str, image: str) -> None:
+    subnet = 16 * secrets.randbelow(15) + 16  # not the first one, which a real install uses
     project = f"isopod-https-test-{secrets.token_hex(4)}"
     https_port, http_port, direct_port = free_port(), free_port(), free_port()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -98,6 +99,10 @@ def run(base: str, image: str) -> None:
     container_name: {project}-caddy
     restart: "no"
     ports: !override ["127.0.0.1:{https_port}:{https_port}", "127.0.0.1:{http_port}:80"]
+networks:
+  default:
+    ipam: !override
+      config: [{{subnet: "10.183.57.{subnet}/28"}}]
 """, encoding="utf-8")
         env = {**os.environ, "ISOPOD_PUBLIC_URL": f"https://{NAME}:{https_port}", "ISOPOD_HTTPS_PORT": str(https_port),
                "ISOPOD_HTTP_PORT": str(http_port), "ISOPOD_PORT": str(direct_port), "ISOPOD_BIND": "127.0.0.1", "ISOPOD_TLS": "internal"}
