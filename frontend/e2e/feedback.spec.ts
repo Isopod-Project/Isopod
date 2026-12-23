@@ -68,6 +68,22 @@ test("a failure is still a dialog", async ({ page, errors }) => {
   await expect(toast(page)).toHaveCount(0)
 })
 
+test("a message about another server than the one that's open names it", async ({ page }) => {
+  let answer = () => {}
+  const saved = new Promise<void>((resolve) => { answer = resolve })
+  await page.route("**/api/instances/alpha/backups", async (route) => {
+    if (route.request().method() === "POST") { await saved; return route.fulfill({ json: {} }) }
+    return route.fulfill({ json: { worlds: ["world"], backups: [], settings: {}, deleted_with_server: { backups: 0, snapshots: 0 } } })
+  })
+  await page.locator("aside").getByRole("button", { name: "Edit" }).click()
+  await page.getByRole("button", { name: "Backups", exact: true }).click()
+  await page.getByRole("button", { name: /Back ?up now/i }).click()
+  await page.keyboard.press("Escape")
+  await page.getByRole("main").getByText("Beta Server").click()
+  answer()
+  await expect(toast(page)).toContainText("Alpha Server: Backup created.")
+})
+
 test("deleting a server offers to export it first", async ({ page }) => {
   await page.locator("aside").getByRole("button", { name: "Delete", exact: true }).click()
   const question = page.getByRole("dialog", { name: "Delete Alpha Server?" })

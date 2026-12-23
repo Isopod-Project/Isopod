@@ -8,7 +8,7 @@ import { HelpButton } from "./components/HelpButton";
 import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { serverTypeName } from "./lib/serverTypes";
-import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt } from "./lib/dialogs";
+import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt, ShowToast } from "./lib/dialogs";
 import { Toast, useToast } from "./components/Toast";
 import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
 import { useTours } from "./components/useTours";
@@ -1493,10 +1493,16 @@ export default function App() {
       return "Saved";
    };
 
+   // For what can take a while: says which server it's about if another one is open by then
+   const toastFor = (id: string | null): ShowToast => {
+      const name = instances.find(i => i.id === id)?.name;
+      return (message) => showToast(!name || selectedIdRef.current === id ? message : `${name}: ${message}`);
+   };
+
    // Saved users may still have to reach the running server
-   const showSyncResult = async (message: string, sync: UserPermissionSync | null) => {
+   const showSyncResult = async (id: string, message: string, sync: UserPermissionSync | null) => {
       if (sync?.status === "pending_retry" || sync?.status === "restart_required") await showAlert(message, permissionSyncAlertTitle(sync), "warning");
-      else showToast(message);
+      else toastFor(id)(message);
    };
 
    const saveInstanceUsers = async (id: string) => {
@@ -1523,7 +1529,7 @@ export default function App() {
             const message = sync?.summary || data.message || (isBedrockType(config.environment?.["TYPE"])
                ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.")
                : "Users and whitelist saved.");
-            await showSyncResult(message, sync);
+            await showSyncResult(id, message, sync);
          } else {
             const data = await res.json().catch(() => null);
             throw new Error(data?.detail || "Failed to save user configuration");
@@ -1546,7 +1552,7 @@ export default function App() {
          }
          const sync: UserPermissionSync | null = data.live_sync || null;
          if (selectedIdRef.current === id) setUserPermissionSync(sync);
-         await showSyncResult(sync?.summary || data.message || "Permission sync updated.", sync);
+         await showSyncResult(id, sync?.summary || data.message || "Permission sync updated.", sync);
       } catch (e: any) {
          await showAlert("Error retrying live permission sync: " + e.message, "Sync Retry Failed");
       } finally {
@@ -1744,7 +1750,7 @@ export default function App() {
          const notDownloaded = failedDownloads(saved, modText);
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
-            showToast("Changes saved. Restarting the server.");
+            toastFor(selectedId)("Changes saved. Restarting the server.");
             // The restart can show a message too, and there's only room for one at a time
             await handleRestart(selectedId);
             if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`, "warning");
@@ -1752,7 +1758,7 @@ export default function App() {
             await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`, "warning");
             fetchStatus(selectedId);
          } else {
-            showToast(saved.snapshot
+            toastFor(selectedId)(saved.snapshot
                ? "Changes saved. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
                : "Changes saved.");
             fetchStatus(selectedId);
@@ -1781,7 +1787,7 @@ export default function App() {
          }
          const res = await fetch(`/api/instances/${id}/backups/${encodeURIComponent(snapshot.name)}/restore`, { method: "POST" });
          if (!res.ok) throw await responseError(res, "Restore failed");
-         showToast("Restored the previous state. Start the server when you're ready.");
+         toastFor(id)("Restored the previous state. Start the server when you're ready.");
       } catch (e) {
          console.error("Snapshot restore failed", e);
          await showAlert(errorMessage(e), "Restore Failed");
@@ -1984,7 +1990,7 @@ export default function App() {
          setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
             ? { ...current, original: file.content, saving: false }
             : current);
-         showToast(notice);
+         toastFor(file.instanceId)(notice);
       } catch (error) {
          setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
          await showAlert(error instanceof Error ? error.message : "Could not save file", "File Error");
@@ -2003,6 +2009,8 @@ export default function App() {
       if (open?.id === instanceId) await fetchFileList(open.id, open.path);
    };
 
+   // Whose files are open, null for all of them
+   const fileServer = isGlobalBrowser ? null : selectedId;
    const handleCreateFileOrFolder = async (name: string, is_dir: boolean) => {
       if (!name || !name.trim()) {
          setInlineEditing(null);
@@ -2020,7 +2028,7 @@ export default function App() {
             throw new Error(err.detail || "Failed to create");
          }
          setInlineEditing(null);
-         showToast(`Created ${name.trim()}.`);
+         toastFor(fileServer)(`Created ${name.trim()}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Create Error");
@@ -2045,11 +2053,18 @@ export default function App() {
             throw new Error(err.detail || "Failed to rename");
          }
          setInlineEditing(null);
-         showToast(`Renamed ${oldName} to ${newName.trim()}.`);
+         toastFor(fileServer)(`Renamed ${oldName} to ${newName.trim()}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Rename Error");
       }
+   };
+
+   // The backend leaves out what's gone, or a folder that would go into itself
+   const showFileResult = async (action: "Deleted" | "Moved" | "Copied", done: unknown, names: string[]) => {
+      if (Array.isArray(done) && done.length < names.length) {
+         await showAlert(`${action} ${done.length} of ${names.length} item${names.length === 1 ? "" : "s"}. The rest is gone already, or is a folder that can't go into itself.`, `Not Everything Was ${action}`, "warning");
+      } else toastFor(fileServer)(`${action} ${countFiles(names)}.`);
    };
 
    const countFiles = (names: string[]) => names.length === 1 ? names[0].split("/").pop() : `${names.length} items`;
@@ -2074,9 +2089,10 @@ export default function App() {
             const err = await res.json().catch(() => ({ detail: "Failed to delete" }));
             throw new Error(err.detail || "Failed to delete");
          }
+         const { deleted } = await res.json();
          setSelectedFileNames([]);
-         showToast(`Deleted ${countFiles(names)}.`);
          await refreshFiles();
+         await showFileResult("Deleted", deleted, names);
       } catch (err: any) {
          await showAlert(err.message, "Delete Error");
       }
@@ -2133,12 +2149,13 @@ export default function App() {
             throw new Error(err.detail || "Operation failed");
          }
 
-         if (action === "cut") {
+         const { moved, copied } = await res.json();
+         if (action === "cut" && moved?.length !== 0) {
             setFileClipboard(null);
          }
          setSelectedFileNames([]);
-         showToast(`${action === "cut" ? "Moved" : "Copied"} ${countFiles(sourceRelPaths)}.`);
          await refreshFiles();
+         await showFileResult(action === "cut" ? "Moved" : "Copied", action === "cut" ? moved : copied, sourceRelPaths);
       } catch (err: any) {
          await showAlert(err.message, `${action === "cut" ? "Move" : "Copy"} Error`);
       }
@@ -2172,7 +2189,7 @@ export default function App() {
             const err = await res.json().catch(() => ({ detail: "Upload failed" }));
             throw new Error(err.detail || "Upload failed");
          }
-         showToast(`Uploaded ${countFiles(Array.from(files, f => f.name))}.`);
+         toastFor(fileServer)(`Uploaded ${countFiles(Array.from(files, f => f.name))}.`);
          await refreshFiles();
       } catch (err: any) {
          await showAlert(err.message, "Upload Error");
@@ -2374,7 +2391,9 @@ export default function App() {
          if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing ${downloaded.length === 1 ? modText`mod` : modText`mods`}: ${downloaded.join(", ")}.`);
          if (failed) lines.push(failed);
          if (failed) await showAlert(lines.join("\n"), modText`Mod Sync Incomplete`, "warning");
-         else showToast(lines.length ? lines.join("\n") : modText`All configured mods are already installed.`);
+         else toastFor(selectedId)(downloaded.length > 3
+            ? modText`Downloaded ${downloaded.length} missing mods.`
+            : lines[0] ?? modText`All configured mods are already installed.`);
       } catch (e) {
          console.error("Error syncing mods", e);
          await showAlert(modText`Could not check mods: ${errorMessage(e)}`, modText`Mod Sync Failed`);
@@ -2550,7 +2569,7 @@ export default function App() {
             throw new Error(errData.detail || "Upload failed");
          }
          await fetchInstanceMods(selectedId);
-         showToast(modText`Mod "${file.name}" uploaded.`);
+         toastFor(selectedId)(modText`Mod "${file.name}" uploaded.`);
       } catch (e: any) {
          console.error("Upload error", e);
          await showAlert(modText`Failed to upload mod: ${e.message}`, "Upload Error");
@@ -5454,7 +5473,7 @@ export default function App() {
                         )}
 
                         {editTab === "logs" && logView === "crash" && selectedInstance && (
-                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showToast={showToast} showAlert={showAlert} showConfirm={showConfirm} />
+                           <CrashReportPanel instanceId={selectedInstance.id} onBack={() => setLogView("console")} showToast={toastFor(selectedInstance.id)} showAlert={showAlert} showConfirm={showConfirm} />
                         )}
 
                         {editTab === "logs" && logView === "console" && (
@@ -6436,7 +6455,8 @@ export default function App() {
                               failure={selectedStatus?.backup_failure}
                               disk={diskSpace?.disks.find(d => d.name === "backups") || diskSpace?.disks[0]}
                               onBackedUp={() => fetchStatus(selectedId)}
-                              showToast={showToast} showAlert={showAlert}
+                              showToast={toastFor(selectedId)}
+                              showAlert={showAlert}
                               showConfirm={showConfirm}
                            />
                         )}
@@ -6446,7 +6466,8 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
-                              showToast={showToast} showAlert={showAlert}
+                              showToast={toastFor(selectedId)}
+                              showAlert={showAlert}
                               onUpdated={(result) => handleModpackUpdated(selectedId, result)}
                            />
                         )}
@@ -8902,7 +8923,7 @@ export default function App() {
 
                         {settingsTab === "account" && <AccountSettings />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
-                        {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
+                        {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "advanced" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
