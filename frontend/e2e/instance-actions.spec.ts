@@ -47,7 +47,7 @@ test.describe("Sidebar actions on a stopped server", () => {
       route.fulfill({ json: { message: "Started", warning: "The resource packs weren't updated.\nfaithful: It was changed." } }),
     )
     await sidebar(page).getByRole("button", { name: "Start" }).click()
-    await expect(page.getByText("Resource Packs Not Updated")).toBeVisible()
+    await expect(page.getByText("Started with a Warning")).toBeVisible()
     await expect(page.getByText("faithful: It was changed.")).toBeVisible()
     await page.getByRole("button", { name: "OK" }).click()
   })

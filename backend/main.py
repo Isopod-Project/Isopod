@@ -270,6 +270,7 @@ class BackupSettingsRequest(BaseModel):
     interval_hours: float
     keep: int
     snapshot_keep: int = backups.DEFAULT_SETTINGS["snapshot_keep"]
+    on_start: bool = False
 
 class CommandRequest(BaseModel):
     command: str
@@ -1081,12 +1082,39 @@ def _images_present(config: dict) -> bool:
     except Exception:
         return False
 
+def _back_up_before_start(path: str, operation: server_operations.Operation) -> Optional[str]:
+    """Makes the backup a server may have asked for at each start (#218). If that fails the server
+    starts anyway; what went wrong is returned, and shown until a backup works."""
+    meta = get_instance_meta(path)
+    settings = backups.get_settings(meta)
+    if not settings["on_start"]:
+        return None
+    operation.detail = "Backing up the world..."
+    try:
+        backup = backups.back_up_before_start(path, settings["keep"], is_instance_stopped, operation.cancel_event)
+        if backup:
+            print(f"Backup created before starting {os.path.basename(path)}: {backup['name']}")
+            with contextlib.suppress(OSError):
+                change_instance_meta(path, backups.settle_failure)
+        return None
+    except backups.CopyCancelled:
+        operation.raise_if_cancelled()
+        raise
+    except Exception as e:
+        error = backups.error_text(e)
+        print(f"Backup before starting {os.path.basename(path)} failed: {error}")
+        try_save_instance_meta(path, {backups.START_STATUS_KEY: {"time": time.time(), "result": "failed", "error": error}})
+        return f"The server started without a backup, because making one failed: {error}"
+    finally:
+        operation.detail = None
+
 async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
     # Everything that waits comes before the Compose file is read. From there to the last repair
     # no other async handler can run, so a config save that arrives meanwhile is never overwritten.
     advertise_address = await bedrock_advertise_address()
     await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
+    backup_problem = await server_operations.run_start(operation, _back_up_before_start, path, operation)
     repair_compose_service(path)
 
     try:
@@ -1236,9 +1264,12 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     # The fresh container boots from the reconciled files and environment, clearing pending live sync.
     # A change saved while it was starting came too late for that, so it stays pending.
     save_instance_meta(path, {user_sync.META_KEY: None}, only_if={user_sync.META_KEY: pending_users})
+    warnings = [backup_problem] if backup_problem else []
     if pack_problems:
-        return {"message": "Started", "warning": "The server started, but its resource packs weren't updated. Isopod tries again "
-                                                 "at the next start.\n" + "\n".join(pack_problems)}
+        warnings.append("The server started, but its resource packs weren't updated. Isopod tries again at the next start.\n"
+                        + "\n".join(pack_problems))
+    if warnings:
+        return {"message": "Started", "warning": "\n\n".join(warnings)}
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
@@ -3986,8 +4017,9 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
 
     save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0})
     # Backups stay with the original, and so does how they went
-    if backups.last_scheduled(get_instance_meta(path)):
-        try_save_instance_meta(path, {backups.STATUS_KEY: None})
+    meta = get_instance_meta(path)
+    if meta.get(backups.STATUS_KEY) or meta.get(backups.START_STATUS_KEY):
+        try_save_instance_meta(path, {backups.STATUS_KEY: None, backups.START_STATUS_KEY: None})
 
 async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
     """Write the export in a thread, and stop if the client goes away."""
@@ -4518,7 +4550,7 @@ def get_backups(instance_id: str):
 def update_backup_settings(instance_id: str, req: BackupSettingsRequest):
     path = get_instance_path(instance_id)
     try:
-        settings = backups.validate_settings(req.enabled, req.interval_hours, req.keep, req.snapshot_keep)
+        settings = backups.validate_settings(req.enabled, req.interval_hours, req.keep, req.snapshot_keep, req.on_start)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     save_instance_meta(path, {"backups": settings})
@@ -4530,10 +4562,9 @@ def update_backup_settings(instance_id: str, req: BackupSettingsRequest):
 async def create_backup(instance_id: str):
     path = get_instance_path(instance_id)
     try:
-        backup = await asyncio.to_thread(backups.create_backup, path)
+        backup = await asyncio.to_thread(backups.back_up_now, path, backups.get_settings(get_instance_meta(path))["keep"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    await asyncio.to_thread(backups.prune_backups, path, backups.get_settings(get_instance_meta(path))["keep"])
     with contextlib.suppress(OSError):
         change_instance_meta(path, backups.settle_failure)
     return backup

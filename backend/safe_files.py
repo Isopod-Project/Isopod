@@ -367,18 +367,21 @@ def tree_size(root: str, folder: str, skip: Iterable[str] = (), check: Callable[
     return total
 
 
-def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], arc_root: str, skip: Iterable[str] = ()) -> bool:
+def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], arc_root: str, skip: Iterable[str] = (),
+                    check: Callable[[], None] = lambda: None) -> bool:
     """Whether zipping these folders again would give the files zipf already has.
 
     Names and sizes are compared first, so a changed world is usually found without reading it.
     The contents are read from the archive too, not just its checksums, so a match also means
     the archive is intact. A damaged one raises zipfile.BadZipFile or another error.
+    `check` is called all the time and can raise an error to stop.
     """
     archived = {info.filename: info for info in zipf.infolist() if not info.is_dir()}
     for read_contents in (False, True):
         found = set()
         for folder in folders:
             for source, arcname in _tree_files(root, folder, arc_root, skip):
+                check()
                 try:
                     src = source()
                 except (UnsafePathError, FileNotFoundError):
@@ -391,7 +394,7 @@ def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], ar
                         return False
                     if read_contents:
                         with zipf.open(info) as copy:
-                            if not _same_contents(src, copy):
+                            if not _same_contents(src, copy, check):
                                 return False
                 found.add(name)
         if found != archived.keys():
@@ -399,8 +402,9 @@ def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], ar
     return True
 
 
-def _same_contents(a: IO[bytes], b: IO[bytes]) -> bool:
+def _same_contents(a: IO[bytes], b: IO[bytes], check: Callable[[], None]) -> bool:
     while True:
+        check()
         chunk = a.read(1 << 20)
         if chunk != b.read(1 << 20):
             return False

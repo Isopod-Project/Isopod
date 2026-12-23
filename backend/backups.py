@@ -4,7 +4,7 @@ Backups are zip files of an instance's world folders (any folder under data/ tha
 contains a level.dat, or data/worlds/ on Bedrock), stored in <instance>/backups/, or in <root>/<instance id>/ when a
 backup folder is set in the global settings. Per-instance schedule settings live in
 isopod-meta.json under the "backups" key, and how the last scheduled backup went under
-"backup_status".
+"backup_status". A server can also be backed up each time it starts ("on_start").
 
 Snapshots are taken automatically before mod, loader, and version changes. They live
 next to backups but also hold the mods/config/plugins folders and the server config, so
@@ -33,12 +33,14 @@ from . import safe_files
 
 BACKUPS_DIR_NAME = "backups"
 STATUS_KEY = "backup_status"
+# How the last backup before a start went
+START_STATUS_KEY = "start_backup_status"
 # session.lock is held open by the running server and isn't needed to restore.
 SKIPPED_FILES = ("session.lock",)
 # In the instance folder while its server's saving is paused, so that it's turned back on even if
 # Isopod is stopped or updated in between
 SAVING_MARKER = ".isopod-saving-paused"
-ARCHIVE_NAME_RE = re.compile(r"^(backup|snapshot)-\d{8}-\d{6}(-\d+)?\.zip$")
+ARCHIVE_NAME_RE = re.compile(r"^(backup|snapshot)-\d{8}-\d{6}(-\d+)?(-start)?\.zip$")
 
 SNAPSHOT_MANIFEST = "isopod-snapshot.json"
 # Folders under data/ that a mod, loader, or version change can rewrite.
@@ -46,9 +48,12 @@ SNAPSHOT_DATA_DIRS = ["mods", "config", "plugins"]
 SNAPSHOT_FILES = ["docker-compose.yml", "data/server.properties"]
 # Several changes in a row (e.g. toggling mods one by one) share the first snapshot.
 SNAPSHOT_MIN_INTERVAL = 600
+# A server that is restarted several times in a row doesn't get a backup each time.
+START_MIN_INTERVAL = 600
 
 DEFAULT_SETTINGS = {
     "enabled": False,
+    "on_start": False,
     "interval_hours": 24,
     "keep": 7,
     "snapshot_keep": 3,
@@ -61,7 +66,8 @@ def get_settings(meta: dict) -> dict:
     return settings
 
 
-def validate_settings(enabled: bool, interval_hours: float, keep: int, snapshot_keep: int = DEFAULT_SETTINGS["snapshot_keep"]) -> dict:
+def validate_settings(enabled: bool, interval_hours: float, keep: int, snapshot_keep: int = DEFAULT_SETTINGS["snapshot_keep"],
+                      on_start: bool = False) -> dict:
     if interval_hours <= 0:
         raise ValueError("Backup interval must be greater than zero.")
     if keep < 1:
@@ -70,6 +76,7 @@ def validate_settings(enabled: bool, interval_hours: float, keep: int, snapshot_
         raise ValueError("Snapshots to keep can't be negative.")
     return {
         "enabled": bool(enabled),
+        "on_start": bool(on_start),
         "interval_hours": float(interval_hours),
         "keep": int(keep),
         "snapshot_keep": int(snapshot_keep),
@@ -157,7 +164,8 @@ def archives_size(instance_path: str) -> int:
 
 
 def list_backups(instance_path: str) -> List[dict]:
-    return _list_archives(instance_path, "backup")
+    """The newest first. `on_start` marks those made because the server was about to start."""
+    return [{**b, "on_start": b["name"].endswith("-start.zip")} for b in _list_archives(instance_path, "backup")]
 
 
 def _read_manifest(zip_path: str) -> dict:
@@ -213,14 +221,14 @@ def _rcon(instance_path: str, command: str, expect: str = "") -> Optional[bool]:
         return False
 
 
-def _new_archive_path(instance_path: str, kind: str) -> str:
+def _new_archive_path(instance_path: str, kind: str, label: str = "") -> str:
     bdir = backups_dir(instance_path)
     os.makedirs(bdir, exist_ok=True)
     base = f"{kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    name = f"{base}.zip"
+    name = f"{base}{label}.zip"
     counter = 1
     while os.path.exists(os.path.join(bdir, name)):
-        name = f"{base}-{counter}.zip"
+        name = f"{base}-{counter}{label}.zip"
         counter += 1
     return os.path.join(bdir, name)
 
@@ -318,32 +326,39 @@ def _resume_if_left_paused(instance_path: str, is_idle: Callable[[str], bool], i
 SMALLEST_SHARE = 0.5
 
 
-def _data_size(instance_path: str, folders: List[str]) -> int:
+def _data_size(instance_path: str, folders: List[str], check: Callable[[], None] = lambda: None) -> int:
     """How big these folders in data/ are, without the files backups leave out."""
     data_dir = os.path.join(instance_path, "data")
-    return sum(safe_files.tree_size(data_dir, os.path.join(data_dir, f), SKIPPED_FILES) for f in folders)
+    return sum(safe_files.tree_size(data_dir, os.path.join(data_dir, f), SKIPPED_FILES, check) for f in folders)
 
 
 @_with_archive_lock
 def _write_archive(instance_path: str, kind: str, size: int, fill: Callable[[zipfile.ZipFile, Callable[[], None]], None],
-                   unneeded: Optional[Callable[[], bool]] = None) -> Optional[dict]:
+                   unneeded: Optional[Callable[[], bool]] = None, label: str = "",
+                   cancelled: Optional[threading.Event] = None) -> Optional[dict]:
     """Write an archive via fill(zipf, check). If the server is running, flush and pause saving while copying.
 
     size is what goes in, before zipping, to tell if there's room. fill calls check all the time,
     which raises disk_space.NotEnoughSpace if the disk is getting full.
 
     `unneeded` is asked once a running server confirms it has saved everything. If it says so,
-    nothing is written and the result is None."""
+    nothing is written and the result is None. `label` goes at the end of the name. Raises CopyCancelled
+    once `cancelled` is set."""
     with disk_space.guard(backups_dir(instance_path), f"the {kind}"):
-        zip_path = _new_archive_path(instance_path, kind)
+        zip_path = _new_archive_path(instance_path, kind, label)
     tmp_path = zip_path + ".partial"
     try:
-        with saving_paused(instance_path) as is_saved:
+        with saving_paused(instance_path, cancelled) as is_saved:
             if unneeded and is_saved() and unneeded():
                 return None
             disk_space.require(os.path.dirname(zip_path), size * SMALLEST_SHARE, f"the {kind}")
-            with disk_space.guard(os.path.dirname(zip_path), f"the {kind}") as check, \
+            with disk_space.guard(os.path.dirname(zip_path), f"the {kind}") as has_room, \
                     zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+                def check() -> None:
+                    if cancelled and cancelled.is_set():
+                        raise CopyCancelled()
+                    has_room()
+
                 fill(zipf, check)
         os.replace(tmp_path, zip_path)
     finally:
@@ -358,19 +373,37 @@ class NoWorldError(ValueError):
     pass
 
 
-def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str]) -> bool:
+class IncompleteWorldError(ValueError):
+    pass
+
+
+def _linked_levels(data_dir: str) -> List[str]:
+    """Each level.dat that's a link. Backups leave links out, and a world like that may not even count as one."""
+    found = []
+    for parent in ("", "worlds/"):
+        folder = os.path.join(data_dir, parent)
+        if os.path.isdir(folder) and safe_files.is_inside(data_dir, folder):
+            found += [f"{parent}{e.name}/level.dat" for e in os.scandir(folder)
+                      if e.is_dir(follow_symlinks=False) and os.path.islink(os.path.join(e.path, "level.dat"))]
+    return sorted(found)
+
+
+def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str], check: Callable[[], None]) -> bool:
     try:
         newest = list_backups(instance_path)[0]["name"]
         with zipfile.ZipFile(os.path.join(backups_dir(instance_path), newest)) as zipf:
             return safe_files.trees_match_zip(
-                zipf, data_dir, [os.path.join(data_dir, w) for w in worlds], data_dir, skip=SKIPPED_FILES)
+                zipf, data_dir, [os.path.join(data_dir, w) for w in worlds], data_dir, skip=SKIPPED_FILES, check=check)
+    except CopyCancelled:
+        raise
     except Exception:
         # No backup yet, or something can't be read. Making a backup will say what's wrong.
         return False
 
 
 @_with_archive_lock
-def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle: bool = False) -> Optional[dict]:
+def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle: bool = False, label: str = "",
+                  cancelled: Optional[threading.Event] = None) -> Optional[dict]:
     """Zip all world folders.
 
     With skip_unchanged, returns None instead if the newest backup already holds the same files.
@@ -381,8 +414,21 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
         raise NoWorldError("No world folders found to back up.")
     data_dir = os.path.join(instance_path, "data")
 
+    # A Java world is a folder of its own, also if it's called worlds. Bedrock's are inside that one.
+    whole_worlds = [w for w in worlds if os.path.isfile(os.path.join(data_dir, w, "level.dat"))]
+    if "worlds" in worlds:
+        whole_worlds += [f"worlds/{name}" for name in bedrock.world_names(data_dir)]
+
+    linked = _linked_levels(data_dir)
+    if linked:
+        raise IncompleteWorldError(f"{linked[0]} is a link to another file, so its world can't be backed up.")
+
+    def check_cancelled() -> None:
+        if cancelled and cancelled.is_set():
+            raise CopyCancelled()
+
     def unchanged() -> bool:
-        return _matches_newest_backup(instance_path, data_dir, worlds)
+        return _matches_newest_backup(instance_path, data_dir, worlds, check_cancelled)
 
     if skip_unchanged and server_idle and unchanged():
         return None
@@ -390,9 +436,40 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
     def fill(zipf: zipfile.ZipFile, check: Callable[[], None]) -> None:
         for world in worlds:
             _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir, check)
+        # Links are left out. Without its level.dat a world is lost, so this may not replace a good backup.
+        archived = set(zipf.namelist())
+        for world in whole_worlds:
+            if f"{world}/level.dat" not in archived:
+                raise IncompleteWorldError(f"The level.dat of {world} can't be backed up. It may be a link to another file.")
 
-    return _write_archive(instance_path, "backup", _data_size(instance_path, worlds), fill,
-                          unneeded=unchanged if skip_unchanged else None)
+    return _write_archive(instance_path, "backup", _data_size(instance_path, worlds, check_cancelled), fill,
+                          unneeded=unchanged if skip_unchanged else None, label=label, cancelled=cancelled)
+
+
+def back_up_now(instance_path: str, keep: int) -> dict:
+    """The backup someone asked for. One at a time: two could each remove the other's as an old one."""
+    with archive_lock(instance_path):
+        backup = create_backup(instance_path)
+        prune_backups(instance_path, keep, backup["name"])
+    return backup
+
+
+def back_up_before_start(instance_path: str, keep: int, is_stopped: Callable[[str], bool],
+                         cancelled: Optional[threading.Event] = None) -> Optional[dict]:
+    """The backup for a server that is about to start, while its files are complete as they are.
+
+    Returns None if there's nothing to do: no world yet, a backup from the last few minutes or one of
+    the same world, or a server that is up already. Raises CopyCancelled once `cancelled` is set."""
+    with _archive_lock_unless(instance_path, cancelled):
+        newest = list_backups(instance_path)
+        if newest and 0 <= time.time() - newest[0]["created"] < START_MIN_INTERVAL:
+            return None
+        if not find_world_dirs(instance_path) or not is_stopped(instance_path):
+            return None
+        backup = create_backup(instance_path, skip_unchanged=True, server_idle=True, label="-start", cancelled=cancelled)
+        if backup:
+            prune_backups(instance_path, keep, backup["name"])
+        return backup
 
 
 @_with_archive_lock
@@ -440,8 +517,10 @@ def _prune(instance_path: str, items: List[dict], keep: int) -> None:
             print(f"Failed to prune {old['name']}: {e}")
 
 
-def prune_backups(instance_path: str, keep: int) -> None:
-    _prune(instance_path, list_backups(instance_path), keep)
+def prune_backups(instance_path: str, keep: int, made: str) -> None:
+    """Keep the backup that was just made and the newest others. After the clock was set back, older ones
+    can look newer than it."""
+    _prune(instance_path, sorted(list_backups(instance_path), key=lambda b: b["name"] != made), keep)
 
 
 def prune_snapshots(instance_path: str, keep: int) -> None:
@@ -559,22 +638,27 @@ def last_scheduled(meta: dict) -> Optional[dict]:
 
 
 def current_failure(meta: dict) -> Optional[dict]:
-    """The failed scheduled backup to warn about, or None. A later backup that works settles it."""
-    status = last_scheduled(meta)
-    if not status or status.get("result") != "failed" or status.get("settled") or not get_settings(meta)["enabled"]:
-        return None
-    return {"time": status.get("time"), "error": status.get("error")}
+    """The latest failed scheduled backup, or one before a start, to warn about, or None. A later
+    backup that works settles it."""
+    settings = get_settings(meta)
+    failed = [{"time": status.get("time"), "error": status.get("error"), "on_start": key == START_STATUS_KEY}
+              for key, status in _unsettled(meta).items()
+              if settings["on_start" if key == START_STATUS_KEY else "enabled"]]
+    return max(failed, key=lambda f: f["time"] or 0, default=None)
+
+
+def _unsettled(meta: dict) -> Dict[str, dict]:
+    statuses = {key: meta.get(key) for key in (STATUS_KEY, START_STATUS_KEY)}
+    return {key: status for key, status in statuses.items()
+            if isinstance(status, dict) and status.get("result") == "failed" and not status.get("settled")}
 
 
 def settle_failure(meta: dict) -> Optional[dict]:
-    """The metadata change for a manual backup that worked, or None if there's no failure to settle."""
-    status = last_scheduled(meta)
-    if not status or status.get("result") != "failed" or status.get("settled"):
-        return None
-    return {STATUS_KEY: {**status, "settled": True}}
+    """The metadata change for a backup that worked, or None if there's no failure to settle."""
+    return {key: {**status, "settled": True} for key, status in _unsettled(meta).items()} or None
 
 
-def _error_text(error: Exception) -> str:
+def error_text(error: Exception) -> str:
     if isinstance(error, OSError) and error.strerror:
         return f"{error.strerror}: {error.filename}" if error.filename else error.strerror
     return str(error) or type(error).__name__
@@ -607,14 +691,15 @@ def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], i
         backup = create_backup(path, skip_unchanged=True, server_idle=is_idle(path))
         if backup:
             print(f"Scheduled backup created for {name}: {backup['name']}")
-            prune_backups(path, settings["keep"])
+            prune_backups(path, settings["keep"], backup["name"])
         else:
             status["result"] = "unchanged"
     except Exception as e:
         _last_attempt[path] = now
         print(f"Scheduled backup failed for {name}: {e}")
-        status = {"time": now, "result": "failed", "error": _error_text(e)}
-    save_meta(path, {STATUS_KEY: status})
+        status = {"time": now, "result": "failed", "error": error_text(e)}
+    settled = settle_failure(meta) if status["result"] == "created" else None
+    save_meta(path, {**(settled or {}), STATUS_KEY: status})
 
 
 def run_due_backups(servers_dir: str, get_meta: Callable[[str], Dict], save_meta: Callable[[str, dict], None],

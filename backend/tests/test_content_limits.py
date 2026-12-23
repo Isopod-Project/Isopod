@@ -638,7 +638,8 @@ class TimeoutSafetyAndHardeningRegressionTests(unittest.TestCase):
              mock.patch.object(main, "get_instance_path", return_value=inst_dir), \
              mock.patch.object(main.rp, "download_pack", side_effect=fake_dl), \
              mock.patch.object(main.rp, "upload_to_mcpacks") as upload, \
-             mock.patch.object(main.server_operations, "run_start", return_value=mock.Mock(returncode=0)):
+             mock.patch.object(main, "_back_up_before_start", return_value=None), \
+             mock.patch.object(main.server_operations, "run", return_value=mock.Mock(returncode=0)):
             answer = asyncio.run(main.start_instance("srv"))
         self.assertIn("pack2: The pack can't be unpacked (it contains an unsafe path, ../b.txt).", answer["warning"])
         upload.assert_not_called()

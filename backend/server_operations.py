@@ -71,6 +71,11 @@ class Operation:
             self._on_cancel()
 
     @property
+    def cancel_event(self) -> threading.Event:
+        """Set once it's called off, for work that looks at it now and then."""
+        return self._cancelled
+
+    @property
     def cancelled(self) -> bool:
         return self._cancelled.is_set()
 
