@@ -250,13 +250,13 @@ test.describe("in Console view", () => {
 
   test("a new server with a deleted one's name gets nothing of it", async ({ page }) => {
     const releaseDependencies = await hold(page, "**/api/mods/dependencies**", ["fabric-api"])
-    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await consoleView(page).getByRole("tab", { name: "Plugins" }).click()
     await consoleView(page).getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
     await page.getByRole("button", { name: "Add with Deps" }).first().click()
     const releaseMods = await hold(page, "**/api/instances/alpha/mods", [{ id: "chunky", name: "Chunky", filename: "chunky.jar", enabled: true, source: "file" }])
     const asked = page.waitForRequest("**/api/instances/alpha/mods")
     await settings(page)
-    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
+    await consoleView(page).getByRole("tab", { name: "Plugins" }).click()
     await asked
     let list = MOCK_INSTANCES
     const fresh = { ...CONFIGS.alpha, environment: { ...CONFIGS.alpha.environment, MOTD: "new" } }
@@ -279,9 +279,9 @@ test.describe("in Console view", () => {
     await settings(page)
     await expect(message(page)).toHaveValue("new")
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
-    await consoleView(page).getByRole("tab", { name: "Mods" }).click()
-    await page.getByRole("button", { name: "Back to Mods" }).click()
-    const none = page.getByText(/No mods installed/)
+    await consoleView(page).getByRole("tab", { name: "Plugins" }).click()
+    await page.getByRole("button", { name: "Back to Plugins" }).click()
+    const none = page.getByText(/No plugins installed/)
     await expect(none).toBeVisible()
     const late = Promise.all([page.waitForResponse("**/api/instances/alpha/mods"), page.waitForResponse("**/api/mods/dependencies**")])
     releaseDependencies()
@@ -315,7 +315,7 @@ test("mods installed with late dependencies go to the server they were added to"
   const release = await hold(page, "**/api/mods/dependencies**", ["fabric-api"])
   await select(page, "Alpha Server")
   await aside(page).getByRole("button", { name: "Edit" }).click()
-  await tab(page, "Mods")
+  await tab(page, "Plugins")
   await page.getByRole("button", { name: /Download (Mods|Plugins)/ }).first().click()
   await page.getByRole("button", { name: "Add with Deps" }).first().click()
   await page.keyboard.press("Escape")

@@ -249,7 +249,7 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 ## 🧱 Server Types
 Pick a server type when you add an instance, or change it later in the Edit window's **Loaders** tab. (For Bedrock servers, see [Bedrock Edition](#-bedrock-edition).) Each type lets you pin a loader version or build, or use **Latest Recommended**.
 - **Mod servers**: Fabric, Forge, NeoForge, and Quilt load mods from the `mods` folder.
-- **Plugin servers**: Paper, Purpur, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab manages plugins instead: its header reads **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
+- **Plugin servers**: Paper, Purpur, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab is called **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
   - **Paper** runs Paper, Spigot, and Bukkit plugins.
   - **Purpur** is a Paper fork with extra gameplay and config options. It runs the same plugins as Paper, plus Purpur-only ones.
   - **Folia** runs each region of the world on its own thread, for large servers on machines with many CPU cores. Most Paper plugins don't work on Folia, so the plugin search only shows plugins marked Folia-compatible. Folia only exists for some Minecraft versions (1.19.4 and newer), and all its builds are experimental; Isopod warns you if the version you picked has no Folia build.
@@ -301,7 +301,7 @@ The Minecraft version, loader, and Java version all come from the pack. Isopod s
 ## 🔥 CurseForge Mods
 With the API key from [CurseForge Modpacks](#-curseforge-modpacks) set up, you can also add single CurseForge mods to any mod or plugin server.
 
-1. Open the server's Edit window, go to **Mods**, and click **Download Mods** (**Download Plugins** on Paper, Purpur, and Folia).
+1. Open the server's Edit window, go to **Mods**, and click **Download Mods** (**Plugins** and **Download Plugins** on Paper, Purpur, and Folia).
 2. Switch the source at the top right from **Modrinth** to **CurseForge**. The search starts out filtered to the server's Minecraft version and loader.
 3. Click **Add** to install just that mod, or **Add with Deps** to also install every mod it requires, such as Cloth Config or Architectury, and the mods those need.
 
@@ -345,7 +345,7 @@ Isopod can host players on Minecraft for Windows, phones, tablets, and consoles 
 Host Docker can publish any free port for Bedrock. With Docker-in-Docker, keep Bedrock ports within the range published by the dashboard, `19132`–`19152` by default, for both TCP and UDP. If your Compose file only has `19132-19152:19132-19152/udp`, add `19132-19152:19132-19152/tcp` to the dashboard's ports and recreate it (see [the CasaOS guide](../CASAOS_INSTALL.md)).
 
 ## 💾 Saving in the Edit Window
-- **Mods tab** (**Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
+- **Mods tab** (**Plugins** on Paper, Purpur, and Folia, **Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
 - **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them. While a server is running, Isopod reports whether permission changes were applied live or only saved to disk. If live synchronization fails or times out (for example, while RCON or the Bedrock console is busy), your saved configuration is preserved and User Management shows a warning with **Retry Live Sync**; restarting the server also reconciles on-disk operator and whitelist/allowlist files from your saved list so removed operators stay removed.
 - **Everything else** (version, loader, configuration) waits for **Save Changes**. The sidebar shows **Unsaved Changes** while something is waiting.
 - Closing the Edit window with anything unsaved asks **Discard N unsaved changes?** Choose **Keep editing** to go back and save.
