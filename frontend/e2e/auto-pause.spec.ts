@@ -20,7 +20,7 @@ test.describe("Auto-pause", () => {
     })
     await page.goto("/")
 
-    await expect(page.getByRole("main").getByTitle("Sleeping")).toBeVisible()
+    await expect(page.getByRole("main").getByText("Sleeping").first()).toBeVisible()
     await page.getByRole("main").getByText("Alpha Server").click()
     await expect(page.getByRole("complementary").getByText("Sleeping", { exact: true })).toBeVisible()
     expect(playerRequests).toBe(0)
@@ -44,7 +44,7 @@ test.describe("Auto-pause", () => {
     await page.getByLabel("Sleep when empty").check()
     await page.getByLabel("Minutes before sleeping").fill("15")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ ENABLE_AUTOPAUSE: "TRUE", AUTOPAUSE_TIMEOUT_EST: "900" })

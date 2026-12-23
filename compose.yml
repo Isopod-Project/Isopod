@@ -6,8 +6,16 @@ services:
     image: isopod:latest
     container_name: isopod
     restart: unless-stopped
+    # Without a limit, Docker lets the container's log grow until the disk is full
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
-      - "8000:8000"
+      # Port and address of the dashboard: set ISOPOD_PORT and ISOPOD_BIND in .env (by default, port
+      # 8000 on every address)
+      - "${ISOPOD_BIND:+${ISOPOD_BIND}:}${ISOPOD_PORT:-8000}:8000"
     volumes:
       - type: bind
         source: /var/run/docker.sock
@@ -24,3 +32,5 @@ services:
       DOCKER_HOST: unix:///var/run/docker.sock
       SERVERS_DIR: ${ISOPOD_SERVERS_DIR:-/DATA/AppData/isopod/servers}
       CURSEFORGE_API_KEY: ${CURSEFORGE_API_KEY:-}
+      # The address people open when a proxy adds HTTPS, such as https://isopod.example.com
+      ISOPOD_PUBLIC_URL: ${ISOPOD_PUBLIC_URL:-}

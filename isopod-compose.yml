@@ -19,11 +19,20 @@ services:
       - /dev/fuse
     cgroup: private
     restart: unless-stopped
+    # Without a limit, Docker lets the container's log grow until the disk is full
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     network_mode: bridge
     ports:
-      - "8000:8000"
+      # Port and address of the dashboard: set ISOPOD_PORT and ISOPOD_BIND in .env (by default, port
+      # 8000 on every address)
+      - "${ISOPOD_BIND:+${ISOPOD_BIND}:}${ISOPOD_PORT:-8000}:8000"
       - "25565-25585:25565-25585"
-      # Bedrock servers and Java cross-play (Geyser) use UDP
+      # Bedrock servers and Java cross-play (Geyser): TCP for NetherNet signaling, UDP for gameplay
+      - "19132-19152:19132-19152/tcp"
       - "19132-19152:19132-19152/udp"
     volumes:
       # Minecraft server instances and worlds
@@ -34,6 +43,8 @@ services:
       - SERVERS_DIR=/servers
       # CurseForge API key (https://console.curseforge.com), needed for CurseForge search and modpacks
       - CURSEFORGE_API_KEY=${CURSEFORGE_API_KEY:-}
+      # The address people open when a proxy adds HTTPS, such as https://isopod.example.com
+      - ISOPOD_PUBLIC_URL=${ISOPOD_PUBLIC_URL:-}
     labels:
       icon: "https://raw.githubusercontent.com/Isopod-Project/Isopod/main/assets/logo.png"
       title: "Isopod"

@@ -57,7 +57,7 @@ test.describe("Crash detection", () => {
     await expect(page.getByLabel("Crash report text")).toContainText("Exception in server tick loop")
     await expect(page.getByText("Encountered an unexpected exception")).toBeVisible()
 
-    await page.getByRole("button", { name: "Console" }).click()
+    await page.getByRole("button", { name: "Console", exact: true }).filter({ has: page.locator("svg.lucide-arrow-left") }).click()
     await expect(page.getByRole("button", { name: "Crash Report", exact: true })).toBeVisible()
   })
 
@@ -127,7 +127,7 @@ test.describe("Crash detection", () => {
     await create.getByRole("button", { name: "Roll back 2 mods" }).click()
     await expect(page.getByText(/Only these files change/)).toBeVisible()
     expect(posts).toEqual([])
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Roll back", exact: true }).click()
     await expect(page.getByText("Rolled back Create to 5.0, Flywheel to 1.0.", { exact: false })).toBeVisible()
     expect(posts).toEqual([{ mod_id: "create", snapshot: SNAPSHOT.name }])
   })
@@ -185,7 +185,7 @@ test("the restart policy is saved with the configuration", async ({ page }) => {
   await page.getByLabel("Restart automatically").selectOption("on-failure")
   await expect(page.getByText("Unsaved Changes")).toBeVisible()
   await page.getByRole("button", { name: "Save Changes" }).click()
-  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
   await expect.poll(() => puts.length).toBe(1)
   expect(puts[0]).toMatchObject({ restart_policy: "on-failure" })

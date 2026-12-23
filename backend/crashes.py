@@ -12,6 +12,8 @@ import re
 import time
 from typing import Callable, Dict, List, Optional
 
+from . import safe_files
+
 # Isopod's restart policy names -> the compose `restart:` value. "always" keeps
 # unless-stopped so servers still come back after the machine restarts.
 RESTART_POLICIES = {"always": "unless-stopped", "on-failure": "on-failure", "never": "no"}
@@ -38,12 +40,20 @@ class CrashWatchdog:
         resolve_instance: Callable[[str], Optional[str]],
         save_meta: Callable[[str, dict], None],
         get_policy: Callable[[str], str],
-        halt: Callable[[str], None],
+        # Gets the folder, when the crash happened, and the metadata to save if it does stop the server
+        halt: Callable[[str, float, dict], None],
+        container_log: Optional[Callable[[str], str]] = None,
+        # Gets the folder and when its server stopped, for whatever reason
+        stopped: Callable[[str, float], None] = lambda path, at: None,
     ):
         self.resolve_instance = resolve_instance
         self.save_meta = save_meta
         self.get_policy = get_policy
         self.halt = halt
+        # The end of a container's own output. With EXIT_ON_OOM, Java exits before the game log
+        # records the error, so only the container output says it ran out of heap.
+        self.container_log = container_log
+        self.stopped = stopped
         self._kills: Dict[str, float] = {}
         self._ooms: Dict[str, float] = {}
         self._crashes: Dict[str, List[float]] = {}
@@ -68,18 +78,22 @@ class CrashWatchdog:
             return None
         if action != "die":
             return None
-
         stopped_on_purpose = now - self._kills.pop(container_id, 0) < KILL_GRACE_SECONDS
         out_of_memory = now - self._ooms.pop(container_id, 0) < KILL_GRACE_SECONDS
+        path = self.resolve_instance(project)
+        if not path:
+            return None
+        stopped_at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
+        self.stopped(path, stopped_at)
+
         try:
             exit_code = int(attrs.get("exitCode", 0))
         except (TypeError, ValueError):
             exit_code = 0
         if stopped_on_purpose or (exit_code == 0 and not out_of_memory):
             return None
-        path = self.resolve_instance(project)
-        if not path:
-            return None
+        # Java running out of heap exits with code 1; only the log says why (#284)
+        out_of_memory = out_of_memory or heap_exhausted(path) or self._log_says_oom(container_id)
 
         history = [t for t in self._crashes.get(path, []) if now - t < CRASH_LOOP_WINDOW] + [now]
         self._crashes[path] = history
@@ -91,11 +105,18 @@ class CrashWatchdog:
             self._crashes[path] = []
             print(f"[watchdog] {name} crashed {len(history)} times within {CRASH_LOOP_WINDOW} seconds; "
                   "stopping it instead of restarting it again.")
-            self.save_meta(path, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
-            self.halt(path)
+            self.halt(path, stopped_at, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
         else:
             self.save_meta(path, {"last_crash": crash})
         return crash
+
+    def _log_says_oom(self, container_id: str) -> bool:
+        if not self.container_log or not container_id:
+            return False
+        try:
+            return HEAP_OOM in (self.container_log(container_id) or "")
+        except Exception:
+            return False
 
     def run(self, get_client: Callable[[], object]) -> None:
         """Follow Docker events forever, reconnecting when the stream drops."""
@@ -116,6 +137,39 @@ class CrashWatchdog:
             time.sleep(5)
 
 
+# Java's heap filling up. Docker's OOM kill is the other way a server runs out of memory.
+HEAP_OOM = "java.lang.OutOfMemoryError"
+LOG_TAIL_BYTES = 512 * 1024
+
+
+# Java keeps running after a thread runs out of heap, and the server can sit at
+# "Preparing spawn area: 0%" forever without crashing. This makes it exit instead, so the
+# watchdog sees the crash and the dashboard can say it ran out of memory (#284).
+EXIT_ON_OOM = "-XX:+ExitOnOutOfMemoryError"
+
+
+def exit_on_oom(env: dict) -> bool:
+    """Add EXIT_ON_OOM to a Java server's JVM_XX_OPTS. Returns whether env changed."""
+    opts = str(env.get("JVM_XX_OPTS") or "")
+    if EXIT_ON_OOM in opts.split():
+        return False
+    env["JVM_XX_OPTS"] = f"{opts} {EXIT_ON_OOM}".strip()
+    return True
+
+
+def heap_exhausted(instance_path: str) -> bool:
+    """Whether the server's latest log ends in Java running out of heap."""
+    log = os.path.join(instance_path, "data", "logs", "latest.log")
+    try:
+        with safe_files.open_inside(os.path.join(instance_path, "data"), log) as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - LOG_TAIL_BYTES))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return HEAP_OOM in tail
+
+
 # --- Crash reports ------------------------------------------------------------------
 
 MAX_REPORT_CHARS = 200_000
@@ -126,15 +180,19 @@ JAR_RE = re.compile(r"[\w.+\-]+\.jar")
 def latest_crash_report(instance_path: str, mod_files: List[str] = ()) -> Optional[dict]:
     """The newest report in data/crash-reports, with what analyze_report finds in it."""
     report_dir = os.path.join(instance_path, "data", "crash-reports")
-    if not os.path.isdir(report_dir):
+    data_dir = os.path.join(instance_path, "data")
+    try:
+        with safe_files.open_folder(data_dir, report_dir) as at:
+            reports = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(report_dir if at is None else at)
+                       if e.is_file(follow_symlinks=False) and e.name.endswith(".txt")]
+        if not reports:
+            return None
+        created, name = max(reports)
+        with safe_files.open_text(os.path.join(report_dir, name), data_dir) as f:
+            text = f.read(MAX_REPORT_CHARS)
+    except (FileNotFoundError, safe_files.UnsafePathError):
         return None
-    reports = [e for e in os.scandir(report_dir) if e.is_file() and e.name.endswith(".txt")]
-    if not reports:
-        return None
-    newest = max(reports, key=lambda e: e.stat().st_mtime)
-    with open(newest.path, "r", encoding="utf-8", errors="replace") as f:
-        text = f.read(MAX_REPORT_CHARS)
-    return {"name": newest.name, "created": newest.stat().st_mtime, "text": text, **analyze_report(text, mod_files)}
+    return {"name": name, "created": created, "text": text, **analyze_report(text, mod_files)}
 
 
 def _suspected_mods(lines: List[str]) -> List[str]:

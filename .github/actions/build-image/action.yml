@@ -1,0 +1,38 @@
+name: Build Isopod image
+description: >
+  Builds the Dockerfile. Compiling Docker Compose takes most of that time and only changes with its
+  stage in the Dockerfile, so its result is kept between runs. Everything else, such as Debian's
+  security fixes, is always built fresh.
+inputs:
+  tag:
+    description: The image to build
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: compose
+      shell: bash
+      run: |
+        stage=$(sed -n '/ AS compose-builder$/,/^FROM python/p' Dockerfile)
+        # An empty match would reuse an old binary forever
+        [[ "$stage" == *"docker/compose.git"* ]]
+        echo "key=compose-$(uname -m)-$(sha256sum <<< "$stage" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    # A release is always built from scratch
+    - id: cache
+      if: github.ref_type != 'tag'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .compose-cache
+        key: ${{ steps.compose.outputs.key }}
+    - shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        if [ -x .compose-cache/docker-compose ]; then
+          # Takes the place of the stage with this name
+          docker build --build-context compose-builder=.compose-cache -t "$TAG" .
+        else
+          docker build -t "$TAG" .
+          mkdir -p .compose-cache
+          docker cp "$(docker create "$TAG")":/usr/lib/docker/cli-plugins/docker-compose .compose-cache/docker-compose
+        fi

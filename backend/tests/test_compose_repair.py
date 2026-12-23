@@ -85,16 +85,27 @@ class RepairTests(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
+    def test_legacy_settings_are_escaped_before_compose_runs(self):
+        write(self.compose, {"services": {"mc": {"image": "itzg/minecraft-server",
+              "environment": ["MOTD=${SERVERS_DIR}", "SEED=Cost $$5"]}}})
+        for _ in range(2):
+            main.repair_compose_service(self.instance)
+            env = main.env_as_dict(read(self.compose)["services"]["mc"]["environment"])
+            self.assertEqual(env["MOTD"], "$${SERVERS_DIR}")
+            self.assertEqual(env["SEED"], "Cost $$5")
+
     def test_restores_what_a_torn_save_dropped(self):
         write(self.compose, TORN)
         restored = main.repair_compose_service(self.instance)
 
         service = read(self.compose)["services"]["mc"]
-        self.assertEqual(service["image"], "itzg/minecraft-server:java21")
+        self.assertEqual(service["image"], main.server_hardening.java_image("java21"))
         self.assertEqual(service["volumes"], ["./data:/data"])
         self.assertEqual(service["restart"], "unless-stopped")
         self.assertEqual(service["ports"], ["25565:25565"])
-        self.assertEqual(service["environment"], TORN["services"]["mc"]["environment"])
+        # The variables it had stay, in order; the server also gets its own RCON password (#237)
+        self.assertEqual(service["environment"][:-1], TORN["services"]["mc"]["environment"])
+        self.assertTrue(service["environment"][-1].startswith("RCON_PASSWORD="))
         self.assertEqual(service["container_name"], "isopod_create-plus")
         self.assertIn("image", restored)
 
@@ -105,7 +116,7 @@ class RepairTests(unittest.TestCase):
         write(self.compose, data)
         self.assertEqual(main.repair_compose_service(self.instance), ["image"])
         service = read(self.compose)["services"]["mc"]
-        self.assertEqual(service["image"], "itzg/minecraft-server:java8")
+        self.assertEqual(service["image"], main.server_hardening.java_image("java11"))
         # The user's own choices stay
         self.assertEqual(service["ports"], ["25570:25565"])
         self.assertEqual(service["restart"], "no")
@@ -114,8 +125,8 @@ class RepairTests(unittest.TestCase):
         write(self.compose, {"services": {"mc": {"environment": ["TYPE=BEDROCK"]}}})
         main.repair_compose_service(self.instance)
         service = read(self.compose)["services"]["mc"]
-        self.assertEqual(service["image"], main.bedrock.BEDROCK_IMAGE)
-        self.assertEqual(service["ports"], ["19132:19132/udp"])
+        self.assertEqual(service["image"], main.server_hardening.pin_image(main.bedrock.BEDROCK_IMAGE, True))
+        self.assertEqual(service["ports"], ["19132:19132/udp", "19132:19132/tcp"])
         self.assertTrue(service["stdin_open"])
 
     def test_healthy_file_is_left_untouched(self):
@@ -138,7 +149,7 @@ class RepairTests(unittest.TestCase):
     def test_latest_version_gets_the_untagged_image(self):
         write(self.compose, {"services": {"mc": {"environment": ["TYPE=VANILLA", "VERSION=latest"]}}})
         main.repair_compose_service(self.instance)
-        self.assertEqual(read(self.compose)["services"]["mc"]["image"], "itzg/minecraft-server")
+        self.assertEqual(read(self.compose)["services"]["mc"]["image"], main.server_hardening.java_image("latest"))
 
     def test_stop_and_kill_repair_before_calling_compose(self):
         for endpoint in (main.stop_instance, main.kill_instance):
@@ -150,10 +161,10 @@ class RepairTests(unittest.TestCase):
                     seen["image"] = read(self.compose)["services"]["mc"].get("image")
                     return MagicMock(returncode=0, stderr="")
 
-                with patch.object(main.subprocess, "run", side_effect=run), \
+                with patch.object(main.server_operations, "run", side_effect=run), \
                      patch.object(main.autopause, "wake"):
                     endpoint("create-plus")
-                self.assertEqual(seen["image"], "itzg/minecraft-server:java21")
+                self.assertEqual(seen["image"], main.server_hardening.java_image("java21"))
 
     def test_saving_settings_with_a_blank_image_keeps_the_old_one(self):
         good = {"services": {"mc": {"image": "itzg/minecraft-server:java21", "environment": ["TYPE=PAPER", "VERSION=1.21.1", "EULA=TRUE"],
@@ -163,7 +174,7 @@ class RepairTests(unittest.TestCase):
         with patch.object(main, "take_pre_update_snapshot", return_value=None), \
              patch.object(main, "sync_instance_mods_to_disk", new=AsyncMock(return_value={})):
             asyncio.run(main.update_config("create-plus", config))
-        self.assertEqual(read(self.compose)["services"]["mc"]["image"], "itzg/minecraft-server:java21")
+        self.assertEqual(read(self.compose)["services"]["mc"]["image"], main.server_hardening.java_image("java21"))
 
 
 if __name__ == "__main__":

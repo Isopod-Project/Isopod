@@ -19,9 +19,18 @@ test.beforeEach(async ({ page }) => {
 const tab = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).first()
 const saveButton = (page: Page) => page.getByRole("button", { name: "Save Settings" })
 
+test("saving a pending whitelist username leaves settings clean", async ({ page }) => {
+  await tab(page, "Server Defaults").click()
+  await page.getByPlaceholder("Add username...").fill("Alex")
+  await expect(saveButton(page)).toBeEnabled()
+  expect(await save(page)).toMatchObject({ defaultWhitelistUsers: ["Alex"] })
+  await expect(saveButton(page)).toBeDisabled()
+  await expect(page.getByText("UNSAVED CHANGES")).toBeHidden()
+})
+
 // The switch on a settings row, found by the row's title
 const switchFor = (page: Page, title: string) =>
-  page.getByText(title, { exact: true }).locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button")
+  page.getByText(title, { exact: true }).locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch")
 
 async function save(page: Page) {
   await saveButton(page).click()
@@ -63,6 +72,32 @@ test("a saved theme sticks after closing", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Application Settings" })).toBeHidden()
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light")
 })
+
+for (const [works, reopen] of [[true, false], [true, true], [false, false], [false, true]]) {
+  test(`closing Settings${reopen ? " and opening it again" : ""} during a save that ${works ? "works keeps" : "fails puts back"} the settings`, async ({ page, errors }) => {
+    if (!works) errors.expect(/Disk full/, /500/)
+    let answer = () => {}
+    const waiting = new Promise<void>((resolve) => { answer = resolve })
+    await page.route("**/api/settings", async (route) => {
+      // The backend stays away after a failed save
+      if (route.request().method() !== "PUT") return works ? route.fallback() : route.abort()
+      await waiting
+      return works ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 500, json: { detail: "Disk full" } })
+    })
+    await tab(page, "Appearance").click()
+    await page.getByRole("button", { name: /Light Mode/ }).click()
+    await saveButton(page).click()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("heading", { name: "Application Settings" })).toBeHidden()
+    const openSettings = page.getByRole("button", { name: /^Settings$/ })
+    if (reopen) await openSettings.click()
+    answer()
+    if (!works) await page.getByRole("button", { name: "OK" }).click()
+    if (!reopen) await openSettings.click()
+    await expect(saveButton(page)).toBeDisabled()
+    await expect(page.locator("html")).toHaveAttribute("data-theme", works ? "light" : "dark")
+  })
+}
 
 test("server defaults are saved, and new instances start from them", async ({ page }) => {
   let created: Record<string, unknown> | null = null
@@ -132,6 +167,6 @@ test("Advanced downloads the application logs", async ({ page }) => {
   )
   await tab(page, "Advanced").click()
   const download = page.waitForEvent("download")
-  await page.getByRole("button", { name: /Export.*Logs/i }).click()
+  await page.getByRole("button", { name: "EXPORT ISOPOD'S APPLICATION LOG" }).click()
   expect((await download).url()).toContain("/api/system/logs/export")
 })

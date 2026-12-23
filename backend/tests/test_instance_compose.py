@@ -26,5 +26,5 @@ class InstanceComposeTests(unittest.TestCase):
 
     def test_dind_keeps_existing_compose_projects(self):
         with patch.dict(os.environ, {"ISOPOD_DOCKER_MODE": "dind"}):
-            self.assertEqual(instance_compose.command("survival", "down"), ["docker", "compose", "down"])
+            self.assertEqual(instance_compose.command("survival", "down"), ["docker", "compose", "-f", "docker-compose.yml", "down"])
             self.assertEqual(instance_compose.project_names("Survival"), ("survival", "Survival"))

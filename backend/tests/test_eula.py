@@ -91,7 +91,7 @@ class EulaTests(unittest.TestCase):
     def write_compose(self, slug, env):
         os.makedirs(os.path.join(self.folder, slug))
         with open(os.path.join(self.folder, slug, "docker-compose.yml"), "w") as f:
-            yaml.dump({"services": {"mc": {"image": "itzg/minecraft-server", "environment": env}}}, f)
+            yaml.dump({"services": {"mc": {"image": "itzg/minecraft-server", "volumes": ["./data:/data"], "environment": env}}}, f)
 
     def save_config(self, slug, env):
         with patch.object(main, "sync_instance_mods_to_disk", new=AsyncMock(return_value={})), \
@@ -111,7 +111,7 @@ class EulaTests(unittest.TestCase):
 
     def start(self, slug):
         done = type("Done", (), {"returncode": 0, "stderr": ""})()
-        with patch.object(main.subprocess, "run", return_value=done):
+        with patch.object(main.server_operations, "run", return_value=done):
             asyncio.run(main.start_instance(slug))
 
     def test_servers_from_before_the_checkbox_still_start_accepted(self):

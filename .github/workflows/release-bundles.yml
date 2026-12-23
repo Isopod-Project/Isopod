@@ -1,40 +1,39 @@
 name: Release Bundles
 
-# Attaches the self-update bundles to a release, which is what makes Update Now work
-# (docs/adr/0002-in-place-self-update.md). Until they're attached, the dashboard shows the
+# Builds a release's self-update bundles, signs them, and attaches them to the release, which is what makes
+# Update Now work (docs/adr/0002-in-place-self-update.md). Until they're attached, the dashboard shows the
 # manual commands for that release.
+#
+# Update Now only takes bundles signed by this file at the release's tag. Before renaming or moving the file,
+# read docs/adr/0004-signed-update-bundles.md: installs in use have to know the new name first.
 on:
   release:
     types: [published]
+  # To try again: "Run workflow" with the release's tag chosen instead of a branch
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing release tag to attach bundles to, such as v0.5.0
-        required: true
 
 permissions:
   contents: read
 
+env:
+  TAG: ${{ github.ref_name }}
+
 jobs:
-  bundles:
+  build:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: write # Upload the release assets
-    env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
-          package-manager-cache: false # This job publishes release assets, so never restore a cache
+          node-version: "26"
+          package-manager-cache: false # This job builds release assets, so never restore a cache
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Build the frontend
         working-directory: frontend
         run: |
@@ -44,7 +43,49 @@ jobs:
         run: |
           python scripts/build_app_bundle.py "$TAG" amd64 bundles
           python scripts/build_app_bundle.py "$TAG" arm64 bundles
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundles
+          path: bundles/
+          if-no-files-found: error
+          retention-days: 1
+
+  # On its own, so nothing that runs while building can sign or change a release
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Upload the release assets
+      id-token: write # Prove to Sigstore which workflow this is
+      attestations: write # Keep the signature with the repository, too
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundles
+          path: bundles
+      # Only what a release has, whatever the build job sent
+      - name: Check what was built
+        run: |
+          cd bundles
+          printf '%s\n' "isopod-app-$TAG-amd64.tar.gz" "isopod-app-$TAG-amd64.tar.gz.sha256" "isopod-app-$TAG-arm64.tar.gz" "isopod-app-$TAG-arm64.tar.gz.sha256" | diff - <(LC_ALL=C ls -A)
+          for arch in amd64 arm64; do
+            sha256sum "isopod-app-$TAG-$arch.tar.gz" | diff - "isopod-app-$TAG-$arch.tar.gz.sha256"
+          done
+      - name: Sign the bundles
+        id: sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            bundles/isopod-app-${{ env.TAG }}-amd64.tar.gz
+            bundles/isopod-app-${{ env.TAG }}-arm64.tar.gz
       - name: Attach the bundles
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" bundles/* --clobber
+          SIGNATURE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          cp "$SIGNATURE" "bundles/isopod-app-$TAG.sigstore.json"
+          # The dashboard offers the update once a bundle and its checksum are there, so the checksums come last
+          for file in "$TAG.sigstore.json" "$TAG-amd64.tar.gz" "$TAG-arm64.tar.gz" "$TAG-amd64.tar.gz.sha256" "$TAG-arm64.tar.gz.sha256"; do
+            gh release upload "$TAG" "bundles/isopod-app-$file" --clobber --repo "$GITHUB_REPOSITORY"
+          done

@@ -14,8 +14,7 @@ This document outlines the directory structure and organization standards for th
 | `documentation/developers/` | Technical specs, API docs, and architecture diagrams. |
 | `docs/` | Contributor and agent docs: the security audit, agent workflow rules, and README images (`docs/images/`). |
 | `docker/` | Entrypoints, the dev image and compose file, and the macOS compose override. |
-| `scripts/` | Helper scripts (Windows launcher, skill sync). |
-| `.agent/skills/` | AI agent skills. `.claude/skills/` is a generated mirror; run `python scripts/sync_skills.py` after editing. |
+| `scripts/` | Helper scripts, such as the Windows launcher. |
 | `servers/` | Managed Minecraft server instances (Docker volumes/mappings). |
 | `build/` | Temporary build artifacts, exports, and deployment packages. |
 | `logs/` | Debug logs, temporary traces, and diagnostic files. |

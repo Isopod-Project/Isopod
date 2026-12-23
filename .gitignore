@@ -17,6 +17,7 @@ dist/
 
 # Temporary Tooling / Logs
 *.txt
+!backend/requirements.txt
 *.tar
 *.ours
 *.theirs
@@ -25,3 +26,6 @@ build/
 
 # Local demo video project and renders
 /video/demo/
+
+# Certificates for docker/isopod-compose.https.yml
+/certs/

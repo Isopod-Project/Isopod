@@ -1,6 +1,6 @@
 # Security audit
 
-Every release gets three checks. The [`github-releases`](../.agent/skills/github-releases/SKILL.md) skill won't publish a release until all three pass.
+Every release gets three checks. The maintainer's `github-releases` agent skill won't publish a release until all three pass.
 
 ## 1. Security Audit workflow
 
@@ -8,12 +8,12 @@ Every release gets three checks. The [`github-releases`](../.agent/skills/github
 
 | Job | Tool | Fails on |
 | --- | --- | --- |
-| Python dependencies | pip-audit on `backend/requirements.txt` | any known vulnerability |
+| Python dependencies | pip-audit on `backend/requirements.txt`, which lists every package that gets installed | any known vulnerability |
 | JavaScript dependencies | `npm audit` on runtime dependencies, then all dependencies through [`scripts/check-npm-audit.mjs`](../scripts/check-npm-audit.mjs) | high or critical; the all-dependencies step skips entries in `frontend/.npm-audit-ignore.json` |
 | Static analysis | Bandit on `backend/` | high severity, high confidence; medium findings are listed in the job summary |
 | CodeQL | Python and JavaScript/TypeScript, `security-extended` queries | new high alerts, through code scanning's PR check; all alerts are on the Security tab |
 | Secrets | gitleaks: the PR's commits, the commits since the previous tag, or the full history on manual runs | any leak |
-| Container image | Trivy on the image built from `Dockerfile` | fixable high or critical vulnerabilities |
+| Container image | Trivy on the image built from `Dockerfile`. Pull requests reuse the compiled Docker Compose; release tags build everything | fixable high or critical vulnerabilities |
 | Workflow hygiene | zizmor on `.github/workflows` | any finding |
 
 To run it on `main` before a release:
@@ -25,9 +25,10 @@ gh run watch "$(gh run list --workflow security-audit.yml --branch main --limit 
 
 ### When a job fails
 
-- **Dependencies:** update the package. Python versions are pinned in `backend/requirements.txt`, and Dependabot proposes updates weekly. For npm, `npm audit fix` usually works; check that `npm run build` and the e2e suite still pass.
+- **Dependencies:** update the package. For Python, change `backend/requirements.in` or, for a package that only another one needs, the lock; see [Python packages](../documentation/developers/development_guide.md#python-packages). Dependabot proposes updates weekly. For npm, `npm audit fix` usually works; check that `npm run build` and the e2e suite still pass.
 - **npm with no fix available:** if no release of the package has the fix and `npm audit fix --force` would only downgrade something major, add the advisory to [`frontend/.npm-audit-ignore.json`](../frontend/.npm-audit-ignore.json) with its GHSA `id`, the vulnerable `package`, a `reason`, and an `expires` date (`YYYY-MM-DD`). An entry matches only that advisory in that package, applies through its expiry day, and then fails again so it gets re-checked. Malformed entries fail the job. The runtime-only step never skips anything, so this is only for dev and build tooling. The gate has tests: `node --test scripts/check-npm-audit.test.mjs`.
-- **Trivy:** most fixes are a newer base image, a newer `DOCKER_CLI_VERSION` in the `Dockerfile`, or a dependency bump. If nothing upstream has the fix yet, add the finding to [`.trivyignore.yaml`](../.trivyignore.yaml). Each entry needs a reason (`statement`) and an `expired_at` date, so it fails again later and gets re-checked.
+- **Python with no fix available:** if no release of the package has the fix and Isopod doesn't use the affected code, add an `--ignore-vuln` exception to the `pip-audit` step in the workflow, with the reason and a last day. It applies through that day, and then the job fails again so it gets re-checked. Remove it as soon as a fixed release is out.
+- **Trivy:** most fixes are a newer base image, a newer Docker CLI (`python scripts/pinned_downloads.py --update DOCKER_CLI <version>`), or a dependency bump. If nothing upstream has the fix yet, add the finding to [`.trivyignore.yaml`](../.trivyignore.yaml). Each entry needs a reason (`statement`) and an `expired_at` date, so it fails again later and gets re-checked.
 - **CodeQL:** fix the code. If the alert is a false positive, dismiss it on the Security tab with the reason. For example, the offline-mode player UUID has to use MD5 to match Minecraft's `UUID.nameUUIDFromBytes`.
 - **Bandit:** fix the code. If it's a false positive, add `# nosec BXXX` with a comment explaining why.
 - **gitleaks:** treat the secret as leaked. Revoke it first, then remove it from the code.
@@ -39,7 +40,7 @@ The runtime explicitly upgrades `zlib1g` from Debian security repositories; inst
 other packages does not upgrade libraries already supplied by the Python base image.
 
 Compose v5.8.0 still vendors vulnerable `golang.org/x/net` v0.60.0. The Dockerfile
-builds its pinned release commit with v0.62.0 (and the required `x/crypto` and `x/text`
+builds its pinned release commit with v0.64.0 (and the required `x/crypto` and `x/text`
 updates) in a separate Go stage. Only the static CLI is copied into the runtime.
 The plugin reports `v5.8.0-isopod.1` to distinguish this build from upstream.
 Remove this build override once an upstream Compose release includes the fix,
@@ -59,7 +60,7 @@ Review everything since the previous release, `git diff <last-tag>..main`, with 
   - The CurseForge API key (`CURSEFORGE_API_KEY`) is only sent to `api.curseforge.com`, per request, and never written to an instance's `docker-compose.yml`. IDs placed in CurseForge URLs are checked to be numeric.
 - [ ] **`isopod-compose*.yml`, `Dockerfile`, `docker/`:** no new ports, mounts, capabilities, or privileges without a reason in the PR, and no `privileged: true`. New capabilities go in the table in [ADR 0001](adr/0001-unprivileged-docker-in-docker.md).
 - [ ] **Network exposure:** no new routes in `auth.PUBLIC_PATHS` or outside `/api` that skip the login, and no CORS or bind-address changes.
-- [ ] **Self-update:** bundles only come from this repo's release assets and pass their checksum. Changes to the `Dockerfile`, `docker/entrypoint.sh`, or the compose file raise `docker/image-rev`.
+- [ ] **Self-update:** bundles only come from this repo's release assets, pass their checksum, and are signed by the release workflow for that tag ([ADR 0004](adr/0004-signed-update-bundles.md)). Nothing skips that check. The workflow's `publish` job is the only one with signing rights and runs no project code. Changes to the `Dockerfile`, `docker/entrypoint.sh`, or the compose file raise `docker/image-rev`.
 - [ ] **New dependencies:** maintained, widely used, and spelled correctly (no typosquats).
 - [ ] **No secrets,** tokens, or personal paths committed.
 
@@ -82,9 +83,9 @@ Leave the HackerOne username and token blank; the hunt doesn't use them. Burp is
 
 ### Scope
 
-Only hunt your own local instance: `http://localhost:8000`, started from the release commit with `scripts/start-isopod.ps1` (or `docker compose -f isopod-compose.yml up -d --build`). Never point it at someone else's server, a user's instance, or the third-party APIs Isopod calls (Mojang, Modrinth, CurseForge, PaperMC, Purpur, GitHub). Those are out of scope: when a finding involves them, test only how Isopod handles a response, using a mock.
+Only hunt your own local instance: `http://localhost:8000`, started from the release commit the way [Getting started](../documentation/everyone/getting-started.md) describes for your platform: `scripts/start-isopod.ps1` on Windows, or on macOS `docker compose -f isopod-compose.yml -f docker/isopod-compose.macos.yml up -d --build` (the base file's `/DATA/AppData` paths only exist on CasaOS). Never point it at someone else's server, a user's instance, or the third-party APIs Isopod calls (Mojang, Modrinth, CurseForge, PaperMC, Purpur, GitHub). Those are out of scope: when a finding involves them, test only how Isopod handles a response, using a mock.
 
-Use a throwaway instance with no real worlds or passwords. Some tests create servers, upload files and try to break out of the container. Tear it down afterwards with `docker compose -f isopod-compose.yml down -v`.
+Use a throwaway instance with no real worlds or passwords. Some tests create servers, upload files and try to break out of the container. Tear it down afterwards with `down -v`, using the same `-f` files you started it with.
 
 ### Run it
 
@@ -105,7 +106,7 @@ Pick **WAPT / BugHunting** when it asks for the engagement type, so it covers th
 | `hunt-rce` | Docker SDK calls, server start options, console commands, compose generation |
 | `hunt-ssrf` | modpack, plugin and server jar downloads |
 | `hunt-api-misconfig`, `hunt-idor`, `hunt-business-logic` | `/api` routes, instance IDs, self-update |
-| `supply-chain-attack-recon` | self-update bundles and checksums |
+| `supply-chain-attack-recon` | self-update bundles, checksums and signatures |
 
 For a release, also aim it at what changed: give it `git diff <last-tag>..main --stat` and ask it to start there.
 
@@ -127,13 +128,14 @@ Add the result to the release notes, for example: `BugHunter hunt: passed (0 hig
 | --- | --- | --- |
 | 2026-12-01 | `d94f4ac` (first hunt, source review plus local reproduction; Docker wasn't available, so nothing was run against a live instance) | **High, fixed in #257:** resource pack merging could write outside its temp folder (zip slip), so a malicious pack on Modrinth could overwrite Isopod's files when a server started. Pack IDs used as cache file names are now checked too. **High, open:** importing a server export runs the export's own `docker-compose.yml` (image, mounts, privileges); tracked privately as a draft security advisory. Auth, origin checks, file manager paths, backup restore, add-on and import extraction, and self-update held up. |
 | 2026-12-02 | `d204f82` (live hunt against a local throwaway instance) | **High, open:** imported exports keep their own compose image, mounts and command (#259). **Medium, open:** list/read file routes follow symlinks out of a server folder (#221); failed logins lock the admin out for every client, since all requests arrive from Docker's gateway address (#260). **Low, open:** no browser security headers (#261). Shared RCON password already tracked in #237. Held up: auth on every `/api` path variant, first-run setup after setup, origin guard (`null`, look-alike hosts), CORS, file writes/uploads/downloads through symlinks and `..`, backup names, icon handling. |
+| 2026-12-05 | `9ee15d7`, re-checked on `2772a97` (live hunt against a local throwaway instance in host Docker mode; the BugHunter plugin wasn't installed, so its skill list was covered by hand) | **Medium, fixed:** uploading, renaming, moving or copying a `docker-compose.yml` into a server folder got around #259's image and mount checks, and Start ran it with `/` mounted (#288, PR #293); `${...}` in a server's name, seed or Config tab values was filled in from Isopod's environment, putting it in the public MOTD (#289, PR #292). **Low, fixed:** `/docs`, `/redoc` and `/openapi.json` answered without a login (#290, PR #291). Held up: setup code (missing, wrong, cross-origin, repeated), login on `/api` path variants, origin guard, session cookies, file routes against `..`, absolute paths and planted symlinks, malicious export imports (image, volumes, privileged, `cap_add`, `network_mode`, `.env`, override file, zip slip), icon handling. Long passwords are still hashed in full (#227). |
 
 ## Known risks
 
 These are by design for now and are tracked separately:
 
-- First-run setup is open: until the admin account exists, anyone who can reach port 8000 can create it.
-- Isopod serves plain HTTP, so logins and session cookies aren't encrypted in transit.
+- First-run setup only needs the one-time setup code, which everyone who can read the container's log or the servers folder can see (#228).
+- Isopod serves plain HTTP, so logins and session cookies aren't encrypted in transit unless a proxy adds HTTPS (`docker/isopod-compose.https.yml`, #229).
 - The container runs its own Docker daemon. Since #145 it isn't privileged, but `SYS_ADMIN` with seccomp and AppArmor off is still enough to reach the host. See [ADR 0001](adr/0001-unprivileged-docker-in-docker.md).
 
 `SECURITY.md` tells users not to expose port 8000 for these reasons.

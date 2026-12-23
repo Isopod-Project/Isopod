@@ -1,7 +1,8 @@
 # Weekly update PRs for pinned dependencies, grouped per ecosystem to keep the noise down.
 version: 2
 updates:
-  - package-ecosystem: pip
+  # Updates requirements.in and the lock made from it, requirements.txt
+  - package-ecosystem: uv
     directory: /backend
     schedule:
       interval: weekly
@@ -15,8 +16,12 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # typescript-eslint 8 supports TypeScript <6.1; remove once it supports 7
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
     groups:

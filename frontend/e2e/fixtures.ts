@@ -7,7 +7,9 @@ export const MOCK_INSTANCES = [
   { id: "beta", name: "Beta Server", path: "/servers/beta", has_compose: false, status: "Valid", group: "No group" },
 ]
 
-const MOCK_SETTINGS = {
+export const MOCK_SETTINGS = {
+  bedrockAddress: "",
+  lanAddress: "",
   theme: "Dark",
   language: "en",
   autoRefresh: false,
@@ -19,14 +21,24 @@ const MOCK_SETTINGS = {
   defaultWhitelistUsers: [],
 }
 
+export const MOCK_DISK = {
+  disks: [{ name: "servers", total: 500 * 1024 ** 3, free: 200 * 1024 ** 3, low: false, message: "" }],
+  max_upload: 100 * 1024 ** 3,
+}
+
 function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path === "/api/game-ports")
     return query.get("bedrock_server") === "true" ? { port: 19132, min: 1, max: 65535 } : { port: 25565, min: 1, max: 65535 }
   if (path === "/api/auth/status") return { setup_required: false, authenticated: true, username: "admin" }
+  // Every tour already seen, so the walkthrough offer (#302) stays out of other tests' way
+  if (path === "/api/tours") return { seen: ["welcome"], last_version: "v0.6.0", current_version: "v0.6.0" }
   if (path === "/api/instances") return MOCK_INSTANCES
   if (path === "/api/settings") return MOCK_SETTINGS
+  if (path === "/api/trash") return { days: 7, servers: [] }
   if (path === "/api/groups") return ["No group"]
   if (path === "/api/files") return { path: ".", items: [] }
+  if (path === "/api/meta/latest") return { version: "1.21.1" }
+  if (path === "/api/mods/check-compatibility") return { compatible: [], incompatible: [], unchecked: [] }
   if (path === "/api/meta/versions")
     return { versions: [{ id: "1.21.1", type: "release" }, { id: "24w01a", type: "snapshot" }] }
   if (path === "/api/system/check-updates")
@@ -36,17 +48,33 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
       instances: {},
       total: { cpu_percent: 12.5, memory_used: 3 * 1024 ** 3, memory_allocated: 0, host_memory: 16 * 1024 ** 3, host_cpus: 8 },
     }
+  if (path === "/api/system/disk") return MOCK_DISK
+  if (/^\/api\/instances\/[^/]+\/disk$/.test(path)) return { server: 2 * 1024 ** 3, backups: 512 * 1024 ** 2 }
   if (path.endsWith("/status")) return { instance_id: "alpha", is_running: false, is_ready: false, containers: [] }
-  if (path.endsWith("/logs")) return { logs: "" }
   if (path.endsWith("/players")) return { available: false, online: 0, max: 0, players: [] }
   if (path.endsWith("/users")) return { whitelist: [], ops: [], banned: [] }
+  if (path === "/api/instances/alpha/backups")
+    return { backups: [], snapshots: [], worlds: [], settings: {}, deleted_with_server: { backups: 0, snapshots: 0 } }
   if (path.endsWith("/mods")) return []
   if (path.endsWith("/config")) return {}
   return []
 }
 
+/** A 1x1 PNG standing in for the player avatar services. */
+const AVATAR_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+)
+
+export function consoleStream(run: string, status: "running" | "stopped", output = "") {
+  const events = ["retry: 60000", `event: reset\ndata: ${run}`, `event: status\ndata: ${status}`]
+  if (output) events.push(output.split("\n").map(line => `data: ${line}`).join("\n"))
+  return { contentType: "text/event-stream", body: events.join("\n\n") + "\n\n" }
+}
+
 async function handleApi(route: Route) {
   const url = new URL(route.request().url())
+  if (url.pathname.endsWith("/console/stream")) return route.fulfill(consoleStream("run1", "stopped"))
   const body = jsonFor(url.pathname, url.searchParams)
   await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
 }
@@ -70,6 +98,24 @@ export class ErrorCollector {
   }
 }
 
+const field = (key: string, env: string, label: string, type: string, def: string, options: string[] | null = null, min: number | null = null, max: number | null = null) =>
+  ({ key, env, label, type, default: def, help: "", options, min, max, max_length: type === "text" ? 512 : null })
+
+const DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
+
+/** Mocks the Server Settings tab's fields (#89), a subset of backend/server_properties.py. */
+export async function routeServerProperties(page: Page, bedrock = false, current: Record<string, string> = {}) {
+  const fields = bedrock
+    ? [field("max-players", "MAX_PLAYERS", "Max players", "number", "10", null, 1, 10000),
+       field("difficulty", "DIFFICULTY", "Difficulty", "select", "easy", DIFFICULTIES),
+       field("gamemode", "GAMEMODE", "Game mode", "select", "survival", ["survival", "creative", "adventure"])]
+    : [field("max-players", "MAX_PLAYERS", "Max players", "number", "20", null, 1, 10000),
+       field("view-distance", "VIEW_DISTANCE", "View distance", "number", "10", null, 2, 32),
+       field("difficulty", "DIFFICULTY", "Difficulty", "select", "easy", DIFFICULTIES),
+       field("gamemode", "MODE", "Game mode", "select", "survival", ["survival", "creative", "adventure", "spectator"])]
+  await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock, fields, current } }))
+}
+
 type Fixtures = {
   mockApi: void
   errors: ErrorCollector
@@ -79,8 +125,11 @@ export const test = base.extend<Fixtures>({
   mockApi: [async ({ page }, use) => {
     await page.route("**/api/**", handleApi)
     // External lookups (player/mod metadata) should never leave the test run.
-    await page.route(/https?:\/\/(playerdb\.co|api\.modrinth\.com|piston-meta\.mojang\.com)\/.*/, (route) =>
+    await page.route(/^https?:\/\/(playerdb\.co|api\.modrinth\.com|piston-meta\.mojang\.com)\/.*/, (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: "{}" }),
+    )
+    await page.route(/^https:\/\/(crafthead\.net|minotar\.net)\/.*/, (route) =>
+      route.fulfill({ status: 200, contentType: "image/png", body: AVATAR_PNG }),
     )
     await use()
   }, { auto: true }],

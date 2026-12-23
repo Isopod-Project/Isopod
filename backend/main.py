@@ -1,21 +1,28 @@
 import os
+import sys
 import subprocess
 import shutil
 import re
+import secrets
 import zipfile
 import tempfile
 import asyncio
-from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body
+import contextlib
+import functools
+import glob
+import ipaddress
+import unicodedata
+import urllib.parse
+from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import List, Optional, Dict, Any, Union, Tuple
+from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import json
@@ -23,35 +30,75 @@ import time
 from . import resource_packs as rp
 from . import backups
 from . import instance_compose
-from . import resource_usage
+from . import server_hardening
+from . import exported_compose
+from . import exports
+from . import resource_usage, server_memory
 from . import players
 from . import modpacks
+from . import memory_advice
+from . import curseforge_key
+from . import curseforge_installs
 from . import crashes
+from . import disk_space
 from . import rollback
 from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
+from . import user_sync
+from . import content_limits
+from .published_files import MismatchError, PublishedFile
+from . import console_stream
 from . import security
 from . import autopause
 from . import auth
+from . import tours
+from .public_address import PublicAddress
+from . import trash
 from . import banner
 from . import self_update
+from . import server_properties
+from . import server_versions
+from . import safe_files
+from . import state_files
+from . import server_operations
 import threading
+from concurrent.futures import ThreadPoolExecutor
+
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(line_buffering=True)
 
 load_dotenv()
 
-app = FastAPI(title="Isopod Backend")
+# FastAPI's /docs, /redoc and /openapi.json are off: they sit outside /api, so they'd show the whole
+# API to anyone who can reach the port, and nothing in Isopod uses them (#290).
+app = FastAPI(title="Isopod Backend", docs_url=None, redoc_url=None, openapi_url=None)
+
+@app.exception_handler(disk_space.NotEnoughSpace)
+async def not_enough_space(request: Request, error: disk_space.NotEnoughSpace):
+    return JSONResponse({"detail": str(error)}, status_code=507)
 
 ISOPOD_VERSION = "v0.5.0"
 GITHUB_REPO = os.getenv("GITHUB_REPO", "Isopod-Project/Isopod")
 
-# CurseForge's official API requires a key (https://console.curseforge.com). itzg's AUTO_CURSEFORGE
-# installer also reads it as CF_API_KEY, so export it for the `docker compose` subprocesses; instance
-# compose files reference ${CF_API_KEY} and never contain the secret itself.
+# CurseForge's official API requires a key (https://console.curseforge.com), set in Settings or as
+# CURSEFORGE_API_KEY (see curseforge_key). Instance compose files reference ${CF_API_KEY} and never
+# contain the secret itself.
 CF_API_BASE = "https://api.curseforge.com/v1"
-CF_API_KEY = (os.getenv("CURSEFORGE_API_KEY") or os.getenv("CF_API_KEY") or "").strip()
-if CF_API_KEY:
-    os.environ["CF_API_KEY"] = CF_API_KEY
+CF_KEY_MISSING = "Add your CurseForge API key in Settings → CurseForge."
+CF_KEY_REJECTED = "CurseForge rejected the API key. Check it in Settings → CurseForge."
+
+
+def cf_api_key() -> str:
+    return cf_key_store.current()
+
+
+def cf_status_error(status: int, context: str = "") -> HTTPException:
+    """The error for a non-200 CurseForge reply; a key problem points to the setting."""
+    if status in (401, 403):
+        return HTTPException(status_code=502, detail=CF_KEY_REJECTED)
+    return HTTPException(status_code=502, detail=f"CurseForge API returned {status}{context}")
 
 def cf_numeric_id(value: str, label: str) -> int:
     """Only ASCII decimal IDs may occupy CurseForge URL path segments."""
@@ -64,8 +111,9 @@ def cf_api_headers() -> Dict[str, str]:
     """Per-request headers for api.curseforge.com. Never set these as client defaults: several
     handlers share one client between Modrinth and CurseForge, and the key must only go to CurseForge."""
     headers = {"User-Agent": "Isopod/1.0", "Accept": "application/json"}
-    if CF_API_KEY:
-        headers["x-api-key"] = CF_API_KEY
+    key = cf_api_key()
+    if key:
+        headers["x-api-key"] = key
     return headers
 
 # Internal state for background update checks
@@ -85,37 +133,30 @@ class UpdateInfo(BaseModel):
     failed_version: Optional[str] = None
 
 
-class AuthorizationMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        inst_user = request.headers.get("X-Instance-User")
-        inst_id = request.headers.get("X-Instance-Id")
-        if inst_user and inst_id:
-            try:
-                access = check_instance_user_access(inst_id, inst_user)
-                if not access.get("permitted", True):
-                    return JSONResponse(
-                        status_code=403,
-                        content={"detail": access.get("reason", "Access denied"), "access": access}
-                    )
-            except Exception as e:
-                print(f"Error in AuthorizationMiddleware: {e}")
-        response = await call_next(request)
-        return response
-
-app.add_middleware(AuthorizationMiddleware)
+# Added first so it runs last, only for requests that are allowed
+app.add_middleware(disk_space.ImportSpaceMiddleware)
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 
-# Middleware added last runs first: CORS, then the cross-origin guard, then the login check.
+# Middleware added last runs first: security headers, CORS, then the cross-origin guard, then the login check.
 # Every /api route needs a session from the dashboard login (backend/auth.py).
 auth_store = auth.AuthStore(os.path.join(SERVERS_DIR, ".isopod_auth.json"))
-app.include_router(auth.create_router(auth_store))
+tour_store = tours.TourStore(os.path.join(SERVERS_DIR, tours.TOURS_FILE))
+# CF_API_KEY too: it's what older setups set, and what the key store itself exports
+cf_key_store = curseforge_key.KeyStore(
+    os.path.join(SERVERS_DIR, ".isopod_curseforge_key.json"),
+    os.getenv("CURSEFORGE_API_KEY") or os.getenv("CF_API_KEY") or "")
+cf_key_store.apply()
+# The address with HTTPS, when a proxy adds it
+PUBLIC_ORIGIN = security.public_origin_from_env()
+app.include_router(auth.create_router(auth_store, PUBLIC_ORIGIN))
+app.include_router(tours.create_router(tour_store, lambda: ISOPOD_VERSION))
 app.add_middleware(auth.AuthMiddleware, store=auth_store)
 
 # The frontend is served from this same origin, so cross-origin access is off unless
 # ISOPOD_CORS_ORIGINS lists extra origins (e.g. the Vite dev server). See backend/security.py.
 CORS_ORIGINS = security.allowed_origins_from_env()
-app.add_middleware(security.OriginGuardMiddleware, allowed_origins=CORS_ORIGINS)
+app.add_middleware(security.OriginGuardMiddleware, allowed_origins=CORS_ORIGINS, public_origin=PUBLIC_ORIGIN)
 if CORS_ORIGINS:
     app.add_middleware(
         CORSMiddleware,
@@ -124,6 +165,9 @@ if CORS_ORIGINS:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+# Added last so it runs first and wraps every response, including the early rejections above (#261).
+app.add_middleware(security.SecurityHeadersMiddleware)
 
 def get_current_version() -> str:
     # The code that's actually running. Older versions wrote .isopod_version before updating,
@@ -144,19 +188,16 @@ except docker.errors.DockerException:
     print("Warning: Could not connect to Docker daemon.")
     docker_client = None
 
+def get_settings_path() -> str:
+    return os.path.join(SERVERS_DIR, "isopod_settings.json")
+
 def get_docker_client():
     global docker_client
     if docker_client is None:
         try:
-            settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
             socket_path = None
-            if not instance_compose.uses_host_docker() and os.path.exists(settings_path):
-                try:
-                    with open(settings_path, "r") as f:
-                        cfg = json.load(f)
-                        socket_path = cfg.get("dockerSocket")
-                except Exception:
-                    pass
+            if not instance_compose.uses_host_docker():
+                socket_path = (state_files.read(get_settings_path()) or {}).get("dockerSocket")
             if socket_path and os.path.exists(socket_path):
                 docker_client = docker.DockerClient(base_url=f"unix://{socket_path}")
             else:
@@ -209,8 +250,13 @@ class CreateInstanceRequest(BaseModel):
     whitelist_users: Optional[List[str]] = None
     # The user ticked "I accept the Minecraft EULA"; a server can't be created without it
     eula_accepted: bool = False
+    # server.properties settings from the form's Advanced section, as itzg env vars (#89)
+    properties: Optional[Dict[str, str]] = None
 
 EULA_REQUIRED = "You must accept the Minecraft EULA to create a server."
+# A MEMORY value itzg accepts, as in 4G or 3072M (#284)
+MEMORY_INVALID = "RAM must be a size like 4G or 3072M."
+MEMORY_RE = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,2})?[MmGg]")
 
 
 class RenameInstanceRequest(BaseModel):
@@ -261,6 +307,50 @@ def new_instance_dir(name: str) -> Tuple[str, str]:
         slug = f"{base_slug}-{counter}"
         counter += 1
 
+MAX_SERVER_NAME = 100
+# After the name in the message of a new server
+MOTD_SUFFIX = " Hosted by Isopod"
+# They'd make the text around a name read backwards
+_BIDI_CONTROLS = set("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+def clean_server_name(value: Any) -> str:
+    """A server name as it was typed, without characters that can't be shown. Empty if nothing is left."""
+    if not isinstance(value, str):
+        return ""
+    kinds = ((c, unicodedata.category(c)) for c in value if c not in _BIDI_CONTROLS)
+    return "".join(" " if kind in ("Cc", "Zl", "Zp") else c for c, kind in kinds if kind != "Cs").strip()
+
+def typed_server_name(value: str) -> str:
+    name = clean_server_name(value)
+    if len(name) > MAX_SERVER_NAME:
+        raise HTTPException(status_code=400, detail=f"A server name can have at most {MAX_SERVER_NAME} characters.")
+    return name
+
+def name_from_id(instance_id: str) -> str:
+    """What servers without a stored name are called: those from before Isopod kept it (#332)."""
+    return instance_id.replace("-", " ").title()
+
+def server_name(instance_path: str, meta: Optional[dict] = None) -> str:
+    stored = clean_server_name((get_instance_meta(instance_path) if meta is None else meta).get("name"))
+    return stored[:MAX_SERVER_NAME] or name_from_id(os.path.basename(instance_path))
+
+def add_number(name: str, number: str) -> str:
+    """name with a number after it. The end of a long name goes, not the number."""
+    return f"{name[:MAX_SERVER_NAME - len(number) - 1].rstrip()} {number}" if number else name[:MAX_SERVER_NAME]
+
+def numbered_name(name: str, base_slug: str, slug: str) -> str:
+    """A server's name, with the number its ID got if the plain one is taken."""
+    return add_number(name, slug[len(base_slug) + 1:])
+
+def unused_name(name: str) -> str:
+    """name, with a number if another server is called that."""
+    used = {instance.name for instance in list_instances()}
+    result, counter = name, 1
+    while result in used:
+        result = add_number(name, str(counter))
+        counter += 1
+    return result
+
 # An ID, slug, or version number that's safe to put in a URL path: no slashes, no "..".
 URL_SEGMENT_RE = re.compile(r"[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*")
 
@@ -280,21 +370,96 @@ def get_instance_path(instance_id: str) -> str:
         raise HTTPException(status_code=404, detail="Instance not found")
     return path
 
-def get_instance_meta(instance_path: str) -> dict:
-    meta_path = os.path.join(instance_path, "isopod-meta.json")
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, 'r') as f:
-                return json.load(f)
-        except: pass
-    return {"group": "No group"}
+DEFAULT_INSTANCE_META = {"group": "No group"}
 
-def save_instance_meta(instance_path: str, meta: dict):
-    existing = get_instance_meta(instance_path)
-    existing.update(meta)
-    meta_path = os.path.join(instance_path, "isopod-meta.json")
-    with open(meta_path, 'w') as f:
-        json.dump(existing, f, indent=2)
+def instance_meta_path(instance_path: str) -> str:
+    return os.path.join(instance_path, "isopod-meta.json")
+
+def get_instance_meta(instance_path: str) -> dict:
+    meta = state_files.read(instance_meta_path(instance_path))
+    return dict(DEFAULT_INSTANCE_META) if meta is None else meta
+
+def change_instance_meta(instance_path: str, change: Callable[[dict], Optional[dict]]) -> bool:
+    """Merge what `change` makes of the instance's current metadata into it. Requests do this from
+    several threads, so one waits for the other. Nothing is saved if `change` returns None."""
+    def merge(current: Optional[dict]) -> Optional[dict]:
+        meta = dict(DEFAULT_INSTANCE_META) if current is None else current
+        changes = change(meta)
+        return None if changes is None else {**meta, **changes}
+    return state_files.update(instance_meta_path(instance_path), merge)
+
+def save_instance_meta(instance_path: str, meta: dict, only_if: Optional[dict] = None) -> bool:
+    """Merge into the instance's metadata. With only_if, nothing is saved unless the metadata
+    still has those values."""
+    def change(current: dict) -> Optional[dict]:
+        if only_if and any(current.get(k) != v for k, v in only_if.items()):
+            return None
+        return meta
+    return change_instance_meta(instance_path, change)
+
+def try_save_instance_meta(instance_path: str, meta: dict) -> None:
+    """For when stopping a server or recording its crash matters more than the metadata."""
+    try:
+        save_instance_meta(instance_path, meta)
+    except OSError as e:
+        print(f"Couldn't save the metadata of {os.path.basename(instance_path)}: {e}")
+
+# In the metadata: when the server was last seen running, 0 for never. Missing for servers from before #334.
+LAST_ACTIVE = "last_active"
+
+def recorded_active(meta: dict) -> Optional[float]:
+    value = meta.get(LAST_ACTIVE)
+    # Up to the year 9999. Not a boolean, and NaN isn't between anything.
+    return value if type(value) in (int, float) and 0 <= value < 253402300800 else None
+
+def record_active(path: str, at: float) -> None:
+    def change(meta: dict) -> Optional[dict]:
+        recorded = recorded_active(meta)
+        return {LAST_ACTIVE: at} if recorded is None or at > recorded else None
+    try:
+        change_instance_meta(path, change)
+    except OSError as e:
+        print(f"Couldn't save when {os.path.basename(path)} last ran: {e}")
+
+def last_active(path: str, containers: list) -> Optional[float]:
+    """When a server that's stopped last ran, or None if it never did."""
+    # Docker knows about the stops that Isopod missed, as long as the container is there
+    finished = max((autopause.parse_started_at((c.attrs.get("State") or {}).get("FinishedAt")) or 0 for c in containers), default=0)
+    recorded = recorded_active(get_instance_meta(path))
+    if finished > (recorded or 0):
+        # A rename removes the container, and what it knows with it
+        record_active(path, finished)
+        return finished
+    if recorded is not None:
+        return recorded or None
+    # Files that servers write while they run
+    times = []
+    data = os.path.join(path, "data")
+    for file in [os.path.join(data, "logs", "latest.log"), *glob.glob(os.path.join(glob.escape(data), "worlds", "*", "level.dat"))]:
+        with contextlib.suppress(OSError):
+            times.append(os.lstat(file).st_mtime)
+    return max(times, default=0) or None
+
+_player_change_locks: Dict[str, threading.RLock] = {}
+_player_change_locks_guard = threading.Lock()
+# Longer than a change that has to wait for a few console commands to time out
+PLAYER_CHANGE_WAIT = 60
+
+def one_player_change_at_a_time(handler):
+    """Saving players reads the pending live changes, runs console commands and saves what is still
+    pending. Two of those at once on one server could lose a change, so the second waits (#320)."""
+    @functools.wraps(handler)
+    def wrapper(instance_id: str, *args, **kwargs):
+        path = get_instance_path(instance_id)
+        with _player_change_locks_guard:
+            lock = _player_change_locks.setdefault(path, threading.RLock())
+        if not lock.acquire(timeout=PLAYER_CHANGE_WAIT):
+            raise HTTPException(status_code=409, detail="Another player change on this server is still being applied. Try again in a moment.")
+        try:
+            return handler(instance_id, *args, **kwargs)
+        finally:
+            lock.release()
+    return wrapper
 
 @app.get("/api/instances", response_model=List[Instance])
 def list_instances():
@@ -314,7 +479,7 @@ def list_instances():
                 meta = get_instance_meta(entry.path)
                 instances.append(Instance(
                     id=entry.name,
-                    name=entry.name.replace("-", " ").title(),
+                    name=server_name(entry.path, meta),
                     path=entry.path,
                     has_compose=has_compose,
                     status="Valid",
@@ -328,7 +493,7 @@ def get_instance_memory_setting(instance_path: str) -> Optional[str]:
     """The MEMORY value from an instance's docker-compose.yml, e.g. "2G"."""
     try:
         with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
-            services = (yaml.safe_load(f) or {}).get("services", {})
+            services = (instance_compose.read_yaml(f) or {}).get("services", {})
         mc_config = services.get("mc") or list(services.values())[0]
         env = mc_config.get("environment", {})
         if isinstance(env, list):
@@ -338,14 +503,88 @@ def get_instance_memory_setting(instance_path: str) -> Optional[str]:
         return None
 
 @app.get("/api/resources")
-def get_resource_usage():
+async def get_resource_usage():
     """Live CPU and RAM usage per running instance, plus totals across all instances."""
+    return await shared_docker_check(read_resource_usage)
+
+def read_resource_usage() -> dict:
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
     instances = list_instances()
-    allocated = {inst.id: resource_usage.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
+    allocated = {inst.id: server_memory.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
+
+@app.get("/api/system/disk")
+async def get_disk_space():
+    """Free space for servers and backups. Apart from /api/resources, so it works without Docker."""
+    return await shared_docker_check(read_disk_space, threads=_disk_threads, slow=DISK_SLOW)
+
+def read_disk_space() -> dict:
+    return disk_space.overview(SERVERS_DIR, backups.backup_root())
+
+@app.get("/api/instances/{instance_id}/disk")
+async def get_instance_disk_use(instance_id: str):
+    """What one server takes up. Asked for the selected server only, because measuring reads its whole folder."""
+    return await shared_docker_check(read_instance_disk_use, instance_id, threads=_disk_threads, slow=DISK_SLOW)
+
+def read_instance_disk_use(instance_id: str) -> dict:
+    path = get_instance_path(instance_id)
+    return {"server": disk_space.folder_size(path, (backups.BACKUPS_DIR_NAME,)), "backups": backups.archives_size(path)}
+
+@app.get("/api/system/memory-check")
+def check_server_memory(memory: Optional[str] = None, instance_id: Optional[str] = None):
+    if memory is not None and not MEMORY_RE.fullmatch(memory.strip()):
+        raise HTTPException(status_code=422, detail="Use a memory size such as 4G or 3072M.")
+    client = get_docker_client()
+    if not client:
+        raise HTTPException(status_code=503, detail="Docker client not initialized")
+    running = resource_usage.running_instances(client, [inst.id for inst in list_instances()])
+    return resource_usage.memory_check(running, memory, instance_id)
+
+
+def docker_host_memory() -> Optional[int]:
+    """Memory the Docker daemon's host has, in bytes, or None when Docker can't say."""
+    client = get_docker_client()
+    if not client:
+        return None
+    try:
+        return client.info().get("MemTotal") or None
+    except Exception:
+        return None
+
+@app.get("/api/modpacks/memory")
+async def suggest_modpack_memory(source: str, project: str, version: str):
+    """RAM to suggest for a new server from this modpack version (#284)."""
+    host_memory = await asyncio.to_thread(docker_host_memory)
+    try:
+        async with httpx.AsyncClient(headers=modpacks.HEADERS) as client:
+            if source == "modrinth":
+                counts = await memory_advice.modrinth_pack(client, url_segment(version, "modpack version"))
+            elif source == "curseforge":
+                if not cf_api_key():
+                    raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+                counts = await memory_advice.curseforge_pack(
+                    client, CF_API_BASE, cf_api_headers(),
+                    cf_numeric_id(project, "project"), cf_numeric_id(version, "file"))
+            else:
+                raise HTTPException(status_code=400, detail="Source must be modrinth or curseforge.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Couldn't read the modpack to suggest RAM: {e}")
+    return memory_advice.suggest(counts[0], counts[1], host_memory)
+
+@app.get("/api/instances/{instance_id}/memory")
+def suggest_instance_memory(instance_id: str):
+    """The server's RAM setting, and RAM to suggest from the mods it has installed (#284)."""
+    path = get_instance_path(instance_id)
+    mods_dir = get_instance_mods_dir(instance_id, create=False)
+    mods = 0
+    if os.path.isdir(mods_dir) and not is_plugin_server(read_compose_env(path).get("TYPE")):
+        mods = sum(1 for e in os.scandir(mods_dir) if e.is_file() and e.name.lower().endswith(".jar"))
+    return {**memory_advice.suggest(mods, None, docker_host_memory()),
+            "current": get_instance_memory_setting(path)}
 
 @app.get("/api/groups")
 def list_groups():
@@ -365,9 +604,7 @@ class RenameGroupRequest(BaseModel):
 @app.post("/api/instances/{instance_id}/group")
 def set_instance_group(instance_id: str, req: SetGroupRequest):
     path = get_instance_path(instance_id)
-    meta = get_instance_meta(path)
-    meta["group"] = req.group
-    save_instance_meta(path, meta)
+    save_instance_meta(path, {"group": req.group})
     return {"id": instance_id, "group": req.group}
 
 @app.delete("/api/groups/{group_name}")
@@ -382,10 +619,8 @@ def delete_group(group_name: str):
 
     for entry in os.scandir(SERVERS_DIR):
         if entry.is_dir():
-            meta = get_instance_meta(entry.path)
-            if meta.get("group") == group_name:
-                meta["group"] = "No group"
-                save_instance_meta(entry.path, meta)
+            if (get_instance_meta(entry.path).get("group") == group_name
+                    and save_instance_meta(entry.path, {"group": "No group"}, only_if={"group": group_name})):
                 count += 1
     return {"message": f"Group dissolved. {count} instances moved to 'No group'.", "count": count}
 
@@ -401,25 +636,103 @@ def rename_group(group_name: str, req: RenameGroupRequest):
 
     for entry in os.scandir(SERVERS_DIR):
         if entry.is_dir():
-            meta = get_instance_meta(entry.path)
-            if meta.get("group") == group_name:
-                meta["group"] = req.new_name
-                save_instance_meta(entry.path, meta)
+            if (get_instance_meta(entry.path).get("group") == group_name
+                    and save_instance_meta(entry.path, {"group": req.new_name}, only_if={"group": group_name})):
                 count += 1
     return {"message": f"Group renamed. {count} instances updated.", "count": count}
 
 @app.get("/api/instances/{instance_id}/status")
 async def get_instance_status(instance_id: str):
     """Pull real running status of the Docker containers for an instance."""
+    status = dict(await shared_docker_check(read_instance_status, instance_id))
+    # Left out until it's looked up, and None if that failed. This never waits for the lookup.
+    public = public_address.known()
+    if public:
+        status["public_ip"] = public.best
+    # The address Bedrock players join on: the Bedrock Address setting, else the public IP
+    if status["bedrock_port"]:
+        custom = bedrock_address_setting()
+        if custom or public:
+            status["bedrock_address"] = custom or public.ipv4
+    return status
+
+# The dashboard asks for every server's status and resources every few seconds. The checks have
+# their own few threads, so a Docker that stops answering can't use up the ones other requests need (#317).
+STATUS_TIMEOUT = 10
+_status_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="server-status")
+_docker_checks: Dict[tuple, Tuple[asyncio.Future, float]] = {}
+# Apart from those, so a network disk that hangs doesn't hold up server statuses. A server that takes
+# longer than the time limit to measure is still measured, for the next request.
+_disk_threads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="disk-space")
+DISK_SLOW = "Reading the disk is taking too long."
+
+async def shared_docker_check(func, *args, threads: ThreadPoolExecutor = _status_threads,
+                              slow: str = "Docker didn't answer in time while checking server status."):
+    """Run a check in a thread. Requests that arrive during the same check share its answer.
+
+    They also share its deadline. Browsers open only 6 connections, so if each new request waited
+    the full time on a stuck Docker, they'd leave none for the rest of the dashboard.
+    """
+    loop = asyncio.get_running_loop()
+    key = (func.__name__, *args)
+    check, deadline = _docker_checks.get(key, (None, 0))
+    if check is None or check.get_loop() is not loop:
+        check, deadline = loop.run_in_executor(threads, func, *args), loop.time() + STATUS_TIMEOUT
+        _docker_checks[key] = check, deadline
+
+        def forget(done: asyncio.Future):
+            if _docker_checks.get(key, (None,))[0] is done:
+                del _docker_checks[key]
+            # Marks an error as seen when every request gave up waiting
+            if not done.cancelled():
+                done.exception()
+        check.add_done_callback(forget)
+    try:
+        return await asyncio.wait_for(asyncio.shield(check), max(deadline - loop.time(), 0))
+    except TimeoutError as e:
+        raise HTTPException(status_code=504, detail=slow) from e
+
+def instance_containers(instance_id: str, every_project: bool = False) -> list:
+    """A server's containers, running or not, from the first of its possible projects that has any.
+
+    With every_project, from all of them: a project from before names were lowercased can exist
+    next to the current one.
+    """
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
 
-    for project in instance_compose.project_names(instance_id):
-        filters = {"label": f"com.docker.compose.project={project}"}
-        containers = client.containers.list(all=True, filters=filters)
-        if containers:
-            break
+    containers = []
+    try:
+        for project in instance_compose.project_names(instance_id):
+            filters = {"label": f"com.docker.compose.project={project}"}
+            containers += client.containers.list(all=True, filters=filters)
+            if containers and not every_project:
+                break
+    except (docker.errors.DockerException, OSError) as e:
+        print(f"Couldn't list containers for {instance_id}: {e}")
+        raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running.") from e
+    return containers
+
+# "Done (5.123s)! For help, type "help"". Installers print a plain "Done!" long before that.
+JAVA_READY = re.compile(r"Done \([\d.,]+ ?s\)!")
+
+# The last run (console_stream.run_id) in which each server was seen to finish starting
+_ready_runs: Dict[str, str] = {}
+
+def _started_earlier(instance_id: str, containers: list) -> bool:
+    """Whether a running server finished starting before the part of its log that status reads."""
+    for c in containers:
+        if c.status != "running":
+            continue
+        # The images' health check pings the server. It covers runs that began before Isopod did.
+        health = ((c.attrs.get("State") or {}).get("Health") or {}).get("Status")
+        if health == "healthy" or _ready_runs.get(instance_id) == console_stream.run_id(c):
+            return True
+    return False
+
+def read_instance_status(instance_id: str) -> dict:
+    containers = instance_containers(instance_id)
 
     is_running = any(c.status == "running" for c in containers)
     
@@ -432,28 +745,29 @@ async def get_instance_status(instance_id: str):
     if is_running:
         startup_status = "Starting..."
         try:
-            # Check most recent logs for Minecraft heartbeats
+            # Only this run's log: after a crash the same container still has the last run's "Done"
+            started = max(((c.attrs.get("State") or {}).get("StartedAt") or "" for c in containers if c.status == "running"))
+            since = ["--since", started] if started else []
             log_result = subprocess.run(
-                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", "mc"),
+                instance_compose.command(get_instance_path(instance_id), "logs", "--tail=200", *since, "mc"),
                 cwd=get_instance_path(instance_id),
                 capture_output=True, text=True, timeout=5
             )
             stdout = log_result.stdout
             lines = stdout.splitlines()
             for line in reversed(lines):
-                # Check for stopping / shutdown first (most recent event)
                 if any(x in line for x in ["Stopping server", "Stopping the server", "Closing Server"]):
-                    is_ready = False
                     startup_status = "Stopping..."
                     break
-                # Check for online / ready
-                if "Done (" in line or "Done!" in line or bedrock.READY_MARKER in line:
+                if JAVA_READY.search(line) or bedrock.READY_MARKER in line:
                     is_ready = True
                     startup_status = "Online"
                     startup_percent = 100
                     break
+            # Once it's ready or stopping, a chat message about downloading something means nothing
+            progress = [] if startup_percent or startup_status == "Stopping..." else lines
+            for line in reversed(progress):
                 # Parse logs for startup state
-                import re
                 m = re.search(r"Preparing spawn area:\s*(\d+)%", line)
                 if m:
                     pct = int(m.group(1))
@@ -481,7 +795,12 @@ async def get_instance_status(instance_id: str):
                     startup_percent = 10
                     break
         except: pass
+        if not is_ready and startup_status != "Stopping..." and _started_earlier(instance_id, containers):
+            is_ready = True
+            startup_status = "Online"
+            startup_percent = 100
         if is_ready:
+            _ready_runs.update({instance_id: console_stream.run_id(c) for c in containers if c.status == "running"})
             started = [autopause.parse_started_at(c.attrs.get("State", {}).get("StartedAt")) for c in containers if c.status == "running"]
             is_paused = autopause.is_sleeping(get_instance_path(instance_id), max((t for t in started if t), default=None))
             if is_paused:
@@ -498,14 +817,16 @@ async def get_instance_status(instance_id: str):
     port = 25565
     bedrock_port = None
     server_type = "VANILLA"
-    last_online = 0
+    modpack_loader = None
+    last_online = None
+    modpack_update = None
     try:
         path = get_instance_path(instance_id)
         # Try to pull version from docker-compose.yml
         compose_path = os.path.join(path, "docker-compose.yml")
         if os.path.exists(compose_path):
            with open(compose_path, 'r') as f:
-               cdata = yaml.safe_load(f)
+               cdata = instance_compose.read_yaml(f)
                services = cdata.get("services", {})
                # Support both top-level services or nested keys
                mc_config = services.get("mc") or list(services.values())[0]
@@ -519,6 +840,8 @@ async def get_instance_status(instance_id: str):
                    env = env_dict
                version = env.get("VERSION", "Unknown") if isinstance(env, dict) else "Unknown"
                server_type = (env.get("TYPE") or "VANILLA").upper() if isinstance(env, dict) else "VANILLA"
+               if server_type == "MODRINTH":
+                   modpack_loader = env.get("ISOPOD_MODPACK_LOADER") or None
                
                # Extract port
                ports = mc_config.get("ports", [])
@@ -526,13 +849,12 @@ async def get_instance_status(instance_id: str):
                    p_str = str(ports[0]).split(":")[0]
                    port = int(p_str)
                bedrock_port = bedrock.bedrock_port(mc_config)
-        
-        # Last online from docker-compose.yml mod date
-        last_online = os.path.getmtime(compose_path)
+               if isinstance(env, dict):
+                   modpack_update = modpacks.cached_update(os.path.join(path, "data"), env.get("MODRINTH_MODPACK"), env.get("MODRINTH_VERSION") or None)
+
+        last_online = time.time() if is_running else last_active(path, containers)
     except Exception as e:
         print(f"Error parsing compose for status: {e}")
-
-    public_ip = await get_public_ip()
 
     container_info = []
     for c in containers:
@@ -545,10 +867,12 @@ async def get_instance_status(instance_id: str):
 
     pending_snapshot = None
     crash = None
+    backup_failure = None
     try:
         instance_path = get_instance_path(instance_id)
         pending_snapshot = current_pending_snapshot(instance_path, containers, is_ready)
         crash = current_crash_state(instance_path, containers, is_running)
+        backup_failure = backups.current_failure(get_instance_meta(instance_path))
     except HTTPException:
         pass
     if crash and crash["state"] == "crashed":
@@ -558,6 +882,21 @@ async def get_instance_status(instance_id: str):
     elif crash and crash["state"] == "restarting":
         startup_status = "Restarting after crash..."
 
+    try:
+        operation = server_operations.current(get_instance_path(instance_id))
+    except HTTPException:
+        operation = None
+    if operation and operation.kind == "start" and not is_running:
+        # No container yet, for as long as the image takes to download
+        is_running = True
+        crash = None
+        startup_status = operation.detail or "Starting..."
+        startup_percent = 0
+    elif operation and operation.kind in ("stop", "kill") and is_running:
+        is_ready = is_paused = False
+        startup_status = "Stopping..."
+        startup_percent = 0
+
     return {
         "instance_id": instance_id,
         "is_running": is_running,
@@ -566,17 +905,32 @@ async def get_instance_status(instance_id: str):
         "is_paused": is_paused,
         "pending_snapshot": pending_snapshot,
         "crash": crash,
+        # The last scheduled backup's time and error if it failed; drives the Backup Failed badge
+        "backup_failure": backup_failure,
         "version": version,
         "type": server_type,
+        # What a Modrinth modpack runs on, if known
+        "modpack_loader": modpack_loader,
         "port": port,
         # UDP port Bedrock players join on (the game port itself on a Bedrock server); None without cross-play
         "bedrock_port": bedrock_port,
-        "public_ip": public_ip,
+        # When it last ran: now if it's running, None if it never did
         "last_online": last_online,
         "containers": container_info,
         "startup_status": startup_status,
-        "startup_percent": startup_percent
+        "startup_percent": startup_percent,
+        # A newer modpack version from the update cache, or None; drives the Update Available badge
+        "modpack_update": modpack_update,
     }
+
+def default_java_image(env: dict) -> str:
+    """The itzg image a Java server with this environment gets when it has none."""
+    version = env.get("VERSION", "")
+    if version and version.lower() != "latest":
+        # The same tag a new server for this version gets
+        return server_hardening.java_image(get_java_tag_for_mc_version(version) or "java21")
+    return server_hardening.java_image("latest")
+
 
 def repair_compose_service(instance_path: str) -> List[str]:
     """Restore the keys a server can't run without, if its docker-compose.yml lost them.
@@ -588,30 +942,26 @@ def repair_compose_service(instance_path: str) -> List[str]:
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     try:
         with open(compose_path, "r") as f:
-            config = yaml.safe_load(f) or {}
+            stored = yaml.safe_load(f) or {}
+            config = instance_compose.environment_values(stored, encode=False)
     except (OSError, yaml.YAMLError):
         return []
-    service = (config.get("services") or {}).get("mc")
+    services = config.get("services") if isinstance(config, dict) else None
+    service = services.get("mc") if isinstance(services, dict) else None
     # The image sorts first of the keys a torn save drops, so a file that still has one is
     # whole, and anything else it lacks was left out on purpose.
     if not isinstance(service, dict) or service.get("build") or str(service.get("image") or "").strip():
+        if instance_compose.environment_values(config, encode=True) != stored:
+            instance_compose.write_yaml(compose_path, config)
         return []
 
     env = env_as_dict(service.get("environment"))
     is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
-    version = env.get("VERSION", "")
-    if is_bedrock_server:
-        image = bedrock.BEDROCK_IMAGE
-    elif version and version.lower() != "latest":
-        # The same tag a new server for this version gets
-        image = f"itzg/minecraft-server:{get_java_tag_for_mc_version(version) or 'java21'}"
-    else:
-        image = "itzg/minecraft-server"
+    image = server_hardening.pin_image(bedrock.BEDROCK_IMAGE, True) if is_bedrock_server else default_java_image(env)
     defaults = {
         "image": image,
         "container_name": f"isopod_{os.path.basename(instance_path)}",
         "volumes": ["./data:/data"],
-        "dns": ["8.8.8.8", "1.1.1.1"],
         "restart": "unless-stopped",
     }
     if is_bedrock_server:
@@ -626,7 +976,7 @@ def repair_compose_service(instance_path: str) -> List[str]:
         port = game_ports(is_bedrock_server)["port"]
         if port is not None:
             target = f"{bedrock.BEDROCK_CONTAINER_PORT}/udp" if is_bedrock_server else "25565"
-            service["ports"] = [f"{port}:{target}"]
+            service["ports"] = bedrock.with_signaling_ports([f"{port}:{target}"])
             restored.append("ports")
     if restored:
         instance_compose.write_yaml(compose_path, config)
@@ -634,18 +984,132 @@ def repair_compose_service(instance_path: str) -> List[str]:
     return restored
 
 
+def repair_install_settings(config: dict) -> List[str]:
+    """Fix the environment settings older versions gave a server that stop it installing or starting.
+
+    Changes config in place, keeping the environment's list or mapping form. Returns the keys it changed.
+    """
+    service = ((config or {}).get("services") or {}).get("mc")
+    if not isinstance(service, dict):
+        return []
+    raw_env = service.get("environment")
+    env = env_as_dict(raw_env)
+    image = service.get("image")
+    variant = server_hardening.java_variant(image) if isinstance(image, str) else None
+    changed = []
+    # 1.16 servers made before #284 got Java 8, which crashes older Forge 1.16.5 builds
+    if (isinstance(image, str) and server_hardening.JAVA_REPO in image and variant == "java8"
+            and str(env.get("VERSION", "")).startswith("1.16")):
+        image = service["image"] = server_hardening.java_image("java11")
+        variant = "java11"
+        changed.append("image")
+    changed += curseforge_installs.repair_env(env, variant)
+    # A Java server out of heap could hang instead of exiting (#284)
+    is_java = isinstance(image, str) and server_hardening.JAVA_REPO in image
+    if is_java and crashes.exit_on_oom(env):
+        changed.append("JVM_XX_OPTS")
+    if changed:
+        if isinstance(raw_env, dict):
+            service["environment"] = env
+        else:
+            service["environment"] = [f"{k}={v}" for k, v in env.items()]
+    return changed
+
+
+def validate_start_compose(config, path: str) -> None:
+    services = config.get("services") if isinstance(config, dict) else None
+    if (not isinstance(services, dict) or set(services) != {"mc"}
+            or set(config) - {"services", "version"} or not isinstance(services["mc"], dict)):
+        raise HTTPException(status_code=400, detail="Expected a Compose file with only the mc service.")
+    service = services["mc"]
+    env = service.get("environment") or {}
+    if not isinstance(env, (dict, list)):
+        raise HTTPException(status_code=400, detail="Invalid Compose environment.")
+    is_bedrock = bedrock.is_bedrock(env_as_dict(env).get("TYPE"))
+    if not exported_compose.allowed_image(service.get("image"), is_bedrock):
+        raise HTTPException(status_code=400, detail="The Compose image must be the supported itzg image for this server type.")
+    if service.get("volumes") != ["./data:/data"] or os.path.islink(os.path.join(path, "data")):
+        raise HTTPException(status_code=400, detail="The server's only volume must be ./data:/data using its own data directory.")
+    # Reject directives such as build or extends that could replace the checked
+    # image or introduce other mounts when Compose loads the service.
+    supported = {"image", "container_name", "ports", "environment", "volumes", "restart",
+                 "dns", "stdin_open", "tty", "user", "cap_drop", "cap_add", "security_opt",
+                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit", "logging"}
+    if set(service) - supported:
+        raise HTTPException(status_code=400, detail="The server's Compose file contains unsupported service settings.")
+    # Another driver could send the log to any address, or let it grow until the disk is full
+    if "logging" in service and service["logging"] != server_hardening.log_limit():
+        raise HTTPException(status_code=400, detail="The server's Compose file has its own logging settings, which Isopod "
+                            "doesn't support. Remove the logging section from docker-compose.yml and start the server again.")
+
+
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
+    return await start_server(instance_id)
+
+async def start_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
+    with server_operations.operation(path, "start", expected_stops=expected_stops) as operation:
+        return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
+
+def _compose_up(path: str, config: dict, operation: server_operations.Operation) -> subprocess.CompletedProcess:
+    operation.raise_if_cancelled()
+    # The server runs as its own user and can't chown /data itself (#237)
+    server_hardening.prepare_data_dir(os.path.join(path, "data"))
+    timeout = server_operations.START_TIMEOUT
+    if not _images_present(config):
+        operation.detail = "Downloading server image..."
+        timeout = server_operations.START_WITH_DOWNLOAD_TIMEOUT
+    return server_operations.run(
+        instance_compose.command(path, "up", "-d", from_stdin=True),
+        # config holds settings as typed; Compose gets them escaped, as on disk (#289)
+        input=yaml.safe_dump(instance_compose.environment_values(config, encode=True)),
+        cwd=path, timeout=timeout, op=operation, doing="starting the server")
+
+def _images_present(config: dict) -> bool:
+    """Whether Docker has every image the server needs. False when it can't say."""
+    client = get_docker_client()
+    if not client:
+        return False
+    try:
+        for service in config["services"].values():
+            client.images.get(service["image"])
+        return True
+    except Exception:
+        return False
+
+async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
+    # Everything that waits comes before the Compose file is read. From there to the last repair
+    # no other async handler can run, so a config save that arrives meanwhile is never overwritten.
+    advertise_address = await bedrock_advertise_address()
+    await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     repair_compose_service(path)
 
-    with open(compose_path, "r") as f:
-        config = yaml.safe_load(f)
+    try:
+        with open(compose_path) as f:
+            config = instance_compose.read_yaml(f)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise HTTPException(status_code=400, detail="Cannot read the server's Compose file.") from exc
+    validate_start_compose(config, path)
+    # Servers made before #237 pick up the hardening and their own RCON password here
+    if server_hardening.apply_to_compose(config):
+        instance_compose.write_yaml(compose_path, config)
+    # Older servers' CurseForge excludes and Java 8 options stopped them installing or starting (#182)
+    if repair_install_settings(config):
+        instance_compose.write_yaml(compose_path, config)
+    # Bedrock servers and cross-play move to NetherNet and learn the address players use (#176)
+    mc_service = (config.get("services") or {}).get("mc")
+    if isinstance(mc_service, dict) and (bedrock.apply_transport(mc_service, advertise_address)
+                                         | bedrock.repair_allow_list(mc_service)):
+        instance_compose.write_yaml(compose_path, config)
     
     services = config.get("services", {})
     if not services:
         raise HTTPException(status_code=400, detail="No services found in compose file")
+    # Saving other ports while it starts doesn't free the ones this start is about to use
+    operation.ports = {port for service in services.values() for mapping in service.get("ports") or []
+                       if (port := bedrock.host_port(mapping)) is not None}
         
     first_service = list(services.keys())[0]
     raw_env = services[first_service].get("environment", {})
@@ -676,10 +1140,8 @@ async def start_instance(instance_id: str):
             
         instance_compose.write_yaml(compose_path, config)
 
-    mc_version = env.get("VERSION", "1.20.4")
-    
     m_ids_str = env.get("RESOURCE_PACKS_MODRINTH", "")
-    pack_list_key = f"{m_ids_str}|{mc_version}"
+    pack_problems: List[str] = []
     
     if m_ids_str:
         cache_dir = os.path.join(SERVERS_DIR, ".cache", "resource_packs")
@@ -691,6 +1153,13 @@ async def start_instance(instance_id: str):
         last_key = ""
         if os.path.exists(hash_file):
             with open(hash_file, "r") as f: last_key = f.read().strip()
+
+        set_version = env.get("VERSION")
+        mc_version = await real_mc_version(set_version or "latest", instance_mod_loader(env))
+        pack_list_key = f"{m_ids_str}|{mc_version}"
+        if not mc_version and str(set_version or "latest").strip().lower() == "latest" and last_key.rpartition("|")[0] == m_ids_str:
+            # The newest release couldn't be looked up; the bundle from before is still the best one
+            pack_list_key = last_key
             
         if pack_list_key != last_key:
             print(f"--- Bundling Needed for {instance_id} ---")
@@ -698,82 +1167,90 @@ async def start_instance(instance_id: str):
             m_ids = [i.strip() for i in m_ids_str.split(",") if URL_SEGMENT_RE.fullmatch(i.strip())]
             
             try:
-                async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
-                    downloaded_zips = []
-                    for mid in m_ids:
-                        url = await rp.get_latest_version_url(client, "modrinth", mid, mc_version)
-                        if url:
-                            z_path = os.path.join(cache_dir, f"{mid}.zip")
-                            if await rp.download_file(client, url, z_path):
+                async with httpx.AsyncClient(timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE, follow_redirects=True) as client:
+                    # A folder of its own: another server can be downloading the same pack for another version
+                    with tempfile.TemporaryDirectory(dir=cache_dir) as staging:
+                        downloaded_zips = []
+                        for mid in m_ids:
+                            z_path = os.path.join(staging, f"{mid}.zip")
+                            try:
+                                await rp.download_pack(client, mid, mc_version, z_path)
                                 downloaded_zips.append(z_path)
+                            except rp.PackError as e:
+                                pack_problems.append(f"{mid}: {e}")
 
-                    if downloaded_zips:
-                        bundle_path = os.path.join(cache_dir, f"bundle_{cache_key}.zip")
-                        rp.merge_resource_packs(downloaded_zips, bundle_path)
-                        public_url, sha1 = await rp.upload_to_mcpacks(bundle_path)
-                        if public_url and sha1:
-                            env["RESOURCE_PACK"] = public_url
-                            env["RESOURCE_PACK_SHA1"] = sha1
-                            env["RESOURCE_PACK_ID"] = "" # Clear legacy
-                            # Save back to compose so it persists
-                            config['services'][first_service]['environment'] = env
-                            instance_compose.write_yaml(compose_path, config)
-                            # Update cache key
-                            with open(hash_file, "w") as f: f.write(pack_list_key)
+                        # Without one of them, players keep the bundle from before until a start where all of them work
+                        if downloaded_zips and not pack_problems:
+                            bundle_path = os.path.join(cache_dir, f"bundle_{cache_key}.zip")
+                            rp_budget = content_limits.ArchiveBudget(
+                                max_members=content_limits.RESOURCE_PACK_MAX_MEMBERS,
+                                max_member_bytes=content_limits.RESOURCE_PACK_MAX_MEMBER_BYTES,
+                                max_total_bytes=content_limits.RESOURCE_PACK_MAX_EXPANDED_BYTES,
+                                deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                                label="Resource pack bundle",
+                            )
+                            await content_limits.run_bounded(
+                                lambda: rp.merge_resource_packs(downloaded_zips, bundle_path, budget=rp_budget),
+                                timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                                budget=rp_budget,
+                                pool="extract",
+                            )
+                            public_url, sha1 = await rp.upload_to_mcpacks(bundle_path)
+                            if public_url and sha1:
+                                env["RESOURCE_PACK"] = public_url
+                                env["RESOURCE_PACK_SHA1"] = sha1
+                                env["RESOURCE_PACK_ID"] = "" # Clear legacy
+                                config['services'][first_service]['environment'] = env
+                                # Save back to compose so it persists, unless other packs were saved meanwhile
+                                saved = read_compose_env(path)
+                                if (saved.get("RESOURCE_PACKS_MODRINTH", ""), str(saved.get("VERSION"))) == (m_ids_str, str(set_version)):
+                                    set_compose_env(path, {k: env[k] for k in ("RESOURCE_PACK", "RESOURCE_PACK_SHA1", "RESOURCE_PACK_ID")})
+                                    # Update cache key
+                                    with open(hash_file, "w") as f: f.write(pack_list_key)
+                            else:
+                                pack_problems.append("mcpacks.dev didn't take the upload that makes them available to players.")
+            except content_limits.ContentLimitError as e:
+                raise HTTPException(status_code=e.status_code, detail=f"Resource pack bundling failed: {e}")
             except Exception as e:
                 print(f"Bundling failed during start: {e}")
+                pack_problems.append(str(e) or type(e).__name__)
 
-    # Sync whitelist and ops files from User Management schema before starting (Bedrock keeps its own allowlist.json)
-    if not bedrock.is_bedrock(env.get("TYPE")):
-        try:
-            users, _ = get_instance_users_internal(instance_id)
-            data_dir = os.path.join(path, "data")
-            os.makedirs(data_dir, exist_ok=True)
-            wl_path = os.path.join(data_dir, "whitelist.json")
-            if not os.path.exists(wl_path) or os.path.getsize(wl_path) == 0:
-                wl_entries = [{"uuid": u["uuid"] or "", "name": u["name"]} for u in users if u.get("whitelisted") and u.get("active")]
-                with open(wl_path, "w") as f:
-                    json.dump(wl_entries, f, indent=2)
-            # Repair entries saved with undashed UUIDs, which Minecraft ignores
-            for access_file in ("whitelist.json", "ops.json"):
-                access_path = os.path.join(data_dir, access_file)
-                if not os.path.exists(access_path):
-                    continue
-                with open(access_path, "r") as f:
-                    entries = json.load(f)
-                if not isinstance(entries, list):
-                    continue
-                changed = False
-                for entry in entries:
-                    if isinstance(entry, dict) and isinstance(entry.get("uuid"), str) and entry["uuid"] != format_uuid(entry["uuid"]):
-                        entry["uuid"] = format_uuid(entry["uuid"])
-                        changed = True
-                if changed:
-                    with open(access_path, "w") as f:
-                        json.dump(entries, f, indent=2)
-        except Exception as e:
-            print(f"Error syncing user management on start: {e}")
+    # Sync whitelist/allowlist and operator files from users.json before starting so removed
+    # operators stay removed even if a running server failed live deop and rewrote disk files on stop (#224).
+    pending_users = get_instance_meta(path).get(user_sync.META_KEY)
+    reconcile_user_files_for_start(instance_id, path, env)
 
     # Starting by hand acknowledges any crash and re-arms the watchdog
     save_instance_meta(path, {"last_crash": None, "crash_loop_halted": None})
 
-    # Start all services
-    result = subprocess.run(instance_compose.command(path, "up", "-d"), cwd=path, capture_output=True, text=True)
+    result = await server_operations.run_start(operation, _compose_up, path, config, operation)
     if result.returncode != 0:
         raw_lines = [l.strip() for l in result.stderr.splitlines() if l.strip()]
         err_lines = [l for l in raw_lines if not any(k in l for k in ["Downloading", "Extracting", "Waiting", "Pulling fs layer", "Verifying Checksum", "Download complete", "Pull complete"])]
         clean_err = "\n".join(err_lines).strip() or "\n".join(raw_lines[-5:]).strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
+    record_active(path, time.time())
+    # The fresh container boots from the reconciled files and environment, clearing pending live sync.
+    # A change saved while it was starting came too late for that, so it stays pending.
+    save_instance_meta(path, {user_sync.META_KEY: None}, only_if={user_sync.META_KEY: pending_users})
+    if pack_problems:
+        return {"message": "Started", "warning": "The server started, but its resource packs weren't updated. Isopod tries again "
+                                                 "at the next start.\n" + "\n".join(pack_problems)}
     return {"message": "Started"}
 
 @app.post("/api/instances/{instance_id}/stop")
 def stop_instance(instance_id: str):
+    return stop_server(instance_id)
+
+def stop_server(instance_id: str, expected_stops: Optional[int] = None):
     path = get_instance_path(instance_id)
-    # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
-    autopause.wake(path)
-    repair_compose_service(path)
-    # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
-    result =subprocess.run(instance_compose.command(path, "down"), cwd=path, capture_output=True, text=True)
+    with server_operations.operation(path, "stop", interrupts=("start", "copy"), expected_stops=expected_stops) as operation:
+        # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
+        autopause.wake(path)
+        repair_compose_service(path)
+        # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
+        result = server_operations.run(instance_compose.command(path, "down"), cwd=path, op=operation,
+                                       timeout=server_operations.STOP_TIMEOUT, doing="stopping the server")
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -782,10 +1259,18 @@ def stop_instance(instance_id: str):
 @app.post("/api/instances/{instance_id}/kill")
 def kill_instance(instance_id: str):
     path = get_instance_path(instance_id)
-    # A killed container exits non-zero; this keeps it from showing as crashed
-    save_instance_meta(path, {"manual_stop_at": time.time()})
-    repair_compose_service(path)
-    result = subprocess.run(instance_compose.command(path, "kill"), cwd=path, capture_output=True, text=True)
+    with server_operations.operation(path, "kill", interrupts=("start", "stop"), alongside=("copy",)) as operation:
+        # A killed container exits non-zero; this keeps it from showing as crashed
+        try_save_instance_meta(path, {"manual_stop_at": time.time()})
+        repair_compose_service(path)
+        result = server_operations.run(instance_compose.command(path, "kill"), cwd=path, op=operation,
+                                       timeout=server_operations.KILL_TIMEOUT, doing="killing the server")
+        # A start that was called off may not have made a container yet, and Compose can't kill nothing
+        if result.returncode != 0 and "start" in operation.interrupted:
+            left = server_operations.run(instance_compose.command(path, "ps", "--all", "--quiet"), cwd=path, op=operation,
+                                         timeout=server_operations.KILL_TIMEOUT, doing="checking the server")
+            if left.returncode == 0 and not left.stdout.strip():
+                return {"message": "Killed"}
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
@@ -799,7 +1284,7 @@ def get_config(instance_id: str):
         raise HTTPException(status_code=404, detail="docker-compose.yml not found")
         
     with open(compose_path, "r") as f:
-        config = yaml.safe_load(f)
+        config = instance_compose.read_yaml(f)
         
     services = config.get("services", {})
     if not services:
@@ -830,7 +1315,7 @@ pending_game_ports = set()
 
 
 def used_host_ports(exclude=None):
-    ports = pending_game_ports.copy()
+    ports = pending_game_ports | server_operations.reserved_ports(exclude)
     if not os.path.isdir(SERVERS_DIR):
         return ports
     for entry in os.scandir(SERVERS_DIR):
@@ -838,7 +1323,7 @@ def used_host_ports(exclude=None):
             continue
         try:
             with open(os.path.join(entry.path, "docker-compose.yml")) as stream:
-                compose = yaml.safe_load(stream) or {}
+                compose = instance_compose.read_yaml(stream) or {}
             for service in compose.get("services", {}).values():
                 for mapping in service.get("ports") or []:
                     port = bedrock.host_port(mapping)
@@ -896,7 +1381,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         raise HTTPException(status_code=404, detail="docker-compose.yml not found")
         
     with open(compose_path, "r") as f:
-        config = yaml.safe_load(f)
+        config = instance_compose.read_yaml(f)
         
     services = config.get("services", {})
     snapshot = None
@@ -905,8 +1390,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         old_env = env_as_dict(list(services.values())[0].get("environment"))
         # The server downloads CURSEFORGE_FILES itself. Compose fills the key in, so the file never holds the secret.
         # Added before comparing: the dashboard's copy of the config may not have it, and that isn't a change.
-        if CF_API_KEY and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
-            new_config.environment["CF_API_KEY"] = "${CF_API_KEY}"
+        if cf_api_key() and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
+            new_config.environment["CF_API_KEY"] = instance_compose.CF_API_KEY_REF
         reason = describe_update(old_env, new_config.environment)
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
@@ -918,9 +1403,16 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             if any(bedrock.host_port(mapping) == new_config.port for mapping in mappings[1:]):
                 raise HTTPException(409, "Another listener on this instance already uses that port.")
             mappings[0] = f"{new_config.port}:{str(mappings[0]).split(':', 1)[-1]}"
+            service["ports"] = bedrock.with_signaling_ports(mappings)
         # A blank image leaves Compose unable to start or stop the server (#255)
-        if new_config.image.strip():
+        if new_config.image.strip() and new_config.image.strip() != service.get("image"):
+            # Any other image could mount Isopod's own files (#259)
+            if not exported_compose.allowed_image(new_config.image, bedrock.is_bedrock(new_config.environment.get("TYPE"))):
+                raise HTTPException(status_code=400, detail="The image must be itzg/minecraft-server, or itzg/minecraft-bedrock-server for a Bedrock server.")
             service['image'] = new_config.image.strip()
+        bad_names = [k for k in new_config.environment if not exported_compose.ENV_NAME_RE.fullmatch(k)]
+        if bad_names:
+            raise HTTPException(status_code=400, detail=f"Environment variable names can only use letters, digits and underscores: {', '.join(bad_names)}")
         if new_config.restart_policy is not None:
             if new_config.restart_policy not in crashes.RESTART_POLICIES:
                 raise HTTPException(status_code=400, detail="Restart policy must be always, on-failure, or never.")
@@ -930,6 +1422,14 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         if "EULA" not in env and "EULA" in old_env:
             env["EULA"] = old_env["EULA"]
         is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
+        # Server Settings values the user changed. Unchanged ones may be other forms itzg
+        # accepts too, like MODE=0, so they're left alone.
+        known = {f["env"] for f in server_properties.fields(is_bedrock_server)}
+        try:
+            server_properties.validate(
+                {k: v for k, v in env.items() if k in known and v != old_env.get(k)}, is_bedrock_server)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         if not is_bedrock_server:
             if env.get("MODRINTH_ALLOWED_VERSION_TYPE") == "release,beta,alpha" or "MODRINTH_ALLOWED_VERSION_TYPE" not in env:
                 env["MODRINTH_ALLOWED_VERSION_TYPE"] = "alpha"
@@ -977,11 +1477,37 @@ def get_bedrock_users(path: str, env: dict) -> Tuple[List[dict], bool]:
     data_dir = os.path.join(path, "data")
     os.makedirs(data_dir, exist_ok=True)
     users_file = os.path.join(data_dir, "users.json")
-    users, changed = bedrock_users.load_users(bedrock_users.read_json_list(users_file), data_dir, env)
-    if users and (changed or not os.path.exists(users_file)):
+    pending = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    ignore_allowlist = list(pending.get("removed_allowlist_names") or [])
+    for cmd in pending.get("pending_commands") or ():
+        verb, target = user_sync._bedrock_cmd_target(cmd)
+        if verb == "allowlist remove" and target:
+            ignore_allowlist.append(target)
+
+    saved: List[dict] = []
+    users_file_present = False
+    if os.path.exists(users_file):
         try:
-            with open(users_file, "w") as f:
-                json.dump(users, f, indent=2)
+            with safe_files.open_file(users_file) as f:
+                raw = json.load(f)
+            if isinstance(raw, list):
+                saved = raw
+                users_file_present = True
+        except (OSError, ValueError):
+            saved = []
+
+    if users_file_present and not saved and not bedrock_users.split_env_list(env.get("ALLOW_LIST_USERS")) and not bedrock_users.split_env_list(env.get("OPS")):
+        return [], bedrock_users.allow_list_enabled(env)
+
+    users, changed = bedrock_users.load_users(
+        saved,
+        data_dir,
+        env,
+        ignore_allowlist_names=ignore_allowlist,
+    )
+    if users and (changed or not users_file_present):
+        try:
+            safe_files.write_json(users_file, users)
         except OSError as e:
             print(f"Error writing users.json: {e}")
     return users, bedrock_users.allow_list_enabled(env)
@@ -1005,7 +1531,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             services = config.get("services", {})
             if services:
                 first_service = list(services.keys())[0]
@@ -1027,13 +1553,15 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
             print(f"Error reading docker-compose.yml for user config: {e}")
             
     users = {}
+    users_file_present = False
     
-    # 1. Primary source of truth: users.json
+    # 1. Primary source of truth: users.json (remains authoritative even when empty)
     if os.path.exists(users_file):
         try:
-            with open(users_file, "r") as f:
+            with safe_files.open_file(users_file) as f:
                 saved_users = json.load(f)
                 if isinstance(saved_users, list):
+                    users_file_present = True
                     for u in saved_users:
                         if isinstance(u, dict) and "name" in u:
                             users[u["name"].lower()] = {
@@ -1047,11 +1575,11 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
         except Exception as e:
             print(f"Error reading users.json: {e}")
             
-    # 2. Secondary source: construct from ops.json & whitelist.json if users.json absent
-    if not users:
+    # 2. Secondary source: construct from ops.json & whitelist.json only if users.json is absent
+    if not users_file_present:
         if os.path.exists(ops_path):
             try:
-                with open(ops_path, "r") as f:
+                with safe_files.open_file(ops_path) as f:
                     ops_data = json.load(f)
                     if isinstance(ops_data, list):
                         for entry in ops_data:
@@ -1070,7 +1598,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
                 
         if os.path.exists(whitelist_path):
             try:
-                with open(whitelist_path, "r") as f:
+                with safe_files.open_file(whitelist_path) as f:
                     wl_data = json.load(f)
                     if isinstance(wl_data, list):
                         for entry in wl_data:
@@ -1094,49 +1622,49 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
                 print(f"Error reading whitelist.json: {e}")
                 
     # 3. Data Migration / Backward Compatibility:
-    # If legacy WHITELIST environment variables exist in docker-compose.yml, migrate them into users schema
+    # If users.json does not exist yet and legacy WHITELIST/OPS env vars exist in docker-compose.yml,
+    # migrate them into the users schema. Never override an authoritative users.json (including empty []).
     migrated_any = False
-    for name in legacy_whitelist_names:
-        key = name.lower()
-        if key not in users:
-            users[key] = {
-                "name": name,
-                "uuid": None,
-                "level": 0,
-                "is_op": False,
-                "whitelisted": True,
-                "active": True
-            }
-            migrated_any = True
-        else:
-            if not users[key]["whitelisted"]:
-                users[key]["whitelisted"] = True
+    if not users_file_present:
+        for name in legacy_whitelist_names:
+            key = name.lower()
+            if key not in users:
+                users[key] = {
+                    "name": name,
+                    "uuid": None,
+                    "level": 0,
+                    "is_op": False,
+                    "whitelisted": True,
+                    "active": True
+                }
                 migrated_any = True
+            else:
+                if not users[key]["whitelisted"]:
+                    users[key]["whitelisted"] = True
+                    migrated_any = True
 
-    for name in legacy_op_names:
-        key = name.lower()
-        if key not in users:
-            users[key] = {
-                "name": name,
-                "uuid": None,
-                "level": 4,
-                "is_op": True,
-                "whitelisted": False,
-                "active": True
-            }
-            migrated_any = True
+        for name in legacy_op_names:
+            key = name.lower()
+            if key not in users:
+                users[key] = {
+                    "name": name,
+                    "uuid": None,
+                    "level": 4,
+                    "is_op": True,
+                    "whitelisted": False,
+                    "active": True
+                }
+                migrated_any = True
 
     user_list = list(users.values())
     
     # Persist migrated schema so future requests and active user access are guaranteed
-    if (not os.path.exists(users_file) or migrated_any) and user_list:
+    if (not users_file_present or migrated_any) and user_list:
         try:
-            with open(users_file, "w") as f:
-                json.dump(user_list, f, indent=2)
+            safe_files.write_json(users_file, user_list)
             if not os.path.exists(whitelist_path):
                 wl_to_write = [{"uuid": u["uuid"] or "", "name": u["name"]} for u in user_list if u.get("whitelisted") and u.get("active")]
-                with open(whitelist_path, "w") as f:
-                    json.dump(wl_to_write, f, indent=2)
+                safe_files.write_json(whitelist_path, wl_to_write)
         except Exception as e:
             print(f"Error persisting users.json after migration: {e}")
             
@@ -1235,9 +1763,160 @@ def get_minecraft_uuid(username: str) -> str:
     return f"{hex_str[:8]}-{hex_str[8:12]}-{hex_str[12:16]}-{hex_str[16:20]}-{hex_str[20:]}"
 
 
+def _read_json_list_file(path: str) -> List[dict]:
+    if not os.path.exists(path):
+        return []
+    try:
+        data = safe_files.read_json(path)
+        return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _reconcile_java_access_files(
+    data_dir: str,
+    users: List[dict],
+    removed_op_names: Iterable[str] = (),
+    removed_whitelist_names: Iterable[str] = (),
+) -> None:
+    """Reconcile whitelist.json and ops.json from users.json while preserving unmanaged in-game additions.
+
+    Any player currently managed in users.json is written according to users.json.
+    Any player explicitly tracked in removed_op_names / removed_whitelist_names is stripped
+    even if they were deleted from users.json and the server rewrote stale files on shutdown.
+    Unmanaged entries (e.g. players opped or whitelisted in-game) are preserved with dashed UUIDs.
+    """
+    managed_names = {str(u.get("name") or "").lower() for u in users if u.get("name")}
+    removed_ops = {str(n).lower() for n in removed_op_names if n}
+    removed_wl = {str(n).lower() for n in removed_whitelist_names if n}
+
+    whitelist_data: List[dict] = []
+    seen_wl = set()
+    for entry in _read_json_list_file(os.path.join(data_dir, "whitelist.json")):
+        name = str(entry.get("name") or "").strip()
+        key = name.lower()
+        if not name or key in managed_names or key in removed_wl or key in seen_wl:
+            continue
+        raw_uuid = entry.get("uuid") or ""
+        whitelist_data.append({
+            "uuid": format_uuid(raw_uuid) if isinstance(raw_uuid, str) and raw_uuid else "",
+            "name": name,
+        })
+        seen_wl.add(key)
+
+    ops_data: List[dict] = []
+    seen_ops = set()
+    for entry in _read_json_list_file(os.path.join(data_dir, "ops.json")):
+        name = str(entry.get("name") or "").strip()
+        key = name.lower()
+        if not name or key in managed_names or key in removed_ops or key in seen_ops:
+            continue
+        raw_uuid = entry.get("uuid") or ""
+        level = entry.get("level")
+        ops_data.append({
+            "uuid": format_uuid(raw_uuid) if isinstance(raw_uuid, str) and raw_uuid else "",
+            "name": name,
+            "level": level if isinstance(level, int) and level > 0 else 4,
+            "bypassesPlayerLimit": bool(entry.get("bypassesPlayerLimit", False)),
+        })
+        seen_ops.add(key)
+
+    for u in users:
+        name = u.get("name")
+        if not name or u.get("active", True) is False:
+            continue
+        key = name.lower()
+        raw_uuid = u.get("uuid") or ""
+        uuid = format_uuid(raw_uuid) if raw_uuid else ""
+        if u.get("whitelisted") and key not in seen_wl:
+            whitelist_data.append({"uuid": uuid, "name": name})
+            seen_wl.add(key)
+        level = u.get("level") or 0
+        if (u.get("is_op") or level > 0) and key not in seen_ops:
+            ops_data.append({
+                "uuid": uuid,
+                "name": name,
+                "level": level if level > 0 else 4,
+                "bypassesPlayerLimit": False,
+            })
+            seen_ops.add(key)
+
+    safe_files.write_json(os.path.join(data_dir, "whitelist.json"), whitelist_data)
+    safe_files.write_json(os.path.join(data_dir, "ops.json"), ops_data)
+
+
+def _pending_java_removed_ops(pending: dict) -> List[str]:
+    names = list(pending.get("removed_op_names") or [])
+    for cmd in pending.get("pending_commands") or ():
+        if isinstance(cmd, str) and cmd.startswith("deop "):
+            target = cmd[5:].strip()
+            if target:
+                names.append(target)
+    return names
+
+
+def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> None:
+    """Reconcile on-disk access files from users.json before a server starts (#224).
+
+    When a live deop/allowlist command failed on a running server, the server can rewrite
+    ops.json or permissions.json with stale in-memory operators on shutdown. Reconciling
+    from users.json plus explicit pending removals ensures saved removals stay removed
+    after restart while preserving unmanaged in-game additions.
+    """
+    data_dir = os.path.join(path, "data")
+    users_file = os.path.join(data_dir, "users.json")
+    pending = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+        if bedrock.is_bedrock(env.get("TYPE")):
+            if os.path.exists(users_file):
+                users, _ = get_bedrock_users(path, env)
+                removed_xuids = pending.get("removed_op_xuids") or []
+                bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
+            return
+
+        if os.path.exists(users_file):
+            users, _ = get_instance_users_internal(instance_id)
+            _reconcile_java_access_files(
+                data_dir,
+                users,
+                removed_op_names=_pending_java_removed_ops(pending),
+                removed_whitelist_names=pending.get("removed_whitelist_names") or (),
+            )
+            return
+
+        users, _ = get_instance_users_internal(instance_id)
+        wl_path = os.path.join(data_dir, "whitelist.json")
+        if not os.path.exists(wl_path) or os.path.getsize(wl_path) == 0:
+            wl_entries = [
+                {"uuid": format_uuid(u["uuid"]) if u.get("uuid") else "", "name": u["name"]}
+                for u in users if u.get("whitelisted") and u.get("active")
+            ]
+            safe_files.write_json(wl_path, wl_entries)
+        # Repair entries saved with undashed UUIDs, which Minecraft ignores
+        for access_file in ("whitelist.json", "ops.json"):
+            access_path = os.path.join(data_dir, access_file)
+            if not os.path.exists(access_path):
+                continue
+            with safe_files.open_file(access_path) as f:
+                entries = json.load(f)
+            if not isinstance(entries, list):
+                continue
+            changed = False
+            for entry in entries:
+                if isinstance(entry, dict) and isinstance(entry.get("uuid"), str) and entry["uuid"] != format_uuid(entry["uuid"]):
+                    entry["uuid"] = format_uuid(entry["uuid"])
+                    changed = True
+            if changed:
+                safe_files.write_json(access_path, entries)
+    except Exception as e:
+        print(f"Error syncing user management on start: {e}")
+
+
 @app.put("/api/instances/{instance_id}/users")
+@one_player_change_at_a_time
 def update_instance_users(
-    instance_id: str, 
+    instance_id: str,
     payload: Union[UpdateUsersPayload, List[WhitelistUser]] = Body(...),
     whitelist_enabled: Optional[bool] = None,
     response: Response = None
@@ -1257,41 +1936,67 @@ def update_instance_users(
     users_file = os.path.join(data_dir, "users.json")
     whitelist_path = os.path.join(data_dir, "whitelist.json")
     ops_path = os.path.join(data_dir, "ops.json")
-    
-    # Read existing ops to know who was previously opped
-    old_ops = set()
+
+    # Collect previously opped and whitelisted players so removals are tracked explicitly
+    old_ops: Dict[str, str] = {}
+    old_whitelisted: Dict[str, str] = {}
     if os.path.exists(ops_path):
         try:
-            with open(ops_path, "r") as f:
+            with safe_files.open_file(ops_path) as f:
                 ops_data_old = json.load(f)
                 if isinstance(ops_data_old, list):
                     for entry in ops_data_old:
-                        if isinstance(entry, dict) and "name" in entry:
-                            old_ops.add(entry["name"].lower())
+                        if isinstance(entry, dict) and entry.get("name"):
+                            old_ops[entry["name"].lower()] = entry["name"]
         except Exception as e:
             print(f"Error reading existing ops.json: {e}")
-            
+    if os.path.exists(whitelist_path):
+        try:
+            with safe_files.open_file(whitelist_path) as f:
+                wl_data_old = json.load(f)
+                if isinstance(wl_data_old, list):
+                    for entry in wl_data_old:
+                        if isinstance(entry, dict) and entry.get("name"):
+                            old_whitelisted[entry["name"].lower()] = entry["name"]
+        except Exception as e:
+            print(f"Error reading existing whitelist.json: {e}")
+    if os.path.exists(users_file):
+        try:
+            with safe_files.open_file(users_file) as f:
+                saved_old = json.load(f)
+                if isinstance(saved_old, list):
+                    for entry in saved_old:
+                        if isinstance(entry, dict) and entry.get("name") and entry.get("active", True):
+                            if entry.get("is_op") or (entry.get("level") or 0) > 0:
+                                old_ops.setdefault(entry["name"].lower(), entry["name"])
+                            if entry.get("whitelisted"):
+                                old_whitelisted.setdefault(entry["name"].lower(), entry["name"])
+        except Exception as e:
+            print(f"Error reading existing users.json: {e}")
+
     whitelist_data = []
     ops_data = []
     full_users_data = []
-    
+
     whitelist_names = []
     ops_names = []
-    
+
     for u in users:
-        name = u.name
+        name = (u.name or "").strip()
         uuid = u.uuid
         level = u.level
         is_op = u.is_op
         whitelisted = u.whitelisted
         active = u.active
-        
+
         if not name:
             continue
-            
+        if not players.is_valid_name(name):
+            raise HTTPException(status_code=400, detail=f'"{name}" isn\'t a valid Minecraft username.')
+
         # Minecraft silently drops whitelist/ops entries whose UUID lacks dashes
         uuid = format_uuid(uuid) if uuid else get_minecraft_uuid(name)
-            
+
         full_users_data.append({
             "name": name,
             "uuid": uuid,
@@ -1300,7 +2005,7 @@ def update_instance_users(
             "whitelisted": whitelisted,
             "active": active
         })
-            
+
         # Only active users are written to access files
         if active and whitelisted:
             whitelist_data.append({
@@ -1308,7 +2013,7 @@ def update_instance_users(
                 "name": name
             })
             whitelist_names.append(name)
-            
+
         if active and (is_op or level > 0):
             ops_data.append({
                 "uuid": uuid or "",
@@ -1317,47 +2022,44 @@ def update_instance_users(
                 "bypassesPlayerLimit": False
             })
             ops_names.append(name)
-            
+
     # Write users.json (Single source of truth)
     try:
-        with open(users_file, "w") as f:
-            json.dump(full_users_data, f, indent=2)
+        safe_files.write_json(users_file, full_users_data)
     except Exception as e:
-        print(f"Error writing users.json: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to write users.json: {str(e)}")
 
     # Write whitelist.json
     try:
-        with open(whitelist_path, "w") as f:
-            json.dump(whitelist_data, f, indent=2)
+        safe_files.write_json(whitelist_path, whitelist_data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write whitelist.json: {str(e)}")
-        
+
     # Write ops.json
     try:
-        with open(ops_path, "w") as f:
-            json.dump(ops_data, f, indent=2)
+        safe_files.write_json(ops_path, ops_data)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write ops.json: {str(e)}")
-        
+
     # Also update environment in docker-compose.yml to keep it in sync
     compose_path = os.path.join(path, "docker-compose.yml")
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             services = config.get("services", {})
             if services:
                 first_service_name = list(services.keys())[0]
                 service = services[first_service_name]
                 env = service.get("environment", {})
-                
+
                 # The server image turns the whitelist on whenever WHITELIST is non-empty, even
                 # with ENABLE_WHITELIST=false, so leave it empty while the whitelist is off.
                 # whitelist.json and users.json still hold the names.
                 wl_str = "" if wl_enabled is False else ",".join(whitelist_names)
                 ops_str = ",".join(ops_names)
                 wl_val = "true" if wl_enabled else "false"
-                
+
                 if isinstance(env, list):
                     new_env = []
                     found_wl = False
@@ -1388,61 +2090,59 @@ def update_instance_users(
                     if wl_enabled is not None:
                         env["ENABLE_WHITELIST"] = wl_val
                     service["environment"] = env
-                    
+
             instance_compose.write_yaml(compose_path, config)
         except Exception as e:
             print(f"Error syncing environment variables to docker-compose.yml: {e}")
-            
-    # If container is running, execute commands to sync whitelist and ops
-    is_running = False
-    client = get_docker_client()
-    if client:
-        try:
-            c_name = f"isopod_{instance_id}"
-            c = client.containers.get(c_name)
-            is_running = c.status == "running"
-        except: pass
-        
-    if is_running:
-        # Toggle whitelist mode in live server if changed
-        if wl_enabled is not None:
-            cmd_toggle = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"whitelist {'on' if wl_enabled else 'off'}")
-            try:
-                subprocess.run(cmd_toggle, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON whitelist toggle failed: {e}")
-                
-        # 1. Reload Whitelist. Skipped while the whitelist is off: with enforce-whitelist set,
-        # vanilla's reload kicks everyone missing from whitelist.json even when it isn't in use.
-        if wl_enabled is not False:
-            cmd_wl = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", "whitelist reload")
-            try:
-                subprocess.run(cmd_wl, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON whitelist reload failed: {e}")
-            
-        # 2. Deop players who are no longer ops
-        new_ops_lower = {n.lower() for n in ops_names}
-        for name in old_ops:
-            if name not in new_ops_lower:
-                cmd_deop = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"deop {name}")
-                try:
-                    subprocess.run(cmd_deop, cwd=path, capture_output=True, text=True, timeout=5)
-                except Exception as e:
-                    print(f"RCON deop failed for {name}: {e}")
-                    
-        # 3. Op players who are now ops
-        for name in ops_names:
-            cmd_op = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", f"op {name}")
-            try:
-                subprocess.run(cmd_op, cwd=path, capture_output=True, text=True, timeout=5)
-            except Exception as e:
-                print(f"RCON op failed for {name}: {e}")
-            
+
+    # Check live RCON results on a running server and record actionable pending state on failure (#224)
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    new_ops_lower = {n.lower() for n in ops_names}
+    new_wl_lower = {n.lower() for n in whitelist_names}
+    removed_op_names = [
+        name for name in list(old_ops.values()) + _pending_java_removed_ops(prior_sync)
+        if name and name.lower() not in new_ops_lower
+    ]
+    removed_whitelist_names = [
+        name for name in list(old_whitelisted.values()) + list(prior_sync.get("removed_whitelist_names") or [])
+        if name and name.lower() not in new_wl_lower
+    ]
+
+    commands = user_sync.java_commands_for_save(
+        old_ops.values(),
+        ops_names,
+        wl_enabled,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    running, status_error = probe_instance_running(path)
+    failures: List[dict] = []
+    if running is True:
+        failures = user_sync.run_java_commands(path, commands)
+
+    prior_restart_only = bool(prior_sync.get("restart_only"))
+    prior_restart_reason = prior_sync.get("restart_reason")
+    keep_removals = running is None or bool(failures) or (running is True and prior_restart_only)
+    sync_state = user_sync.build_sync_state(
+        running=running,
+        failures=failures,
+        restart_only=prior_restart_only if running is not False else False,
+        restart_reason=prior_restart_reason if prior_restart_only else None,
+        removed_op_names=removed_op_names if keep_removals else [],
+        removed_whitelist_names=removed_whitelist_names if keep_removals else [],
+        pending_commands=commands if running is None else [],
+        status_error=status_error,
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+
     if response and wl_enabled is not None:
         response.headers["X-Whitelist-Enabled"] = "true" if wl_enabled else "false"
 
-    return {"message": "Users updated successfully", "whitelist_enabled": wl_enabled}
+    return {
+        "message": sync_state["summary"],
+        "whitelist_enabled": wl_enabled,
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
 
 
 def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Optional[bool], response: Optional[Response]):
@@ -1456,10 +2156,21 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    new_op_xuids = {u["xuid"] for u in bedrock_users.operators(new_users) if u.get("xuid")}
+    removed_xuids = sorted(
+        (set(prior_sync.get("removed_op_xuids") or []) | set(bedrock_users.removed_operator_xuids(old_users, new_users)))
+        - new_op_xuids
+    )
+    new_allowed_lower = {u["name"].lower() for u in bedrock_users.allowed(new_users)}
+    removed_allowlist_names = [
+        name for name in [u["name"] for u in bedrock_users.allowed(old_users)] + list(prior_sync.get("removed_allowlist_names") or [])
+        if name and name.lower() not in new_allowed_lower
+    ]
+
     try:
-        with open(os.path.join(data_dir, "users.json"), "w") as f:
-            json.dump(new_users, f, indent=2)
-        bedrock_users.write_access_files(data_dir, new_users, old_users)
+        safe_files.write_json(os.path.join(data_dir, "users.json"), new_users)
+        bedrock_users.write_access_files(data_dir, new_users, old_users, removed_xuids=removed_xuids)
     except OSError as e:
         print(f"Error writing Bedrock access files: {e}")
         raise HTTPException(status_code=500, detail="Couldn't save the allowlist files.")
@@ -1468,17 +2179,189 @@ def update_bedrock_users(path: str, users: List[WhitelistUser], wl_enabled: Opti
     set_compose_env(path, env_updates)
 
     # Players who aren't online can't be opped live; OPS applies to them on the next start
-    commands = bedrock_users.live_commands(old_users, old_enabled, new_users, enabled)
-    running = is_instance_running(path)
-    if commands and running:
-        for command in commands:
-            ok, output = bedrock.send_command(path, command)
-            if not ok:
-                print(f"Bedrock command '{command}' failed: {output}")
+    commands = user_sync.bedrock_commands_with_pending(
+        bedrock_users.live_commands(old_users, old_enabled, new_users, enabled),
+        new_users,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    running, status_error = probe_instance_running(path)
+    failures: List[dict] = []
+    restart_cmds: List[dict] = []
+    if commands and running is True:
+        failures, restart_cmds = user_sync.run_bedrock_commands(path, commands)
+
+    allowlist_toggled = enabled != old_enabled
+    prior_restart_only = bool(prior_sync.get("restart_only"))
+    restart_only = bool(running is not False and (prior_restart_only or allowlist_toggled or bool(restart_cmds)))
+    restart_reason = user_sync.merge_restart_reasons(
+        prior_sync.get("restart_reason") if prior_restart_only else None,
+        "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." if allowlist_toggled else None,
+        "Offline Bedrock operator changes require a server restart to apply." if restart_cmds else None,
+    )
+    keep_removals = running is None or bool(failures) or restart_only
+    sync_state = user_sync.build_sync_state(
+        running=running,
+        failures=failures,
+        restart_only=restart_only,
+        restart_reason=restart_reason,
+        is_bedrock=True,
+        removed_op_xuids=removed_xuids if keep_removals else [],
+        removed_allowlist_names=removed_allowlist_names if keep_removals else [],
+        pending_commands=commands if running is None else [],
+        status_error=status_error,
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
 
     if response:
         response.headers["X-Whitelist-Enabled"] = "true" if enabled else "false"
-    return {"message": "Users updated successfully", "whitelist_enabled": enabled, "environment": env_updates, "restart_required": running and enabled != old_enabled}
+    return {
+        "message": sync_state["summary"],
+        "whitelist_enabled": enabled,
+        "environment": env_updates,
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
+
+
+@app.get("/api/instances/{instance_id}/users/sync")
+def get_instance_users_sync(instance_id: str):
+    """Report whether saved player permissions are synced live or still pending retry/restart (#224)."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    is_br = bedrock.is_bedrock(env.get("TYPE"))
+    running, status_error = probe_instance_running(path)
+    pending = get_instance_meta(path).get(user_sync.META_KEY)
+    prior = pending if isinstance(pending, dict) else {}
+    if running is None:
+        return user_sync.build_sync_state(
+            running=None,
+            failures=[],
+            restart_only=bool(prior.get("restart_only")),
+            restart_reason=prior.get("restart_reason"),
+            is_bedrock=is_br,
+            removed_op_xuids=prior.get("removed_op_xuids") or [],
+            removed_op_names=prior.get("removed_op_names") or [],
+            removed_whitelist_names=prior.get("removed_whitelist_names") or [],
+            removed_allowlist_names=prior.get("removed_allowlist_names") or [],
+            pending_commands=prior.get("pending_commands") or [],
+            status_error=status_error,
+        )
+    if running is False:
+        return user_sync.build_sync_state(running=False, failures=[], is_bedrock=is_br)
+    if prior.get("status") in (user_sync.STATUS_PENDING_RETRY, user_sync.STATUS_RESTART_REQUIRED):
+        return prior
+    return user_sync.build_sync_state(running=True, failures=[], is_bedrock=is_br)
+
+
+@app.post("/api/instances/{instance_id}/users/sync")
+@one_player_change_at_a_time
+def reconcile_instance_users_sync(instance_id: str):
+    """Safely retry live permission synchronization and reconcile access files from users.json (#224)."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    is_br = bedrock.is_bedrock(env.get("TYPE"))
+    data_dir = os.path.join(path, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    prior_sync = get_instance_meta(path).get(user_sync.META_KEY) or {}
+    removed_xuids = prior_sync.get("removed_op_xuids") or []
+    removed_op_names = _pending_java_removed_ops(prior_sync)
+    removed_wl_names = prior_sync.get("removed_whitelist_names") or []
+    removed_al_names = prior_sync.get("removed_allowlist_names") or []
+    running, status_error = probe_instance_running(path)
+
+    if is_br:
+        users, enabled = get_bedrock_users(path, env)
+        bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
+        if running is None:
+            sync_state = user_sync.build_sync_state(
+                running=None,
+                failures=[],
+                restart_only=bool(prior_sync.get("restart_only")),
+                restart_reason=prior_sync.get("restart_reason"),
+                is_bedrock=True,
+                removed_op_xuids=removed_xuids,
+                removed_allowlist_names=removed_al_names,
+                pending_commands=prior_sync.get("pending_commands") or [],
+                status_error=status_error,
+            )
+            save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+            return {"message": sync_state["summary"], "restart_required": sync_state["restart_required"], "live_sync": sync_state}
+        if running is False:
+            sync_state = user_sync.build_sync_state(running=False, failures=[], is_bedrock=True)
+            save_instance_meta(path, {user_sync.META_KEY: None})
+            return {"message": sync_state["summary"], "restart_required": False, "live_sync": sync_state}
+        commands = user_sync.bedrock_commands_for_reconcile(users, prior_pending=prior_sync.get("pending_commands"))
+        failures, restart_cmds = user_sync.run_bedrock_commands(path, commands) if commands else ([], [])
+        prior_restart_only = bool(prior_sync.get("restart_only"))
+        restart_only = prior_restart_only or bool(restart_cmds)
+        restart_reason = user_sync.merge_restart_reasons(
+            prior_sync.get("restart_reason") if prior_restart_only else None,
+            "Offline Bedrock operator changes require a server restart to apply." if restart_cmds else None,
+        )
+        keep_removals = bool(failures) or restart_only
+        sync_state = user_sync.build_sync_state(
+            running=True,
+            failures=failures,
+            restart_only=restart_only,
+            restart_reason=restart_reason,
+            is_bedrock=True,
+            removed_op_xuids=removed_xuids if keep_removals else [],
+            removed_allowlist_names=removed_al_names if keep_removals else [],
+        )
+        save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+        return {
+            "message": sync_state["summary"],
+            "restart_required": sync_state["restart_required"],
+            "live_sync": sync_state,
+        }
+
+    users, wl_enabled = get_instance_users_internal(instance_id)
+    _reconcile_java_access_files(
+        data_dir,
+        users,
+        removed_op_names=removed_op_names,
+        removed_whitelist_names=removed_wl_names,
+    )
+    if running is None:
+        sync_state = user_sync.build_sync_state(
+            running=None,
+            failures=[],
+            restart_only=bool(prior_sync.get("restart_only")),
+            restart_reason=prior_sync.get("restart_reason"),
+            removed_op_names=removed_op_names,
+            removed_whitelist_names=removed_wl_names,
+            pending_commands=prior_sync.get("pending_commands") or [],
+            status_error=status_error,
+        )
+        save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+        return {"message": sync_state["summary"], "restart_required": sync_state["restart_required"], "live_sync": sync_state}
+    if running is False:
+        sync_state = user_sync.build_sync_state(running=False, failures=[])
+        save_instance_meta(path, {user_sync.META_KEY: None})
+        return {"message": sync_state["summary"], "restart_required": False, "live_sync": sync_state}
+
+    commands = user_sync.java_commands_for_reconcile(
+        users,
+        wl_enabled,
+        prior_pending=prior_sync.get("pending_commands"),
+    )
+    failures = user_sync.run_java_commands(path, commands) if commands else []
+    prior_restart_only = bool(prior_sync.get("restart_only"))
+    keep_removals = bool(failures) or prior_restart_only
+    sync_state = user_sync.build_sync_state(
+        running=True,
+        failures=failures,
+        restart_only=prior_restart_only,
+        restart_reason=prior_sync.get("restart_reason") if prior_restart_only else None,
+        removed_op_names=removed_op_names if keep_removals else [],
+        removed_whitelist_names=removed_wl_names if keep_removals else [],
+    )
+    save_instance_meta(path, {user_sync.META_KEY: user_sync.meta_value(sync_state)})
+    return {
+        "message": sync_state["summary"],
+        "restart_required": sync_state["restart_required"],
+        "live_sync": sync_state,
+    }
 
 
 # ==========================================
@@ -1495,10 +2378,11 @@ def get_legacy_whitelist(instance_id: str, response: Response):
 
 @app.put("/api/instances/{instance_id}/whitelist")
 @app.post("/api/instances/{instance_id}/whitelist")
+@one_player_change_at_a_time
 def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict]], response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
-    current_users, _ = get_instance_users_internal(instance_id)
+    current_users, wl_enabled = get_instance_users_internal(instance_id)
     current_map = {u["name"].lower(): u for u in current_users}
     for item in legacy_users:
         name = item if isinstance(item, str) else item.get("name")
@@ -1518,79 +2402,168 @@ def update_legacy_whitelist(instance_id: str, legacy_users: List[Union[str, dict
                 "active": True
             }
     user_models = [WhitelistUser(**u) for u in current_map.values()]
-    update_instance_users(instance_id, user_models)
-    return {"message": "Legacy whitelist migrated and updated in User Management", "users": list(current_map.values())}
+    result = update_instance_users(instance_id, user_models, whitelist_enabled=wl_enabled)
+    live_sync = result.get("live_sync") or {}
+    return {
+        "message": live_sync.get("summary") or result.get("message") or "Legacy whitelist migrated and updated in User Management",
+        "users": list(current_map.values()),
+        "restart_required": bool(result.get("restart_required")),
+        "live_sync": live_sync,
+    }
 
 
 @app.delete("/api/instances/{instance_id}/whitelist/{user_name}")
+@one_player_change_at_a_time
 def delete_legacy_whitelist_user(instance_id: str, user_name: str, response: Response):
     response.headers["Deprecation"] = "true"
     response.headers["X-Deprecated"] = "This endpoint is deprecated. Use /api/instances/{instance_id}/users instead."
-    current_users, _ = get_instance_users_internal(instance_id)
+    current_users, wl_enabled = get_instance_users_internal(instance_id)
     updated = []
     for u in current_users:
         if u["name"].lower() == user_name.lower():
             u["whitelisted"] = False
         updated.append(WhitelistUser(**u))
-    update_instance_users(instance_id, updated)
-    return {"message": f"User {user_name} unwhitelisted in User Management"}
+    result = update_instance_users(instance_id, updated, whitelist_enabled=wl_enabled)
+    live_sync = result.get("live_sync") or {}
+    return {
+        "message": live_sync.get("summary") or result.get("message") or f"User {user_name} unwhitelisted in User Management",
+        "restart_required": bool(result.get("restart_required")),
+        "live_sync": live_sync,
+    }
 
 
 @app.get("/api/instances/{instance_id}/access/check")
 def check_access_endpoint(instance_id: str, username: str):
     return check_instance_user_access(instance_id, username)
 
+ALLOWED_ICON_FORMATS = {"PNG", "JPEG", "WEBP", "GIF", "BMP", "ICO"}
+
+
+def canonicalize_icon_png(raw_bytes: bytes) -> bytes:
+    """Validate and decode an uploaded image into a canonical 64x64 RGBA PNG (#223).
+
+    Delegates to content_limits.decode_icon_png so allowed image decoders, pre-ICO
+    header/dimension checks, pixel limits, and full decode validation apply uniformly.
+    Raises HTTPException(400/413) on empty, oversized, unsupported, malformed, or
+    decompression-bomb inputs so callers never overwrite existing icons with raw bytes.
+    """
+    try:
+        return content_limits.decode_icon_png(raw_bytes, size=(64, 64), label="Icon")
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+
+
+def _atomic_write_icon_file(target_path: str, payload: bytes) -> None:
+    tmp_path = content_limits._part_path(target_path)
+    try:
+        with open_for_write(tmp_path) as out:
+            out.write(payload)
+        if os.path.islink(target_path):
+            raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        content_limits._cleanup_quietly(tmp_path)
+
+
+def write_instance_icons(path: str, png_bytes: bytes) -> None:
+    """Atomically write validated canonical PNG bytes to icon.png and data/server-icon.png (#223).
+
+    Stages both temp files before replacing either target, rejects symlinks, and restores
+    the previous icon.png if replacing data/server-icon.png fails so prior files stay intact.
+    """
+    icon_path = os.path.join(path, "icon.png")
+    data_dir = os.path.join(path, "data")
+    if os.path.islink(data_dir):
+        raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+    os.makedirs(data_dir, exist_ok=True)
+    mc_icon_path = os.path.join(data_dir, "server-icon.png")
+
+    # Reject symlinks up front so neither icon is half-replaced (#221, #223)
+    if os.path.islink(icon_path) or os.path.islink(mc_icon_path):
+        raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+
+    prior_ui: Optional[bytes] = None
+    if os.path.isfile(icon_path) and not os.path.islink(icon_path):
+        try:
+            with open(icon_path, "rb") as f:
+                prior_ui = f.read()
+        except OSError:
+            prior_ui = None
+
+    tmp_ui = content_limits._part_path(icon_path)
+    tmp_mc = content_limits._part_path(mc_icon_path)
+    ui_replaced = False
+    try:
+        with open_for_write(tmp_ui) as out:
+            out.write(png_bytes)
+        with open_for_write(tmp_mc) as out:
+            out.write(png_bytes)
+
+        if os.path.islink(icon_path) or os.path.islink(mc_icon_path):
+            raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+
+        os.replace(tmp_ui, icon_path)
+        tmp_ui = None
+        ui_replaced = True
+
+        if os.path.islink(mc_icon_path):
+            raise HTTPException(status_code=400, detail="Refusing to overwrite a symlinked icon path.")
+        os.replace(tmp_mc, mc_icon_path)
+        tmp_mc = None
+    except BaseException:
+        if ui_replaced:
+            try:
+                if prior_ui is not None:
+                    _atomic_write_icon_file(icon_path, prior_ui)
+                elif os.path.lexists(icon_path) and not os.path.islink(icon_path):
+                    os.remove(icon_path)
+            except Exception as rollback_err:
+                print(f"Warning: couldn't roll back icon.png after write failure: {rollback_err}")
+        raise
+    finally:
+        content_limits._cleanup_quietly(tmp_ui)
+        content_limits._cleanup_quietly(tmp_mc)
+
+
 @app.post("/api/instances/{instance_id}/icon")
 async def upload_icon(instance_id: str, file: UploadFile = File(...)):
-    """Upload an icon for the instance. Saves for Isopod UI and server-icon.png for Minecraft."""
+    """Upload an icon for the instance. Validates and canonicalizes to 64x64 PNG before replacing."""
     path = get_instance_path(instance_id)
-    
+
+    # Read in bounded chunks so oversized uploads fail before buffering unbounded memory
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > content_limits.MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Icon file is too large (maximum 5 MB).")
+        chunks.append(chunk)
+
     try:
-        from PIL import Image
-        import io
-        
-        # Read the file content
-        content = await file.read()
-        
-        # Open the image and resize to 64x64 PNG
-        img = Image.open(io.BytesIO(content))
-        img = img.convert("RGBA")
-        img = img.resize((64, 64), Image.Resampling.LANCZOS)
-        
-        # Save as icon.png in root (for Isopod)
-        icon_path = os.path.join(path, "icon.png")
-        img.save(icon_path, "PNG")
-        
-        # Save as server-icon.png in data/ (for Minecraft)
-        data_dir = os.path.join(path, "data")
-        os.makedirs(data_dir, exist_ok=True)
-        mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        img.save(mc_icon_path, "PNG")
-            
-    except Exception as e:
-        print(f"Error processing uploaded icon: {e}")
-        # Fallback to copy file without resizing if PIL fails
-        file.file.seek(0)
-        icon_path = os.path.join(path, "icon.png")
-        with open(icon_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        
-        data_dir = os.path.join(path, "data")
-        os.makedirs(data_dir, exist_ok=True)
-        file.file.seek(0)
-        mc_icon_path = os.path.join(data_dir, "server-icon.png")
-        with open(mc_icon_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-                
+        canonical_png = await content_limits.run_bounded(
+            canonicalize_icon_png, b"".join(chunks), timeout=content_limits.DEFAULT_IMAGE_DEADLINE
+        )
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    write_instance_icons(path, canonical_png)
+
     return {"message": "Icon updated", "icon_url": f"/api/instances/{instance_id}/icon"}
 
 @app.get("/api/instances/{instance_id}/icon")
 def get_icon(instance_id: str):
-    """Get the instance icon."""
+    """Get the instance icon as canonical image/png with nosniff."""
     path = get_instance_path(instance_id)
     icon_path = os.path.join(path, "icon.png")
-    if os.path.exists(icon_path):
-        return FileResponse(icon_path)
+    if os.path.exists(icon_path) and not os.path.islink(icon_path):
+        return FileResponse(
+            icon_path,
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
     raise HTTPException(status_code=404, detail="Icon not found")
 
 DEFAULT_SETTINGS = {
@@ -1604,7 +2577,13 @@ DEFAULT_SETTINGS = {
     "defaultWhitelistEnabled": False,
     "defaultWhitelistUsers": [],
     "dockerSocket": "/var/run/docker.sock",
-    "backupsPath": ""
+    "backupsPath": "",
+    # The IP Bedrock players are told to connect to; empty means the public IP (#176)
+    "bedrockAddress": "",
+    # What players on the same network connect to. Empty: the address the dashboard is opened with.
+    "lanAddress": "",
+    # "instance" (Prism Launcher style) or "console" (console on the main page) (#210)
+    "layout": "instance"
 }
 
 def get_backup_root() -> Optional[str]:
@@ -1619,51 +2598,107 @@ def health():
     """Cheap liveness check the dashboard polls to notice a lost connection."""
     return {"ok": True}
 
+HOST_NAME_RE = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*")
+
+def lan_address(value: Any) -> str:
+    """The LAN Address setting, checked: an IP address or a host name that other computers can use."""
+    address = str(value or "").strip().removeprefix("[").removesuffix("]")
+    if not address:
+        return ""
+    try:
+        ip = ipaddress.ip_address(address)
+        usable = not (ip.is_loopback or ip.is_unspecified)
+    except ValueError:
+        # Four numbers that aren't an address are a typo
+        usable = bool(HOST_NAME_RE.fullmatch(address)) and not re.fullmatch(r"[0-9.]+", address) \
+            and not re.fullmatch(r"(.*\.)?localhost", address.lower())
+    if not usable:
+        raise HTTPException(status_code=400, detail="LAN address must be an IP address, like 192.168.1.20, or a name, "
+                                                    "like minecraft.local, that other devices on your network can use. Leave out the port.")
+    return address
+
 @app.get("/api/settings")
 def get_settings():
-    settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
-    if os.path.exists(settings_path):
-        try:
-            with open(settings_path, "r") as f:
-                saved = json.load(f)
-                return {**DEFAULT_SETTINGS, **saved}
-        except Exception:
-            return DEFAULT_SETTINGS.copy()
-    return DEFAULT_SETTINGS.copy()
+    return {**DEFAULT_SETTINGS, **(state_files.read(get_settings_path()) or {})}
 
 @app.put("/api/settings")
 def update_settings(new_settings: Dict[str, Any]):
     backups_path = (new_settings.get("backupsPath") or "").strip()
     if backups_path and not os.path.isabs(backups_path):
         raise HTTPException(status_code=400, detail="Backup folder must be an absolute path.")
-    settings_path = os.path.join(SERVERS_DIR, "isopod_settings.json")
+    if backups_path and os.path.isdir(SERVERS_DIR) and trash.server_around(SERVERS_DIR, backups_path):
+        raise HTTPException(status_code=400, detail="The backup folder can't be inside a server's folder. The server could change it, and deleting the server would remove it.")
+    bedrock_address = str(new_settings.get("bedrockAddress") or "").strip()
+    if bedrock_address and not bedrock.valid_address(bedrock_address):
+        raise HTTPException(status_code=400, detail="Bedrock address must be an IP address, like 192.168.1.20, or empty to use the public IP.")
+    if "lanAddress" in new_settings:
+        new_settings["lanAddress"] = lan_address(new_settings["lanAddress"])
+    if new_settings.get("layout", "instance") not in ("instance", "console"):
+        raise HTTPException(status_code=400, detail="Layout must be instance or console.")
+    if "bedrockAddress" in new_settings:
+        new_settings["bedrockAddress"] = bedrock_address
     os.makedirs(SERVERS_DIR, exist_ok=True)
-    with open(settings_path, "w") as f:
-        json.dump(new_settings, f, indent=4)
+    before, old_root = state_files.read(get_settings_path()) or {}, get_backup_root()
+    state_files.update(get_settings_path(), lambda _: new_settings, indent=4)
+    # From here on, a backup folder that's missing is one that isn't connected
+    root = get_backup_root()
+    if root and root != old_root:
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError as e:
+            state_files.update(get_settings_path(), lambda _: before, indent=4)
+            raise HTTPException(status_code=400, detail=f"Couldn't create the backup folder: {e.strerror or e}.")
     return {"message": "Settings updated"}
+
+class CurseForgeKeyRequest(BaseModel):
+    key: str
+
+
+@app.get("/api/settings/curseforge")
+def get_curseforge_key_status():
+    """Whether a CurseForge API key is set and where from. Never the key itself (#178)."""
+    return cf_key_store.status()
+
+
+@app.put("/api/settings/curseforge")
+async def save_curseforge_key(req: CurseForgeKeyRequest):
+    key = curseforge_key.normalize(req.key)
+    try:
+        curseforge_key.validate_format(key)
+        await curseforge_key.check(key)
+    except curseforge_key.CurseForgeKeyError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    cf_key_store.save(key)
+    return cf_key_store.status()
+
+
+@app.delete("/api/settings/curseforge")
+def remove_curseforge_key():
+    cf_key_store.remove()
+    return cf_key_store.status()
+
 
 # Meta & Mod Proxy Endpoints
 VERSION_MANIFEST_URL = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
 cached_versions = {"time": 0, "data": None}
 # Cache for mod metadata to avoid hitting APIs too hard
 mod_metadata_cache = {} 
-cached_public_ip = {"time": 0, "ip": None}
+public_address = PublicAddress()
 
-async def get_public_ip():
-    global cached_public_ip
-    now = time.time()
-    if cached_public_ip["ip"] and (now - cached_public_ip["time"] < 3600):
-        return cached_public_ip["ip"]
-    
-    try:
-        async with httpx.AsyncClient() as client:
-            res = await client.get("https://api64.ipify.org?format=json")
-            data = res.json()
-            cached_public_ip = {"time": now, "ip": data["ip"]}
-            return data["ip"]
-    except Exception as e:
-        print(f"Error fetching public IP: {e}")
-        return "127.0.0.1" # Fallback
+async def get_public_ipv4() -> Optional[str]:
+    """The public IPv4 address, or None if it can't be looked up."""
+    return (await public_address.get()).ipv4
+
+
+def bedrock_address_setting() -> Optional[str]:
+    custom = str(get_settings().get("bedrockAddress") or "").strip()
+    return custom if custom and bedrock.valid_address(custom) else None
+
+
+async def bedrock_advertise_address() -> Optional[str]:
+    """The IP Bedrock servers tell players to connect to: the Bedrock Address setting, else the public IPv4."""
+    return bedrock_address_setting() or await get_public_ipv4()
+
 
 @app.get("/api/meta/versions")
 async def get_mc_versions():
@@ -1672,11 +2707,46 @@ async def get_mc_versions():
     if cached_versions["data"] and (now - cached_versions["time"] < 3600):
         return cached_versions["data"]
         
-    async with httpx.AsyncClient() as client:
-        res = await client.get(VERSION_MANIFEST_URL)
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(VERSION_MANIFEST_URL)
         data = res.json()
-        cached_versions = {"time": now, "data": data}
-        return data
+        release = data["latest"]["release"]
+        listed = data["versions"]
+        if (res.status_code != 200 or not isinstance(release, str) or not release or not isinstance(listed, list) or not listed
+                or not all(isinstance(v, dict) and isinstance(v.get("id"), str) for v in listed)):
+            raise ValueError(f"unexpected answer ({res.status_code})")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        print(f"Couldn't load the Minecraft version list: {type(e).__name__}: {e}")
+        if cached_versions["data"]:
+            return cached_versions["data"]
+        raise HTTPException(status_code=502, detail="Couldn't load the list of Minecraft versions.") from e
+    cached_versions = {"time": now, "data": data}
+    return data
+
+
+async def real_mc_version(version, server_type: Optional[str] = None) -> str:
+    """The version to look for on Modrinth and CurseForge, which don't know "latest" (#357). That's the newest one
+    the server's software has, which can be behind Minecraft (#371). "" for any version: for snapshots, which hardly
+    any project lists, and when the newest release can't be looked up."""
+    version = str(version or "").strip()
+    if version.lower() in ("", "undefined", "snapshot"):
+        return ""
+    if version.lower() != "latest":
+        return version
+    newest = await server_versions.newest(server_type)
+    if newest:
+        return newest
+    try:
+        return (await asyncio.wait_for(get_mc_versions(), 10))["latest"]["release"]
+    except Exception as e:
+        print(f"Couldn't look up the newest Minecraft release: {type(e).__name__}")
+        return ""
+
+@app.get("/api/meta/latest")
+async def get_latest_version(loader: str = "") -> dict:
+    """The Minecraft version a server of this type runs on `latest`, or "" if nobody knows."""
+    return {"version": await real_mc_version("latest", loader)}
 
 @app.get("/api/meta/loaders/{loader}")
 async def get_loader_versions(loader: str, mc_version: Optional[str] = None, game_version: Optional[str] = None):
@@ -1849,6 +2919,10 @@ def get_java_tag_for_mc_version(mc_version: str) -> str:
                         return "java17"
                     elif minor >= 17:
                         return "java17"
+                    elif minor == 16:
+                        # Forge 1.16.5 before 36.2.26 crashes on Java 8 updates from 8u321 on,
+                        # and every 1.16 loader runs on Java 11 (#284)
+                        return "java11"
                     else:
                         return "java8"
             else:
@@ -1869,36 +2943,6 @@ def get_java_tag_for_mc_version(mc_version: str) -> str:
         return "java17"
     
     return "java21"
-
-def is_client_only_mod(filename: str) -> bool:
-    fn = filename.lower()
-    if fn.endswith(".jar"):
-        fn = fn[:-4]
-    
-    # Normalize: strip all non-alphanumeric chars
-    import re
-    norm = re.sub(r'[^a-z0-9]', '', fn)
-    
-    # Common client-side indicators
-    client_indicators = [
-        "sodium", "rubidium", "embeddium", "iris", "oculus", "modmenu", "continuity",
-        "entityculling", "immediatelyfast", "dynamicfps", "e4mc", "controlify",
-        "reesessodiumoptions", "sodiumextra", "bettergrassify", "cubeswithoutborders",
-        "animatica", "skyboxify", "puzzle", "presencefootsteps", "soundphysics",
-        "borderlessfullscreen", "languagereload", "morechathistory", "mainmenucredits",
-        "crashassistant", "bettermounthud", "capeprovider", "zoomify", "debugify",
-        "fastquit", "nochatreports", "optigui", "litematica", "minihud", "tweakeroo",
-        "lambdynamiclights", "bobby", "distanthorizons", "fancymenu", "konkrete",
-        "controlling", "searchables", "customskinloader", "fabrishot", "perspectivemod",
-        "chunkfade", "shulboxtooltip", "itemphysics", "ambience", "visuality",
-        "skinlayers", "3dskinlayers", "wavesurfer", "legendarytooltips"
-    ]
-    
-    for indicator in client_indicators:
-        if norm.startswith(indicator):
-            return True
-            
-    return False
 
 @app.get("/api/mods/modrinth/{project_id}/versions")
 async def get_modrinth_project_versions(project_id: str):
@@ -1926,37 +2970,6 @@ async def get_modrinth_project_versions(project_id: str):
         raise HTTPException(status_code=502, detail=f"Modrinth API error: {str(e)}")
 
 
-MODPACK_SERVER_TYPES = {"modrinth", "auto_curseforge", "curseforge", "ftba"}
-
-# Plugin server TYPEs -> the Modrinth loader categories whose plugins they can run.
-# Purpur is a Paper fork and runs Paper/Spigot/Bukkit plugins; Folia only runs plugins built for it.
-PLUGIN_SERVER_LOADERS = {
-    "PAPER": ["paper", "spigot", "bukkit"],
-    "PURPUR": ["purpur", "paper", "spigot", "bukkit"],
-    "FOLIA": ["folia"],
-}
-
-# Server TYPE -> the itzg variable that pins its loader version or build (Folia's has no underscore).
-LOADER_VERSION_ENV = {
-    "FABRIC": "FABRIC_LOADER_VERSION",
-    "FORGE": "FORGE_VERSION",
-    "NEOFORGE": "NEOFORGE_VERSION",
-    "QUILT": "QUILT_LOADER_VERSION",
-    "PAPER": "PAPER_BUILD",
-    "PURPUR": "PURPUR_BUILD",
-    "FOLIA": "FOLIABUILD",
-}
-
-def is_plugin_server(server_type: Optional[str]) -> bool:
-    return (server_type or "").upper() in PLUGIN_SERVER_LOADERS
-
-# modrinth.index.json dependency keys -> itzg TYPE loader names
-MRPACK_LOADER_DEPENDENCIES = {
-    "neoforge": "NEOFORGE",
-    "forge": "FORGE",
-    "fabric-loader": "FABRIC",
-    "quilt-loader": "QUILT",
-}
 
 @app.get("/api/mods/curseforge/{project_id}/versions")
 async def get_curseforge_project_versions(project_id: str):
@@ -1989,7 +3002,11 @@ async def get_curseforge_project_versions(project_id: str):
                     })
                 return results
             else:
+                if res.status_code in (401, 403):
+                    raise cf_status_error(res.status_code)
                 raise HTTPException(status_code=res.status_code, detail="Failed to fetch CurseForge versions")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"CurseForge API error: {str(e)}")
 
@@ -2029,7 +3046,7 @@ MRPACK_LOADER_DEPENDENCIES = {
 async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod", only_server_side: bool = True):
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
-    mc_version = None if mc_version == "undefined" or not mc_version else mc_version
+    mc_version = await real_mc_version(mc_version, loader)
     loader = None if loader == "undefined" or not loader else loader
     # Modpack server types (e.g. TYPE=MODRINTH) aren't Modrinth loader categories and would match 0 hits
     if loader and loader.lower() in MODPACK_SERVER_TYPES:
@@ -2062,12 +3079,19 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
         "limit": 120
     }
     
-    async with httpx.AsyncClient() as client:
-        res = await client.get(url, params=params)
-        data = res.json()
-        
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.get(url, params=params, timeout=20.0)
+        if res.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"Modrinth answered with an error ({res.status_code}).")
+        hits = res.json()["hits"]
+        if not isinstance(hits, list):
+            raise ValueError
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        raise HTTPException(status_code=502, detail="Modrinth didn't answer, or its answer couldn't be read.") from e
+
     results = []
-    for item in data.get("hits", []):
+    for item in hits:
         meta_dict = {
             "id": item["slug"], # Using slug as ID for itzg/minecraft-server
             "name": item["title"],
@@ -2151,8 +3175,11 @@ async def cf_newest_file(client: httpx.AsyncClient, project_id: str, mc_version:
             params["modLoaderType"] = loader_type
         res = await client.get(f"{CF_API_BASE}/mods/{project_id}/files", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code} for project {project_id}")
-        files = [f for f in res.json().get("data") or [] if not f.get("isServerPack") and not cf_file_is_client_only(f)]
+            raise cf_status_error(res.status_code, f" for project {project_id}")
+        listed = res.json().get("data")
+        if not isinstance(listed, list):
+            raise HTTPException(status_code=502, detail=f"CurseForge sent an unreadable answer for project {project_id}")
+        files = [f for f in listed if not f.get("isServerPack") and not cf_file_is_client_only(f)]
         if files:
             # ISO 8601 timestamps sort as strings
             return max(files, key=lambda f: f.get("fileDate") or "")
@@ -2190,7 +3217,7 @@ async def cf_required_dependencies(client: httpx.AsyncClient, project_id: str, m
 async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod"):
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
-    mc_version = None if mc_version == "undefined" or not mc_version else mc_version
+    mc_version = await real_mc_version(mc_version, loader)
     loader = None if loader == "undefined" or not loader else loader.upper()
     # Modpack server types (e.g. TYPE=AUTO_CURSEFORGE) aren't loaders and would match nothing
     if loader and loader.lower() in MODPACK_SERVER_TYPES:
@@ -2219,12 +3246,12 @@ async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] =
     params = {k: v for k, v in params.items() if v is not None}
 
     try:
-        if not CF_API_KEY:
-            raise HTTPException(status_code=503, detail="CURSEFORGE_API_KEY is not set")
+        if not cf_api_key():
+            raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
         async with httpx.AsyncClient() as client:
             res = await client.get(f"{CF_API_BASE}/mods/search", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code}")
+            raise cf_status_error(res.status_code)
         data = res.json()
     except HTTPException:
         raise
@@ -2256,8 +3283,12 @@ ICON_URL_RE = re.compile(r"https://(?:cdn\.modrinth\.com|media\.forgecdn\.net)/[
 
 @app.post("/api/instances")
 async def create_instance(req: CreateInstanceRequest):
-    warning = validate_game_port(req.port, bedrock.is_bedrock(req.template))
-    pending_game_ports.add(req.port)
+    def reserve_port() -> Optional[str]:
+        with _publishing:
+            warning = validate_game_port(req.port, bedrock.is_bedrock(req.template))
+            pending_game_ports.add(req.port)
+            return warning
+    warning = await asyncio.to_thread(reserve_port)
     try:
         result = await _create_instance(req)
         if warning:
@@ -2271,18 +3302,38 @@ async def _create_instance(req):
     # Validate before creating files or making any outbound request.
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    if req.memory and not MEMORY_RE.fullmatch(req.memory.strip()):
+        raise HTTPException(status_code=400, detail=MEMORY_INVALID)
+    try:
+        properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
     cf_file_id = (cf_numeric_id(req.modpack_version, "file")
                   if req.cf_id is not None and req.modpack_version is not None else None)
+    req.name = typed_server_name(req.name)
     slug = generate_slug(req.name)
     path = instance_dir(slug)
     if path is None:
         raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
-    if os.path.exists(path):
-        raise HTTPException(status_code=400, detail="Instance with similar name already exists")
-        
-    os.makedirs(path, exist_ok=True)
+    def reserve_name() -> None:
+        with _publishing:
+            if os.path.exists(path):
+                raise HTTPException(status_code=400, detail="Instance with similar name already exists")
+            os.makedirs(path)
+    await asyncio.to_thread(reserve_name)
+    try:
+        await asyncio.to_thread(save_instance_meta, path, {"name": req.name, "group": req.group or "No group", LAST_ACTIVE: 0})
+        return await _set_up_new_instance(req, slug, path, properties, cf_project_id, cf_file_id)
+    except BaseException:
+        # Without a Compose file it isn't listed, and would only keep others from having the name.
+        # With one it's a server, and by now perhaps another one in the same place.
+        if not os.path.exists(os.path.join(path, "docker-compose.yml")):
+            await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
+        raise
 
+
+async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_project_id, cf_file_id) -> dict:
     # Check default whitelist settings if not passed in request
     settings = get_settings()
     w_enabled = req.whitelist_enabled if req.whitelist_enabled is not None else settings.get("defaultWhitelistEnabled", False)
@@ -2293,25 +3344,24 @@ async def _create_instance(req):
             slug, req.name, req.port, req.version, req.seed, req.level_type,
             req.difficulty, req.gamemode, bool(w_enabled), w_users or [],
         )
+        service["environment"] = apply_env_overrides(service["environment"], properties)
         instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
-        save_instance_meta(path, {"group": req.group or "No group"})
         return {"id": slug, "message": "Instance created"}
 
     # Generate the docker-compose template using itzg/minecraft-server
     compose_content = {
         "services": {
             "mc": {
-                "image": "itzg/minecraft-server",
+                "image": server_hardening.java_image("latest"),
                 "container_name": f"isopod_{slug}",
                 "ports": [f"{req.port}:25565"],
                 "environment": [
                     "EULA=TRUE",
                     f"TYPE={req.template.upper()}",
                     f"VERSION={req.version or 'latest'}",
-                    f"MEMORY={req.memory or '1G'}",
-                    f"MOTD={req.name} Hosted by Isopod",
+                    f"MEMORY={(req.memory or '1G').strip()}",
+                    f"MOTD={req.name}{MOTD_SUFFIX}",
                     "ENABLE_RCON=true",
-                    "RCON_PASSWORD=isopod",
                     f"SEED={req.seed or ''}",
                     f"LEVEL_TYPE={req.level_type or 'DEFAULT'}",
                     f"DIFFICULTY={req.difficulty or 'easy'}",
@@ -2321,7 +3371,6 @@ async def _create_instance(req):
                     "MODRINTH_ALLOWED_VERSION_TYPE=alpha"
                 ],
                 "volumes": ["./data:/data"],
-                "dns": ["8.8.8.8", "1.1.1.1"],
                 "restart": "unless-stopped"
             }
         }
@@ -2373,37 +3422,48 @@ async def _create_instance(req):
                             break
                     
                     if mrpack_url:
-                        mrpack_res = await client.get(mrpack_url, follow_redirects=True)
-                        if mrpack_res.status_code == 200:
-                            import zipfile
-                            import io
-                            with zipfile.ZipFile(io.BytesIO(mrpack_res.content)) as z:
-                                if "modrinth.index.json" in z.namelist():
-                                    index_data = json.loads(z.read("modrinth.index.json").decode("utf-8"))
-                                    # Record the pack's underlying mod loader so mod searches can filter by it
-                                    pack_deps = index_data.get("dependencies", {})
-                                    for dep_key, loader_type in MRPACK_LOADER_DEPENDENCIES.items():
-                                        if dep_key in pack_deps:
-                                            env.append(f"ISOPOD_MODPACK_LOADER={loader_type}")
-                                            break
-                                    excludes = []
-                                    for f in index_data.get("files", []):
-                                        env_cfg = f.get("env", {})
-                                        filename = f.get("path", "").split("/")[-1]
-                                        if filename:
-                                            if env_cfg.get("server") == "unsupported" or is_client_only_mod(filename):
-                                                excludes.append(filename)
-                                    
-                                    if excludes:
-                                        exclude_str = ",".join(excludes)
-                                        env.append(f"MODRINTH_EXCLUDE_FILES={exclude_str}")
-                                        env.append("MODRINTH_FORCE_SYNCHRONIZE=true")
+                        mrpack_bytes = await content_limits.stream_download_bytes(
+                            client,
+                            mrpack_url,
+                            max_bytes=content_limits.MAX_MRPACK_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                            follow_redirects=True,
+                            label="Modpack archive",
+                        )
+                        mrpack_budget = content_limits.ArchiveBudget(
+                            max_members=content_limits.MODPACK_MAX_MEMBERS,
+                            max_member_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+                            max_total_bytes=content_limits.MODPACK_MAX_METADATA_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+                            label="Modpack archive",
+                        )
+                        index_data = await content_limits.run_bounded(
+                            lambda: modpacks.parse_mrpack_index(mrpack_bytes, budget=mrpack_budget),
+                            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                            budget=mrpack_budget,
+                        )
+                        if index_data:
+                            # Record the pack's underlying mod loader so mod searches can filter by it
+                            pack_deps = index_data.get("dependencies", {})
+                            for dep_key, loader_type in MRPACK_LOADER_DEPENDENCIES.items():
+                                if dep_key in pack_deps:
+                                    env.append(f"ISOPOD_MODPACK_LOADER={loader_type}")
+                                    break
+                            excludes = modpacks.client_excludes(index_data)
+                            if excludes:
+                                exclude_str = ",".join(excludes)
+                                env.append(f"MODRINTH_EXCLUDE_FILES={exclude_str}")
+                                env.append("MODRINTH_FORCE_SYNCHRONIZE=true")
 
-                                    # Save the pack's mod list now so the Mods tab can show it before first start
-                                    try:
-                                        await modpacks.save_from_index(client, path, req.modrinth_id, vdata["id"], index_data)
-                                    except Exception as e:
-                                        print(f"Error saving modpack mod list: {e}")
+                            # Save the pack's mod list now so the Mods tab can show it before first start
+                            try:
+                                await modpacks.save_from_index(client, path, req.modrinth_id, vdata["id"], index_data)
+                            except Exception as e:
+                                print(f"Error saving modpack mod list: {e}")
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        except (zipfile.BadZipFile, json.JSONDecodeError) as e:
+            raise HTTPException(status_code=400, detail=f"Invalid .mrpack modpack archive: {e}")
         except Exception as e:
             print(f"Error fetching Modrinth version details: {e}")
 
@@ -2426,7 +3486,7 @@ async def _create_instance(req):
                 # itzg's CF_SLUG needs the slug, but the frontend sends the numeric project ID
                 res = await client.get(f"{CF_API_BASE}/mods/{cf_project_id}", headers=cf_api_headers(), timeout=20.0)
                 if res.status_code != 200:
-                    raise HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code} while resolving modpack {cf_project_id}")
+                    raise cf_status_error(res.status_code, f" while resolving modpack {cf_project_id}")
                 cf_slug = res.json().get("data", {}).get("slug") or cf_slug
                 if req.modpack_version:
                     file_id = cf_file_id
@@ -2452,7 +3512,6 @@ async def _create_instance(req):
                                  mc_version = ver
                                  break
         except HTTPException:
-            shutil.rmtree(path, ignore_errors=True)
             raise
         except Exception as e:
             print(f"Error fetching CurseForge version details: {e}")
@@ -2463,35 +3522,26 @@ async def _create_instance(req):
                 env[i] = "TYPE=AUTO_CURSEFORGE"
                 break
         env.append(f"CF_SLUG={cf_slug}")
-        env.append("CF_API_KEY=${CF_API_KEY}")
+        env.append(f"CF_API_KEY={instance_compose.CF_API_KEY_REF}")
         if req.modpack_version:
             env.append(f"CF_FILE_ID={req.modpack_version}")
         
-        # Exclude common client-only mods from CurseForge downloads
-        cf_excludes = [
-            "sodium", "rubidium", "embeddium", "iris-shaders", "oculus", "modmenu", "continuity",
-            "entityculling", "immediatelyfast", "dynamic-fps", "e4mc", "controlify",
-            "reeses-sodium-options", "sodium-extra", "bettergrassify", "cubes-without-borders",
-            "animatica", "skyboxify", "puzzle", "presence-footsteps", "sound-physics-remastered",
-            "borderlessfullscreen", "language-reload", "morechathistory", "mainmenucredits",
-            "crashassistant", "better-mount-hud", "cape-provider", "zoomify", "debugify",
-            "fastquit", "no-chat-reports", "optigui", "litematica", "minihud", "tweakeroo",
-            "lambdynamiclights", "bobby", "distant-horizons", "fancymenu", "konkrete",
-            "controlling", "searchables", "custom-skin-loader", "fabrishot", "perspectivemod",
-            "chunk-fade", "shulbox-tooltip", "itemphysics-lite", "ambience", "visuality",
-            "skinlayers-3d", "wavesurfer", "legendary-tooltips"
-        ]
-        env.append(f"CF_EXCLUDE_MODS={','.join(cf_excludes)}")
+        # Exclude common client-only mods by project ID; a slug the installer can't find stops it (#182)
+        env.append(f"CF_EXCLUDE_MODS={curseforge_installs.exclude_mods_value()}")
 
     # Set correct java version and Minecraft version based on resolved version
     if mc_version:
         java_tag = get_java_tag_for_mc_version(mc_version)
-        compose_content["services"]["mc"]["image"] = f"itzg/minecraft-server:{java_tag}"
+        compose_content["services"]["mc"]["image"] = server_hardening.java_image(java_tag)
+        if curseforge_installs.is_java8(java_tag):
+            # Java 8 refuses to start with a Java 9+ option
+            env.remove(f"JVM_OPTS={curseforge_installs.ADD_OPENS}")
         for i, val in enumerate(env):
             if val.startswith("VERSION="):
                 env[i] = f"VERSION={mc_version}"
                 break
-    
+
+    compose_content["services"]["mc"]["environment"] = apply_env_overrides(env, properties)
     instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), compose_content)
     
     # Pre-initialize users.json and whitelist.json if whitelist users are provided
@@ -2510,52 +3560,72 @@ async def _create_instance(req):
         except Exception as e:
             print(f"Error initializing users.json and whitelist.json: {e}")
 
-    # Save metadata
-    save_instance_meta(path, {"group": req.group or "No group"})
 
     # Download Icon if provided. Only from the mod sites' image CDNs, so a request can't
     # point the server at an internal address.
     icon_url = req.icon_url or ""
     if ICON_URL_RE.fullmatch(icon_url):
         try:
-            from PIL import Image
-            import io
             print(f"DEBUG: Attempting to download icon from {icon_url}")
-            # Use headers to avoid being blocked by CDNs
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"}
-            res = httpx.get(icon_url, headers=headers, timeout=15.0, follow_redirects=False)
-            if res.status_code == 200:
-                print(f"DEBUG: Got response: {len(res.content)} bytes, Content-Type: {res.headers.get('Content-Type')}")
-                img = Image.open(io.BytesIO(res.content))
-                img = img.convert("RGBA")
-                img = img.resize((64, 64), Image.Resampling.LANCZOS)
-                icon_save_path = os.path.join(path, "icon.png")
-                img.save(icon_save_path, "PNG")
-                print(f"DEBUG: Saved icon to {icon_save_path}")
-                
-                # Save to data/server-icon.png for Minecraft
-                data_dir = os.path.join(path, "data")
-                os.makedirs(data_dir, exist_ok=True)
-                mc_icon_path = os.path.join(data_dir, "server-icon.png")
-                img.save(mc_icon_path, "PNG")
-                print(f"DEBUG: Saved server icon to {mc_icon_path}")
-            else:
-                print(f"DEBUG: Icon download failed with status {res.status_code}")
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as icon_client:
+                raw_icon = await content_limits.stream_download_bytes(
+                    icon_client,
+                    icon_url,
+                    max_bytes=content_limits.MAX_IMAGE_BYTES,
+                    deadline_seconds=content_limits.DEFAULT_IMAGE_DEADLINE,
+                    follow_redirects=False,
+                    headers=headers,
+                    label="Instance icon",
+                )
+            png_bytes = await content_limits.run_bounded(
+                canonicalize_icon_png,
+                raw_icon,
+                timeout=content_limits.DEFAULT_IMAGE_DEADLINE,
+            )
+            write_instance_icons(path, png_bytes)
         except Exception as e:
             print(f"DEBUG: Failed to set instance icon: {e}")
-            import traceback
-            traceback.print_exc()
         
     return {"id": slug, "message": "Instance created"}
 
+# How long Delete waits for a backup of the server that's being made
+DELETE_WAITS_FOR_BACKUP = 30
+
 @app.delete("/api/instances/{instance_id}")
-def delete_instance(instance_id: str):
+def delete_instance(instance_id: str, permanent: bool = False):
+    """Delete a server. It can be restored for trash.KEEP_DAYS days unless `permanent` is set."""
     path = get_instance_path(instance_id)
+    with server_operations.operation(path, "delete", interrupts=("start", "copy")) as operation:
+        lock = backups.archive_lock(path)
+        if not lock.acquire(timeout=DELETE_WAITS_FOR_BACKUP):
+            raise HTTPException(status_code=409, detail="A backup of this server is being made. Try again when it's done.")
+        try:
+            token = _delete_instance(instance_id, path, operation, permanent)
+        finally:
+            lock.release()
+    if permanent:
+        try:
+            trash.remove(SERVERS_DIR, token)
+        except trash.TrashError as e:
+            raise HTTPException(status_code=500, detail=f"The server is deleted, but some of its files are left. {e} "
+                                                        "Try again under Settings > Deleted Servers.")
+    return {"message": "Instance deleted", "restorable_days": 0 if permanent else trash.KEEP_DAYS}
+
+def _delete_instance(instance_id: str, path: str, operation: server_operations.Operation, permanent: bool) -> str:
+    # Before the server is stopped for nothing
+    try:
+        trash.check_backup_folder(SERVERS_DIR)
+    except trash.TrashError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    if not permanent:
+        # It may be restored, so it gets to save its world like with Stop
+        autopause.wake(path)
     # Safely stop and remove containers and volumes before purging
     # Use --volumes to ensure bind mounts or volumes are handled, --remove-orphans for completeness
-    result = subprocess.run(
-        instance_compose.command(path, "down", "-v", "--remove-orphans", "--timeout", "5"),
-        cwd=path, capture_output=True, text=True,
+    result = server_operations.run(
+        instance_compose.command(path, "down", "-v", "--remove-orphans", *(["--timeout", "5"] if permanent else [])),
+        cwd=path, timeout=server_operations.STOP_TIMEOUT, op=operation, doing="removing the server's container",
     )
     if instance_compose.uses_host_docker() and result.returncode != 0:
         raise HTTPException(status_code=500, detail=result.stderr.strip() or "Could not remove server containers.")
@@ -2573,36 +3643,163 @@ def delete_instance(instance_id: str):
             except: pass
         except: pass
 
-    # Try to remove the directory. On Windows, Docker might be slow to release file locks
-    # even after 'down', so we retry a few times.
-    for i in range(5):
-        try:
-            if os.path.exists(path):
-                shutil.rmtree(path)
-            break
-        except Exception as e:
-            if i == 4:
-                print(f"Failed to delete {path} after multiple attempts: {e}")
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                time.sleep(0.5)
-                
-    return {"message": "Instance deleted"}
+    # Moving the files of a server that still runs would break it. Without an answer, it might.
+    try:
+        containers = instance_containers(instance_id, every_project=True)
+    except HTTPException as e:
+        raise HTTPException(status_code=503, detail="Docker didn't say whether the server is stopped, so it wasn't deleted. "
+                                                    "Check that Docker is running and try again.") from e
+    if any(c.status not in ("created", "exited", "dead") for c in containers):
+        raise HTTPException(status_code=500, detail="Couldn't stop the server, so it wasn't deleted. Try Force Kill first.")
+    if any(c.labels.get("com.docker.compose.project.working_dir") == path for c in containers):
+        raise HTTPException(status_code=500, detail="Couldn't remove the server's container, so the server wasn't deleted. Try again.")
+
+    try:
+        return trash.put(SERVERS_DIR, path, server_name(path))
+    except trash.TrashError as e:
+        raise HTTPException(status_code=500, detail=f"{e} The server is stopped.")
+    except OSError as e:
+        print(f"Couldn't move the deleted server {instance_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Couldn't move the server's folder: {e.strerror or e}. The server is stopped, and its files are still there.")
+
+@app.get("/api/trash")
+def list_deleted_servers():
+    servers = [{**entry, "name": entry["name"] or name_from_id(entry["id"])} for entry in trash.entries(SERVERS_DIR)]
+    return {"days": trash.KEEP_DAYS, "servers": servers}
+
+@app.delete("/api/trash/{token}")
+def remove_deleted_server(token: str):
+    try:
+        trash.remove(SERVERS_DIR, token)
+    except trash.TrashError as e:
+        raise _trash_error(e)
+    return {"message": "Removed"}
+
+@app.post("/api/trash/{token}/restore")
+def restore_deleted_server(token: str):
+    moved_ports = []
+
+    def place(folder: str, old_id: str) -> str:
+        with _publishing:
+            slug, path = new_instance_dir(old_id)
+            try:
+                moved_ports.extend(_fit_in_again(folder, slug))
+            except ValueError as e:
+                raise trash.TrashError(f"{e} Delete a server or change its port, then restore this one.") from e
+            # Before it's back, so that nobody renames it in between
+            name = get_instance_meta(folder).get("name")
+            new_name = numbered_name(clean_server_name(name), old_id, slug) if name else name
+            if new_name != name:
+                save_instance_meta(folder, {"name": new_name})
+            try:
+                os.rename(folder, path)
+            except OSError:
+                if new_name != name:
+                    try_save_instance_meta(folder, {"name": name})
+                raise
+        return slug
+    try:
+        restored = trash.restore(SERVERS_DIR, token, place)
+        return {"id": restored, "name": server_name(os.path.join(SERVERS_DIR, restored)), "moved_ports": moved_ports}
+    except trash.TrashError as e:
+        raise _trash_error(e)
+    except OSError as e:
+        print(f"Couldn't restore a deleted server: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't restore the server. It's still under Deleted Servers.")
+
+def _trash_error(e: trash.TrashError) -> HTTPException:
+    status = 404 if isinstance(e, trash.NotFound) else 409 if isinstance(e, trash.Busy) else 500
+    return HTTPException(status_code=status, detail=str(e))
+
+def _fit_in_again(path: str, slug: str) -> list:
+    """Give a restored server a container name for its id, and new ports where another server uses the
+    old ones by now. Returns [old, new] for each port that changed."""
+    compose_path = os.path.join(path, "docker-compose.yml")
+    if not os.path.exists(compose_path):
+        return []
+    try:
+        with open(compose_path, "r") as f:
+            config = instance_compose.read_yaml(f)
+        services = config.get("services") or {}
+    except (yaml.YAMLError, UnicodeDecodeError, AttributeError):
+        # It was like this before it was deleted, and the Files tab can fix it
+        return []
+    if not services:
+        return []
+    service = services.get("mc") or next(iter(services.values()))
+    service["container_name"] = f"isopod_{slug}"
+    before = [bedrock.host_port(p) for p in service.get("ports") or []]
+    bedrock.reassign_ports(service, used_host_ports(slug), limits=port_limits)
+    after = [bedrock.host_port(p) for p in service.get("ports") or []]
+    sync_bedrock_port_env(service)
+    instance_compose.write_yaml(compose_path, config)
+    changed = []
+    for pair in zip(before, after):
+        if pair[0] != pair[1] and list(pair) not in changed:
+            changed.append(list(pair))
+    return changed
 
 @app.post("/api/instances/{instance_id}/rename")
 def rename_instance(instance_id: str, req: RenameInstanceRequest):
     old_path = get_instance_path(instance_id)
-    new_slug = generate_slug(req.name)
-    new_path = instance_dir(new_slug)
-    if new_path is None:
-        raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
-    if os.path.exists(new_path):
-        raise HTTPException(status_code=400, detail="Instance with that name already exists")
+    with server_operations.operation(old_path, "rename"):
+        return _rename_instance(old_path, req)
 
-    # Rename the directory
+def remove_stopped_containers(path: str) -> None:
+    """Remove a stopped server's container and network. A 409 if the server isn't stopped.
+
+    Compose finds them by a project name made from the folder's name, so they have to go before
+    the folder is renamed. Otherwise the container stays behind, holding its port (#318).
+
+    `docker compose down` isn't used: it also removes the containers of someone else's project
+    with the same name.
+    """
+    containers = instance_containers(os.path.basename(path), every_project=True)
+    # "restarting" is a crash loop between two attempts
+    if any(c.status in ("running", "restarting", "paused") for c in containers):
+        raise HTTPException(status_code=409, detail="Stop the server before renaming it.")
+    ours = [c for c in containers if c.labels.get("com.docker.compose.project.working_dir") == path]
+    # They know about stops that Isopod missed, so that's saved while they're here
+    last_active(path, ours)
+    try:
+        for container in ours:
+            # Without force, Docker refuses if it has started again since
+            with contextlib.suppress(docker.errors.NotFound):
+                container.remove()
+    except (docker.errors.DockerException, OSError) as e:
+        print(f"Couldn't remove the old container of {path}: {e}")
+        raise HTTPException(status_code=503, detail="Couldn't remove the server's old container, so it wasn't renamed. Try again.") from e
+    if len(ours) != len(containers):
+        return
+    # Only the networks Compose made for these containers. An unused one does no harm if it stays.
+    networks = {f"{c.labels.get('com.docker.compose.project')}_default" for c in ours}
+    for name in networks & {n for c in ours for n in c.attrs.get("NetworkSettings", {}).get("Networks") or {}}:
+        with contextlib.suppress(docker.errors.DockerException, OSError):
+            get_docker_client().networks.get(name).remove()
+
+@contextlib.contextmanager
+def _backups_held(*paths: str) -> Iterator[None]:
+    """Keep the backups of these servers where they are, or a 409 if one is being made."""
+    with contextlib.ExitStack() as held:
+        for path in paths:
+            lock = backups.archive_lock(path)
+            if not lock.acquire(timeout=5):
+                raise HTTPException(status_code=409, detail="A backup of this server is being made. Try again when it's done.")
+            held.callback(lock.release)
+        yield
+
+def _move_instance(old_path: str, new_path: str) -> None:
+    """Move a stopped server's folder, and its backups in a global backup folder."""
+    remove_stopped_containers(old_path)
     old_backups = backups.backups_dir(old_path)
     try:
-        os.rename(old_path, new_path)
+        with _publishing:
+            # Renaming onto an empty folder works, and one can be a server that's being created
+            if os.path.exists(new_path):
+                raise HTTPException(status_code=400, detail="Instance with that name already exists")
+            os.rename(old_path, new_path)
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Failed to rename instance folder: {e}")
         raise HTTPException(status_code=500, detail="Couldn't rename the instance folder.")
@@ -2614,13 +3811,53 @@ def rename_instance(instance_id: str, req: RenameInstanceRequest):
             shutil.move(old_backups, new_backups)
         except Exception as e:
             print(f"Failed to move backups for renamed instance: {e}")
-    
+
+def _name_in_motd(service: dict, name: str) -> None:
+    """Put a new or copied server's name where players see it, unless that text was changed by hand."""
+    def renamed(key: str, value: Any) -> Any:
+        return f"{name}{MOTD_SUFFIX}" if key in ("MOTD", "SERVER_NAME") and str(value).endswith(MOTD_SUFFIX) else value
+    env = service.get("environment")
+    if isinstance(env, list):
+        for i, item in enumerate(env):
+            key, equals, value = str(item).partition("=")
+            if equals:
+                env[i] = f"{key}={renamed(key, value)}"
+    elif isinstance(env, dict):
+        for key in env:
+            env[key] = renamed(key, env[key])
+
+def _rename_instance(old_path: str, req: RenameInstanceRequest):
+    req.name = typed_server_name(req.name)
+    new_slug = generate_slug(req.name)
+    new_path = instance_dir(new_slug)
+    if new_path is None:
+        raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
+    # Only capitals or punctuation changed: the folder stays
+    moves = os.path.basename(old_path) != new_slug
+    if moves and os.path.exists(new_path):
+        raise HTTPException(status_code=400, detail="Instance with that name already exists")
+    old_name = get_instance_meta(old_path).get("name")
+    try:
+        # First, so that a full disk stops the rename before anything has moved
+        save_instance_meta(old_path, {"name": req.name})
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Couldn't save the new name: {e.strerror or e}") from e
+    try:
+        if moves:
+            # Until the backups are at the new name too, so that a server that gets the old one doesn't mix them up
+            with _backups_held(old_path, new_path):
+                _move_instance(old_path, new_path)
+        else:
+            remove_stopped_containers(old_path)
+    except Exception:
+        try_save_instance_meta(old_path, {"name": old_name})
+        raise
     # Update docker-compose.yml
     compose_path = os.path.join(new_path, "docker-compose.yml")
     if os.path.exists(compose_path):
         try:
             with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
+                config = instance_compose.read_yaml(f)
             
             services = config.get("services", {})
             if services:
@@ -2629,17 +3866,7 @@ def rename_instance(instance_id: str, req: RenameInstanceRequest):
                 service = services[service_name]
                 service["container_name"] = f"isopod_{new_slug}"
                 
-                # Update MOTD in environment if it exists
-                env = service.get("environment", [])
-                if isinstance(env, list):
-                    for i, item in enumerate(env):
-                        for key in ("MOTD", "SERVER_NAME"):
-                            if item.startswith(f"{key}="):
-                                env[i] = f"{key}={req.name} Hosted by Isopod"
-                elif isinstance(env, dict):
-                    for key in ("MOTD", "SERVER_NAME"):
-                        if key in env:
-                            env[key] = f"{req.name} Hosted by Isopod"
+                _name_in_motd(service, req.name)
             
             instance_compose.write_yaml(compose_path, config)
         except Exception as e:
@@ -2662,138 +3889,194 @@ def sync_bedrock_port_env(service: dict) -> None:
     elif bedrock.BEDROCK_PORT_ENV in env:
         env[bedrock.BEDROCK_PORT_ENV] = str(port)
 
+# Each duplicate is made inside its own folder with this prefix and moved out when it's complete. It
+# doesn't count as a server there: a server's docker-compose.yml is directly in a folder of SERVERS_DIR.
+UNFINISHED_COPY_PREFIX = ".isopod-copy-"
+# Held while a new, copied, imported, renamed or restored server takes its name or ports, so that no two
+# take the same. Only for quick work, and never on the event loop.
+_publishing = threading.Lock()
+
+def remove_unfinished_copies() -> None:
+    """Remove what's left of duplicates that Isopod was stopped in the middle of."""
+    for entry in list(os.scandir(SERVERS_DIR)):
+        if entry.name.startswith(UNFINISHED_COPY_PREFIX) and entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path, ignore_errors=True)
+
 @app.post("/api/instances/{instance_id}/duplicate")
 def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):
     old_path = get_instance_path(instance_id)
-    
+
     # Use provided name or default to "Copy of <original>"
-    original_display_name = instance_id.replace('-', ' ').title()
-    new_display_name = req.name or f"Copy of {original_display_name}"
-    
-    new_slug, new_path = new_instance_dir(new_display_name)
-    
-    # Clone the entire directory
+    new_display_name = typed_server_name(req.name or "") or f"Copy of {server_name(old_path)}"[:MAX_SERVER_NAME]
+    # Refuses a bad name before the work starts
+    new_instance_dir(new_display_name)
+
+    unfinished = os.path.join(SERVERS_DIR, UNFINISHED_COPY_PREFIX + secrets.token_hex(8))
+    copy_path = os.path.join(unfinished, "server")
     try:
-        shutil.copytree(old_path, new_path, ignore=shutil.ignore_patterns(backups.BACKUPS_DIR_NAME))
+        _copy_instance(old_path, copy_path)
+        with _publishing:
+            new_slug, new_path = new_instance_dir(new_display_name)
+            new_display_name = numbered_name(new_display_name, generate_slug(new_display_name), new_slug)
+            try:
+                _set_up_copy(copy_path, new_slug, new_display_name)
+                os.rename(copy_path, new_path)
+            except Exception as e:
+                print(f"Failed to set up the copy of {instance_id}: {e}")
+                raise HTTPException(status_code=500, detail="Couldn't set up the copy, so the server wasn't duplicated.")
+    finally:
+        shutil.rmtree(unfinished, ignore_errors=True)
+    return {"id": new_slug, "message": "Instance duplicated"}
+
+def _copy_instance(old_path: str, copy_path: str) -> None:
+    """Copy a server's folder. A running server's world is copied as it was at one moment."""
+    cancelled = threading.Event()
+
+    def check() -> None:
+        if cancelled.is_set():
+            raise backups.CopyCancelled()
+    try:
+        with server_operations.copying(old_path, cancelled):
+            markers = [name for name in os.listdir(old_path) if name.startswith(trash.MARKER_PREFIX)]
+            skip = (backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers)
+            disk_space.require(SERVERS_DIR, safe_files.tree_size(old_path, old_path, skip, check), "the copy")
+            with backups.saving_paused(old_path, cancelled) as is_saved, \
+                    disk_space.guard(SERVERS_DIR, "the copy") as check_space:
+                backups.require_saved(old_path, is_saved, is_instance_idle)
+                safe_files.copy_tree(old_path, copy_path, skip=skip, check=lambda: (check(), check_space()))
+    except (HTTPException, disk_space.NotEnoughSpace):
+        raise
+    except backups.CopyCancelled:
+        raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so it wasn't duplicated.")
+    except backups.NotSavedError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         print(f"Failed to copy instance folder: {e}")
         raise HTTPException(status_code=500, detail="Couldn't copy the instance folder.")
-        
-    # Update docker-compose.yml to avoid conflicts
-    compose_path = os.path.join(new_path, "docker-compose.yml")
+
+def _set_up_copy(path: str, slug: str, display_name: str) -> None:
+    """Give a copied server its own container name, ports and RCON password."""
+    compose_path = os.path.join(path, "docker-compose.yml")
     if os.path.exists(compose_path):
-        try:
-            with open(compose_path, "r") as f:
-                config = yaml.safe_load(f)
-            
-            services = config.get("services", {})
-            if services:
-                # Find all currently used host ports to pick a new one
-                used_ports = used_host_ports(new_slug)
+        with open(compose_path, "r") as f:
+            config = instance_compose.read_yaml(f)
 
-                # Pick the first service for container rename
-                service_name = "mc" if "mc" in services else list(services.keys())[0]
-                service = services[service_name]
-                service["container_name"] = f"isopod_{new_slug}"
-                
-                # Move every published port (game port, cross-play UDP port) to a free one
-                bedrock.reassign_ports(service, used_ports)
-                sync_bedrock_port_env(service)
+        services = config.get("services", {})
+        if services:
+            # Find all currently used host ports to pick a new one
+            used_ports = used_host_ports(slug)
 
-                # Update MOTD in environment
-                env = service.get("environment", [])
-                if isinstance(env, list):
-                    for i, item in enumerate(env):
-                        for key in ("MOTD", "SERVER_NAME"):
-                            if item.startswith(f"{key}="):
-                                env[i] = f"{key}={new_display_name} Hosted by Isopod"
-                elif isinstance(env, dict):
-                    for key in ("MOTD", "SERVER_NAME"):
-                        if key in env:
-                            env[key] = f"{new_display_name} Hosted by Isopod"
-            
-            instance_compose.write_yaml(compose_path, config)
-        except Exception as e:
-            print(f"Error updating compose after duplication: {e}")
-            
-    return {"id": new_slug, "message": "Instance duplicated"}
+            # Pick the first service for container rename
+            service_name = "mc" if "mc" in services else list(services.keys())[0]
+            service = services[service_name]
+            service["container_name"] = f"isopod_{slug}"
+            # No two servers share an RCON password; write_yaml gives the copy a new one
+            server_hardening.forget_rcon_password(service)
+
+            # Move every published port (game port, cross-play UDP port) to a free one
+            bedrock.reassign_ports(service, used_ports)
+            sync_bedrock_port_env(service)
+
+            _name_in_motd(service, display_name)
+
+        instance_compose.write_yaml(compose_path, config)
+
+    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0})
+    # Backups stay with the original, and so does how they went
+    if backups.last_scheduled(get_instance_meta(path)):
+        try_save_instance_meta(path, {backups.STATUS_KEY: None})
+
+async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
+    """Write the export in a thread, and stop if the client goes away."""
+    cancelled = threading.Event()
+
+    async def watch() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        cancelled.set()
+
+    watcher = asyncio.ensure_future(watch())
+
+    # Claimed in the thread, which can outlive the request
+    def create() -> BinaryIO:
+        with server_operations.copying(path, cancelled):
+            return exports.create(path, parts, cancelled, is_instance_idle)
+    work = asyncio.ensure_future(asyncio.to_thread(create))
+
+    def drop(done: asyncio.Future) -> None:
+        if not done.cancelled() and not done.exception():
+            done.result().close()
+    try:
+        await asyncio.wait({work})
+        if cancelled.is_set():
+            drop(work)
+            raise exports.ExportCancelled()
+        return work.result()
+    except asyncio.CancelledError:
+        cancelled.set()
+        work.add_done_callback(drop)
+        raise
+    except exports.ExportCancelled:
+        # If the browser called it off, nobody is there to read this
+        raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so it wasn't exported.")
+    except HTTPException:
+        raise
+    except backups.NotSavedError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except Exception as e:
+        print(f"Export of {os.path.basename(path)} failed: {e}")
+        reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+        raise HTTPException(status_code=500, detail=f"Couldn't export the server: {reason}")
+    finally:
+        watcher.cancel()
+
+prepared_exports = exports.PreparedExports()
+
+def export_filename(path: str) -> str:
+    """The server's name, without what a file name can't have on Windows."""
+    return re.sub(r'[<>:"/\\|?*]+', "_", server_name(path)).rstrip(". ") + ".zip"
+
+def export_parts(world: bool = True, mods: bool = True, configs: bool = True, plugins: bool = True, logs: bool = True) -> exports.Parts:
+    return exports.Parts(world, mods, configs, plugins, logs)
+
+@app.post("/api/instances/{instance_id}/export")
+async def start_export(instance_id: str, request: Request, parts: exports.Parts = Depends(export_parts)):
+    """Prepare an export. The answer comes when it's ready and says where to download it, once."""
+    path = get_instance_path(instance_id)
+    name, filename = os.path.basename(path), export_filename(path)
+    file = await prepare_export(request, path, parts)
+    return {"download": f"/api/instances/{name}/export/{prepared_exports.add(name, file, filename)}"}
+
+@app.get("/api/instances/{instance_id}/export/{token}")
+async def download_export(instance_id: str, token: str):
+    prepared = prepared_exports.take(instance_id, token)
+    if prepared is None:
+        raise HTTPException(status_code=404, detail="This export was already downloaded or has expired. Export the server again.")
+    return exports.ExportDownload(*prepared)
 
 @app.get("/api/instances/{instance_id}/export")
-def export_instance(
-    instance_id: str,
-    world: bool = True,
-    mods: bool = True,
-    configs: bool = True,
-    plugins: bool = True,
-    logs: bool = True
-):
+async def export_instance(instance_id: str, request: Request, parts: exports.Parts = Depends(export_parts)):
+    """Prepare and download an export in one request, for scripts."""
     path = get_instance_path(instance_id)
-    
-    # Create a temporary zip file
-    tmp_dir = tempfile.gettempdir()
-    zip_filename = f"{instance_id}.zip"
-    zip_path = os.path.join(tmp_dir, zip_filename)
-    
-    try:
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(path):
-                for file in files:
-                    file_path = os.path.join(root, file)
-                    rel_path = os.path.relpath(file_path, path)
-                    
-                    # Classification logic
-                    parts = rel_path.split(os.sep)
-                    include = False
-                    
-                    if parts[0] == backups.BACKUPS_DIR_NAME:
-                        # Stored backups would bloat the export; they stay with the original instance.
-                        include = False
-                    elif len(parts) == 1:
-                        # Root files like docker-compose.yml, icon.png, metadata.json
-                        if configs:
-                            include = True
-                    elif parts[0] == "data":
-                        if len(parts) == 2:
-                            # Files directly under data/, e.g. server.properties, ops.json
-                            if configs:
-                                include = True
-                        else:
-                            # Subfolders inside data/
-                            subfolder = parts[1]
-                            if subfolder.startswith("world"):
-                                if world:
-                                    include = True
-                            elif subfolder == "mods":
-                                if mods:
-                                    include = True
-                            elif subfolder == "config":
-                                if configs:
-                                    include = True
-                            elif subfolder == "plugins":
-                                if plugins:
-                                    include = True
-                            elif subfolder == "logs":
-                                if logs:
-                                    include = True
-                            else:
-                                # Other custom directories (e.g. mod-specific storage)
-                                if configs:
-                                    include = True
-                    else:
-                        # Other root folders
-                        if configs:
-                            include = True
-                            
-                    if include:
-                        zipf.write(file_path, rel_path)
-        
-        return FileResponse(
-            zip_path, 
-            media_type='application/zip', 
-            filename=zip_filename
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    filename = export_filename(path)
+    return exports.ExportDownload(await prepare_export(request, path, parts), filename)
+
+def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
+    low, high = port_limits(bedrock_server)
+    if port is not None and not low <= port <= high:
+        raise HTTPException(status_code=400, detail=f"Port must be between {low} and {high}.")
+
+
+def find_import_entry(folder: str) -> Tuple[Optional[str], Optional[str]]:
+    """The docker-compose.yml of a server export, and the level.dat of a world, in an extracted import."""
+    level_dat = None
+    for root, _dirs, files in os.walk(folder):
+        for file in files:
+            if file.lower() in ('docker-compose.yml', 'docker-compose.yaml'):
+                return os.path.join(root, file), level_dat
+            if file.lower() == 'level.dat':
+                level_dat = os.path.join(root, file)
+    return None, level_dat
 
 @app.post("/api/instances/import")
 async def import_instance(
@@ -2807,64 +4090,94 @@ async def import_instance(
     generate_structures: Optional[str] = Form(None),
     memory: Optional[str] = Form(None),
     group: Optional[str] = Form(None),
-    eula_accepted: Optional[str] = Form(None)
+    eula_accepted: Optional[str] = Form(None),
+    # JSON object of server.properties settings as itzg env vars (#89)
+    properties: Optional[str] = Form(None)
 ):
     if (eula_accepted or "").lower() != "true":
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    try:
+        # Called directly (as in tests), a left-out field is its Form() default, not a string
+        requested_properties = json.loads(properties) if isinstance(properties, str) and properties else {}
+        if not isinstance(requested_properties, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Server settings must be a JSON object.")
+    memory = memory.strip() if isinstance(memory, str) else ""
+    if memory and not MEMORY_RE.fullmatch(memory):
+        raise HTTPException(status_code=400, detail=MEMORY_INVALID)
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         
-    # Generate a unique slug for the new instance
-    base_name = name if name else file.filename.rsplit('.', 1)[0]
-    new_slug, target_path = new_instance_dir(base_name)
-    os.makedirs(target_path, exist_ok=True)
-    
-    # Save the file temporarily
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-        shutil.copyfileobj(file.file, tmp)
-        tmp_path = tmp.name
-        
+    # Stream uploaded zip with a hard size budget before creating the instance folder (#222)
+    tmp_path = target_path = None
     try:
+        try:
+            disk_space.require(tempfile.gettempdir(), file.size or 0, "this import archive")
+            with disk_space.guard(tempfile.gettempdir(), "this import archive") as check:
+                tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+                os.close(tmp_fd)
+                await content_limits.save_upload_bounded(
+                    file,
+                    tmp_path,
+                    max_bytes=content_limits.MAX_IMPORT_ARCHIVE_BYTES,
+                    label="Import archive",
+                    check=check,
+                )
+        except disk_space.NotEnoughSpace as e:
+            raise HTTPException(status_code=507, detail=str(e))
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+
+        # Generate a unique slug for the new instance
+        typed_name = typed_server_name(name) if isinstance(name, str) else ""
+        base_name = typed_name or clean_server_name(file.filename.rsplit('.', 1)[0])[:MAX_SERVER_NAME]
+
+        def reserve_name() -> Tuple[str, str]:
+            with _publishing:
+                slug, path = new_instance_dir(base_name)
+                os.makedirs(path)
+                return slug, path
+        new_slug, target_path = await asyncio.to_thread(reserve_name)
+        new_name = numbered_name(base_name, generate_slug(base_name), new_slug)
+
         port_val = None
-        if port:
+        if isinstance(port, str) and port:
             try:
                 port_val = int(port)
             except ValueError:
                 pass
                 
         gen_struct_bool = True
-        if generate_structures is not None:
+        if isinstance(generate_structures, str):
             gen_struct_bool = generate_structures.lower() == 'true'
 
         temp_extract_dir = os.path.join(target_path, "temp_extract")
         os.makedirs(temp_extract_dir, exist_ok=True)
-        extract_root = os.path.realpath(temp_extract_dir)
-        
-        with zipfile.ZipFile(tmp_path, 'r') as zipf:
-            for member in zipf.infolist():
-                filename_normalized = member.filename.replace('\\', '/').lstrip('/')
-                target_file = os.path.realpath(os.path.join(extract_root, filename_normalized))
-                # Skip entries that would land outside the extract folder (zip slip)
-                if not target_file.startswith(extract_root + os.sep):
-                    continue
-                if member.is_dir():
-                    os.makedirs(target_file, exist_ok=True)
-                else:
-                    os.makedirs(os.path.dirname(target_file), exist_ok=True)
-                    with zipf.open(member) as source, open(target_file, "wb") as target:
-                        shutil.copyfileobj(source, target)
+        import_budget = content_limits.ArchiveBudget(
+            max_members=content_limits.IMPORT_MAX_MEMBERS,
+            max_member_bytes=content_limits.IMPORT_MAX_MEMBER_BYTES,
+            max_total_bytes=content_limits.IMPORT_MAX_EXPANDED_BYTES,
+            deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+            label="Import archive",
+        )
+        try:
+            await content_limits.run_bounded(
+                content_limits.extract_zip_archive,
+                tmp_path,
+                temp_extract_dir,
+                import_budget,
+                timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                budget=import_budget,
+                pool="extract",
+                on_late_cleanup=lambda p=target_path: shutil.rmtree(p, ignore_errors=True),
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        except zipfile.BadZipFile:
+            raise HTTPException(status_code=400, detail="Invalid or corrupted .zip archive.")
                         
-        compose_file_found = None
-        level_dat_found = None
-        for root, dirs, files in os.walk(temp_extract_dir):
-            for file in files:
-                if file.lower() in ('docker-compose.yml', 'docker-compose.yaml'):
-                    compose_file_found = os.path.join(root, file)
-                    break
-                elif file.lower() == 'level.dat':
-                    level_dat_found = os.path.join(root, file)
-            if compose_file_found:
-                break
+        compose_file_found, level_dat_found = await asyncio.to_thread(find_import_entry, temp_extract_dir)
                 
         if not compose_file_found and not level_dat_found:
             raise HTTPException(
@@ -2873,65 +4186,61 @@ async def import_instance(
             )
             
         if compose_file_found:
+            # The export's compose file is untrusted: rebuild it from what an Isopod server can have (#259)
+            try:
+                with open(compose_file_found, "r") as f:
+                    exported = instance_compose.read_yaml(f)
+                config, dropped = exported_compose.rebuild(
+                    exported, new_slug, default_java_image, port_limits)
+            except (yaml.YAMLError, UnicodeDecodeError, ValueError) as e:
+                detail = str(e) if isinstance(e, ValueError) else "The export's docker-compose.yml couldn't be read."
+                raise HTTPException(status_code=400, detail=detail)
+
             src_dir = os.path.dirname(compose_file_found)
             for item in os.listdir(src_dir):
-                src_item = os.path.join(src_dir, item)
-                dst_item = os.path.join(target_path, item)
-                if item != "temp_extract":
-                    shutil.move(src_item, dst_item)
-                    
+                if item in exported_compose.ROOT_ENTRIES and item != "docker-compose.yml":
+                    shutil.move(os.path.join(src_dir, item), os.path.join(target_path, item))
+                elif item != os.path.basename(compose_file_found):
+                    dropped.append(f"file {item}")
+
             if os.path.exists(temp_extract_dir):
-                shutil.rmtree(temp_extract_dir)
-                
-            compose_path = os.path.join(target_path, "docker-compose.yml")
-            if os.path.exists(compose_path):
-                try:
-                    with open(compose_path, "r") as f:
-                        config = yaml.safe_load(f)
-                    
-                    services = config.get("services", {})
-                    if services:
-                        # Find used ports
-                        used_ports = used_host_ports(new_slug)
-    
-                        service_name = "mc" if "mc" in services else list(services.keys())[0]
-                        service = services[service_name]
-                        service["container_name"] = f"isopod_{new_slug}"
-                        
-                        bedrock.reassign_ports(service, used_ports, port_val)
-                        sync_bedrock_port_env(service)
+                await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
 
-                        # Update other properties if provided
-                        env = service.setdefault("environment", [])
-                        if isinstance(env, list):
-                            def set_env_list(key, val):
-                                for i, item in enumerate(env):
-                                    if item.startswith(f"{key}="):
-                                        env[i] = f"{key}={val}"
-                                        return
-                                env.append(f"{key}={val}")
+            # Without a typed name, an export keeps its own
+            exported_name = clean_server_name(get_instance_meta(target_path).get("name"))[:MAX_SERVER_NAME]
 
-                            # The user accepted the EULA for this import
-                            set_env_list("EULA", "TRUE")
+            service = config["services"]["mc"]
+            check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
+            def publish() -> None:
+                with _publishing:
+                    bedrock.reassign_ports(service, used_host_ports(new_slug), port_val)
+                    sync_bedrock_port_env(service)
 
-                            if difficulty: set_env_list("DIFFICULTY", difficulty)
-                            if gamemode: set_env_list("MODE", gamemode)
-                            if seed: set_env_list("SEED", seed)
-                            if level_type: set_env_list("LEVEL_TYPE", level_type)
-                            if generate_structures is not None: set_env_list("GENERATE_STRUCTURES", "true" if gen_struct_bool else "false")
-                            if memory: set_env_list("MEMORY", memory)
-                        elif isinstance(env, dict):
-                            env["EULA"] = "TRUE"
-                            if difficulty: env["DIFFICULTY"] = difficulty
-                            if gamemode: env["MODE"] = gamemode
-                            if seed: env["SEED"] = seed
-                            if level_type: env["LEVEL_TYPE"] = level_type
-                            if generate_structures is not None: env["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
-                            if memory: env["MEMORY"] = memory
-                    
-                    instance_compose.write_yaml(compose_path, config)
-                except Exception as e:
-                    print(f"Error updating compose after import: {e}")
+                    env = env_as_dict(service["environment"])
+                    # The user accepted the EULA for this import
+                    env["EULA"] = "TRUE"
+                    overrides = {"DIFFICULTY": difficulty, "MODE": gamemode, "SEED": seed,
+                                 "LEVEL_TYPE": level_type, "MEMORY": memory}
+                    if generate_structures is not None:
+                        overrides["GENERATE_STRUCTURES"] = "true" if gen_struct_bool else "false"
+                    env.update({k: v for k, v in overrides.items() if v})
+                    try:
+                        # The import form can't tell a Bedrock export from a Java one, so it offers the Java
+                        # settings; only the ones this server has are applied
+                        is_bedrock_export = service.get("image") == bedrock.BEDROCK_IMAGE
+                        known = {f["env"] for f in server_properties.fields(is_bedrock_export)}
+                        props = server_properties.validate(
+                            {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
+                    except ValueError as e:
+                        raise HTTPException(status_code=400, detail=str(e))
+                    env.update(props)
+                    service["environment"] = [f"{k}={v}" for k, v in env.items()]
+                    # Nobody else can take the name between here and the Compose file, which lists the server
+                    save_instance_meta(target_path, {
+                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0})
+                    instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
+            await asyncio.to_thread(publish)
+            warning = exported_compose.describe(dropped)
         else:
             src_dir = os.path.dirname(level_dat_found)
             world_dir = os.path.join(target_path, "data", "world")
@@ -2942,73 +4251,109 @@ async def import_instance(
                 shutil.move(src_item, dst_item)
                 
             if os.path.exists(temp_extract_dir):
-                shutil.rmtree(temp_extract_dir)
+                await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
                                 
+            save_instance_meta(target_path, {"name": new_name, "group": "No group", LAST_ACTIVE: 0})
             # Generate the default docker-compose.yml for this single player world
-            used_ports = used_host_ports(new_slug)
+            check_import_port(port_val, False)
+            def publish() -> None:
+                with _publishing:
+                    used_ports = used_host_ports(new_slug)
             
-            new_port = port_val if port_val else 25565
-            while new_port in used_ports or new_port < 1024:
-                new_port += 1
+                    new_port = port_val if port_val else 25565
+                    while new_port in used_ports or new_port < 1024:
+                        new_port += 1
                 
-            compose_content = {
-                "services": {
-                    "mc": {
-                        "image": "itzg/minecraft-server",
-                        "container_name": f"isopod_{new_slug}",
-                        "ports": [f"{new_port}:25565"],
-                        "environment": [
-                            "EULA=TRUE",
-                            "TYPE=VANILLA",
-                            "VERSION=latest",
-                            f"MEMORY={memory or '2G'}",
-                            f"MOTD={base_name} Hosted by Isopod",
-                            "ENABLE_RCON=true",
-                            "RCON_PASSWORD=isopod",
-                            f"SEED={seed or ''}",
-                            f"LEVEL_TYPE={level_type or 'DEFAULT'}",
-                            f"DIFFICULTY={difficulty or 'easy'}",
-                            f"MODE={gamemode or 'survival'}",
-                            f"GENERATE_STRUCTURES={'true' if gen_struct_bool else 'false'}",
-                            "JVM_OPTS=--add-opens java.base/sun.misc=ALL-UNNAMED"
-                        ],
-                        "volumes": ["./data:/data"],
-                        "restart": "unless-stopped"
+                    compose_content = {
+                        "services": {
+                            "mc": {
+                                "image": server_hardening.java_image("latest"),
+                                "container_name": f"isopod_{new_slug}",
+                                "ports": [f"{new_port}:25565"],
+                                "environment": [
+                                    "EULA=TRUE",
+                                    "TYPE=VANILLA",
+                                    "VERSION=latest",
+                                    f"MEMORY={memory or '2G'}",
+                                    f"MOTD={new_name}{MOTD_SUFFIX}",
+                                    "ENABLE_RCON=true",
+                                            f"SEED={seed or ''}",
+                                    f"LEVEL_TYPE={level_type or 'DEFAULT'}",
+                                    f"DIFFICULTY={difficulty or 'easy'}",
+                                    f"MODE={gamemode or 'survival'}",
+                                    f"GENERATE_STRUCTURES={'true' if gen_struct_bool else 'false'}",
+                                    "JVM_OPTS=--add-opens java.base/sun.misc=ALL-UNNAMED"
+                                ],
+                                "volumes": ["./data:/data"],
+                                "restart": "unless-stopped"
+                            }
+                        }
                     }
-                }
-            }
-            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
-                
-            save_instance_meta(target_path, {"group": "No group"})
+                    # The MOTD comes from the uploaded file's name, which whoever shared it chose
+                    service = compose_content["services"]["mc"]
+                    try:
+                        props = server_properties.validate(requested_properties, False)
+                    except ValueError as e:
+                        raise HTTPException(status_code=400, detail=str(e))
+                    service["environment"] = apply_env_overrides(service["environment"], props)
+                    instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
+            await asyncio.to_thread(publish)
 
         # Server exports bring their own meta; an explicit group from the import form wins
         if group and group != "No group":
             save_instance_meta(target_path, {"group": group})
 
-        return {"id": new_slug, "message": "Instance imported successfully"}
-    except Exception as e:
-        shutil.rmtree(target_path, ignore_errors=True)
+        result = {"id": new_slug, "message": "Instance imported successfully"}
+        if compose_file_found and warning:
+            result["warning"] = warning
+            result["dropped"] = dropped
+        return result
+    except BaseException as e:
+        if target_path:
+            await asyncio.to_thread(shutil.rmtree, target_path, ignore_errors=True)
         if isinstance(e, HTTPException):
             raise e
+        if isinstance(e, asyncio.CancelledError):
+            raise
         raise HTTPException(status_code=500, detail=f"Extraction failed: {str(e)}")
     finally:
-        if os.path.exists(tmp_path):
+        if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
 
-@app.get("/api/instances/{instance_id}/logs")
-def get_instance_logs(instance_id: str, tail: int = 200):
-    path = get_instance_path(instance_id)
-    try:
-        result = subprocess.run(
-            instance_compose.command(path, "logs", f"--tail={tail}"),
-            cwd=path,
-            capture_output=True,
-            text=True
-        )
-        return {"logs": result.stdout + result.stderr}
-    except Exception as e:
-        print(f"Failed to fetch logs for {instance_id}: {e}")
-        return {"logs": "Couldn't fetch the server logs."}
+def find_mc_container(instance_id: str):
+    """The instance's `mc` container, running or not, or None if it has none."""
+    client = get_docker_client()
+    if not client:
+        return None
+    for project in instance_compose.project_names(instance_id):
+        filters = {"label": [f"com.docker.compose.project={project}", "com.docker.compose.service=mc"]}
+        try:
+            containers = client.containers.list(all=True, filters=filters)
+        except Exception:
+            return None
+        if containers:
+            # A recreate can briefly leave the old container next to the new one
+            return max(containers, key=console_stream.started_at)
+    return None
+
+@app.get("/api/instances/{instance_id}/console/stream")
+async def stream_console(instance_id: str, request: Request):
+    """The server's console output from container start, live (#210). See backend/console_stream.py."""
+    get_instance_path(instance_id)
+    token = request.cookies.get(auth.SESSION_COOKIE)
+
+    async def logged_in() -> bool:
+        try:
+            return await asyncio.to_thread(auth_store.username_for, token) is not None
+        except auth.AuthStoreError:
+            return False
+    return StreamingResponse(
+        console_stream.while_allowed(
+            console_stream.stream(lambda: find_mc_container(instance_id), request.is_disconnected), logged_in),
+        media_type="text/event-stream",
+        # No buffering in nginx and the like, or the console arrives in lumps
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 @app.post("/api/instances/{instance_id}/command")
 def execute_command(instance_id: str, req: CommandRequest):
@@ -3050,6 +4395,7 @@ def get_banned_players(instance_id: str):
     return players.read_bans(os.path.join(get_instance_path(instance_id), "data"))
 
 @app.post("/api/instances/{instance_id}/players/{name}/action")
+@one_player_change_at_a_time
 def player_action(instance_id: str, name: str, req: PlayerActionRequest):
     """Kick, ban, unban, op/deop, whitelist, message or teleport one player.
 
@@ -3075,10 +4421,21 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
             user["whitelisted"] = req.action == "whitelist_add"
         # Pass the whitelist setting through: with it unset, the WHITELIST env var written here
         # makes the server image turn whitelist enforcement on at the next restart.
-        update_instance_users(instance_id, [WhitelistUser(**u) for u in users], whitelist_enabled=wl_enabled)
-        return {"message": f"{name}: {req.action.replace('_', ' ')} saved"}
+        result = update_instance_users(instance_id, [WhitelistUser(**u) for u in users], whitelist_enabled=wl_enabled)
+        live_sync = result.get("live_sync") or {}
+        action_label = req.action.replace("_", " ")
+        if live_sync.get("status") == user_sync.STATUS_APPLIED:
+            msg = f"{name}: {action_label} saved and applied live"
+        elif live_sync.get("status") == user_sync.STATUS_SAVED_STOPPED:
+            msg = f"{name}: {action_label} saved (will apply when the server starts)"
+        else:
+            msg = live_sync.get("summary") or f"{name}: {action_label} saved, but live sync is pending"
+        return {"message": msg, "live_sync": live_sync}
 
-    if not is_instance_running(path):
+    running, status_error = probe_instance_running(path)
+    if running is None:
+        raise HTTPException(status_code=503, detail=status_error or "Couldn't check whether the server is running.")
+    if not running:
         if req.action != "pardon":
             raise HTTPException(status_code=409, detail="Start the server first; this action runs on the live server.")
         # Stopped: edit the ban list directly so a player can be unbanned without a restart
@@ -3096,20 +4453,59 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
         raise HTTPException(status_code=400, detail=output or "RCON command failed")
     return {"message": output or "Done", "command": command}
 
+
+class DockerStatusError(RuntimeError):
+    """Raised when Docker cannot determine whether an instance container is running."""
+
+
+class DockerStatusTimeout(DockerStatusError):
+    """The Docker status probe exceeded its deadline."""
+
+
 def is_instance_running(path: str) -> bool:
-    result = subprocess.run(
-        instance_compose.command(path, "ps", "--status", "running", "-q"),
-        cwd=path, capture_output=True, text=True, timeout=10
-    )
+    try:
+        result = subprocess.run(
+            instance_compose.command(path, "ps", "--status", "running", "-q"),
+            cwd=path, capture_output=True, text=True, timeout=10,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise DockerStatusTimeout("Docker didn't answer in time while checking server status.") from e
+    except OSError as e:
+        raise DockerStatusError("Couldn't check server status via Docker.") from e
+    if result.returncode != 0:
+        raise DockerStatusError("Couldn't check server status via Docker.")
     return bool(result.stdout.strip())
+
+
+def probe_instance_running(path: str) -> Tuple[Optional[bool], Optional[str]]:
+    """Return (True/False, None) when Docker answers, or (None, error) when status is unknown."""
+    try:
+        return bool(is_instance_running(path)), None
+    except (subprocess.TimeoutExpired, DockerStatusTimeout):
+        return None, "Docker didn't answer in time while checking server status."
+    except Exception:
+        return None, "Couldn't check server status via Docker. Check that Docker is running and retry."
+
+
+def _count_for_delete(path: str) -> Optional[dict]:
+    """How many backups go when a server is deleted, or None if that can't be found out. It's more than
+    the listed ones if some were made before a global backup folder was set."""
+    try:
+        trash.check_backup_folder(SERVERS_DIR)
+        saved, snapshots = backups.count_archives(path)
+    except (trash.TrashError, OSError):
+        return None
+    return {"backups": saved, "snapshots": snapshots}
 
 @app.get("/api/instances/{instance_id}/backups")
 def get_backups(instance_id: str):
     path = get_instance_path(instance_id)
     return {
         "settings": backups.get_settings(get_instance_meta(path)),
+        "last_scheduled": backups.last_scheduled(get_instance_meta(path)),
         "backups": backups.list_backups(path),
         "snapshots": backups.list_snapshots(path),
+        "deleted_with_server": _count_for_delete(path),
         "pending_snapshot": get_instance_meta(path).get("pending_snapshot"),
         "worlds": backups.find_world_dirs(path),
         "location": backups.backups_dir(path),
@@ -3134,7 +4530,9 @@ async def create_backup(instance_id: str):
         backup = await asyncio.to_thread(backups.create_backup, path)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    backups.prune_backups(path, backups.get_settings(get_instance_meta(path))["keep"])
+    await asyncio.to_thread(backups.prune_backups, path, backups.get_settings(get_instance_meta(path))["keep"])
+    with contextlib.suppress(OSError):
+        change_instance_meta(path, backups.settle_failure)
     return backup
 
 @app.get("/api/instances/{instance_id}/backups/{name}")
@@ -3165,14 +4563,15 @@ def dismiss_pending_snapshot(instance_id: str):
 @app.post("/api/instances/{instance_id}/backups/{name}/restore")
 async def restore_backup(instance_id: str, name: str):
     path = get_instance_path(instance_id)
-    if is_instance_running(path):
-        raise HTTPException(status_code=409, detail="Stop the server before restoring a backup.")
-    try:
-        worlds = await asyncio.to_thread(backups.restore_backup, path, name)
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Backup not found")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    with server_operations.operation(path, "restore"):
+        if await asyncio.to_thread(is_instance_running, path):
+            raise HTTPException(status_code=409, detail="Stop the server before restoring a backup.")
+        try:
+            worlds = await server_operations.in_thread(backups.restore_backup, path, name)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Backup not found")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     clear_pending_snapshot(path, name)
     return {"restored": worlds}
 
@@ -3223,35 +4622,48 @@ def describe_update(old_env: dict, new_env: dict) -> Optional[str]:
         label = UPDATE_ENV_KEYS.get(key, "CurseForge settings")
         if label not in labels:
             labels.append(label)
+    if is_plugin_server(new_env.get("TYPE")):
+        labels = ["plugins" if label == "mods" else label for label in labels]
     return "Before changing " + ", ".join(labels)
 
-def take_pre_update_snapshot(path: str, reason: str, fresh: bool = False) -> Optional[dict]:
+def before_changing_mods(instance_id: str) -> str:
+    """The reason of a snapshot, in the words of the server's kind."""
+    env = read_compose_env(get_instance_path(instance_id))
+    return "Before changing " + ("plugins" if is_plugin_server(env.get("TYPE")) else "mods")
+
+def take_pre_update_snapshot(path: str, reason: str, fresh: bool = False, requested: bool = False) -> Optional[dict]:
     """Snapshot the instance before an update, unless snapshots are off or one was just taken.
-    fresh always takes a new one, so it records the current state even right after another change."""
+    fresh always takes a new one, so it records the current state even right after another change.
+    A snapshot the user asked for by name (requested) is also always fresh, and kept whatever the settings say.
+    """
     keep = backups.get_settings(get_instance_meta(path))["snapshot_keep"]
-    if keep <= 0:
+    if keep <= 0 and not requested:
         return None
-    snapshot = None if fresh else backups.recent_snapshot(path)
+    snapshot = None if fresh or requested else backups.recent_snapshot(path)
     if not snapshot:
         try:
             snapshot = backups.create_snapshot(path, reason)
         except Exception as e:
+            skip_hint = "To update without one, untick the backup option." if requested else "To skip snapshots, set Snapshots to keep to 0 in the Backups tab."
             raise HTTPException(
-                status_code=500,
-                detail=f"Couldn't take a snapshot before the change, so nothing was changed: {e}. "
-                       "To skip snapshots, set Snapshots to keep to 0 in the Backups tab.",
+                status_code=507 if isinstance(e, disk_space.NotEnoughSpace) else 500,
+                detail=f"Couldn't take a snapshot before the change, so nothing was changed: {str(e).rstrip('.')}. {skip_hint}",
             )
-        backups.prune_snapshots(path, keep)
+        backups.prune_snapshots(path, max(keep, 1) if requested else keep)
     # 'changed' is when this change happened; the offer stays until the server starts fine after it.
     save_instance_meta(path, {"pending_snapshot": {
         "name": snapshot["name"], "reason": snapshot.get("reason") or reason, "changed": time.time(),
     }})
     return snapshot
 
+def discard_pending_snapshot(path: str, pending: dict) -> None:
+    """Stop offering this snapshot, unless a newer change has been recorded since it was read."""
+    save_instance_meta(path, {"pending_snapshot": None}, only_if={"pending_snapshot": pending})
+
 def clear_pending_snapshot(path: str, name: Optional[str] = None) -> None:
     pending = get_instance_meta(path).get("pending_snapshot")
     if pending and (name is None or pending.get("name") == name):
-        save_instance_meta(path, {"pending_snapshot": None})
+        discard_pending_snapshot(path, pending)
 
 def _container_started_at(container) -> float:
     return _docker_time((container.attrs.get("State") or {}).get("StartedAt"))
@@ -3264,10 +4676,10 @@ def current_pending_snapshot(path: str, containers, is_ready: bool) -> Optional[
     try:
         backups.backup_file_path(path, pending.get("name", ""))
     except (ValueError, FileNotFoundError):
-        clear_pending_snapshot(path)
+        discard_pending_snapshot(path, pending)
         return None
     if is_ready and any(_container_started_at(c) > pending.get("changed", 0) for c in containers):
-        clear_pending_snapshot(path)
+        discard_pending_snapshot(path, pending)
         return None
     return pending
 
@@ -3276,6 +4688,12 @@ def _docker_time(value: Optional[str]) -> float:
         return datetime.strptime((value or "")[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
         return 0
+
+def _safe_logs(container) -> str:
+    try:
+        return container.logs(tail=200).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
 
 def current_crash_state(path: str, containers, is_running: bool) -> Optional[dict]:
     """What the dashboard should say about crashes: crashed, restarting, halted, recovered, or nothing."""
@@ -3298,7 +4716,8 @@ def current_crash_state(path: str, containers, is_running: bool) -> Optional[dic
                     "state": "crashed",
                     "time": finished,
                     "exit_code": state.get("ExitCode"),
-                    "oom_killed": bool(state.get("OOMKilled")),
+                    "oom_killed": bool(state.get("OOMKilled")) or crashes.heap_exhausted(path)
+                                  or crashes.HEAP_OOM in _safe_logs(c),
                 }
     return None
 
@@ -3413,6 +4832,10 @@ class ModRollbackRequest(BaseModel):
 async def rollback_crash_mod(instance_id: str, req: ModRollbackRequest):
     """Put a suspect mod (and the mods that changed with it) back to the jars a snapshot recorded."""
     path = get_instance_path(instance_id)
+    with server_operations.operation(path, "rollback"):
+        return await _rollback_crash_mod(instance_id, path, req)
+
+async def _rollback_crash_mod(instance_id: str, path: str, req: ModRollbackRequest):
     if await asyncio.to_thread(is_instance_running, path):
         raise HTTPException(status_code=409, detail="Stop the server before rolling back a mod.")
     mods_dir, folder = _mods_folder(instance_id)
@@ -3440,10 +4863,16 @@ async def rollback_crash_mod(instance_id: str, req: ModRollbackRequest):
     new_env = await modrinth_pins(members, snap["mods"], env)
     # A fresh snapshot of the crashing setup, so the rollback itself can be undone
     await asyncio.to_thread(take_pre_update_snapshot, path, f"{ROLLBACK_SNAPSHOT_REASON} {suggestion['name']}", True)
-    written = await asyncio.to_thread(rollback.swap_jars, mods_dir, members, current, jars)
     changed_env = {k: v for k, v in new_env.items() if env.get(k) != v}
-    if changed_env:
-        set_compose_env(path, changed_env)
+
+    def swap():
+        # Together, so a cancelled request can't leave old jars that the next start updates again
+        written = rollback.swap_jars(mods_dir, members, current, jars)
+        if changed_env:
+            set_compose_env(path, changed_env)
+        return written
+
+    written = await server_operations.in_thread(swap)
     return {
         "restored": [{"name": m["name"], "version": m["previous"]} for m in members],
         "files": written,
@@ -3464,32 +4893,225 @@ def _instance_path_for_project(project: str) -> Optional[str]:
 def _instance_restart_policy(path: str) -> str:
     try:
         with open(os.path.join(path, "docker-compose.yml"), "r") as f:
-            services = (yaml.safe_load(f) or {}).get("services") or {}
+            services = (instance_compose.read_yaml(f) or {}).get("services") or {}
         service = services.get("mc") or (list(services.values())[0] if services else {})
         return crashes.policy_from_compose(service.get("restart"))
     except Exception:
         return crashes.DEFAULT_RESTART_POLICY
 
-def _halt_crash_loop(path: str) -> None:
-    result = subprocess.run(instance_compose.command(path, "stop"), cwd=path, capture_output=True, text=True, timeout=120)
+def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
+    """Stop a crash loop and record it, unless someone started or stopped the server since the crash."""
+    try:
+        with server_operations.operation(path, "stop", interrupts=("copy",)) as operation:
+            if server_operations.ended_since(path, crashed_at):
+                return
+            try_save_instance_meta(path, meta)
+            result = server_operations.run(instance_compose.command(path, "stop"), cwd=path, op=operation,
+                                           timeout=120, doing="stopping the server")
+    except HTTPException as e:
+        print(f"[watchdog] Didn't stop {os.path.basename(path)}: {e.detail}")
+        return
     if result.returncode != 0:
         print(f"[watchdog] Failed to stop {os.path.basename(path)}: {result.stderr.strip()}")
 
+def _container_log_tail(container_id: str) -> str:
+    client = get_docker_client()
+    if not client:
+        return ""
+    return client.containers.get(container_id).logs(tail=200).decode("utf-8", errors="replace")
+
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
-    save_meta=save_instance_meta,
+    save_meta=try_save_instance_meta,
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
+    container_log=_container_log_tail,
+    stopped=record_active,
 )
 
+def _containers_up(path: str) -> Optional[list]:
+    """The server's containers that aren't stopped, or None if Docker can't tell."""
+    try:
+        return [c for c in instance_containers(os.path.basename(path), every_project=True)
+                if c.status not in ("created", "exited", "dead")]
+    except HTTPException:
+        return None
+
+def is_instance_stopped(path: str) -> bool:
+    """Whether Docker says the server is stopped. One that's asleep isn't: it goes on where it was."""
+    return _containers_up(path) == []
+
+def is_instance_idle(path: str) -> bool:
+    """Whether Docker says the server is stopped, or paused by auto-pause, which saves the world first."""
+    up = _containers_up(path)
+    if up is None:
+        return False
+    started = [autopause.parse_started_at((c.attrs.get("State") or {}).get("StartedAt")) for c in up]
+    return all(c.status == "running" and autopause.is_sleeping(path, at) for c, at in zip(up, started))
+
 async def backup_schedule_loop():
-    """Background task that runs due scheduled backups once a minute."""
+    """Background task that runs due scheduled backups once a minute, and finishes with deleted servers (trash.settle)."""
     while True:
         try:
-            await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta)
+            await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta,
+                                    try_save_instance_meta, is_instance_idle, is_instance_stopped,
+                                    lambda path: server_operations.current(path) is not None)
         except Exception as e:
             print(f"Backup scheduler error: {e}")
+        try:
+            await asyncio.to_thread(trash.settle, SERVERS_DIR)
+        except Exception as e:
+            print(f"Couldn't check the deleted servers: {e}")
         await asyncio.sleep(60)
+
+async def modpack_update_loop():
+    """Background task that keeps every modpack's version list recent, for the Update Available badges."""
+    while True:
+        try:
+            for inst in list_instances():
+                modpack = read_compose_env(inst.path).get("MODRINTH_MODPACK", "").strip()
+                if modpack:
+                    try:
+                        await modpacks.get_project(modpack)
+                    except modpacks.ModpackError as e:
+                        print(f"Modpack update check failed for {inst.id}: {e}")
+        except Exception as e:
+            print(f"Modpack update check error: {e}")
+        await asyncio.sleep(1800)
+
+def modpack_env(path: str) -> Tuple[dict, str]:
+    """An instance's compose environment and modpack project. A 404 if it isn't a modpack instance."""
+    env = read_compose_env(path)
+    modpack = env.get("MODRINTH_MODPACK", "").strip()
+    if not modpack:
+        raise HTTPException(status_code=404, detail="This server wasn't created from a Modrinth modpack.")
+    return env, modpack
+
+def image_for_mc_version(image: str, mc_version: str) -> str:
+    """The itzg image tag with the Java that Minecraft version needs. Other images and tags for that Java stay."""
+    if image.partition(":")[0] != server_hardening.JAVA_REPO:
+        return image
+    java_tag = get_java_tag_for_mc_version(mc_version)
+    variant = server_hardening.java_variant(image) or ""
+    return image if variant.startswith(java_tag) else server_hardening.java_image(java_tag)
+
+def set_compose_image(instance_path: str, image: str) -> None:
+    compose_path = os.path.join(instance_path, "docker-compose.yml")
+    with open(compose_path, "r") as f:
+        cdata = instance_compose.read_yaml(f) or {}
+    services = cdata.get("services") or {}
+    if services:
+        (services.get("mc") or list(services.values())[0])["image"] = image
+        instance_compose.write_yaml(compose_path, cdata)
+
+def compose_image(instance_path: str) -> str:
+    with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
+        services = (instance_compose.read_yaml(f) or {}).get("services") or {}
+    return (services.get("mc") or list(services.values())[0]).get("image", "") if services else ""
+
+def is_instance_up(instance_path: str) -> bool:
+    """Whether the server is running, starting, or between two attempts of a crash loop."""
+    operation = server_operations.current(instance_path)
+    if operation and operation.kind == "start" and not operation.cancelled:
+        # There's no container yet while its image downloads
+        return True
+    try:
+        result = subprocess.run(
+            instance_compose.command(instance_path, "ps", "-q", "--status", "running", "--status", "restarting"),
+            cwd=instance_path, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise DockerStatusError("Couldn't check via Docker whether it's running.") from e
+    if result.returncode != 0:
+        print(f"Couldn't check whether {os.path.basename(instance_path)} is running: {result.stderr.strip()}")
+        raise DockerStatusError("Couldn't check via Docker whether it's running.")
+    return bool(result.stdout.strip())
+
+class ModpackUpdateRequest(BaseModel):
+    version_id: str
+    # Takes a snapshot first, so the whole instance can be rolled back
+    backup: bool = True
+    # Only applies if the server is running; otherwise the update happens on its next start
+    restart: bool = True
+
+@app.get("/api/instances/{instance_id}/modpack/status")
+async def get_modpack_status(instance_id: str, force: bool = False):
+    path = get_instance_path(instance_id)
+    env, modpack = modpack_env(path)
+    try:
+        return await modpacks.get_status(os.path.join(path, "data"), modpack, env.get("MODRINTH_VERSION") or None, force)
+    except modpacks.ModpackError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+@app.post("/api/instances/{instance_id}/modpack/update")
+async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
+    path = get_instance_path(instance_id)
+    env, modpack = modpack_env(path)
+    version_id = url_segment(req.version_id, "modpack version")
+    if not version_id:
+        raise HTTPException(status_code=400, detail="Invalid modpack version")
+    try:
+        target = await modpacks.load_target(modpack, version_id)
+    except modpacks.ModpackError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+    version, mc_version = target["version"], target["minecraft_version"]
+    index_data, new_mods = target["index_data"], target["mods"]
+    snapshot = None
+    if req.backup:
+        reason = f"Before switching the modpack to {version.get('version_number')}"
+        snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason, requested=True)
+
+    saved = modpacks.load_saved(path, None)
+    old_mods = saved.get("mods", []) if saved else []
+    previous = [x.strip() for x in env.get("MODRINTH_EXCLUDE_FILES", "").split(",") if x.strip()]
+    # The Mods tab disables a downloaded pack mod by renaming it to .jar.disabled; follow those too
+    previous += modpacks.disabled_pack_mods(get_instance_mods_dir(instance_id), old_mods)
+    values = {
+        "MODRINTH_VERSION": version["id"],
+        "MODRINTH_EXCLUDE_FILES": ",".join(modpacks.merge_excludes(index_data, previous, old_mods, new_mods)),
+        "MODRINTH_FORCE_SYNCHRONIZE": "true",
+    }
+    pack_deps = index_data.get("dependencies", {})
+    for dep_key, loader_type in MRPACK_LOADER_DEPENDENCIES.items():
+        if dep_key in pack_deps:
+            values["ISOPOD_MODPACK_LOADER"] = loader_type
+            break
+    image = compose_image(path)
+    if mc_version:
+        values["VERSION"] = mc_version
+        image = image_for_mc_version(image, mc_version)
+        set_compose_image(path, image)
+    set_compose_env(path, values)
+
+    modpacks.carry_removed(old_mods, new_mods)
+    modpacks.save(path, modpack, version["id"], new_mods)
+
+    restarted = False
+    restart_error = None
+    if req.restart:
+        try:
+            stops = server_operations.stop_requests(path)
+            if stops is not None and await asyncio.to_thread(is_instance_up, path):
+                # Stop then start, like the dashboard's Restart: 'up' alone wouldn't wake a sleeping server first
+                await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
+                await start_server(instance_id, expected_stops=stops + 1)
+                restarted = True
+        except HTTPException as e:
+            # Someone who stops the server meanwhile wants it to stay stopped, which is no failure
+            if server_operations.INTERRUPTED_HEADER not in (e.headers or {}):
+                restart_error = e.detail
+        except DockerStatusError as e:
+            restart_error = str(e)
+
+    return {
+        "version_number": version.get("version_number"),
+        "image": image,
+        "environment": values,
+        "snapshot": snapshot,
+        "restarted": restarted,
+        "restart_error": restart_error,
+    }
 
 @app.get("/api/mods/metadata")
 async def get_mods_metadata(modrinth_ids: str = "", cf_ids: str = "", modrinth_modpack: str = "", cf_modpack: str = ""):
@@ -3563,31 +5185,40 @@ async def check_mod_compatibility(req: Dict[str, Any]):
     """
     Check if a list of mods is compatible with a target MC version and loader.
     """
-    target_mc = req.get("mc_version")
     target_loader = (req.get("loader") or "VANILLA").upper()
+    target_mc = await real_mc_version(req.get("mc_version"), target_loader)
     m_ids = [rollback.modrinth_entry_id(str(i)) for i in req.get("modrinth_ids", [])]
     
     results = {
         "compatible": [],
         "incompatible": [],
+        # Nobody could tell, for example because Modrinth didn't answer. Not the same as incompatible: those get removed.
+        "unchecked": [],
+        # What "latest" stands for
+        "mc_version": target_mc,
     }
+    params = modrinth_loader_filter(target_loader)
+    if target_mc:
+        params["game_versions"] = json.dumps([target_mc])
     
     async with httpx.AsyncClient() as client:
         # Modrinth Compatibility Check
         for mid in m_ids:
             try:
-                loaders_param = json.dumps(PLUGIN_SERVER_LOADERS.get(target_loader, [target_loader.lower()]))
-                versions_param = json.dumps([target_mc])
                 mid = url_segment(str(mid), "mod ID")
                 url = f"https://api.modrinth.com/v2/project/{mid}/version"
-                res = await client.get(url, params={"loaders": loaders_param, "game_versions": versions_param})
+                res = await client.get(url, params=params)
                 
-                if res.status_code == 200 and len(res.json()) > 0:
-                    results["compatible"].append({"id": mid, "provider": "modrinth"})
+                if res.status_code == 404:
+                    result = "incompatible"
+                elif res.status_code == 200:
+                    versions = res.json()
+                    result = "unchecked" if not isinstance(versions, list) else "compatible" if versions else "incompatible"
                 else:
-                    results["incompatible"].append({"id": mid, "provider": "modrinth"})
-            except:
-                results["incompatible"].append({"id": mid, "provider": "modrinth"})
+                    result = "unchecked"
+            except Exception:
+                result = "unchecked"
+            results[result].append({"id": mid, "provider": "modrinth"})
 
         # CurseForge Compatibility Check. Only project IDs (what Isopod adds); hand-written slugs or URLs stay as they are.
         for cid in req.get("curseforge_ids", []):
@@ -3599,9 +5230,10 @@ async def check_mod_compatibility(req: Dict[str, Any]):
                 continue
             try:
                 file = await cf_newest_file(client, cid, target_mc, instance_mod_loader({"TYPE": target_loader}))
-                results["compatible" if file else "incompatible"].append(entry)
+                result = "compatible" if file else "incompatible"
             except Exception:
-                results["incompatible"].append(entry)
+                result = "unchecked"
+            results[result].append(entry)
 
     return results
 
@@ -3611,8 +5243,9 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
     if provider == "curseforge":
         if not project_id.isdigit():
             raise HTTPException(status_code=400, detail="Invalid CurseForge project ID")
-        if not CF_API_KEY:
-            raise HTTPException(status_code=503, detail="CURSEFORGE_API_KEY is not set")
+        if not cf_api_key():
+            raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+        mc_version = await real_mc_version(mc_version, loader)
         try:
             async with httpx.AsyncClient() as client:
                 return await cf_required_dependencies(client, project_id, mc_version, instance_mod_loader({"TYPE": loader}))
@@ -3624,12 +5257,13 @@ async def get_mod_dependencies(provider: str, project_id: str, mc_version: str =
         try:
             async with httpx.AsyncClient() as client:
                 project_id = url_segment(project_id, "project ID")
-                res = await client.get(f"https://api.modrinth.com/v2/project/{project_id}/version")
+                # Those of the file that gets downloaded
+                res, versions = await modrinth_versions(client, project_id, await real_mc_version(mc_version, loader), instance_mod_loader({"TYPE": loader}))
                 if res.status_code == 200:
-                    versions = res.json()
                     if versions:
                         # Modrinth returns UUIDs in project_id. We want slugs for consistency with search hits.
-                        dep_ids = [d["project_id"] for d in versions[0].get("dependencies", []) if d.get("dependency_type") == "required"]
+                        dep_ids = [d["project_id"] for d in versions[0].get("dependencies", [])
+                                   if d.get("dependency_type") == "required" and d.get("project_id")]
                         if not dep_ids:
                             return []
                         
@@ -3652,11 +5286,18 @@ async def get_mod_conflicts(provider: str, project_id: str, current_mods: str = 
 # Instance Mods Management (Prism Launcher Style)
 # ==========================================
 
+def apply_env_overrides(env: list, values: dict) -> list:
+    """A compose environment list with values set, replacing any entries for the same names."""
+    if not values:
+        return env
+    kept = [item for item in env if str(item).split("=", 1)[0] not in values]
+    return kept + [f"{k}={v}" for k, v in values.items()]
+
 def set_compose_env(instance_path: str, values: dict) -> None:
     """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form."""
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     with open(compose_path, "r") as f:
-        cdata = yaml.safe_load(f) or {}
+        cdata = instance_compose.read_yaml(f) or {}
     services = cdata.get("services") or {}
     if not services:
         return
@@ -3674,7 +5315,7 @@ def read_compose_env(instance_path: str) -> dict:
     """The mc service's environment from docker-compose.yml, as a dict ({} if unreadable)."""
     try:
         with open(os.path.join(instance_path, "docker-compose.yml"), "r") as f:
-            cdata = yaml.safe_load(f) or {}
+            cdata = instance_compose.read_yaml(f) or {}
         services = cdata.get("services") or {}
         service = services.get("mc") or (list(services.values())[0] if services else {})
         return env_as_dict(service.get("environment"))
@@ -3711,17 +5352,27 @@ def make_instance_dir(instance_path: str, path: str) -> None:
             print(f"Could not set the owner of {created}: {e}")
 
 
+def check_mods_dir(instance_path: str, mods_dir: str) -> None:
+    """Refuse a mods or plugins folder the server swapped for a link to somewhere else."""
+    try:
+        safe_files.require_inside(os.path.join(instance_path, "data"), mods_dir)
+    except safe_files.UnsafePathError as e:
+        raise HTTPException(status_code=403, detail=f"{e} Delete the link in the Files tab.") from e
+
+
 def get_instance_mods_dir(instance_id: str, create: bool = True) -> str:
     """The instance's mods (or plugins) folder. With create=False a missing folder isn't made,
     so read-only callers never create it while the server is starting (#202)."""
     base = get_instance_path(instance_id)
     if is_plugin_server(read_compose_env(base).get("TYPE")):
         plugins_dir = os.path.join(base, "data", "plugins")
+        check_mods_dir(base, plugins_dir)
         if create:
             make_instance_dir(base, plugins_dir)
         return plugins_dir
     # Check data/mods first (standard Docker mount)
     data_mods = os.path.join(base, "data", "mods")
+    check_mods_dir(base, data_mods)
     if os.path.exists(data_mods):
         return data_mods
     # Fallback to base/mods
@@ -3734,67 +5385,159 @@ def get_instance_mods_dir(instance_id: str, create: bool = True) -> str:
     return data_mods
 
 
-def parse_mod_jar_metadata(jar_path: str) -> dict:
+def safe_http_url(value: Any) -> Optional[str]:
+    """Return a validated HTTP/HTTPS URL string, or None for unsupported or malformed URLs (#220)."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return None
+    try:
+        _ = parsed.port
+    except ValueError:
+        return None
+    return raw
+
+
+_mod_jar_meta_cache: Dict[tuple, dict] = {}
+_mod_jar_meta_cache_lock = threading.Lock()
+MAX_MOD_JAR_META_CACHE = 4096
+
+
+def _mod_jar_cache_key(jar_path: str) -> Optional[tuple]:
+    try:
+        st = os.stat(jar_path)
+    except OSError:
+        return None
+    return (
+        os.path.realpath(jar_path),
+        st.st_size,
+        st.st_mtime_ns,
+        content_limits.JAR_MAX_MEMBERS,
+        content_limits.JAR_MAX_METADATA_BYTES,
+        content_limits.JAR_MAX_ICON_BYTES,
+        content_limits.MAX_IMAGE_DIMENSION,
+        content_limits.MAX_IMAGE_PIXELS,
+    )
+
+
+def _pick_jar_url(*raw_values: Any) -> Tuple[Optional[str], bool]:
+    """Return (first valid HTTP/HTTPS URL, rejected_explicit_url)."""
+    saw_explicit = False
+    for val in raw_values:
+        if isinstance(val, str) and val.strip():
+            saw_explicit = True
+            valid = safe_http_url(val)
+            if valid:
+                return valid, False
+    return None, saw_explicit
+
+
+def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.ArchiveBudget] = None) -> dict:
     import base64
+    cache_key = None if budget is not None else _mod_jar_cache_key(jar_path)
+    if cache_key is not None:
+        with _mod_jar_meta_cache_lock:
+            cached = _mod_jar_meta_cache.get(cache_key)
+            if cached is not None:
+                return dict(cached)
+
     meta = {
         "id": None,
         "name": None,
         "version": None,
         "summary": None,
         "url": None,
+        "url_rejected": False,
         "icon_url": None,
     }
     icon_file = None
+    jar_budget = budget or content_limits.ArchiveBudget(
+        max_members=content_limits.JAR_MAX_MEMBERS,
+        max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label=os.path.basename(jar_path),
+    )
     try:
-        with zipfile.ZipFile(jar_path, 'r') as z:
-            names = set(z.namelist())
+        with safe_files.open_mod(jar_path) as jar, zipfile.ZipFile(jar) as z:
+            infos = z.infolist()
+            info_map = {}
+            for info in infos:
+                jar_budget.count_member(info, check_declared_size=False)
+                info_map[info.filename] = info
+            names = set(info_map.keys())
             if "fabric.mod.json" in names:
-                data = json.loads(z.read("fabric.mod.json").decode('utf-8', errors='ignore'))
+                raw = content_limits.read_zip_member(
+                    z, info_map["fabric.mod.json"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                data = json.loads(raw.decode('utf-8', errors='ignore'))
                 meta["id"] = data.get("id")
                 meta["name"] = data.get("name") or data.get("id")
                 meta["version"] = str(data.get("version", ""))
                 meta["summary"] = data.get("description")
-                contact = data.get("contact", {})
-                meta["url"] = contact.get("homepage") or contact.get("sources")
+                contact = data.get("contact") if isinstance(data.get("contact"), dict) else {}
+                meta["url"], meta["url_rejected"] = _pick_jar_url(contact.get("homepage"), contact.get("sources"))
                 icon_field = data.get("icon")
                 if isinstance(icon_field, str):
                     icon_file = icon_field
                 elif isinstance(icon_field, dict):
                     icon_file = icon_field.get("128") or icon_field.get("64") or next(iter(icon_field.values()), None)
             elif "quilt.mod.json" in names:
-                data = json.loads(z.read("quilt.mod.json").decode('utf-8', errors='ignore'))
+                raw = content_limits.read_zip_member(
+                    z, info_map["quilt.mod.json"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                data = json.loads(raw.decode('utf-8', errors='ignore'))
                 q_meta = data.get("quilt_loader", {}).get("metadata", {})
                 meta["id"] = data.get("quilt_loader", {}).get("id")
                 meta["name"] = q_meta.get("name") or meta["id"]
                 meta["version"] = str(data.get("quilt_loader", {}).get("version", ""))
                 meta["summary"] = q_meta.get("description")
+                q_contact = q_meta.get("contact") if isinstance(q_meta.get("contact"), dict) else {}
+                meta["url"], meta["url_rejected"] = _pick_jar_url(q_contact.get("homepage"), q_contact.get("sources"))
                 icon_field = q_meta.get("icon")
                 if isinstance(icon_field, str):
                     icon_file = icon_field
                 elif isinstance(icon_field, dict):
                     icon_file = icon_field.get("128") or icon_field.get("64") or next(iter(icon_field.values()), None)
-            elif "META-INF/mods.toml" in names:
-                content = z.read("META-INF/mods.toml").decode('utf-8', errors='ignore')
+            elif "META-INF/mods.toml" in names or "META-INF/neoforge.mods.toml" in names:
+                toml_name = "META-INF/neoforge.mods.toml" if "META-INF/neoforge.mods.toml" in names else "META-INF/mods.toml"
+                raw = content_limits.read_zip_member(
+                    z, info_map[toml_name], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                content = raw.decode('utf-8', errors='ignore')
                 import re
                 m_id = re.search(r'modId\s*=\s*["\']([^"\']+)["\']', content)
                 m_name = re.search(r'displayName\s*=\s*["\']([^"\']+)["\']', content)
                 m_ver = re.search(r'version\s*=\s*["\']([^"\']+)["\']', content)
                 m_desc = re.search(r'description\s*=\s*["\']([^"\']+)["\']', content)
+                m_url = re.search(r'displayURL\s*=\s*["\']([^"\']+)["\']', content)
                 m_logo = re.search(r'logoFile\s*=\s*["\']([^"\']+)["\']', content)
                 if m_id: meta["id"] = m_id.group(1)
                 if m_name: meta["name"] = m_name.group(1)
                 if m_ver: meta["version"] = m_ver.group(1)
                 if m_desc: meta["summary"] = m_desc.group(1)
+                if m_url:
+                    meta["url"], meta["url_rejected"] = _pick_jar_url(m_url.group(1))
                 if m_logo: icon_file = m_logo.group(1)
             elif "mcmod.info" in names:
-                data = json.loads(z.read("mcmod.info").decode('utf-8', errors='ignore'))
+                raw = content_limits.read_zip_member(
+                    z, info_map["mcmod.info"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
+                )
+                data = json.loads(raw.decode('utf-8', errors='ignore'))
                 if isinstance(data, list) and data:
                     item = data[0]
                     meta["id"] = item.get("modid")
                     meta["name"] = item.get("name") or item.get("modid")
                     meta["version"] = str(item.get("version", ""))
                     meta["summary"] = item.get("description")
-                    meta["url"] = item.get("url")
+                    meta["url"], meta["url_rejected"] = _pick_jar_url(item.get("url"))
                     if item.get("logoFile"):
                         icon_file = item.get("logoFile")
 
@@ -3809,17 +5552,23 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
                             icon_file = n
                             break
 
-            if icon_file and icon_file in names:
+            if icon_file and icon_file in info_map:
                 try:
-                    img_bytes = z.read(icon_file)
-                    ext = "png"
-                    if icon_file.lower().endswith(".jpg") or icon_file.lower().endswith(".jpeg"):
-                        ext = "jpeg"
-                    elif icon_file.lower().endswith(".webp"):
-                        ext = "webp"
+                    img_bytes = content_limits.read_zip_member(
+                        z, info_map[icon_file], jar_budget, max_bytes=content_limits.JAR_MAX_ICON_BYTES
+                    )
+                    fmt, _ = content_limits.validate_image_bytes(
+                        img_bytes,
+                        max_bytes=content_limits.JAR_MAX_ICON_BYTES,
+                        label="Mod icon",
+                    )
+                    ext = "jpeg" if fmt == "JPEG" else ("webp" if fmt == "WEBP" else "png")
                     meta["icon_url"] = f"data:image/{ext};base64,{base64.b64encode(img_bytes).decode('ascii')}"
                 except Exception:
                     pass
+    except content_limits.ContentLimitError:
+        if budget is not None:
+            raise
     except Exception:
         pass
 
@@ -3851,12 +5600,30 @@ def parse_mod_jar_metadata(jar_path: str) -> dict:
     if not meta["id"]:
         meta["id"] = clean_name.lower().replace(" ", "-")
 
+    if cache_key is not None:
+        with _mod_jar_meta_cache_lock:
+            if len(_mod_jar_meta_cache) >= MAX_MOD_JAR_META_CACHE:
+                _mod_jar_meta_cache.clear()
+            _mod_jar_meta_cache[cache_key] = dict(meta)
+
     return meta
 
 
 def cf_installed_files(instance_path: str) -> Dict[str, dict]:
     """CurseForge mods Isopod downloaded: project ID -> {slug, name, file, mod_id}."""
     return dict(get_instance_meta(instance_path).get("curseforge_files") or {})
+
+def record_cf_file(instance_path: str, project_id: str, record: Optional[dict]) -> None:
+    """Add or replace one project's record, or remove it with None, leaving the others as they are now."""
+    def change(meta: dict) -> Optional[dict]:
+        records = dict(meta.get("curseforge_files") or {})
+        if record is None and project_id not in records:
+            return None
+        records.pop(project_id, None)
+        if record is not None:
+            records[project_id] = record
+        return {"curseforge_files": records}
+    change_instance_meta(instance_path, change)
 
 def cf_project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str, dict]) -> Optional[str]:
     """The CurseForge project ID a mod file came from, or None. Matching the jar's mod ID too
@@ -3878,91 +5645,156 @@ def cf_mod_url(pid: str, rec: Optional[dict]) -> Optional[str]:
     slug = (rec or {}).get("slug")
     return f"https://www.curseforge.com/minecraft/mc-mods/{slug}" if slug else None
 
-@app.get("/api/instances/{instance_id}/mods")
-async def list_instance_mods(instance_id: str):
-    """List all mods installed in an instance with enable/disable state and file metadata."""
+def _match_reliable_modrinth_slug(
+    fname: str,
+    mod_id: str,
+    modrinth_env_ids: List[str],
+    pack_modrinth_by_file: Dict[str, str],
+) -> Optional[str]:
+    """Identify a reliable Modrinth project slug/id for an on-disk jar when cache is empty (#220)."""
+    base_fname = fname[:-len(".disabled")] if fname.lower().endswith(".disabled") else fname
+    from_pack = pack_modrinth_by_file.get(base_fname.lower())
+    if from_pack:
+        return from_pack
+
+    clean_stem = base_fname[:-4].lower() if base_fname.lower().endswith(".jar") else base_fname.lower()
+    mod_id_lower = (mod_id or "").lower()
+    mod_id_norm = mod_id_lower.replace("-", "").replace("_", "")
+    for mid in modrinth_env_ids:
+        entry_lower = mid.lower()
+        entry_norm = entry_lower.replace("-", "").replace("_", "")
+        if (
+            mod_id_lower == entry_lower
+            or (mod_id_norm and mod_id_norm == entry_norm)
+            or clean_stem == entry_lower
+            or clean_stem.startswith(f"{entry_lower}-")
+            or clean_stem.startswith(f"{entry_lower}_")
+        ):
+            return mid
+    return None
+
+
+def _scan_mod_files_on_disk(
+    mods_dir: str,
+    cf_records: Dict[str, dict],
+    budget: content_limits.ArchiveBudget,
+    modrinth_env_ids: Optional[List[str]] = None,
+    pack_modrinth_by_file: Optional[Dict[str, str]] = None,
+):
+    """Scan mod JAR files and parse bounded metadata inside a worker thread (#222)."""
     from datetime import datetime
     mods = []
     seen_ids = set()
-    mods_dir = get_instance_mods_dir(instance_id, create=False)
-    cf_records = cf_installed_files(get_instance_path(instance_id))
+    env_modrinth = list(modrinth_env_ids or ())
+    pack_modrinth = dict(pack_modrinth_by_file or {})
+    if not os.path.exists(mods_dir):
+        return mods, seen_ids
 
-    # 1. Physical mod files on disk
-    if os.path.exists(mods_dir):
-        for entry in os.scandir(mods_dir):
-            if not entry.is_file():
-                continue
-            fname = entry.name
+    for entry in os.scandir(mods_dir):
+        budget.check_deadline()
+        if not entry.is_file():
+            continue
+        fname = entry.name
+        is_enabled = False
+        if fname.lower().endswith(".jar"):
+            is_enabled = True
+        elif fname.lower().endswith(".jar.disabled"):
             is_enabled = False
-            if fname.lower().endswith(".jar"):
-                is_enabled = True
-            elif fname.lower().endswith(".jar.disabled"):
-                is_enabled = False
-            else:
-                continue
+        else:
+            continue
 
-            try:
-                st = entry.stat()
-                mtime_str = datetime.fromtimestamp(st.st_mtime).strftime("%m/%d/%y %H:%M")
-                jar_meta = parse_mod_jar_metadata(entry.path)
+        try:
+            st = entry.stat()
+            mtime_str = datetime.fromtimestamp(st.st_mtime).strftime("%m/%d/%y %H:%M")
+            jar_meta = parse_mod_jar_metadata(entry.path)
 
-                mod_id = jar_meta["id"] or fname
-                # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
-                cf_pid = cf_project_for_file(fname, jar_meta["id"], cf_records)
-                if cf_pid:
-                    mod_id = cf_pid
-                seen_ids.add(mod_id.lower())
-                seen_ids.add(fname.lower())
+            mod_id = jar_meta["id"] or fname
+            # A CurseForge mod goes by its project ID, the ID CURSEFORGE_FILES lists it under
+            cf_pid = cf_project_for_file(fname, jar_meta["id"], cf_records)
+            if cf_pid:
+                mod_id = cf_pid
+            seen_ids.add(mod_id.lower())
+            seen_ids.add(fname.lower())
 
-                clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
-                cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
-                icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
-                url = jar_meta.get("url") or (cached.get("url") if cached else None)
-                summary = jar_meta.get("summary") or (cached.get("summary") if cached else None)
+            clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
+            cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
+            modrinth_slug = None if cf_pid else _match_reliable_modrinth_slug(fname, mod_id, env_modrinth, pack_modrinth)
+            if modrinth_slug:
+                seen_ids.add(modrinth_slug.lower())
 
-                import re
-                mod_display_name = (cached.get("name") if cached else None) or jar_meta["name"] or fname
-                mod_display_name = re.sub(r'[-_vV]?\d+(\.\d+)+.*$', '', mod_display_name).strip()
-                mod_display_name = re.sub(r'[-_]\d+.*$', '', mod_display_name).strip()
-                if not mod_display_name:
-                    mod_display_name = jar_meta["name"] or fname
+            icon_url = jar_meta.get("icon_url") or (cached.get("icon_url") if cached else None)
+            url_rejected = bool(jar_meta.get("url_rejected"))
+            url = safe_http_url(jar_meta.get("url"))
+            if not url and not url_rejected:
+                url = safe_http_url(cached.get("url") if cached else None)
+            if not url and not url_rejected and cf_pid:
+                url = safe_http_url(cf_mod_url(cf_pid, cf_records[cf_pid]))
+            if not url and not url_rejected and modrinth_slug:
+                url = safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(modrinth_slug, safe='')}")
+            summary = jar_meta.get("summary") or (cached.get("summary") if cached else None)
 
-                version_str = jar_meta.get("version")
-                if not version_str or version_str == "-":
-                    vm = re.search(r'[-_vV](\d+(\.\d+).*)$', clean_stem)
-                    if vm:
-                        version_str = vm.group(1)
-                    elif cached and cached.get("latest_version"):
-                        version_str = cached.get("latest_version")
-                    else:
-                        version_str = "-"
+            import re
+            mod_display_name = (cached.get("name") if cached else None) or jar_meta["name"] or fname
+            mod_display_name = re.sub(r'[-_vV]?\d+(\.\d+)+.*$', '', mod_display_name).strip()
+            mod_display_name = re.sub(r'[-_]\d+.*$', '', mod_display_name).strip()
+            if not mod_display_name:
+                mod_display_name = jar_meta["name"] or fname
 
-                mods.append({
-                    "filename": fname,
-                    "id": mod_id,
-                    "name": mod_display_name,
-                    "version": version_str,
-                    "enabled": is_enabled,
-                    "size": st.st_size,
-                    "modified": st.st_mtime,
-                    "modified_str": mtime_str,
-                    "icon_url": icon_url,
-                    "summary": summary,
-                    "url": url or (cf_mod_url(cf_pid, cf_records[cf_pid]) if cf_pid else None),
-                    "provider": "curseforge" if cf_pid else (cached.get("provider", "local") if cached else "local"),
-                    "source": "file"
-                })
-            except Exception as e:
-                print(f"Error reading mod file {fname}: {e}")
+            version_str = jar_meta.get("version")
+            if not version_str or version_str == "-":
+                vm = re.search(r'[-_vV](\d+(\.\d+).*)$', clean_stem)
+                if vm:
+                    version_str = vm.group(1)
+                elif cached and cached.get("latest_version"):
+                    version_str = cached.get("latest_version")
+                else:
+                    version_str = "-"
 
-    # 2. Correlate with docker-compose.yml environment mods (Modrinth)
-    try:
-        base_path = get_instance_path(instance_id)
-        compose_path = os.path.join(base_path, "docker-compose.yml")
-        env_dict = {}
-        if os.path.exists(compose_path):
+            provider = (
+                "curseforge"
+                if cf_pid
+                else ("modrinth" if modrinth_slug else (cached.get("provider", "local") if cached else "local"))
+            )
+            mod_record = {
+                "filename": fname,
+                "id": mod_id,
+                "name": mod_display_name,
+                "version": version_str,
+                "enabled": is_enabled,
+                "size": st.st_size,
+                "modified": st.st_mtime,
+                "modified_str": mtime_str,
+                "icon_url": icon_url,
+                "summary": summary,
+                "url": safe_http_url(url),
+                "provider": provider,
+                "source": "file",
+            }
+            if url_rejected:
+                mod_record["url_rejected"] = True
+            mods.append(mod_record)
+        except content_limits.ContentLimitError:
+            raise
+        except Exception as e:
+            print(f"Error reading mod file {fname}: {e}")
+    return mods, seen_ids
+
+
+@app.get("/api/instances/{instance_id}/mods")
+async def list_instance_mods(instance_id: str):
+    """List all mods installed in an instance with enable/disable state and file metadata."""
+    base_path = get_instance_path(instance_id)
+    mods_dir = get_instance_mods_dir(instance_id, create=False)
+    cf_records = cf_installed_files(base_path)
+
+    # Read compose env & saved modpack index first so on-disk Modrinth jars keep reliable
+    # provider info and safe Modrinth fallback links even when mod_metadata_cache is empty (#220).
+    env_dict: Dict[str, str] = {}
+    compose_path = os.path.join(base_path, "docker-compose.yml")
+    if os.path.exists(compose_path):
+        try:
             with open(compose_path, 'r') as f:
-                cdata = yaml.safe_load(f) or {}
+                cdata = instance_compose.read_yaml(f) or {}
             env = cdata.get("services", {}).get("mc", {}).get("environment", {})
             if isinstance(env, list):
                 for item in env:
@@ -3971,11 +5803,45 @@ async def list_instance_mods(instance_id: str):
                         env_dict[k] = v
             elif isinstance(env, dict):
                 env_dict = env
+        except Exception as e:
+            print(f"Error reading compose env for mods: {e}")
 
+    m_enabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
+    m_disabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
+    saved_pack = modpacks.load_saved(base_path, None) or {}
+    pack_modrinth_by_file: Dict[str, str] = {}
+    for pm in saved_pack.get("mods") or []:
+        if isinstance(pm, dict) and pm.get("filename") and pm.get("project_id"):
+            slug_or_id = pm.get("slug") or pm.get("project_id")
+            if slug_or_id:
+                pack_modrinth_by_file[str(pm["filename"]).lower()] = str(slug_or_id)
+
+    # 1. Physical mod files on disk (offloaded to bounded worker pool with deadline, #222)
+    scan_budget = content_limits.ArchiveBudget(
+        max_members=content_limits.JAR_MAX_MEMBERS,
+        max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+        max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+        deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+        label="Mod list scan",
+    )
+    try:
+        mods, seen_ids = await content_limits.run_bounded(
+            _scan_mod_files_on_disk,
+            mods_dir,
+            cf_records,
+            scan_budget,
+            m_enabled + m_disabled,
+            pack_modrinth_by_file,
+            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+            budget=scan_budget,
+        )
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+    # 2. Correlate with docker-compose.yml environment mods (Modrinth)
+    try:
+        if env_dict:
             # Modrinth projects
-            # Entries pinned by a crash rollback read "slug:versionId"; the mod goes by its slug
-            m_enabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
-            m_disabled = [rollback.modrinth_entry_id(x) for x in env_dict.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
             for mid in m_enabled + m_disabled:
                 if mid.lower() not in seen_ids:
                     seen_ids.add(mid.lower())
@@ -3983,7 +5849,7 @@ async def list_instance_mods(instance_id: str):
                     name = cached.get("name", mid) if cached else mid
                     version = cached.get("latest_version", "-") if cached else "-"
                     icon_url = cached.get("icon_url") if cached else None
-                    url = cached.get("url", f"https://modrinth.com/mod/{mid}") if cached else f"https://modrinth.com/mod/{mid}"
+                    url = safe_http_url(cached.get("url") if cached else None) or safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mid, safe='')}")
                     summary = cached.get("summary") if cached else None
                     is_en = mid in m_enabled
                     mods.append({
@@ -4023,7 +5889,7 @@ async def list_instance_mods(instance_id: str):
                     "modified_str": "Configured",
                     "icon_url": cached.get("icon_url"),
                     "summary": cached.get("summary"),
-                    "url": cf_mod_url(cid, rec),
+                    "url": safe_http_url(cf_mod_url(cid, rec)),
                     "provider": "curseforge",
                     "source": "env"
                 })
@@ -4059,7 +5925,7 @@ async def list_instance_mods(instance_id: str):
                     "modified_str": "Installs on start",
                     "icon_url": pm.get("icon_url"),
                     "summary": pm.get("summary"),
-                    "url": f"https://modrinth.com/mod/{mod_id}" if pm.get("project_id") else None,
+                    "url": safe_http_url(f"https://modrinth.com/mod/{urllib.parse.quote(mod_id, safe='')}") if pm.get("project_id") else None,
                     "provider": "modrinth" if pm.get("project_id") else "local",
                     "source": "modpack"
                 })
@@ -4085,7 +5951,7 @@ def set_modpack_mod_excluded(instance_id: str, filename: Optional[str], excluded
 
     compose_path = os.path.join(base_path, "docker-compose.yml")
     with open(compose_path, 'r') as f:
-        cdata = yaml.safe_load(f) or {}
+        cdata = instance_compose.read_yaml(f) or {}
     service = cdata.get("services", {}).get("mc", {})
     env = service.get("environment") or []
     env_map = dict(item.split("=", 1) for item in env if "=" in item) if isinstance(env, list) else dict(env)
@@ -4121,7 +5987,7 @@ class ToggleModRequest(BaseModel):
 def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
     """Toggle a mod between enabled (.jar) and disabled (.jar.disabled) state."""
     mods_dir = get_instance_mods_dir(instance_id)
-    take_pre_update_snapshot(get_instance_path(instance_id), "Before changing mods")
+    take_pre_update_snapshot(get_instance_path(instance_id), before_changing_mods(instance_id))
     target_file = None
     new_filename = None
 
@@ -4177,7 +6043,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
         compose_path = os.path.join(base_path, "docker-compose.yml")
         if os.path.exists(compose_path):
             with open(compose_path, 'r') as f:
-                cdata = yaml.safe_load(f) or {}
+                cdata = instance_compose.read_yaml(f) or {}
             service = cdata.get("services", {}).get("mc", {})
             env = service.get("environment")
 
@@ -4247,7 +6113,7 @@ class DeleteModRequest(BaseModel):
 def delete_instance_mod(instance_id: str, req: DeleteModRequest):
     """Delete a mod file from an instance and remove it from compose configuration."""
     mods_dir = get_instance_mods_dir(instance_id)
-    take_pre_update_snapshot(get_instance_path(instance_id), "Before changing mods")
+    take_pre_update_snapshot(get_instance_path(instance_id), before_changing_mods(instance_id))
     deleted = False
 
     # Check file
@@ -4282,7 +6148,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
         compose_path = os.path.join(base_path, "docker-compose.yml")
         if os.path.exists(compose_path):
             with open(compose_path, 'r') as f:
-                cdata = yaml.safe_load(f) or {}
+                cdata = instance_compose.read_yaml(f) or {}
             service = cdata.get("services", {}).get("mc", {})
             env = service.get("environment")
 
@@ -4313,9 +6179,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             instance_compose.write_yaml(compose_path, cdata, sort_keys=False)
             deleted = True
 
-            cf_records = cf_installed_files(base_path)
-            if cf_records.pop(target, None) is not None:
-                save_instance_meta(base_path, {"curseforge_files": cf_records})
+            record_cf_file(base_path, target, None)
     except Exception as e:
         print(f"Error removing mod from compose: {e}")
 
@@ -4325,20 +6189,50 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
 @app.post("/api/instances/{instance_id}/mods/upload")
 async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     """Upload a custom mod jar or zip to the instance mods directory."""
-    if not file.filename.lower().endswith((".jar", ".zip", ".disabled")):
-        raise HTTPException(status_code=400, detail="Only .jar or .zip mod files are allowed")
+    filename = safe_file_name(file.filename)
+    if not filename.lower().endswith((".jar", ".zip", ".disabled")):
+        raise HTTPException(status_code=400, detail="Only .jar or .zip files are allowed")
 
     mods_dir = get_instance_mods_dir(instance_id)
-    await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), "Before changing mods")
-    dest_path = os.path.join(mods_dir, file.filename)
+    dest_path = mod_file_path(mods_dir, filename)
+    if not dest_path or os.path.isdir(dest_path):
+        raise HTTPException(status_code=400, detail="Invalid file name")
+    await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), before_changing_mods(instance_id))
 
-    with open(dest_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+    # Stream into a bounded temp file first so oversized or failed uploads never leave partial jars (#222)
+    tmp_path = content_limits._part_path(dest_path)
+    try:
+        try:
+            await content_limits.save_upload_bounded(
+                file,
+                tmp_path,
+                max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                label="Mod file",
+            )
+            jar_budget = content_limits.ArchiveBudget(
+                max_members=content_limits.JAR_MAX_MEMBERS,
+                max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+                max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+                deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+                label=filename,
+            )
+            meta = await content_limits.run_bounded(
+                lambda: parse_mod_jar_metadata(tmp_path, budget=jar_budget),
+                timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                budget=jar_budget,
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        if os.path.islink(dest_path):
+            raise HTTPException(status_code=400, detail="Invalid file name")
+        os.replace(tmp_path, dest_path)
+        tmp_path = None
+    finally:
+        content_limits._cleanup_quietly(tmp_path)
 
-    meta = parse_mod_jar_metadata(dest_path)
     return {
-        "message": f"Mod {file.filename} uploaded successfully",
-        "filename": file.filename,
+        "message": f"Mod {filename} uploaded successfully",
+        "filename": filename,
         "name": meta["name"],
         "version": meta["version"]
     }
@@ -4364,7 +6258,7 @@ def list_bedrock_addons(instance_id: str):
 
 
 @app.post("/api/instances/{instance_id}/addons/upload")
-def upload_bedrock_addon(instance_id: str, file: UploadFile = File(...), type: Optional[str] = Form(None)):
+async def upload_bedrock_addon(instance_id: str, file: UploadFile = File(...), type: Optional[str] = Form(None)):
     """Install a .mcpack or .mcaddon and turn its packs on for the world.
 
     type="resource" is the Resource Packs tab: only a .mcpack holding resource packs is installed.
@@ -4377,15 +6271,38 @@ def upload_bedrock_addon(instance_id: str, file: UploadFile = File(...), type: O
     if not filename.lower().endswith(extensions):
         detail = "Only .mcpack files can be installed as resource packs." if type == "resource" else "Only .mcpack and .mcaddon files can be installed."
         raise HTTPException(status_code=400, detail=detail)
-    take_pre_update_snapshot(path, "Before changing add-ons")
-    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-        shutil.copyfileobj(file.file, tmp)
+    await asyncio.to_thread(take_pre_update_snapshot, path, "Before changing add-ons")
+    tmp_fd, tmp_name = tempfile.mkstemp(suffix=".zip")
+    os.close(tmp_fd)
     try:
-        installed = bedrock_addons.install_addon(data_dir, tmp.name, filename, env, kind=type)
-    except bedrock_addons.AddonError as e:
-        raise HTTPException(status_code=400, detail=f"{filename} wasn't installed. {e}")
+        try:
+            await content_limits.save_upload_bounded(
+                file,
+                tmp_name,
+                max_bytes=content_limits.MAX_ADDON_UPLOAD_BYTES,
+                label=filename,
+            )
+            addon_budget = content_limits.ArchiveBudget(
+                max_members=bedrock_addons.MAX_ENTRIES,
+                max_member_bytes=bedrock_addons.MAX_MEMBER_BYTES,
+                max_total_bytes=bedrock_addons.MAX_UNPACKED_BYTES,
+                deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                label=filename,
+            )
+            installed = await content_limits.run_bounded(
+                lambda: bedrock_addons.install_addon(
+                    data_dir, tmp_name, filename, env, kind=type, shared_budget=addon_budget
+                ),
+                timeout=content_limits.DEFAULT_EXTRACT_DEADLINE,
+                budget=addon_budget,
+                pool="extract",
+            )
+        except content_limits.ContentLimitError as e:
+            raise HTTPException(status_code=e.status_code, detail=f"{filename} wasn't installed. {e}")
+        except bedrock_addons.AddonError as e:
+            raise HTTPException(status_code=400, detail=f"{filename} wasn't installed. {e}")
     finally:
-        os.remove(tmp.name)
+        content_limits._cleanup_quietly(tmp_name)
     return {"message": f"Installed {filename}", "installed": installed}
 
 
@@ -4420,11 +6337,42 @@ def delete_bedrock_addon(instance_id: str, req: AddonRequest):
     return {"message": "Add-on removed"}
 
 
+# Server TYPE -> the Modrinth loader categories whose mods it runs, besides plugin servers
+MODRINTH_MOD_LOADERS = {
+    "FABRIC": ["fabric"],
+    "QUILT": ["quilt", "fabric"],
+    "NEOFORGE": ["neoforge", "forge"],
+    "FORGE": ["forge"],
+}
+
+
+def modrinth_loader_filter(server_type: str) -> Dict[str, str]:
+    """The parameters for files that run on a server type. Empty for one that has no loader of its own."""
+    loaders = PLUGIN_SERVER_LOADERS.get(server_type) or MODRINTH_MOD_LOADERS.get(server_type)
+    if not loaders and server_type != "VANILLA" and server_type.lower() not in MODPACK_SERVER_TYPES:
+        loaders = [server_type.lower()]
+    return {"loaders": json.dumps(loaders)} if loaders else {}
+
+
+async def modrinth_versions(client: httpx.AsyncClient, project_id: str, mc_version: str, server_type: str) -> Tuple[httpx.Response, list]:
+    """Modrinth's last answer and a project's versions, newest first: those for this Minecraft version ("" for any)
+    and server type, else those for the server type, else all of them."""
+    filters = modrinth_loader_filter(server_type)
+    tries = [{**filters, "game_versions": json.dumps([mc_version])}] if mc_version else []
+    tries += [filters] if filters else []
+    for params in [*tries, {}]:
+        res = await client.get(f"https://api.modrinth.com/v2/project/{project_id}/version", params=params)
+        versions = res.json() if res.status_code == 200 else None
+        if versions and isinstance(versions, list):
+            return res, versions
+    return res, []
+
+
 async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = None):
     """
     Download missing configured mod jar files for an instance directly into data/mods/ 
     so they exist immediately when configured/saved rather than waiting for server boot.
-    Returns the mod ids it downloaded and the ones it could not.
+    Returns the mod ids it downloaded and the ones it could not, with the reasons.
     """
     path = get_instance_path(instance_id)
     mods_dir = get_instance_mods_dir(instance_id)
@@ -4432,9 +6380,9 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
     if env is None:
         compose_path = os.path.join(path, "docker-compose.yml")
         if not os.path.exists(compose_path):
-            return {"downloaded": [], "failed": []}
+            return {"downloaded": [], "failed": [], "reasons": {}}
         with open(compose_path, "r") as f:
-            cdata = yaml.safe_load(f) or {}
+            cdata = instance_compose.read_yaml(f) or {}
         env_raw = cdata.get("services", {}).get("mc", {}).get("environment", {})
         env = {}
         if isinstance(env_raw, list):
@@ -4445,35 +6393,30 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         elif isinstance(env_raw, dict):
             env = env_raw
 
-    mc_version = env.get("VERSION", "").strip()
-    raw_loader = env.get("TYPE", "VANILLA").strip().lower()
-    if is_plugin_server(raw_loader):
-        mod_loaders = PLUGIN_SERVER_LOADERS[raw_loader.upper()]
-    elif raw_loader == "fabric":
-        mod_loaders = ["fabric", "quilt"]
-    elif raw_loader == "quilt":
-        mod_loaders = ["quilt", "fabric"]
-    elif raw_loader == "neoforge":
-        mod_loaders = ["neoforge", "forge"]
-    elif raw_loader == "forge":
-        mod_loaders = ["forge"]
-    else:
-        mod_loaders = [raw_loader] if raw_loader != "vanilla" else []
+    server_type = instance_mod_loader(env)
+    mc_version = await real_mc_version(env.get("VERSION") or "latest", server_type)
 
-    # Collect existing mod files and parsed stems on disk
-    existing_stems = set()
-    existing_ids = set()
-    if os.path.exists(mods_dir):
-        for entry in os.scandir(mods_dir):
-            if entry.is_file() and (entry.name.lower().endswith(".jar") or entry.name.lower().endswith(".jar.disabled")):
-                stem = entry.name.lower().replace(".disabled", "").replace(".jar", "")
-                existing_stems.add(stem)
-                try:
-                    meta = parse_mod_jar_metadata(entry.path)
-                    if meta.get("id"):
-                        existing_ids.add(meta["id"].lower())
-                except:
-                    pass
+    # Collect existing mod files and parsed stems on disk (in bounded worker pool, #222)
+    def _collect_existing_mods():
+        stems = set()
+        ids = set()
+        if os.path.exists(mods_dir):
+            for entry in os.scandir(mods_dir):
+                if entry.is_file() and (entry.name.lower().endswith(".jar") or entry.name.lower().endswith(".jar.disabled")):
+                    stem = entry.name.lower().replace(".disabled", "").replace(".jar", "")
+                    stems.add(stem)
+                    try:
+                        meta = parse_mod_jar_metadata(entry.path)
+                        if meta.get("id"):
+                            ids.add(meta["id"].lower())
+                    except Exception:
+                        pass
+        return stems, ids
+
+    existing_stems, existing_ids = await content_limits.run_bounded(
+        _collect_existing_mods,
+        timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+    )
 
     def is_mod_on_disk(mid: str) -> bool:
         clean = mid.lower().strip()
@@ -4488,7 +6431,12 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
 
     m_enabled = [x.strip() for x in env.get("MODRINTH_PROJECTS", "").split(",") if x.strip()]
     m_disabled = [x.strip() for x in env.get("MODRINTH_DISABLED", "").split(",") if x.strip()]
-    downloaded, failed = [], []
+    downloaded, reasons = [], {}
+
+    def why(e: Exception, source: str) -> str:
+        if isinstance(e, (content_limits.ContentLimitError, MismatchError, HTTPException)):
+            return e.detail if isinstance(e, HTTPException) else str(e)
+        return f"The connection to {source} failed." if isinstance(e, httpx.HTTPError) else f"Something went wrong ({type(e).__name__})."
 
     async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
         # 1. Modrinth
@@ -4505,30 +6453,12 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     res = await client.get(f"https://api.modrinth.com/v2/version/{url_segment(pin, 'version ID')}")
                     versions = [res.json()] if res.status_code == 200 else []
                     if not versions:
-                        failed.append(mid)
+                        reasons[mid] = f"Modrinth didn't give the pinned version {pin} ({res.status_code})."
                         continue
-                params = {}
-                if mod_loaders:
-                    params["loaders"] = json.dumps(mod_loaders)
-                if mc_version:
-                    params["game_versions"] = json.dumps([mc_version])
-
                 if not versions:
-                    res = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version", params=params)
-                    if res.status_code == 200:
-                        versions = res.json()
+                    res, versions = await modrinth_versions(client, mid, mc_version, server_type)
 
-                if not versions and mod_loaders:
-                    res_fb = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version", params={"loaders": json.dumps(mod_loaders)})
-                    if res_fb.status_code == 200:
-                        versions = res_fb.json()
-
-                if not versions:
-                    res_fb = await client.get(f"https://api.modrinth.com/v2/project/{mid}/version")
-                    if res_fb.status_code == 200:
-                        versions = res_fb.json()
-
-                if versions and isinstance(versions, list) and len(versions) > 0:
+                if versions:
                     chosen = versions[0]
                     files = chosen.get("files", [])
                     primary = next((f for f in files if f.get("primary")), files[0] if files else None)
@@ -4536,27 +6466,37 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                         target_fname = primary.get("filename") or f"{mid}.jar"
                         if is_disabled and not target_fname.endswith(".disabled"):
                             target_fname += ".disabled"
-                        dest_path = os.path.join(mods_dir, target_fname)
-                        async with client.stream("GET", primary["url"]) as dl_res:
-                            if dl_res.status_code == 200:
-                                with open(dest_path, "wb") as f_out:
-                                    async for chunk in dl_res.aiter_bytes():
-                                        f_out.write(chunk)
-                                existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
-                                existing_ids.add(mid.lower())
-                                downloaded.append(mid)
-                                print(f"Synced Modrinth mod {mid} -> {target_fname} ({os.path.getsize(dest_path)} bytes)")
-                                continue
-                failed.append(mid)
+                        # The file name comes from Modrinth, so it must land directly inside the mods folder (#221)
+                        dest_path = mod_file_path(mods_dir, target_fname)
+                        if not dest_path or os.path.isdir(dest_path):
+                            reasons[mid] = "Its file name can't be used in the server's folder."
+                            continue
+                        size = await content_limits.stream_download_to_file(
+                            client,
+                            primary["url"],
+                            dest_path,
+                            max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                            follow_redirects=True,
+                            label="The download",
+                            published=PublishedFile.modrinth(primary),
+                        )
+                        existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
+                        existing_ids.add(mid.lower())
+                        downloaded.append(mid)
+                        print(f"Synced Modrinth mod {mid} -> {target_fname} ({size} bytes)")
+                        continue
+                reasons[mid] = ("Modrinth has no file for it." if res.status_code == 200 else
+                                "Modrinth doesn't have it." if res.status_code == 404 else
+                                f"Modrinth answered with an error ({res.status_code}).")
             except Exception as e:
-                failed.append(mid)
+                reasons[mid] = why(e, "Modrinth")
                 print(f"Error syncing Modrinth mod {mid}: {e}")
 
         # 2. CurseForge. Only project IDs, which is what Isopod adds; the server resolves anything else itself.
         c_enabled = [x.strip() for x in env.get("CURSEFORGE_FILES", "").split(",") if x.strip()]
         c_disabled = [x.strip() for x in env.get("CURSEFORGE_DISABLED", "").split(",") if x.strip()]
         cf_records = cf_installed_files(path)
-        server_type = instance_mod_loader(env)
         for cid in c_enabled + c_disabled:
             if not cid.isdigit():
                 continue
@@ -4566,14 +6506,13 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                 continue
             if rec.get("file") and rec["file"].lower().replace(".jar", "") in existing_stems:
                 continue
-            if not CF_API_KEY:
-                failed.append(label)
+            if not cf_api_key():
+                reasons[label] = CF_KEY_MISSING
                 continue
             try:
                 res = await client.get(f"{CF_API_BASE}/mods/{cid}", headers=cf_api_headers())
                 if res.status_code != 200:
-                    failed.append(label)
-                    continue
+                    raise cf_status_error(res.status_code)
                 project = cf_project_meta(res.json().get("data") or {})
                 label = project["name"]
                 # A jar the user uploaded themselves
@@ -4581,32 +6520,46 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                     continue
                 file = await cf_newest_file(client, cid, mc_version, server_type)
                 # No downloadUrl when the author only allows downloads through the CurseForge app
-                dest_path = mod_file_path(mods_dir, file["fileName"]) if file and file.get("fileName") else None
-                if not file or not file.get("downloadUrl") or not dest_path:
-                    failed.append(label)
+                file_name = file.get("fileName") if file else None
+                if file_name and cid in c_disabled:
+                    file_name += ".disabled"
+                dest_path = mod_file_path(mods_dir, file_name) if file_name else None
+                if not file:
+                    reasons[label] = f"CurseForge has no file for {f'Minecraft {mc_version} on ' if mc_version else ''}this kind of server."
                     continue
-                if cid in c_disabled:
-                    dest_path += ".disabled"
-                async with client.stream("GET", file["downloadUrl"]) as dl_res:
-                    if dl_res.status_code != 200:
-                        failed.append(label)
-                        continue
-                    with open(dest_path, "wb") as f_out:
-                        async for chunk in dl_res.aiter_bytes():
-                            f_out.write(chunk)
-                jar_id = parse_mod_jar_metadata(dest_path).get("id")
+                if not file.get("downloadUrl"):
+                    reasons[label] = "Its author only allows downloads through the CurseForge app."
+                    continue
+                if not dest_path or os.path.isdir(dest_path):
+                    reasons[label] = "Its file name can't be used in the server's folder."
+                    continue
+                size = await content_limits.stream_download_to_file(
+                    client,
+                    file["downloadUrl"],
+                    dest_path,
+                    max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                    deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                    follow_redirects=True,
+                    label="The download",
+                    published=PublishedFile.curseforge(file),
+                )
+                jar_id = (await content_limits.run_bounded(
+                    parse_mod_jar_metadata,
+                    dest_path,
+                    timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+                )).get("id")
                 cf_records[cid] = {"slug": project["slug"], "name": project["name"], "file": file["fileName"], "mod_id": jar_id}
-                save_instance_meta(path, {"curseforge_files": cf_records})
+                record_cf_file(path, cid, cf_records[cid])
                 existing_stems.add(file["fileName"].lower().replace(".jar", ""))
                 if jar_id:
                     existing_ids.add(jar_id.lower())
                 downloaded.append(label)
-                print(f"Synced CurseForge mod {cid} -> {file['fileName']} ({os.path.getsize(dest_path)} bytes)")
+                print(f"Synced CurseForge mod {cid} -> {file['fileName']} ({size} bytes)")
             except Exception as e:
-                failed.append(label)
+                reasons[label] = why(e, "CurseForge")
                 print(f"Error syncing CurseForge mod {cid}: {e}")
 
-    return {"downloaded": downloaded, "failed": failed}
+    return {"downloaded": downloaded, "failed": list(reasons), "reasons": reasons}
 
 
 
@@ -4620,106 +6573,151 @@ async def sync_instance_mods(instance_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/api/files")
-def list_global_files(path: str = "."):
-    """List files within the SERVERS_DIR."""
-    base_path = os.path.abspath(SERVERS_DIR)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    if not target_path.startswith(base_path):
-        raise HTTPException(status_code=403, detail="Access denied")
-    
-    if not os.path.exists(target_path):
-        # Gracefully handle non-existent path
-        if path == ".":
-            os.makedirs(base_path, exist_ok=True)
-        else:
-            raise HTTPException(status_code=404, detail="Path not found")
-        
-    items = []
-    for entry in os.scandir(target_path):
-        st = entry.stat()
-        items.append({
-            "name": entry.name,
-            "is_dir": entry.is_dir(),
-            "size": st.st_size,
-            "modified": st.st_mtime,
-            "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file() else ""
-        })
-    
-    items.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
-    return {"path": path, "items": items}
-
-@app.get("/api/file/content")
-def get_global_file_content(path: str):
-    """Get text content of a file in SERVERS_DIR."""
-    base_path = os.path.abspath(SERVERS_DIR)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    if not target_path.startswith(base_path):
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not os.path.isfile(target_path):
-        raise HTTPException(status_code=400, detail="Not a file")
-        
-    if os.path.getsize(target_path) > 1 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
-        
-    try:
-        with open(target_path, 'r', encoding='utf-8', errors='replace') as f:
-            return {"content": f.read()}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/api/instances/{instance_id}/files")
-def list_instance_files(instance_id: str, path: str = "."):
-    """List files within an instance directory."""
-    base_path = get_instance_path(instance_id)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    # Security: Ensure we don't go above base
-    if not target_path.startswith(os.path.abspath(base_path)):
-        raise HTTPException(status_code=403, detail="Access denied")
-    
+def core_list_files(base_path: str, path: str):
+    target_path = get_safe_target_path(base_path, path)
     if not os.path.exists(target_path):
         raise HTTPException(status_code=404, detail="Path not found")
-        
+    if not os.path.isdir(target_path):
+        raise HTTPException(status_code=400, detail="Not a folder")
+
+    base = os.path.realpath(base_path)
     items = []
     for entry in os.scandir(target_path):
-        st = entry.stat()
+        # A link that leaves the folder (or whose target is gone) is shown as the link itself,
+        # so its target's size and dates aren't given away (#221)
+        follow = not entry.is_symlink() or os.path.realpath(entry.path).startswith(base + os.sep)
+        try:
+            st = entry.stat(follow_symlinks=follow)
+        except OSError:
+            follow = False
+            st = entry.stat(follow_symlinks=False)
         items.append({
             "name": entry.name,
-            "is_dir": entry.is_dir(),
+            "is_dir": entry.is_dir(follow_symlinks=follow),
             "size": st.st_size,
             "modified": st.st_mtime,
-            "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file() else ""
+            "ext": os.path.splitext(entry.name)[1].lower() if entry.is_file(follow_symlinks=follow) else ""
         })
-    
+
     # Sort folders first, then alphabetically
     items.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
     return {"path": path, "items": items}
 
-@app.get("/api/instances/{instance_id}/file/content")
-def get_file_content(instance_id: str, path: str):
-    """Get text content of a file."""
-    base_path = get_instance_path(instance_id)
-    target_path = os.path.abspath(os.path.join(base_path, path))
-    
-    if not target_path.startswith(os.path.abspath(base_path)):
-        raise HTTPException(status_code=403, detail="Access denied")
-
+def core_read_file(base_path: str, path: str):
+    target_path = get_safe_target_path(base_path, path)
     if not os.path.isfile(target_path):
         raise HTTPException(status_code=400, detail="Not a file")
-        
-    # Check size for safety
     if os.path.getsize(target_path) > 1 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
-        
     try:
         with open(target_path, 'r', encoding='utf-8', errors='replace') as f:
             return {"content": f.read()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/files")
+def list_global_files(path: str = "."):
+    """List files within the SERVERS_DIR."""
+    base_path = os.path.abspath(SERVERS_DIR)
+    os.makedirs(base_path, exist_ok=True)
+    return core_list_files(base_path, path)
+
+@app.get("/api/file/content")
+def get_global_file_content(path: str):
+    """Get text content of a file in SERVERS_DIR."""
+    return core_read_file(os.path.abspath(SERVERS_DIR), path)
+
+@app.get("/api/instances/{instance_id}/files")
+def list_instance_files(instance_id: str, path: str = "."):
+    """List files within an instance directory."""
+    return core_list_files(get_instance_path(instance_id), path)
+
+@app.get("/api/instances/{instance_id}/file/content")
+def get_file_content(instance_id: str, path: str):
+    """Get text content of a file."""
+    return core_read_file(get_instance_path(instance_id), path)
+
+class FileWriteRequest(BaseModel):
+    path: str
+    content: str
+
+MAX_EDIT_BYTES = 1 * 1024 * 1024
+# Compose reads these from the instance folder. Writing them could change the image or its
+# mounts (#259), so they're changed through the Config tab instead.
+COMPOSE_FILES = {"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", ".env"}
+
+COMPOSE_FILE_ERROR = "The server's compose files can't be edited here. Use the Config tab to change its settings."
+
+
+def check_file_destination(base_path: str, target: str, source: Optional[str] = None) -> None:
+    """Protect the same instance-root entries through either file manager."""
+    base = os.path.realpath(base_path)
+    parts = os.path.relpath(target, base).split(os.sep)
+    if base == os.path.realpath(SERVERS_DIR):
+        # Placing a whole folder under SERVERS_DIR also places its immediate children
+        # in an instance root, even if the folder is new.
+        if len(parts) == 1 and source and os.path.islink(source):
+            raise HTTPException(status_code=400, detail=COMPOSE_FILE_ERROR)
+        if len(parts) == 1 and source and os.path.isdir(source):
+            if any(name.lower() in COMPOSE_FILES for name in os.listdir(source)):
+                raise HTTPException(status_code=400, detail=COMPOSE_FILE_ERROR)
+        parts = parts[1:]
+    if parts and parts[0].lower() in COMPOSE_FILES:
+        raise HTTPException(status_code=400, detail=COMPOSE_FILE_ERROR)
+
+
+def instance_is_running(instance_id: str) -> bool:
+    client = get_docker_client()
+    if not client:
+        return False
+    try:
+        for project in instance_compose.project_names(instance_id):
+            containers = client.containers.list(filters={"label": f"com.docker.compose.project={project}"})
+            if any(c.status == "running" for c in containers):
+                return True
+    except Exception:
+        pass
+    return False
+
+@app.put("/api/instances/{instance_id}/file/content")
+def save_file_content(instance_id: str, req: FileWriteRequest):
+    """Save an edited text file inside an instance (#89)."""
+    base_path = os.path.realpath(get_instance_path(instance_id))
+    target = get_safe_target_path(base_path, req.path)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="That file doesn't exist anymore.")
+    check_file_destination(base_path, target)
+    if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
+        raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
+
+    safe_files.write_text(target, req.content, root=base_path)
+
+    synced = []
+    if target == os.path.join(base_path, "data", "server.properties"):
+        env = read_compose_env(base_path)
+        updates = server_properties.env_updates(req.content, env, bedrock.is_bedrock(env.get("TYPE")))
+        if updates:
+            set_compose_env(base_path, updates)
+            synced = sorted(updates)
+    return {"message": "Saved", "restart_required": instance_is_running(instance_id), "synced_env": synced}
+
+@app.get("/api/server-properties/fields")
+def server_property_fields(bedrock_server: bool = False):
+    """The settings the create and import forms offer, for Java or Bedrock."""
+    return {"fields": server_properties.fields(bedrock_server)}
+
+@app.get("/api/instances/{instance_id}/server-properties")
+def instance_server_properties(instance_id: str):
+    """The Server Settings tab's fields, with the values server.properties has now."""
+    path = get_instance_path(instance_id)
+    is_bedrock_server = bedrock.is_bedrock(read_compose_env(path).get("TYPE"))
+    current = {}
+    try:
+        with safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
+            current = server_properties.current_values(f.read(), is_bedrock_server)
+    except OSError:
+        pass
+    return {"bedrock": is_bedrock_server, "fields": server_properties.fields(is_bedrock_server), "current": current}
 
 class FileCreateRequest(BaseModel):
     path: str = "."
@@ -4733,12 +6731,14 @@ class FileRenameRequest(BaseModel):
 class FileMoveCopyRequest(BaseModel):
     source_paths: List[str]
     destination_dir: str = "."
-    collision_strategy: str = "fail"  # "fail", "overwrite", "rename_new"
+    collision_strategy: Literal["fail", "overwrite", "rename_new"] = "fail"
 
 class FileDeleteRequest(BaseModel):
     paths: List[str]
 
 def get_safe_target_path(base_path: str, rel_path: str) -> str:
+    """base_path/rel_path with every symlink resolved, or a 403 if that lands outside base_path.
+    A server can plant links in its own folder, so anything that reads or writes uses this (#221)."""
     base = os.path.realpath(base_path)
     clean_rel = rel_path.lstrip("/\\")
     target = os.path.realpath(os.path.join(base, clean_rel))
@@ -4748,11 +6748,51 @@ def get_safe_target_path(base_path: str, rel_path: str) -> str:
         raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
     return target
 
+def child_path(folder: str, name: str) -> str:
+    """folder/name for a single name, without following a link at name. A 403 if it isn't
+    directly inside folder (also what CodeQL recognizes as a path-injection sanitizer)."""
+    parent = os.path.realpath(folder)
+    path = os.path.normpath(os.path.join(parent, name))
+    if not path.startswith(parent + os.sep) or os.path.dirname(path) != parent:
+        raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
+    return path
+
+def get_safe_entry_path(base_path: str, rel_path: str) -> str:
+    """base_path/rel_path without following a link at the end, so delete, rename and move act on
+    the link itself. Its folder still has to resolve inside base_path."""
+    parent_rel, name = os.path.split(rel_path.replace("\\", "/").strip("/"))
+    if name in ("", ".", ".."):
+        return get_safe_target_path(base_path, rel_path)
+    return child_path(get_safe_target_path(base_path, parent_rel or "."), name)
+
+def safe_file_name(name: Optional[str]) -> str:
+    """The last part of an uploaded file's name, or a 400 if nothing usable is left."""
+    name = os.path.basename((name or "").replace("\\", "/"))
+    if name in ("", ".", "..") or "\0" in name:
+        raise HTTPException(status_code=400, detail="Invalid file name")
+    return name
+
+def open_for_write(path: str):
+    """Open path to write bytes, refusing a symlink there (one a server planted after the path was checked)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags, 0o644), "wb")
+
+def remove_entry(path: str) -> None:
+    """Delete a file, folder or link. A link is removed itself, never what it points to."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
+def zip_folder(zipf: zipfile.ZipFile, base_path: str, folder: str, arc_root: str) -> None:
+    """Add folder's files to zipf, skipping links that point outside base_path (#221)."""
+    safe_files.zip_tree(zipf, base_path, folder, arc_root)
+
 def get_unique_name(target_dir: str, name: str) -> str:
     base_name, ext = os.path.splitext(name)
     counter = 1
     new_name = name
-    while os.path.exists(os.path.join(target_dir, new_name)):
+    while os.path.lexists(child_path(target_dir, new_name)):
         if ext:
             new_name = f"{base_name} ({counter}){ext}"
         else:
@@ -4769,9 +6809,8 @@ def cleanup_temp_file(path: str):
 
 def core_create_file_or_dir(base_path: str, req: FileCreateRequest):
     target_dir = get_safe_target_path(base_path, req.path)
-    if not os.path.exists(target_dir):
-        os.makedirs(target_dir, exist_ok=True)
     target = get_safe_target_path(target_dir, req.name)
+    check_file_destination(base_path, target)
     if os.path.exists(target):
         raise HTTPException(status_code=409, detail="An item with that name already exists")
     if req.is_dir:
@@ -4783,12 +6822,15 @@ def core_create_file_or_dir(base_path: str, req: FileCreateRequest):
     return {"success": True, "name": req.name, "is_dir": req.is_dir}
 
 def core_rename_file_or_dir(base_path: str, req: FileRenameRequest):
-    src = get_safe_target_path(base_path, req.path)
-    if not os.path.exists(src):
+    src = get_safe_entry_path(base_path, req.path)
+    if src == os.path.realpath(base_path):
+        raise HTTPException(status_code=400, detail="Can't rename this folder")
+    if not os.path.lexists(src):
         raise HTTPException(status_code=404, detail="Item not found")
-    parent_dir = os.path.dirname(src)
-    dst = get_safe_target_path(parent_dir, req.new_name)
-    if os.path.exists(dst):
+    parent_rel = os.path.relpath(os.path.dirname(src), os.path.realpath(base_path))
+    dst = get_safe_target_path(base_path, os.path.join(parent_rel, req.new_name))
+    check_file_destination(base_path, dst, src)
+    if os.path.lexists(dst):
         raise HTTPException(status_code=409, detail="An item with that name already exists")
     os.rename(src, dst)
     return {"success": True, "name": req.new_name}
@@ -4798,6 +6840,10 @@ def core_move_files(base_path: str, req: FileMoveCopyRequest):
     if not os.path.isdir(dst_dir):
         raise HTTPException(status_code=400, detail="Destination must be a directory")
     
+    for p in req.source_paths:
+        src = get_safe_entry_path(base_path, p)
+        check_file_destination(base_path, child_path(dst_dir, os.path.basename(src)), src)
+
     if req.collision_strategy == "fail":
         conflicts = [
             os.path.basename(p.rstrip("/\\"))
@@ -4809,23 +6855,20 @@ def core_move_files(base_path: str, req: FileMoveCopyRequest):
 
     moved = []
     for p in req.source_paths:
-        src = get_safe_target_path(base_path, p)
-        if not os.path.exists(src):
+        src = get_safe_entry_path(base_path, p)
+        if src == os.path.realpath(base_path) or not os.path.lexists(src):
             continue
         if os.path.isdir(src) and (dst_dir == src or dst_dir.startswith(src + os.sep)):
             continue
         name = os.path.basename(src)
         final_name = name
-        target = os.path.join(dst_dir, final_name)
-        if os.path.exists(target):
+        target = child_path(dst_dir, final_name)
+        if os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
-                target = os.path.join(dst_dir, final_name)
+                target = child_path(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
-                if os.path.isdir(target):
-                    shutil.rmtree(target)
-                else:
-                    os.remove(target)
+                remove_entry(target)
         shutil.move(src, target)
         moved.append(final_name)
     return {"success": True, "moved": moved}
@@ -4834,6 +6877,10 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
     dst_dir = get_safe_target_path(base_path, req.destination_dir)
     if not os.path.isdir(dst_dir):
         raise HTTPException(status_code=400, detail="Destination must be a directory")
+
+    for p in req.source_paths:
+        src = get_safe_target_path(base_path, p)
+        check_file_destination(base_path, child_path(dst_dir, os.path.basename(src)), src)
 
     if req.collision_strategy == "fail":
         conflicts = [
@@ -4851,18 +6898,16 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
             continue
         name = os.path.basename(src)
         final_name = name
-        target = os.path.join(dst_dir, final_name)
-        if os.path.exists(target):
+        target = child_path(dst_dir, final_name)
+        if os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
-                target = os.path.join(dst_dir, final_name)
+                target = child_path(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
-                if os.path.isdir(target):
-                    shutil.rmtree(target)
-                else:
-                    os.remove(target)
+                remove_entry(target)
         if os.path.isdir(src):
-            shutil.copytree(src, target)
+            # Links are copied as links, so a link out of the folder can't be turned into a copy of what it points to
+            shutil.copytree(src, target, symlinks=True)
         else:
             shutil.copy2(src, target)
         copied.append(final_name)
@@ -4871,51 +6916,50 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
 def core_delete_files(base_path: str, req: FileDeleteRequest):
     deleted = []
     for p in req.paths:
-        target = get_safe_target_path(base_path, p)
-        if os.path.isdir(target):
-            shutil.rmtree(target)
-            deleted.append(p)
-        elif os.path.isfile(target):
-            os.remove(target)
+        target = get_safe_entry_path(base_path, p)
+        if target == os.path.realpath(base_path):
+            raise HTTPException(status_code=400, detail="Can't delete this folder")
+        if os.path.lexists(target):
+            remove_entry(target)
             deleted.append(p)
     return {"success": True, "deleted": deleted}
 
 def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", collision_strategy: str = "overwrite"):
     dst_dir = get_safe_target_path(base_path, path)
+    for f in files:
+        filename = safe_file_name(f.filename or "uploaded_file")
+        check_file_destination(base_path, get_safe_target_path(dst_dir, filename))
     os.makedirs(dst_dir, exist_ok=True)
     uploaded = []
     for f in files:
-        filename = os.path.basename(f.filename or "uploaded_file")
-        if collision_strategy == "rename_new" and os.path.exists(os.path.join(dst_dir, filename)):
+        filename = safe_file_name(f.filename or "uploaded_file")
+        if collision_strategy == "rename_new" and os.path.lexists(child_path(dst_dir, filename)):
             filename = get_unique_name(dst_dir, filename)
-        target = os.path.join(dst_dir, filename)
-        with open(target, "wb") as out:
+        target = get_safe_target_path(dst_dir, filename)
+        if target == dst_dir or os.path.isdir(target):
+            raise HTTPException(status_code=400, detail=f"{filename} is a folder")
+        with open_for_write(target) as out:
             shutil.copyfileobj(f.file, out)
         uploaded.append(filename)
     return {"success": True, "uploaded": uploaded}
 
-def core_download_files(base_path: str, background_tasks: BackgroundTasks, path: str = ".", paths: Optional[str] = None):
+def core_download_files(base_path: str, background_tasks: BackgroundTasks, path: str = ".", paths: Optional[List[str]] = None):
     if paths:
-        path_list = [p.strip() for p in paths.split(",") if p.strip()]
-        if not path_list:
+        # An empty path would be the whole folder
+        paths = [p for p in paths if p.strip()]
+        if not paths:
             raise HTTPException(status_code=400, detail="No paths specified")
-        
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
         tmp.close()
         with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for p in path_list:
+            for p in paths:
                 item_target = get_safe_target_path(base_path, p)
                 if not os.path.exists(item_target):
                     continue
                 if os.path.isfile(item_target):
                     zipf.write(item_target, arcname=os.path.basename(item_target))
                 elif os.path.isdir(item_target):
-                    base_dir_name = os.path.basename(item_target.rstrip("/\\"))
-                    for root, _, flist in os.walk(item_target):
-                        for f in flist:
-                            full_f = os.path.join(root, f)
-                            rel_f = os.path.relpath(full_f, os.path.dirname(item_target))
-                            zipf.write(full_f, arcname=rel_f)
+                    zip_folder(zipf, base_path, item_target, os.path.dirname(item_target))
         background_tasks.add_task(cleanup_temp_file, tmp.name)
         return FileResponse(tmp.name, media_type="application/zip", filename="archive.zip")
 
@@ -4931,11 +6975,7 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
     tmp.close()
     folder_name = os.path.basename(target.rstrip("/\\")) or "folder"
     with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        for root, _, flist in os.walk(target):
-            for f in flist:
-                full_f = os.path.join(root, f)
-                rel_f = os.path.relpath(full_f, target)
-                zipf.write(full_f, arcname=rel_f)
+        zip_folder(zipf, base_path, target, target)
     background_tasks.add_task(cleanup_temp_file, tmp.name)
     return FileResponse(tmp.name, media_type="application/zip", filename=f"{folder_name}.zip")
 
@@ -4980,7 +7020,7 @@ def instance_download_files(
     instance_id: str,
     background_tasks: BackgroundTasks,
     path: str = ".",
-    paths: Optional[str] = None
+    paths: Annotated[Optional[List[str]], Query()] = None
 ):
     base_path = get_instance_path(instance_id)
     return core_download_files(base_path, background_tasks, path, paths)
@@ -5024,7 +7064,7 @@ def global_upload_files(
 def global_download_files(
     background_tasks: BackgroundTasks,
     path: str = ".",
-    paths: Optional[str] = None
+    paths: Annotated[Optional[List[str]], Query()] = None
 ):
     base_path = os.path.abspath(SERVERS_DIR)
     return core_download_files(base_path, background_tasks, path, paths)
@@ -5082,11 +7122,28 @@ async def update_check_loop():
 
 @app.on_event("startup")
 async def startup_event():
+    # Before a new duplicate can be started
+    try:
+        await asyncio.to_thread(remove_unfinished_copies)
+    except OSError as exc:
+        print(f"Warning: could not remove unfinished duplicates: {exc}")
+    # Before anything can be done with a server that waits for its backups
+    try:
+        await asyncio.to_thread(trash.settle, SERVERS_DIR, removing=False)
+    except OSError as exc:
+        print(f"Warning: could not check the deleted servers: {exc}")
     banner.print_banner(ISOPOD_VERSION)
+    # Until the admin exists, put the one-time setup code in the container log (#228)
+    auth_store.announce_setup_code()
+    try:
+        tour_store.mark_existing_install(os.path.exists(auth_store.path))
+    except Exception as exc:
+        print(f"Warning: could not initialize dashboard tour state: {exc}")
     self_update.mark_started(SERVERS_DIR, ISOPOD_VERSION)
     # Start the periodic update check in the background
     asyncio.create_task(update_check_loop())
     asyncio.create_task(backup_schedule_loop())
+    asyncio.create_task(modpack_update_loop())
     threading.Thread(target=crash_watchdog.run, args=(get_docker_client,), daemon=True, name="crash-watchdog").start()
 
 @app.get("/api/system/check-updates", response_model=UpdateInfo)
@@ -5175,7 +7232,7 @@ async def perform_update():
             if os.path.exists(".git"):
                 print("Git repository detected. Pulling latest code...")
                 try:
-                    subprocess.run(["git", "pull"], check=False, timeout=30)
+                    await asyncio.to_thread(subprocess.run, ["git", "pull"], check=False, timeout=30)
                 except Exception as ge:
                     print(f"Git pull warning: {ge}")
 

@@ -7,23 +7,142 @@ Welcome to **Isopod**! This guide will help you get your Minecraft Instance Mana
 - **Docker Compose**: [Install Docker Compose](https://docs.docker.com/compose/install/)
 
 ## 🛠 Installation
+
+### Linux one-command install (Ubuntu/Debian)
+
+Download and read the installer, then run it with sudo.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Isopod-Project/Isopod/main/scripts/install-linux.sh
+less install-linux.sh
+sudo bash install-linux.sh
+```
+
+The installer offers to install missing Docker components from Docker’s official apt repository. Press Enter to decline. It installs Isopod in `/opt/isopod` and asks where to keep server data. Run it again to update the dashboard using the saved directory. Running game servers stay up. Keep the dashboard on your LAN or VPN and forward only game ports.
+
+| Option | Effect |
+| --- | --- |
+| `--yes`, `-y` | Install missing Docker components and use defaults without prompts. |
+| `--data-dir PATH` | Choose an absolute server data path on first install (default `/DATA/AppData/isopod/servers`). |
+| `--port PORT` | Port of the dashboard (default `8000`). |
+| `--bind ADDRESS` | Only listen on this address of the machine, such as `127.0.0.1`. `all` listens on every address (default). |
+| `--install-dir PATH` | Choose the checkout directory (default `/opt/isopod`). |
+| `--ref REF` | Install a branch or tag (default `main`). |
+| `--docker-group USER` | Grant this user root-equivalent Docker access. Only choose an account you trust with root. |
+| `--no-docker-group` | Skip the optional group membership prompt. |
+| `--help`, `-h` | Show usage. |
+
+### Manual installation
+
 1. **Clone the project:**
    ```bash
    git clone https://github.com/Isopod-Project/Isopod.git
    ```
 2. **Launch the service:**
    ```bash
+   cd Isopod
    docker compose up -d --build
    ```
    These steps use the host Docker daemon on Linux. On CasaOS, follow the [CasaOS guide](../CASAOS_INSTALL.md). On macOS, follow [Running on macOS](#-running-on-macos).
 3. **Open the Dashboard:**
-   Navigate to [http://localhost:8000](http://localhost:8000) in your web browser.
+   Navigate to [http://localhost:8000](http://localhost:8000) in your web browser. To use another port, see [Change the port or address](#change-the-port-or-address).
 
 Isopod prints its logo and version to the logs when it starts. If your log viewer shows codes like `[38;5;137m` around the logo, set the environment variable `NO_COLOR=1` to print it without color. The logo also stays pinned to the top of each server's console, in both Simplified and Verbose.
 
 On Linux, host `docker ps` lists each running server and `docker logs <container>` shows its logs. Each server publishes its own ports. Use any free TCP port for Java or UDP port for Bedrock and Java cross-play. Stopping, updating, or recreating the dashboard leaves those servers running. Keep the same servers directory so the dashboard can find their configuration when it starts again.
 
-The dashboard has root-equivalent access to the host through `/var/run/docker.sock`. Keep dashboard access private. Server data defaults to `/DATA/AppData/isopod/servers`. To use another directory, set `ISOPOD_SERVERS_DIR` to its absolute host path in the repo's `.env` file. Use the real path if the directory is a symlink. Compose mounts it at the same path inside Isopod so the host daemon can mount each instance's data.
+The dashboard has root-equivalent access to the host through `/var/run/docker.sock`. Keep dashboard access private. Only forward your servers' game ports. Each server container runs unprivileged, with no Linux capabilities, a read-only root filesystem, its own RCON password and its own network, so the game port is the one part meant to face the internet. See the wiki's *How Server Containers Are Locked Down*. Server data defaults to `/DATA/AppData/isopod/servers`. To use another directory, set `ISOPOD_SERVERS_DIR` to its absolute host path in the repo's `.env` file. Use the real path if the directory is a symlink. Compose mounts it at the same path inside Isopod so the host daemon can mount each instance's data.
+
+Docker keeps the newest 20 to 30 MB of each server's log and of Isopod's own log, and drops anything older, so a noisy mod or a crash loop can't fill your disk. Older console output of a Java server is in its `logs` folder.
+
+### Change the port or address
+
+By default, the dashboard listens on port 8000 on every address of the machine. To change that, add either line to the `.env` file next to the Compose file. Updates keep this file.
+
+```
+ISOPOD_PORT=8080
+ISOPOD_BIND=127.0.0.1
+```
+
+Then run the start command again, for example `docker compose up -d`. With the Linux installer, run it with `--port` or `--bind` once; it checks that the port is free, saves both in `.env`, and keeps them on later runs. CasaOS doesn't read `.env`; change the port in the app's settings there.
+
+`ISOPOD_BIND` is one IP address of the machine (put an IPv6 address in square brackets, as in `[::1]`):
+
+- `127.0.0.1`: only programs on the machine itself can open the dashboard, such as a reverse proxy, `tailscale serve` or an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 you@server`).
+- The machine's VPN address, such as `100.64.0.5` for Tailscale: the dashboard is only at the address your VPN gives the machine. The VPN has to be connected before Docker starts Isopod. If it often isn't after a reboot, use `127.0.0.1` with `tailscale serve` instead.
+- Its LAN address: the dashboard is only at that address. Give the machine a fixed address in your router first.
+
+With a VPN or LAN address, any device that can send traffic to that address can still open the login page, also from another network that is routed to it. Use a firewall or your VPN's access rules to choose which devices may.
+
+This only changes the dashboard. The ports of Minecraft servers stay reachable.
+
+### HTTPS
+
+By default, Isopod serves plain HTTP. On your home network that's usually fine. Anywhere else, someone on the way can read your password and session. HTTPS encrypts the connection.
+
+HTTPS doesn't make it safe to open the dashboard to the internet. Whoever logs in controls the machine through Docker, and a weak password or a bug in Isopod would be enough. Keep the dashboard on your network or a VPN, with or without HTTPS.
+
+**With Tailscale.** Your devices reach the dashboard from anywhere, and Tailscale takes care of the certificate. Turn on HTTPS certificates in Tailscale's admin console, put these lines in `.env` with your machine's name, and start Isopod again:
+
+```
+ISOPOD_BIND=127.0.0.1
+ISOPOD_PUBLIC_URL=https://my-server.my-tailnet.ts.net
+```
+
+Then run `sudo tailscale serve --bg 8000`. Don't use `tailscale funnel`, which opens it to the internet.
+
+**With Caddy.** `docker/isopod-compose.https.yml` starts [Caddy](https://caddyserver.com) next to Isopod. It needs Docker Compose 2.24 or newer, free ports 80 and 443, and a name that your devices find the machine under, for example from your router's DNS.
+
+1. Add to `.env`:
+
+   ```
+   ISOPOD_BIND=127.0.0.1
+   ISOPOD_PUBLIC_URL=https://isopod.home.arpa
+   ```
+
+2. Start both:
+
+   ```bash
+   docker compose -f compose.yml -f docker/isopod-compose.https.yml up -d --build
+   ```
+
+   With Docker-in-Docker, use `-f isopod-compose.yml` as the first file, and on a Mac add `-f docker/isopod-compose.macos.yml` after it. To leave out the `-f` options, put all of these files in `COMPOSE_FILE` in `.env`, as in [Running on macOS](#-running-on-macos). Don't do that if you used the Linux installer; it updates Isopod by itself and leaves Caddy running.
+
+3. Caddy makes its own certificate, so your devices have to trust it once. Get its root certificate, and add it to the trusted authorities of each device:
+
+   ```bash
+   docker cp isopod-https:/data/caddy/pki/authorities/local/root.crt isopod-root.crt
+   ```
+
+   Only install it on your own devices. Anyone who gets the private key in the `caddy-data` volume could pretend to be any website for them.
+
+4. Open the address in `ISOPOD_PUBLIC_URL`.
+
+Caddy renews certificates by itself. To use another certificate, set `ISOPOD_TLS` in `.env`:
+
+| `ISOPOD_TLS` | Certificate |
+| --- | --- |
+| `internal` | Caddy's own (default). |
+| `/certs/cert.pem /certs/key.pem` | Your files, in a `certs` folder in the checkout. Restart Caddy after replacing them: `docker restart isopod-https`. |
+| `you@example.com` | Let's Encrypt. It has to reach ports 80 and 443 of a public domain name from the internet, so only use it for a machine that is public anyway, and limit who gets to the dashboard with a firewall. |
+
+If port 443 or 80 is taken, set `ISOPOD_HTTPS_PORT` and `ISOPOD_HTTP_PORT`, and put the HTTPS port in the address too: `ISOPOD_PUBLIC_URL=https://isopod.home.arpa:8443`.
+
+**With your own reverse proxy.** Set `ISOPOD_PUBLIC_URL` to the address you open, and `ISOPOD_BIND=127.0.0.1` so nobody can go around the proxy over plain HTTP. If the proxy runs on another machine, bind Isopod to an address only the proxy can reach, or let only the proxy through your firewall. Isopod needs it to mark its cookies as HTTPS-only and to refuse requests from other websites. It ignores `X-Forwarded-*` headers, so there's no list of trusted proxies to keep. The proxy has to serve Isopod at the root of a host name, let large uploads through, and pass the console on without buffering. For nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 1h;
+    client_max_body_size 0;
+}
+```
+
+If you log in and are sent back to the login screen, the address in your browser and `ISOPOD_PUBLIC_URL` differ, or you opened an `http://` address after logging in over HTTPS.
 
 ## Migrate from Docker-in-Docker on Linux
 
@@ -71,14 +190,26 @@ docker compose logs -f         # watch logs
 Server folders and worlds are stored in `data/servers` inside your clone. Docker images that Isopod downloads, like `itzg/minecraft-server`, go in a Docker volume named `isopod_isopod-docker`. Keep the clone under your home folder, or add its location in Docker Desktop under **Settings → Resources → File sharing**.
 
 ## 🔐 Logging In
-The first time you open the dashboard, Isopod asks you to create the admin account. Open it right after you start Isopod: until the account exists, anyone who can reach port 8000 can create it. After that, every visit and every API call needs a login. Sessions last 30 days.
+The first time you open the dashboard, Isopod asks for a one-time setup code and then for the admin account. Isopod prints the code when it starts and saves it in a file named `.isopod_setup_code` in your servers folder (`/DATA/AppData/isopod/servers` on CasaOS and Linux, `data/servers` on macOS). To see it, run `docker logs isopod 2>&1 | grep "setup code"` on the machine running Isopod, or open that file. Only someone who can read the code on that machine can create the account, and the code stops working once the account exists. After that, every visit and every API call needs a login. Sessions last 30 days.
 
-To change the password or log out, open **Settings → Account**. Changing the password logs out every other browser.
+To change the password or log out, open **Settings → Account**. Passwords must be 8 to 1,024 characters. Changing the password logs out every other browser. **Active logins** on the same page lists the browsers that are logged in, with when each was last used. Sign out one of them, or use **Sign out everywhere else** if you left Isopod open on another computer. Repeated failed logins or bursts of simultaneous login attempts are temporarily rate-limited with a retry message while existing sessions stay active.
 
-**Forgot the password?** Delete `.isopod_auth.json` from your servers folder (`/DATA/AppData/isopod/servers` on CasaOS, `data/servers` on macOS) and reload the dashboard to set up the account again. Your servers aren't affected.
+After you first log in, a card in the bottom-left corner offers a short walkthrough of the dashboard. It highlights the main controls one at a time. Click **Skip** if you don't want it; you can run it any time from **Settings → General → Replay Walkthrough**. After an update that adds new dashboard controls, the same card offers a short **What's new** tour of them.
+
+**Forgot the password?** Delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected.
 
 ## 🔄 Updating Isopod
 **Settings → Updates** tells you when a new release is out and shows its release notes. Click **Update Now** to install it. Servers running on host Docker stay online. On Docker-in-Docker installs, running servers save and stop first, and servers set to restart come back afterwards. If the new version fails to start, Isopod goes back to the one you had and tells you.
+
+Before it installs an update, Isopod checks that the project's own release workflow on GitHub built it for exactly that version. It asks [Sigstore](https://www.sigstore.dev), a public signing service, for the keys. If the check fails, nothing changes, and the message says why:
+
+| Message | What to do |
+| --- | --- |
+| **This release has no signature** | A new release gets it a few minutes after it's published. Try again later. |
+| **Isopod couldn't reach Sigstore** | The machine needs to reach `tuf-repo-cdn.sigstore.dev`. Try again, or use the commands below. |
+| **This update wasn't signed by Isopod's release workflow** | If the release is only a few minutes old, try again later. Otherwise the files may have been changed: don't install it, and [report it](https://github.com/Isopod-Project/Isopod/security). |
+
+Versions up to v0.5.0 don't have this check. They need the commands below for the next release, and check the updates after it.
 
 Some releases change the container itself, and installs from before v0.5.0 don't have this updater yet. In those cases the tab shows these commands instead, to run on the machine hosting Isopod, in the folder you cloned it into:
 
@@ -87,22 +218,34 @@ git pull
 docker compose up -d --build
 ```
 
-Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
+These commands also apply changes to the Compose file, such as the log size limit on Isopod's own container. **Update Now** doesn't. Servers made by older versions get their log limit the next time you start them.
+
+Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. If you use the [Caddy setup](#https), use the same `-f` files as when you started it, including `-f docker/isopod-compose.https.yml`, or Caddy can lose its connection to Isopod. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
 
 ## 🦀 Features at a Glance
-- **Instance Creation**: Quickly spin up new Minecraft servers. Pick a **Group** in the Add Instance window (or **+ New Group...**) to file the new server under it; right-click a server and choose **Move to Folder** to change it later.
+- **Instance Creation**: Quickly spin up new Minecraft servers. Pick a **Group** in the Add Instance window (or **+ New Group...**) to file the new server under it; use **⋮ → Change Group...** on a server to change it later. Custom server icons accept valid PNG, JPEG, WebP, GIF, BMP, or ICO images up to 5 MB (up to 4096×4096 pixels) and are converted to a 64×64 PNG for both the dashboard and Minecraft; invalid uploads are rejected while keeping the previous icon.
+- **Content Size & Processing Limits**: To keep the dashboard responsive and prevent runaway archives, Isopod enforces configurable transfer, archive expansion, metadata, and image limits (defaults: instance imports up to 10 GB upload / 250,000 files / 20 GB unpacked; resource pack bundles up to 512 MB per download / 2 GB combined unpacked; mod JARs up to 512 MB and 50,000 entries; `.mrpack` archives up to 256 MB; Bedrock add-ons up to 512 MB / 2 GB unpacked; icons up to 5 MB and 4096×4096 pixels; 5-minute download and 10-minute extraction deadlines, all tunable with `ISOPOD_*` environment variables) and runs long extractions in a separate bounded worker pool from fast metadata/icon jobs. Over-budget or timed-out files are rejected with an error and cleaned up automatically without leaving partial files; if an archive hits a limit, raise the corresponding limit or remove unnecessary files (such as old backups or caches) and retry.
 - **Minecraft EULA**: Every new server, import, and modpack asks you to tick **I accept the Minecraft EULA** ([read it](https://aka.ms/MinecraftEULA)) before **Create Instance** works. Bedrock servers also ask you to accept the Microsoft Privacy Policy. Servers you created before this checkbox existed count as accepted.
-- **Modpacks**: Create a server from a **Modrinth** or **CurseForge** modpack. CurseForge needs a free API key, see [CurseForge Modpacks](#-curseforge-modpacks).
+- **Modpacks**: Create a server from a **Modrinth** or **CurseForge** modpack. CurseForge needs a free API key, see [CurseForge Modpacks](#-curseforge-modpacks). Modrinth packs can be updated from the dashboard, see [Updating a Modrinth Modpack](#-updating-a-modrinth-modpack).
 - **Mod Management**: Search and install mods from Modrinth or CurseForge. Mods install as soon as you click **Add**, and **Add with Deps** also installs the mods they need. CurseForge needs a free API key, see [CurseForge Mods](#-curseforge-mods).
 - **Desktop-Grade File Explorer**: Right-click context menus, drag-and-drop file moves & direct OS uploads, breadcrumb navigation, inline renaming/creation, multi-select, and conflict resolution.
-- **Live Console**: Watch your server logs in real-time.
+- **First start**: The first server of each kind downloads its server image, and the status says **Downloading server image...** until it's here. You can keep using the rest of the dashboard meanwhile. **Stop** or **Force Kill** calls the start off. If Docker gets stuck, Isopod gives up after 5 minutes, or an hour while downloading, and tells you.
+- **Addresses**: The side panel and the Edit window's status bar show where players connect to; click an address to copy it. **LAN** is for players on the server's own network: the address you open the dashboard with, or the one in **Settings → General → LAN Address**. If you open the dashboard as `localhost` or through a public domain, Isopod can't tell the LAN address, and **Set address** takes you to that setting. **Internet** is your public address, for everyone else once the port is forwarded. It says **Unavailable** when the lookup failed, for example offline, and Isopod tries again after 5 minutes. Bedrock servers show one address only, see [Connecting](#-bedrock-edition).
+- **Last Activity**: The side panel shows when a server last ran: **Now** while it runs, **Never** for a new, copied or imported server that hasn't been started here. Changing settings doesn't change it.
+- **Names**: A server is called exactly what you type, up to 100 characters. Its folder and ID are made from the letters and numbers in it: `McDonald's SMP (1.21)` is in `mcdonald-s-smp-1-21`. Servers from before Isopod kept the typed name show one made from the folder, such as `Smp`, until you rename them. When you import, leave the name empty to keep the one in the export, or the file's name for a world.
+- **Rename**: Click **⋮** on a server, or right-click it, and choose **Rename**. Stop the server first, because its name decides which container belongs to it. The message in the server list changes along, unless you wrote your own.
+- **Live Console**: Watch a server's output live from the moment it starts, including setup, mod downloads and world loading. Scroll up to read and the console stops following; **Jump to latest** takes you back. The command box opens as soon as the server accepts commands and shows **Server starting** until then.
 - **RCON Support**: Send commands to your server without leaving the dashboard. If a command fails, it stays in the input box so you can retry it, and the console shows why.
+- **Layout**: **Settings → General → Layout** picks how servers open. **Instance view** (the default) works like Prism Launcher: open a server's console and settings from **Edit**. **Console view** works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with **Mods**, **Files**, **Server Settings** and **Backups** as tabs.
+- **Theme**: Dark, light, or the same as your device, under **Settings → Appearance**. The last one follows your device when it switches during the day.
+- **Keyboard**: Everything works without a mouse. `Tab` moves to the next button or field and an outline shows where you are; `Enter` or `Space` presses it. The arrow keys move through menus, version lists and files. `Esc` closes the window or menu on top and takes you back to the button that opened it. The **⋮** button on a server has everything the right-click menu has.
 - **Resource Usage**: See live CPU and RAM use for each running server and for all of them combined.
 
 ## 📂 File Explorer Shortcuts & Actions
-- **Right-Click**: Access context menus for quick actions (New File, New Folder, Rename, Delete, Cut, Copy, Paste, Download).
+- **Right-Click** or the **⋮** button on a row: Access context menus for quick actions (New File, New Folder, Rename, Delete, Cut, Copy, Paste, Download).
 - **Drag & Drop**: Drag files and folders into directories or breadcrumbs to move them; drag files directly from your computer to upload.
 - **Keyboard Shortcuts**:
+  - `↑` / `↓`: Move between files. `Enter` opens one and `Space` selects it.
   - `Delete`: Delete selected files.
   - `F2`: Inline rename selected item.
   - `Ctrl + C` / `Ctrl + X` / `Ctrl + V`: Copy, cut, and paste files.
@@ -111,45 +254,62 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 
 ## 🧱 Server Types
 Pick a server type when you add an instance, or change it later in the Edit window's **Loaders** tab. (For Bedrock servers, see [Bedrock Edition](#-bedrock-edition).) Each type lets you pin a loader version or build, or use **Latest Recommended**.
+
+A server on the **latest** Minecraft version runs the newest version its server type has a build for. Right after a Minecraft release that can be an older version: Paper, for example, stays on the version before until it has a stable build. Isopod searches for mods and plugins that fit the version the server really runs, and doesn't add one that has no file for it, since the server couldn't start.
 - **Mod servers**: Fabric, Forge, NeoForge, and Quilt load mods from the `mods` folder.
-- **Plugin servers**: Paper, Purpur, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab manages plugins instead: its header reads **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
+- **Plugin servers**: Paper, Purpur, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab is called **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
   - **Paper** runs Paper, Spigot, and Bukkit plugins.
   - **Purpur** is a Paper fork with extra gameplay and config options. It runs the same plugins as Paper, plus Purpur-only ones.
   - **Folia** runs each region of the world on its own thread, for large servers on machines with many CPU cores. Most Paper plugins don't work on Folia, so the plugin search only shows plugins marked Folia-compatible. Folia only exists for some Minecraft versions (1.19.4 and newer), and all its builds are experimental; Isopod warns you if the version you picked has no Folia build.
+
+## 📦 Updating a Modrinth Modpack
+Servers created from a Modrinth modpack get a **Modpack** tab in the Edit window. It shows the pack, the version the server is on, and every version with its changelog.
+
+Isopod checks Modrinth about once an hour. When a newer version is out, the server's tile shows **Update Available**, and the side panel shows a **View Update** button that opens the tab. **Check Now** in the tab checks right away.
+
+To update:
+1. Click **Update to Latest**, or **Switch** next to any version in the list. You can go to an older version the same way.
+2. Read the confirmation. It warns you if the Minecraft version changes.
+3. Keep **Create backup before updating** ticked. It saves the worlds, the `mods`, `config`, and `plugins` folders, `server.properties`, and the Docker settings, so you can roll back with **Restore previous state** in the side panel or from the **Backups** tab.
+4. If the server is running, keep **Restart the server now** ticked to install the new version straight away. Otherwise it installs the next time the server starts.
+
+Isopod sets the pack version, the Minecraft version, and the Java version for you. Client-only mods in the new version are excluded, and mods you removed or disabled stay that way.
+
+- A pack on a release version is only offered newer releases, and a pack on a beta isn't offered alphas. You can still pick those versions from the list.
+- Worlds can't be moved to an older Minecraft version safely. To undo an update that changed the Minecraft version, restore the backup.
+- CurseForge modpacks don't have this tab yet.
+- If `MODRINTH_MODPACK` holds a URL or a file path instead of a project ID, the tab says it can't check that pack.
 
 ## 🔥 CurseForge Modpacks
 Isopod can create a server from any CurseForge modpack. CurseForge only serves its API to apps with a key, so you set one up once.
 
 **1. Get a key.** Sign in at [console.curseforge.com](https://console.curseforge.com) and create an API key. It's free.
 
-**2. Give it to Isopod.** Add it to the `.env` file in the root of your clone. Put it in single quotes, because keys contain `$` characters:
+**2. Give it to Isopod.** Open **Settings** (the gear icon), go to the **CurseForge** tab, paste the key and click **Save**. Isopod checks the key with CurseForge first and tells you if it was rejected. It works straight away, without restarting Isopod.
+
+You can set the key as an environment variable instead, for example for a scripted install. Add it to the `.env` file in the root of your clone, in single quotes because keys contain `$` characters, and restart Isopod:
 ```env
 CURSEFORGE_API_KEY='your-key-here'
 ```
-On macOS, add it to the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables** instead. If you paste it into the compose YAML, write every `$` as `$$`.
-
-**3. Restart Isopod** so it picks the key up:
-```bash
-docker compose up -d
-```
+On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables**. If you paste it into the compose YAML, write every `$` as `$$`. A key saved in Settings is used instead of this variable, and removing it there goes back to the variable.
 
 **Create a server.**
-1. Large packs need several GB of RAM, and new servers get **Default RAM Allocation** from Isopod's **Settings** (1G unless you changed it). Raise it before you create the server.
-2. Click **Add Instance** and open the **CurseForge** tab.
-3. Search for a pack and click it. The newest release is selected for you, or pick another version from the list.
+1. Click **Add Instance** and open the **CurseForge** tab.
+2. Search for a pack and click it. The newest release is selected for you, or pick another version from the list.
+3. Check the **RAM** field. Isopod fills in a suggestion from the pack: the RAM the pack recommends, or an amount based on how many mods it has. It never suggests more than Docker has; if the pack wants more, a yellow note says so. Big packs like All the Mods want 8G, so on Docker Desktop raise its memory under **Settings → Resources**.
 4. Name the server and continue, then start it. The first start downloads the pack and all of its mods, so it can take several minutes. Follow it in the **Logs** tab.
 
 The Minecraft version, loader, and Java version all come from the pack. Isopod skips well-known client-only mods (shaders, minimaps, menu mods, and similar) so they don't crash the server.
 
 **Good to know**
-- If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. `CURSEFORGE_API_KEY is not set` means the key never reached Isopod; recheck step 2 and restart. A `403` means CurseForge rejected the key.
+- If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.
 - Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed.
-- Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. It isn't written to the instance's `docker-compose.yml`.
+- Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. Settings never shows it again after you save it, and it isn't written to the instance's `docker-compose.yml`.
 
 ## 🔥 CurseForge Mods
 With the API key from [CurseForge Modpacks](#-curseforge-modpacks) set up, you can also add single CurseForge mods to any mod or plugin server.
 
-1. Open the server's Edit window, go to **Mods**, and click **Download Mods** (**Download Plugins** on Paper, Purpur, and Folia).
+1. Open the server's Edit window, go to **Mods**, and click **Download Mods** (**Plugins** and **Download Plugins** on Paper, Purpur, and Folia).
 2. Switch the source at the top right from **Modrinth** to **CurseForge**. The search starts out filtered to the server's Minecraft version and loader.
 3. Click **Add** to install just that mod, or **Add with Deps** to also install every mod it requires, such as Cloth Config or Architectury, and the mods those need.
 
@@ -165,7 +325,7 @@ Isopod downloads the newest file that fits the server's version and loader strai
 Isopod can host players on Minecraft for Windows, phones, tablets, and consoles in two ways.
 
 **A Bedrock server.** Pick **BEDROCK** as the server type in the Add Instance window. Isopod runs Mojang's Bedrock Dedicated Server, so only Bedrock players can join.
-- The form suggests the next free Bedrock port, starting at `19132`. Java suggestions start at the configured default, usually `25565`. Stopped instances keep their ports. Change the server port in the instance’s Advanced configuration. Bedrock uses **UDP**, so forward the port as UDP on your router.
+- The form suggests the next free Bedrock port, starting at `19132`. Java suggestions start at the configured default, usually `25565`. Stopped instances keep their ports. Change the server port in the instance’s Advanced configuration. Forward the port on your router as both **TCP and UDP**: current Bedrock clients connect over NetherNet, which uses TCP to set up the connection and UDP for gameplay.
 - Choose **Latest release** or **Preview** (for players on Minecraft Preview). To stay on one release, type its exact number, like `1.21.50.07`, in the **Versions** tab.
 - World types are Default, Flat, and Legacy. Bedrock has no Spectator game mode or structures switch.
 - The whitelist (Bedrock calls it the allowlist) takes Xbox gamertags, spaces included. Manage it later in the **User Management** tab: add or remove players, turn the allowlist on or off, and make players operators. Changes reach a running server straight away, except that a new operator who isn't online gets operator powers at the next start.
@@ -180,16 +340,21 @@ Isopod can host players on Minecraft for Windows, phones, tablets, and consoles 
 
 **Cross-play on a Java server.** Open a Paper, Purpur, Fabric, or NeoForge server's **Loaders** tab and switch on **Bedrock cross-play**, then **Save Changes** and restart the server.
 - Isopod installs [Geyser](https://geysermc.org) (which translates between Bedrock and Java) and Floodgate (which lets Bedrock players join without a Java account). On Fabric it also adds Fabric API, which both need.
-- Bedrock players join on the **Bedrock port** (UDP, `19132` by default). The sidebar and the Edit window's status bar show it as **Bedrock** next to the Java address.
+- Bedrock players join on the **Bedrock port** (TCP and UDP, `19132` by default). The sidebar and the Edit window's status bar show it as **Bedrock** below the Java addresses.
 - Bedrock players' names start with a `.` so they can't clash with Java names.
 - Geyser supports the newest Java releases. On an older Minecraft version, Bedrock players may not be able to join.
 - Switching cross-play off removes the Geyser and Floodgate jars and the Bedrock port. Their config folders stay, in case you turn it back on.
 
-Host Docker can publish any free UDP port for Bedrock. With Docker-in-Docker, keep Bedrock ports within the range published by the dashboard, `19132`–`19152` by default. If your older Compose file lacks that mapping, add `19132-19152:19132-19152/udp` to the dashboard's ports (see [the CasaOS guide](../CASAOS_INSTALL.md)).
+**Connecting.** Bedrock 26.60 and later only connect over NetherNet, so Isopod runs Bedrock servers and Geyser on it. Servers made before this switch over the next time they start. A server pinned to a release older than `1.26.50` stays on the old RakNet transport, and current clients can't join it.
+- A NetherNet server tells players one IP address to connect to. By default that's your public IP, looked up when the server starts. Players on your own network can use it only if your router supports NAT loopback (hairpinning). To use another address, like the server's LAN IP for home-only play, set **Settings → General → Bedrock Address** and restart the Bedrock servers. It takes an IP address, not a host name. The sidebar shows this address.
+- Servers don't show up under **LAN Games** through Docker. Add them by address in the **Servers** tab.
+- The log line *Your current connection type is not set to NetherNet* means the server is still on RakNet: it's pinned to an old release, or hasn't restarted since you updated Isopod.
+
+Host Docker can publish any free port for Bedrock. With Docker-in-Docker, keep Bedrock ports within the range published by the dashboard, `19132`–`19152` by default, for both TCP and UDP. If your Compose file only has `19132-19152:19132-19152/udp`, add `19132-19152:19132-19152/tcp` to the dashboard's ports and recreate it (see [the CasaOS guide](../CASAOS_INSTALL.md)).
 
 ## 💾 Saving in the Edit Window
-- **Mods tab** (**Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
-- **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them.
+- **Mods tab** (**Plugins** on Paper, Purpur, and Folia, **Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save.
+- **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them. While a server is running, Isopod reports whether permission changes were applied live or only saved to disk. If live synchronization fails or times out (for example, while RCON or the Bedrock console is busy), your saved configuration is preserved and User Management shows a warning with **Retry Live Sync**; restarting the server also reconciles on-disk operator and whitelist/allowlist files from your saved list so removed operators stay removed.
 - **Everything else** (version, loader, configuration) waits for **Save Changes**. The sidebar shows **Unsaved Changes** while something is waiting.
 - Closing the Edit window with anything unsaved asks **Discard N unsaved changes?** Choose **Keep editing** to go back and save.
 
@@ -205,10 +370,13 @@ In a server's **Mods** tab you can select several mods and enable, disable, or r
 
 ## 📊 Resource Usage
 Live usage updates every few seconds while **Automatic Refresh** is on in Settings, and whenever you press **Refresh**.
-- **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). In narrow windows the toolbar switches to icons and keeps the totals visible. Hover over an icon to see its action.
-- **One server**: Select a running server to see its CPU and RAM in the side panel. Running servers also show their RAM under their tile.
+- **All servers**: The top bar shows total CPU and RAM for every running server, with RAM shown against your machine's total memory (e.g. `3.1/16 GB`). It is hidden on screens narrower than 1366px to keep the top bar from wrapping.
+- **One server**: Select a running server to see its CPU and RAM in the side panel. Every tile shows the server's status, type and version, and running servers also their players and RAM.
+- **Disk space**: The side panel shows how much space the selected server and its backups take up, and how much is free. If your backups are on another disk, both are listed. Screens at least 1500px wide show the free space in the top bar too, and the **Backups** tab shows it for the disk your backups are on. A server's size can be up to 5 minutes old.
+- **Low disk space**: Isopod warns you above your servers when a disk has less than 5 GB and less than 10% free. A backup, copy or import that clearly doesn't fit doesn't start, and a backup or copy stops before it fills the disk. Delete old backups, or servers under **Settings → Deleted Servers**, to free up space.
 - **CPU** is a share of your whole machine: 100% means every core is busy. Minecraft mostly runs on one core, so a busy server on an 8-core machine shows around 12%.
-- **RAM** is shown as `2.2 GB used · 2.0 GB heap`. The heap is the memory set aside for Minecraft's world data: **Default RAM Allocation** in Settings when the server was created, or `MEMORY` in its raw environment config. Java needs extra memory on top of it, so using 10–30% more than the heap is normal and not a sign the server is over its limit.
+- **RAM** is shown as `2.2 GB used · 2.0 GB heap`. The heap is the memory set aside for Minecraft's world data: the **RAM** chosen when the server was created, changed later under **Edit → Configuration → RAM**. Isopod limits each Java container to its maximum heap plus 25%, with at least 512 MiB of extra room. A 4G heap gives the container a 5 GiB limit. Existing servers get the limit on their next start. Native Bedrock has no heap setting or automatic limit.
+- The RAM field warns before you save if the proposed limit plus other running servers’ limits would leave less than 1 GiB for the OS and Isopod. You can still save. The dashboard also warns when the running servers exceed this budget.
 
 ## ⏪ Pre-update Snapshots
 Before you change a server's Minecraft version, server type, loader version, modpack, or mods (adding, removing, enabling, or disabling them), Isopod takes a snapshot of its worlds, `mods`, `config`, and `plugins` folders, `server.properties`, and its Docker settings. Several changes within 10 minutes share one snapshot, taken before the first change.
@@ -217,14 +385,21 @@ Before you change a server's Minecraft version, server type, loader version, mod
 - **Manage snapshots**: The **Backups** tab lists every snapshot with the change it was taken before, and you can download, restore, or delete them like backups. **Snapshots to keep** sets how many are kept (3 by default); the oldest are removed first. Set it to **0** to turn snapshots off.
 - If a snapshot can't be taken (for example, the disk is full), the change is not made and Isopod tells you why.
 
+## 🗑️ Deleting a Server
+**Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it, and **Export first** opens the export window instead.
+- **Changed your mind?** A deleted server is kept for 7 days with its worlds and backups. Click **Restore** under **Settings → Deleted Servers**. If another server uses its name or port by then, the restored one gets a new one.
+- **Need the space?** Deleted servers still take up disk space. Click **Remove** in the same place, or tick **Delete permanently now** when you delete a server.
+- If some files can't be removed, Isopod says which ones and why, and you can try again from the same list.
+- If you set a global backup folder and it can't be found, for example because its drive isn't connected, Isopod doesn't delete servers until it's back.
+
 ## 💥 Crashes and Auto-Restart
 Isopod watches for servers that stop on their own. Stopping or killing a server from the dashboard never counts as a crash, and neither does a clean `/stop` from inside the game.
-- **Crashed servers** show a red **Crashed (Code: X)** badge on their tile (or **Out of memory** when the server ran out of RAM), and the side panel explains what happened.
+- **Crashed servers** show a red **Crashed (Code: X)** badge on their tile (or **Out of memory** when the server ran out of RAM, either killed by Docker or with `java.lang.OutOfMemoryError` in its log; give it more RAM under **Edit → Configuration**), and the side panel explains what happened.
 - **Restart automatically** (Edit window → **Configuration**) controls what happens next. It's saved with **Save Changes** and takes effect the next time the server starts:
   - **Always** (default): restarts after a crash, after a clean stop from inside the game, and when your computer or Docker restarts.
   - **Only after a crash**: restarts only when the server crashes.
   - **Never**: the server stays stopped until you start it.
-- **Crash loops**: Docker waits a little longer before each quick restart. If a server still crashes 3 times within 2 minutes, Isopod stops it so a broken mod or world can't restart it forever, and the side panel says **Crash loop stopped**. Fix the problem, then press **Start** to start it again.
+- **Crash loops**: Docker waits a little longer before each quick restart. If a server still crashes 3 times within 2 minutes, Isopod stops it so a broken mod or world can't restart it forever, and the side panel says **Crash loop stopped**. **Out of memory · Crash loop stopped** means the server ran out of memory repeatedly and Isopod stopped restarting it—give it more RAM under **Edit → Configuration** if the host has room, or run fewer servers at once. A final `RCON Client shutting down` line in a server log is normal after a player poll and does not indicate what stopped the server. Fix the problem, then press **Start** to start it again.
 - A server that crashed and came back on its own shows a note in the side panel until you **Dismiss** it or start it yourself.
 - **View Crash Report** (or **Crash Report** in the Edit window's **Logs** tab) opens the newest file from `crash-reports/`. It shows what crashed, the root cause (the last `Caused by:` line), and any mods the report names as suspects, with the full report below it. Crashes that write no report, such as running out of memory or a port already in use, show the last log lines instead.
 - **Rollback suggestions**: when the report names suspect mods, Isopod compares each one with the mod files recorded in the snapshots taken before the crash. A suspect that changed shows its current and previous versions, which snapshot the evidence comes from, and a **Roll back** button. Without a snapshot, or when the mod was added or hasn't changed since, it says so instead of guessing a version.
@@ -235,7 +410,7 @@ Isopod watches for servers that stop on their own. Stopping or killing a server 
 ## 💤 Sleep When Empty
 A Java server can pause itself when nobody is playing, so it stops using CPU.
 - Turn on **Sleep when empty** in the Edit window's **Configuration** tab and pick how many minutes it waits (10 by default). The timer starts when the last player leaves, or at startup if nobody joins. It takes effect the next time the server starts.
-- Before pausing, the server saves the world. While it's paused, its tile shows a blue dot and the side panel says **Sleeping**.
+- Before pausing, the server saves the world. While it's paused, its tile and the side panel say **Sleeping**.
 - To wake it, connect to it in Minecraft, or just refresh your server list. It resumes within a few seconds and the join goes through as normal. A wake from a server-list refresh that nobody follows up on lets it go back to sleep after about 2 minutes.
 - Stopping a sleeping server from the dashboard wakes it first, so it shuts down cleanly.
 - A paused server still holds its RAM, though your computer can move it out to disk. Stop the server if you need the memory back.

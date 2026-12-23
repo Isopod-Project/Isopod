@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from . import safe_files
+
 # Gamertags are letters, digits and spaces ("Blocky Builder"); # and _ cover suffixed and
 # Geyser-style names. Commas, colons, quotes and newlines are rejected: they would break the
 # ALLOW_LIST_USERS list or the quoted console command.
@@ -55,8 +57,7 @@ def parse_allow_list_users(value: Optional[str]) -> List[Tuple[str, Optional[str
 
 def read_json_list(path: str) -> list:
     try:
-        with open(path) as f:
-            data = json.load(f)
+        data = safe_files.read_json(path)
     except (OSError, ValueError):
         return []
     return data if isinstance(data, list) else []
@@ -90,13 +91,19 @@ def new_user(name: str, xuid: Optional[str] = None, whitelisted: bool = True, is
             "is_op": is_op, "whitelisted": whitelisted, "active": True}
 
 
-def load_users(saved: List[dict], data_dir: str, env: dict) -> Tuple[List[dict], bool]:
+def load_users(
+    saved: List[dict],
+    data_dir: str,
+    env: dict,
+    ignore_allowlist_names: Iterable[str] = (),
+) -> Tuple[List[dict], bool]:
     """Users for the tab, from users.json plus anything only the server knows about.
 
     Players in ALLOW_LIST_USERS, allowlist.json or OPS that users.json is missing (a server
     created before this tab existed, or edited by hand) are added, and XUIDs BDS has written
-    into allowlist.json are filled in. Returns (users, changed); changed means users.json
-    should be rewritten.
+    into allowlist.json are filled in. Names in ignore_allowlist_names (e.g. removed players
+    waiting on live sync/restart) are never re-imported from stale allowlist.json.
+    Returns (users, changed); changed means users.json should be rewritten.
     """
     users: Dict[str, dict] = {}
     for u in saved:
@@ -105,9 +112,22 @@ def load_users(saved: List[dict], data_dir: str, env: dict) -> Tuple[List[dict],
             user.update({k: v for k, v in u.items() if k in user})
             users[u["name"].lower()] = user
     changed = False
+    ignored_lower = {str(n).lower() for n in ignore_allowlist_names if n}
 
-    for name, xuid in parse_allow_list_users(env.get("ALLOW_LIST_USERS")) + [(e["name"], e["xuid"]) for e in read_allowlist(data_dir)]:
+    for name, xuid in parse_allow_list_users(env.get("ALLOW_LIST_USERS")):
         key = name.lower()
+        if key not in users:
+            users[key] = new_user(name, xuid)
+            changed = True
+        elif xuid and not users[key].get("xuid"):
+            users[key]["xuid"] = xuid
+            changed = True
+
+    for entry in read_allowlist(data_dir):
+        name, xuid = entry["name"], entry["xuid"]
+        key = name.lower()
+        if key in ignored_lower:
+            continue
         if key not in users:
             users[key] = new_user(name, xuid)
             changed = True
@@ -180,6 +200,12 @@ def _managed_xuids(*user_lists: List[dict]) -> Set[str]:
     return {u["xuid"] for users in user_lists for u in users if u.get("xuid")}
 
 
+def removed_operator_xuids(old_users: List[dict], new_users: List[dict]) -> List[str]:
+    """XUIDs of managed players who were operators before this save and are no longer operators."""
+    new_op_xuids = {u["xuid"] for u in operators(new_users) if u.get("xuid")}
+    return sorted({u["xuid"] for u in operators(old_users) if u.get("xuid") and u["xuid"] not in new_op_xuids})
+
+
 def access_env(users: List[dict], enabled: bool, old_env: dict, old_users: List[dict]) -> dict:
     """ALLOW_LIST, ALLOW_LIST_USERS and OPS for docker-compose.yml.
 
@@ -196,10 +222,17 @@ def access_env(users: List[dict], enabled: bool, old_env: dict, old_users: List[
     }
 
 
-def write_access_files(data_dir: str, users: List[dict], old_users: List[dict]) -> None:
+def write_access_files(
+    data_dir: str,
+    users: List[dict],
+    old_users: List[dict],
+    removed_xuids: Iterable[str] = (),
+) -> None:
     """Write allowlist.json and permissions.json to match users.
 
     permissions.json entries for XUIDs that belong to no managed player are kept.
+    removed_xuids ensures previously managed operators removed while live sync was
+    pending are also stripped from permissions.json on retry or restart.
     """
     allowlist = []
     for u in allowed(users):
@@ -208,14 +241,12 @@ def write_access_files(data_dir: str, users: List[dict], old_users: List[dict]) 
             entry["xuid"] = u["xuid"]
         allowlist.append(entry)
 
-    managed = _managed_xuids(users, old_users)
+    managed = _managed_xuids(users, old_users) | {str(x) for x in removed_xuids if is_xuid(str(x))}
     permissions = [e for e in read_permissions(data_dir) if str(e["xuid"]) not in managed]
     permissions += [{"permission": "operator", "xuid": u["xuid"]} for u in operators(users) if u.get("xuid")]
 
-    with open(os.path.join(data_dir, "allowlist.json"), "w") as f:
-        json.dump(allowlist, f, indent=2)
-    with open(os.path.join(data_dir, "permissions.json"), "w") as f:
-        json.dump(permissions, f, indent=2)
+    safe_files.write_json(os.path.join(data_dir, "allowlist.json"), allowlist)
+    safe_files.write_json(os.path.join(data_dir, "permissions.json"), permissions)
 
 
 def live_commands(old_users: List[dict], old_enabled: bool, users: List[dict], enabled: bool) -> List[str]:

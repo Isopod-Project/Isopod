@@ -14,7 +14,7 @@ async function openFiles(page: Page) {
   await page.route("**/api/instances/alpha/file/content?**", (route) => route.fulfill({ json: { content: "motd=Hi" } }))
   await page.goto("/")
   await page.getByRole("main").getByText(LONG, { exact: true }).click()
-  await page.locator("aside").getByRole("button", { name: "Folder" }).click()
+  await page.locator("aside").getByRole("button", { name: "Files", exact: true }).click()
 }
 
 // The element's box sits inside the box, and the text is clipped rather than spilling.
@@ -37,7 +37,7 @@ for (const width of [1440, 900]) {
       await expect(heading).toBeVisible()
       await expect(heading).toHaveAttribute("title", `Editing: ${LONG}`)
       const header = heading.locator("xpath=ancestor::div[contains(@class,'justify-between')][1]")
-      const close = page.getByTitle("Close", { exact: true })
+      const close = header.getByTitle("Close", { exact: true })
       await expect(close).toBeInViewport()
       await staysInside(heading, header)
       await staysInside(close, header)

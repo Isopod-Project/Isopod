@@ -5,6 +5,7 @@ Run from the repo root: python -m unittest discover backend/tests
 import asyncio
 import json
 import unittest
+from unittest import mock
 
 import httpx
 
@@ -65,6 +66,114 @@ class NewestFileTest(unittest.TestCase):
             async with cf_client(files) as client:
                 return await main.cf_newest_file(client, "1", "1.20.1", "FORGE")
         self.assertIsNone(run(go()))
+
+
+class CompatibilityTest(unittest.TestCase):
+    """A mod nobody could check mustn't count as incompatible, because those get removed (#104)."""
+
+    def check(self, answers):
+        def handler(request):
+            answer = answers[request.url.path.split("/")[3]]
+            if isinstance(answer, Exception):
+                raise answer
+            return httpx.Response(answer[0], json=answer[1])
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            result = run(main.check_mod_compatibility({
+                "mc_version": "1.21", "loader": "FABRIC",
+                "modrinth_ids": [i for i in answers if not i.isdigit()], "curseforge_ids": [i for i in answers if i.isdigit()]}))
+        return {kind: [m["id"] for m in mods] for kind, mods in result.items() if kind != "mc_version"}
+
+    def test_only_real_answers_decide(self):
+        self.assertEqual(self.check({
+            "sodium": (200, [{"id": "v"}]), "oldmod": (200, []), "gone": (404, {}),
+            "limited": (429, {}), "down": (503, {}), "offline": httpx.ConnectError("no network"),
+            "1": (200, {"data": [{"id": 1}]}), "2": (200, {"data": []}), "3": (403, {}), "4": httpx.ReadTimeout("slow"),
+            "odd": (200, {}), "null": (200, None), "5": (200, {}), "6": (200, None),
+        }), {"compatible": ["sodium", "1"], "incompatible": ["oldmod", "gone", "2"],
+             "unchecked": ["limited", "down", "offline", "odd", "null", "3", "4", "5", "6"]})
+
+
+class ModrinthSearchTest(unittest.TestCase):
+    def search(self, handler):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with mock.patch.object(main.httpx, "AsyncClient", return_value=client):
+            return run(main.search_modrinth(q="faithful", class_type="resourcepack"))
+
+    def test_a_failure_isnt_an_empty_result(self):
+        def offline(request):
+            raise httpx.ConnectError("no network")
+        for handler in (lambda r: httpx.Response(429, json={"error": "ratelimit"}), lambda r: httpx.Response(503, json={}),
+                        lambda r: httpx.Response(200, text="<html>"), offline,
+                        lambda r: httpx.Response(200, json={"error": "unavailable"}), lambda r: httpx.Response(200, json=None)):
+            with self.assertRaises(main.HTTPException) as failed:
+                self.search(handler)
+            self.assertEqual(failed.exception.status_code, 502)
+        self.assertEqual(self.search(lambda r: httpx.Response(200, json={"hits": []})), [])
+
+
+class LatestVersionTest(unittest.TestCase):
+    """Modrinth and CurseForge don't know "latest" as a version (#357). For servers that are up to date with Minecraft;
+    test_server_versions.py has the others."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(main.server_versions, "newest", mock.AsyncMock(return_value=None)))
+
+    def asked(self, call, manifest=lambda: {"latest": {"release": "26.4.1", "snapshot": "26w50a"}, "versions": [{"id": "26.4.1"}]}, answer=None):
+        """The requests that call makes to Modrinth and CurseForge."""
+        requests = []
+
+        def handler(request):
+            if str(request.url) == main.VERSION_MANIFEST_URL:
+                return httpx.Response(200, json=manifest())
+            requests.append(request)
+            return httpx.Response(200, json=answer or {"hits": [], "data": []})
+        real = httpx.AsyncClient
+        with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: real(transport=httpx.MockTransport(handler))), \
+                mock.patch.object(main, "cached_versions", {"time": 0, "data": None}), \
+                mock.patch.object(main, "cf_api_key", return_value="key"):
+            run(call())
+        return requests
+
+    def test_searches_use_the_newest_release(self):
+        for version, wanted in (("LATEST", "26.4.1"), ("latest", "26.4.1"), ("1.21.1", "1.21.1"), ("SNAPSHOT", None), ("", None), ("undefined", None)):
+            with self.subTest(version):
+                for kind in ("mod", "resourcepack"):
+                    (request,) = self.asked(lambda: main.search_modrinth(q="x", mc_version=version, loader="PAPER", class_type=kind))
+                    versions = [f for f in json.loads(request.url.params["facets"]) if f[0].startswith("versions:")]
+                    self.assertEqual(versions, [[f"versions:{wanted}"]] if wanted else [])
+                (request,) = self.asked(lambda: main.search_curseforge(q="x", mc_version=version))
+                self.assertEqual(request.url.params.get("gameVersion"), wanted)
+
+    def test_searches_without_a_version_when_the_newest_is_unknown(self):
+        def offline():
+            raise httpx.ConnectError("no network")
+        for manifest in (offline, lambda: {}, lambda: None, lambda: {"latest": {"release": None}, "versions": [{"id": "x"}]}):
+            (request,) = self.asked(lambda: main.search_modrinth(q="x", mc_version="latest"), manifest)
+            self.assertNotIn("versions:", request.url.params["facets"])
+
+    def test_dependencies_use_the_newest_release(self):
+        first = self.asked(lambda: main.get_mod_dependencies("curseforge", "5", "LATEST", "FABRIC"))[0]
+        self.assertEqual(first.url.params["gameVersion"], "26.4.1")
+        first = self.asked(lambda: main.get_mod_dependencies("modrinth", "chunky", "LATEST", "PURPUR"))[0]
+        self.assertEqual(json.loads(first.url.params["game_versions"]), ["26.4.1"])
+        self.assertIn("purpur", json.loads(first.url.params["loaders"]))
+
+    def test_a_bad_answer_isnt_kept_as_the_version_list(self):
+        good = {"latest": {"release": "26.4.1"}, "versions": [{"id": "26.4.1"}]}
+        answers = [httpx.Response(503, json=good), httpx.Response(200, json={"error": "x"}),
+                   httpx.Response(200, json={**good, "versions": {"error": "x"}}), httpx.Response(200, json={**good, "versions": ["x"]}),
+                   httpx.Response(200, json=good), httpx.Response(503, json={})]
+        real = httpx.AsyncClient
+        with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: real(transport=httpx.MockTransport(lambda r: answers.pop(0)))), \
+                mock.patch.object(main, "cached_versions", {"time": 0, "data": None}):
+            for _ in range(4):
+                with self.assertRaises(main.HTTPException):
+                    run(main.get_mc_versions())
+            self.assertEqual(run(main.get_mc_versions()), good)
+            main.cached_versions["time"] = 0
+            self.assertEqual(run(main.get_mc_versions()), good)  # the old list is better than none
+        self.assertEqual(answers, [])
 
 
 class ClientOnlyTest(unittest.TestCase):

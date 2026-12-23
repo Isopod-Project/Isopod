@@ -17,7 +17,7 @@ test.describe("Instance actions report failures", () => {
     await page.goto("/")
     await page.getByRole("main").getByText("Alpha Server").click()
     await page.getByRole("button", { name: "Delete", exact: true }).first().click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
     await expect(page.getByText("The instance was not deleted: Files are in use")).toBeVisible()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByRole("main").getByText("Alpha Server")).toBeVisible()
@@ -29,7 +29,7 @@ test.describe("Instance actions report failures", () => {
     )
     await page.goto("/")
     await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
-    await page.getByRole("button", { name: "Duplicate" }).click()
+    await page.getByRole("menuitem", { name: "Duplicate" }).click()
     await page.getByRole("button", { name: "OK" }).click()
     await expect(page.getByText(/An instance with that name already exists/)).toBeVisible()
   })
@@ -68,8 +68,7 @@ test.describe("Instance actions report failures", () => {
       await page.route("**/api/instances/alpha/command", (route) =>
         route.fulfill({ json: { output: "Failed to connect to RCON", success: false } }),
       )
-      await page.getByRole("button", { name: "Minecraft Log" }).click()
-      const input = page.getByPlaceholder("Type a command (whitelist, op, kick...)")
+      const input = page.getByRole("textbox", { name: "Console command" })
       await input.fill("say hello")
       await input.press("Enter")
       await expect(page.getByText("[Isopod] Command failed.")).toBeVisible()
@@ -80,8 +79,7 @@ test.describe("Instance actions report failures", () => {
       await page.route("**/api/instances/alpha/command", (route) =>
         route.fulfill({ json: { output: "There are 0 of a max of 20 players online", success: true } }),
       )
-      await page.getByRole("button", { name: "Minecraft Log" }).click()
-      const input = page.getByPlaceholder("Type a command (whitelist, op, kick...)")
+      const input = page.getByRole("textbox", { name: "Console command" })
       await input.fill("list")
       await input.press("Enter")
       await expect(page.getByText("There are 0 of a max of 20 players online")).toBeVisible()
@@ -90,13 +88,13 @@ test.describe("Instance actions report failures", () => {
 
     test("check for updates shows a warning when a mod fails to sync", async ({ page }) => {
       await page.route("**/api/instances/alpha/mods/sync", (route) =>
-        route.fulfill({ json: { message: "ok", downloaded: ["sodium"], failed: ["lithium"] } }),
+        route.fulfill({ json: { message: "ok", downloaded: ["sodium"], failed: ["lithium"], reasons: { lithium: "The download was changed." } } }),
       )
       await page.getByRole("button", { name: "Mods", exact: true }).click()
       await page.getByRole("button", { name: "Check for Updates" }).click()
       await expect(page.getByText("Mod Sync Incomplete", { exact: true })).toBeVisible()
       await expect(page.getByText("Downloaded 1 missing mod: sodium.")).toBeVisible()
-      await expect(page.getByText("Could not download: lithium.")).toBeVisible()
+      await expect(page.getByText("lithium: The download was changed.")).toBeVisible()
     })
   })
 })

@@ -20,10 +20,17 @@ services:
       - /dev/fuse
     cgroup: private
     restart: unless-stopped
+    # Without a limit, Docker lets the container's log grow until the disk is full
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     entrypoint: /app/docker/dev-entrypoint.sh
     ports:
       - "${DEV_PORT:-8001}:8000"
       - "${MC_PORT_RANGE:-25565-25585}:25565-25585"
+      - "${BEDROCK_PORT_RANGE:-19132-19152}:19132-19152/tcp"
       - "${BEDROCK_PORT_RANGE:-19132-19152}:19132-19152/udp"
     volumes:
 

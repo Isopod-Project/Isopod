@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures"
+import { test, expect, MOCK_INSTANCES } from "./fixtures"
 
 test.describe("Add Instance modal", () => {
   test.beforeEach(async ({ page }) => {
@@ -60,13 +60,16 @@ test.describe("Add Instance group", () => {
     imported = []
     await page.route("**/api/groups", (route) => route.fulfill({ json: ["No group", "Survival"] }))
     await page.route("**/api/instances", (route) => {
-      if (route.request().method() !== "POST") return route.fallback()
+      if (route.request().method() !== "POST") {
+        if (!imported.length) return route.fallback()
+        return route.fulfill({ json: [...MOCK_INSTANCES, { ...MOCK_INSTANCES[0], id: "new-server", name: "Imported World" }] })
+      }
       created.push(route.request().postDataJSON())
       return route.fulfill({ json: { id: "new-server", name: "New Server" } })
     })
     await page.route("**/api/instances/import", (route) => {
       imported.push(route.request().postData() || "")
-      return route.fulfill({ json: { id: "new-server", message: "Instance imported successfully" } })
+      return route.fulfill({ json: { id: "new-server", warning: "Dropped volumes." } })
     })
     await page.goto("/")
     await expect(page.getByText("Alpha Server").first()).toBeVisible()
@@ -89,6 +92,20 @@ test.describe("Add Instance group", () => {
     await expect.poll(() => created.map((c) => c.group)).toEqual(["Survival"])
   })
 
+  test("a server in a new group shows up without a reload", async ({ page }) => {
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() === "POST" || !created.length) return route.fallback()
+      return route.fulfill({ json: [...MOCK_INSTANCES, { ...MOCK_INSTANCES[0], id: "new-server", name: "New Server", group: "Creative" }] })
+    })
+    await group(page).selectOption("+ New Group...")
+    await page.getByRole("textbox").last().fill("Creative")
+    await page.getByRole("button", { name: "OK" }).click()
+    await createCustom(page)
+    // The mocked group list never has it, like the one loaded before the server was created
+    await expect(page.getByRole("main").getByText("New Server")).toBeVisible()
+    await expect(page.getByRole("main").getByText("Creative")).toBeVisible()
+  })
+
   test("+ New Group... prompts for a name and selects it", async ({ page }) => {
     await group(page).selectOption("+ New Group...")
     await page.getByRole("textbox").last().fill("Creative")
@@ -106,7 +123,24 @@ test.describe("Add Instance group", () => {
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
     await expect.poll(() => imported.length).toBe(1)
+    await expect(page.getByText("Imported with changes", { exact: true })).toBeVisible()
+    await expect(page.getByText("Imported World", { exact: true }).first()).toBeVisible()
     expect(imported[0]).toMatch(/name="group"\r\n\r\nSurvival\r\n/)
+    // The server keeps the name in the export unless another is typed (#332)
+    expect(imported[0]).not.toContain('name="name"')
+  })
+
+  test("imports get the name that's typed", async ({ page }) => {
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "My_SMP-1.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
+    const name = page.getByPlaceholder("Leave empty to keep the name it has")
+    await expect(name).toHaveValue("")
+    await name.fill("Bob's SMP")
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect.poll(() => imported.length).toBe(1)
+    expect(imported[0]).toMatch(/name="name"\r\n\r\nBob's SMP\r\n/)
   })
 
   test("the group resets when the window is reopened", async ({ page }) => {
@@ -173,5 +207,68 @@ test.describe("Add Instance EULA", () => {
     await page.getByPlaceholder("e.g. My Modded World").fill("New Server")
     await page.getByRole("button", { name: /Next/ }).click()
     await expect(eula(page)).not.toBeChecked()
+  })
+})
+
+test.describe("Add Instance server settings", () => {
+  test("an out-of-range value blocks Create until fixed (#296)", async ({ page }) => {
+    const created: { properties: Record<string, string> }[] = []
+    await page.route("**/api/server-properties/fields*", (route) => route.fulfill({ json: { fields: [
+      { key: "view-distance", env: "VIEW_DISTANCE", label: "View distance", type: "number", default: "10", help: "", options: null, min: 2, max: 32, max_length: null },
+    ] } }))
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() !== "POST") return route.fallback()
+      created.push(route.request().postDataJSON())
+      return route.fulfill({ json: { id: "new-server", name: "New Server" } })
+    })
+    await page.goto("/")
+    await expect(page.getByText("Alpha Server").first()).toBeVisible()
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.getByPlaceholder("e.g. My Modded World").fill("New Server")
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    const advanced = page.getByRole("button", { name: /Advanced: server settings/ })
+    const create = page.getByRole("button", { name: "Create Instance" })
+    const viewDistance = page.getByLabel("View distance")
+    await advanced.click()
+    await viewDistance.fill("999")
+    await expect(viewDistance).toHaveAccessibleDescription("View distance must be between 2 and 32.")
+    await expect(create).toBeDisabled()
+    // Still named with the section closed
+    await advanced.click()
+    await expect(page.getByRole("alert")).toHaveText("View distance must be between 2 and 32.")
+
+    await advanced.click()
+    await viewDistance.fill("12")
+    await expect(page.getByText(/must be/)).toHaveCount(0)
+    await create.click()
+    await expect.poll(() => created.map((c) => c.properties)).toEqual([{ VIEW_DISTANCE: "12" }])
+  })
+})
+
+test.describe("Add Instance icon rejection (#223)", () => {
+  test("surfaces backend icon rejection after creating a custom instance", async ({ page, errors }) => {
+    errors.expect(/400/)
+    await page.route("**/api/instances", (route) => {
+      if (route.request().method() !== "POST") return route.fallback()
+      return route.fulfill({ json: { id: "new-server", name: "New Server" } })
+    })
+    await page.route("**/api/instances/new-server/icon", (route) =>
+      route.fulfill({ status: 400, json: { detail: "Invalid icon data." } }),
+    )
+    await page.goto("/")
+    await expect(page.getByText("Alpha Server").first()).toBeVisible()
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.getByPlaceholder("e.g. My Modded World").fill("New Server")
+    await page.locator('input[type="file"][accept*="image/x-icon"]').last().setInputFiles({
+      name: "evil.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from("<svg/>"),
+    })
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect(page.getByText("Icon Upload Failed")).toBeVisible()
+    await expect(page.getByText(/custom icon was rejected: Invalid icon data\./)).toBeVisible()
   })
 })

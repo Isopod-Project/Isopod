@@ -14,6 +14,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from . import instance_compose
+from . import safe_files
 
 from . import bedrock
 
@@ -140,8 +141,7 @@ def build_command(action: str, name: str, reason: str = "", message: str = "", t
 def read_bans(data_dir: str) -> List[dict]:
     """Banned players from the server's banned-players.json; empty if the file is missing or unreadable."""
     try:
-        with open(os.path.join(data_dir, "banned-players.json")) as f:
-            entries = json.load(f)
+        entries = safe_files.read_json(os.path.join(data_dir, "banned-players.json"))
     except (OSError, ValueError):
         return []
     if not isinstance(entries, list):
@@ -158,13 +158,11 @@ def remove_ban(data_dir: str, name: str) -> bool:
     """
     path = os.path.join(data_dir, "banned-players.json")
     try:
-        with open(path) as f:
-            entries = json.load(f)
+        entries = safe_files.read_json(path)
     except (OSError, ValueError):
         return False
     kept = [e for e in entries if not (isinstance(e, dict) and str(e.get("name", "")).lower() == name.lower())]
     if len(kept) == len(entries):
         return False
-    with open(path, "w") as f:
-        json.dump(kept, f, indent=2)
+    safe_files.write_json(path, kept)
     return True

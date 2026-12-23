@@ -130,17 +130,23 @@ Isopod runs servers on its own Docker daemon inside the container (DinD). On cgr
 - `memory_allocated` is the instance's `MEMORY` setting (the Java heap) in bytes, or `null` if unset.
 - Only running instances appear in `instances`. Each call takes about a second because Docker samples CPU twice.
 
+Disk space is separate (`backend/disk_space.py`), so it also works when Docker doesn't:
+- `GET /api/system/disk` returns `{disks: [{name: "servers"|"backups", total, free, low, message}], max_upload}`. `backups` is only there if the global backup folder is on another disk. `max_upload` is the largest file that can be imported; the dashboard checks it before uploading.
+- `GET /api/instances/{id}/disk` returns `{server, backups}` in bytes. Measuring `server` reads the whole folder, so it's cached for 5 minutes and only asked for the selected server.
+- Before writing something large, call `disk_space.require(folder, bytes, what)`. If the final size isn't certain, write inside `disk_space.guard(folder, what)` and call the check it gives you all the time. Measure what goes in before pausing a server's saving, because that can take a while. Both raise `NotEnoughSpace`, which the API answers with a 507.
+- FastAPI saves an uploaded file in the temporary folder before the endpoint runs, so `disk_space.ImportSpaceMiddleware` checks imports while they arrive.
+
 ---
 
 ## 📱 Bedrock Support
 `backend/bedrock.py` holds everything Bedrock-specific; `frontend/src/lib/bedrock.ts` and `frontend/src/components/Bedrock.tsx` mirror it in the dashboard.
 
 **Bedrock servers.** `POST /api/instances` with `"template": "bedrock"` writes a compose service on `itzg/minecraft-bedrock-server` instead of `itzg/minecraft-server`:
-- The port maps to `19132/udp`, and `TYPE=BEDROCK` stays in the environment so the rest of the backend can tell Bedrock instances apart (the image itself ignores it).
+- The port maps to `19132/udp` and `19132/tcp` on the same host port, and `TYPE=BEDROCK` stays in the environment so the rest of the backend can tell Bedrock instances apart (the image itself ignores it).
 - World settings use the Bedrock image's names: `LEVEL_SEED`, `GAMEMODE`, `LEVEL_TYPE` (`DEFAULT`/`FLAT`/`LEGACY`), and `ALLOW_LIST`/`ALLOW_LIST_USERS` for the whitelist. `VERSION` is `LATEST`, `PREVIEW`, or an exact release.
-- There's no RCON. `POST /api/instances/{id}/command` runs the image's `send-command` helper, which needs `stdin_open` and `tty` on the service. The reply only reaches the log, so `bedrock.run_command` notes the last log timestamp before sending and returns the lines written in the next moment or so, minus player joins/leaves and auto-compaction. `GET /players` rebuilds the online list from the container log instead (`bedrock.parse_online_players`): BDS logs `Player connected: <name>, xuid: <xuid>` and `Player disconnected: ...`, and the list starts over at each `Starting Server` line so players from an earlier run don't carry over. The response also has `xuids` (gamertag to XUID), and `max` comes from `max-players` in `data/server.properties`. The side panel shows the list without the kick/ban/message actions, since those are RCON commands.
+- There's no RCON. `POST /api/instances/{id}/command` runs the image's `send-command` helper, which needs `stdin_open` and `tty` on the service. The reply only reaches the log, so `bedrock.run_command` notes the last log timestamp before sending and returns the lines written in the next moment or so, minus player joins/leaves and auto-compaction. `GET /players` rebuilds the online list from the container log instead (`bedrock.parse_online_players`): BDS logs `Player connected: <name>, xuid: <xuid>` and `Player disconnected: ...`, and the list starts over at each `Starting Server` line so players from an earlier run don't carry over. Docker drops the oldest lines of a long log (`server_hardening.log_limit`), so once that line is gone Isopod sends `list`. Its reply names everyone online, stays in the log, and is a starting point for later reads just like `Starting Server`. The response also has `xuids` (gamertag to XUID), and `max` comes from `max-players` in `data/server.properties`. The side panel shows the list without the kick/ban/message actions, since those are RCON commands.
 - User Management uses the same `/users` endpoints, handled by `backend/bedrock_users.py`. `users.json` is the source of truth. A save mirrors it to `ALLOW_LIST`/`ALLOW_LIST_USERS`/`OPS` (the entrypoint rebuilds `allowlist.json` and `permissions.json` from them on every start), to those two files directly (the entrypoint leaves a file alone when its variable is empty), and to `allowlist add/remove`, `allowlist on/off`, and `op`/`deop` on a running server. `ALLOW_LIST_USERS` stays empty while the allowlist is off, because the entrypoint turns the allowlist on whenever it has names. Operators are stored by XUID, which is taken from `allowlist.json` (BDS fills it in when an allowlisted player joins) or looked up from mcprofile.io, falling back to the gamertag in `OPS`. Gamertags can't contain commas, colons, or quotes.
-- The server is **Online** once the log prints `Server started.`.
+- The server is **Online** once the log prints `Server started.` (Java: `Done (`). Isopod reads only the last 200 lines, so it remembers that a run got there, and relies on the image's health check for runs that started before Isopod did.
 - Worlds live in `data/worlds/<level name>/`, so `backups.find_world_dirs` reports `worlds`. While the server runs, backups send `save hold`, wait a few seconds, and `save resume` afterwards.
 
 **Add-ons.** The Mods tab of a Bedrock server is the Add-ons tab (`frontend/src/components/BedrockAddons.tsx`), backed by `backend/bedrock_addons.py`. Java servers get a 400 from these endpoints.
@@ -153,15 +159,20 @@ Isopod runs servers on its own Docker daemon inside the container (DinD). On cgr
 
 **Cross-play.** Java servers keep two settings in their environment: `ISOPOD_CROSSPLAY` (`true`/`false`) and `ISOPOD_BEDROCK_PORT`. On `PUT /api/instances/{id}/config`, `bedrock.apply_crossplay` turns them into real settings:
 - Adds Geyser and Floodgate download URLs from `download.geysermc.org` to `PLUGINS` (Paper, Purpur) or `MODS` (Fabric, NeoForge), and `fabric-api` to `MODRINTH_PROJECTS` on Fabric.
-- Publishes `<ISOPOD_BEDROCK_PORT>:19132/udp`.
+- Publishes `<ISOPOD_BEDROCK_PORT>:19132/udp` and the same port over TCP.
 - Turning it off removes those URLs, the port, and any `geyser*`/`floodgate*` jars in `plugins/` or `mods/`. Nothing happens unless cross-play is on or was on before the save, so a hand-installed Geyser is left alone.
 - Other server types get a 400.
 
-Duplicating or importing an instance moves every published port, the Bedrock UDP one included, to a free host port.
+**NetherNet (#176).** Bedrock 26.60 clients only connect over NetherNet: HTTP signaling over TCP on the server port, then WebRTC over UDP. `bedrock.with_signaling_ports` keeps a `<port>:19132/tcp` mapping right after every `<port>:19132/udp` one; creating, repairing, importing, duplicating and changing ports all go through it. Before every start, `bedrock.apply_transport` brings the compose file up to date, so servers made earlier move over on their own:
+- Bedrock servers get `TRANSPORT=nethernet` and `SERVER_UDP_PORTS=<address>:<host port>:19132`. That is one UDP port shared by every player, and BDS tells clients to connect to `<address>:<host port>`. BDS accepts a single IP there, and without one it offers its container address, which nobody outside Docker can reach. A `VERSION` pinned below `1.26.50` keeps `TRANSPORT=raknet` and no `SERVER_UDP_PORTS`.
+- Java servers with cross-play get `geyserTransport:nethernet` and `geyserAdvertiseAddresses:<address>:<bedrock port>` in `JVM_DD_OPTS`, which itzg turns into `-D` options. With cross-play off, those two entries are removed and anything else in `JVM_DD_OPTS` stays.
+- `<address>` is the **Bedrock Address** setting (`bedrockAddress` in `isopod_settings.json`, an IP literal that `PUT /api/settings` checks), or else the public IPv4 from `public_address.py`. If neither is known, BDS gets no IP and Geyser falls back to its own STUN lookup.
 
-`GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting) and `bedrock_port`: the UDP port Bedrock players join on, or `null` if they can't.
+Duplicating or importing an instance moves every published port, the Bedrock ones included, to a free host port. TCP and UDP stay on the same port.
 
-On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes UDP `19132-19152` next to TCP `25565-25585`.
+`GET /api/instances/{id}/status` also returns `type` (the `TYPE` setting), `bedrock_port` (the port Bedrock players join on, or `null` if they can't), and with a Bedrock port also `bedrock_address`, the address they join on. That one and `public_ip` are left out until the first lookup is done, and `null` if it failed (#333). With the Bedrock Address setting, `bedrock_address` is always there. The status never waits for a lookup: `public_address.known()` returns what the last one found and starts another when it's time, after an hour or 5 minutes after a failure. The LAN address comes from the browser's address or the `lanAddress` setting, see `frontend/src/lib/addresses.ts`. It's only shown, never written to a server.
+
+On host Docker, each server publishes its TCP and UDP ports directly. With Docker-in-Docker, the Isopod container publishes TCP and UDP `19132-19152` next to TCP `25565-25585`.
 
 ---
 
@@ -173,6 +184,25 @@ On host Docker, each server publishes its TCP and UDP ports directly. With Docke
 - `GET /status` returns `is_paused` (with `startup_status: "Sleeping"`) when the container is running, the log says it's ready, and `data/.paused` was written after the container's `StartedAt`. The marker stays behind when a paused container is stopped, so an older one doesn't count.
 - `POST /stop` runs the image's `/image/scripts/auto/resume.sh` first. A frozen Java can't handle `SIGTERM`, so Docker would kill it after the timeout, and that exit looks like a crash.
 - Waking still happens through the container's own port. The idle server keeps its RAM; freeing it means stopping the container, which needs something outside it to accept the connection and start it again (#61).
+
+---
+
+## 📦 Modrinth Modpack Updates
+`backend/modpacks.py` checks Modrinth for newer versions of a pack; the endpoints are in `backend/main.py`.
+
+**Checking.** `modpacks.get_project()` caches each project's versions in memory for an hour. `modpack_update_loop` refreshes them every 30 minutes, and the instance status endpoint reads only the cache (`modpacks.cached_update()`), so status polling never calls Modrinth. Comparing against the compose file on each poll means the badge clears as soon as an update is applied. The cache starts empty, so badges appear shortly after Isopod starts.
+
+**Endpoints:**
+- `GET /api/instances/{id}/modpack/status?force=` returns the project, the `current` and `latest` versions, `update_available`, and all `versions` with changelogs. `404` if the instance has no `MODRINTH_MODPACK`, `400` if it isn't a project ID or slug, `502` if Modrinth can't be reached and nothing is cached.
+- `POST /api/instances/{id}/modpack/update` takes `version_id`, `backup`, and `restart`. It downloads the target `.mrpack` first, so a failed download changes nothing. Then it takes the snapshot, writes `MODRINTH_VERSION`, `VERSION`, `MODRINTH_EXCLUDE_FILES`, `MODRINTH_FORCE_SYNCHRONIZE`, `ISOPOD_MODPACK_LOADER`, and the image's Java tag, saves the new mod list, and restarts if the server was up. A failed restart is returned as `restart_error` with a `200`, because the update itself was applied.
+
+**Decisions worth knowing:**
+- `latest` is the newest version at least as stable as the current one. A version counts as newer by `date_published`, so a pack on an older branch isn't offered a version number that only looks higher.
+- The backup is a snapshot, not a world backup, because it has to cover mods and config. It's always taken fresh and survives `snapshot_keep: 0`, since the user asked for it.
+- `merge_excludes()` follows user-excluded mods by Modrinth project, because filenames change between versions. `.jar` entries the new version doesn't have are dropped so the list doesn't grow; anything else is a partial match the user typed, and stays.
+- The response carries the changed `image` and `environment` so the Edit window can update its loaded config. Otherwise a later **Save Changes** would write the old version back.
+
+**Not covered yet:** CurseForge modpacks.
 
 ---
 
@@ -209,7 +239,9 @@ The live cases depend on external providers and run separately from normal test 
 - Anything that reads `MODRINTH_PROJECTS` must compare `rollback.modrinth_entry_id(entry)` (frontend: `envModId`), not the raw entry.
 
 ## 🔥 CurseForge Support
-CurseForge modpacks go through the official API at `https://api.curseforge.com/v1`, which needs a key from [console.curseforge.com](https://console.curseforge.com). Set it as `CURSEFORGE_API_KEY` (the compose files pass it into the container; `backend/main.py` also accepts `CF_API_KEY`). Without a key the CurseForge endpoints return `503`.
+CurseForge modpacks go through the official API at `https://api.curseforge.com/v1`, which needs a key from [console.curseforge.com](https://console.curseforge.com). Without a key the CurseForge endpoints return `503` with `CF_KEY_MISSING`, and a `401`/`403` from CurseForge becomes `CF_KEY_REJECTED`. Both messages end in `Settings → CurseForge`, which the dashboard matches (`frontend/src/lib/curseforge.ts`) to offer a button that opens that tab.
+
+**Where the key comes from** (#178, `backend/curseforge_key.py`). Users paste it in **Settings → CurseForge**. `PUT /api/settings/curseforge` strips whitespace and surrounding quotes, checks the key against `GET /v1/games/432`, and saves it to `.isopod_curseforge_key.json` (mode `0600`) in `SERVERS_DIR`, never `isopod_settings.json`. `DELETE` removes it, and `GET` reports only `configured`, `source` (`saved`, `environment` or `null`) and `environment_key`; no route returns the key. A saved key wins over `CURSEFORGE_API_KEY` (or `CF_API_KEY`), read once at startup. Call `cf_api_key()` for the current key; there's no module constant. Every change also sets or clears `CF_API_KEY` in the backend's own environment, so `docker compose` runs after it pass the new key to servers without a restart.
 
 **Endpoints** (`backend/main.py`):
 - `GET /api/mods/search/curseforge?q=&class_type=modpack&mc_version=&loader=` searches Minecraft (`gameId` 432). `class_type` maps to `classId`: `mod` 6, `modpack` 4471, `resourcepack` 12, `plugin` 5. A `mod` search on a plugin server (Paper, Purpur, Folia) becomes a `plugin` search. Results are sorted by popularity, and `pageSize` is 50 because the API rejects anything larger. The loader filter (`modLoaderType`) is skipped for resource packs and plugins, and for modpack server types. Each hit has `downloadable: false` when the author set `allowModDistribution` to false; the API gives no download URL for those files. Any non-200 reply from CurseForge becomes a `502` carrying the status, so the dashboard can show it instead of an empty list.
@@ -217,7 +249,8 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 **Creating an instance.** `POST /api/instances` with `cf_id` (the numeric project ID) and `modpack_version` (the file ID):
 - The backend looks up the project to get its **slug**, because itzg's `CF_SLUG` wants the slug and not the ID. A failed lookup is a `502` and the half-created instance folder is removed.
-- The service gets `TYPE=AUTO_CURSEFORGE`, `CF_SLUG`, `CF_FILE_ID`, `CF_EXCLUDE_MODS` (a list of common client-only mods), and `VERSION` set to the pack's Minecraft version, which also picks the Java image tag.
+- The service gets `TYPE=AUTO_CURSEFORGE`, `CF_SLUG`, `CF_FILE_ID`, `CF_EXCLUDE_MODS`, and `VERSION` set to the pack's Minecraft version, which also picks the Java image tag. `CF_EXCLUDE_MODS` lists common client-only mods by **project ID** (`CLIENT_ONLY_MOD_IDS` in `backend/curseforge_installs.py`), because itzg's installer stops at the first slug it can't find (#182). Servers on a `java8` image don't get the `--add-opens` `JVM_OPTS` other servers get, since Java 8 refuses to start with it.
+- Starting a server puts older settings right (`repair_install_settings` in `backend/main.py`): slugs from the old exclude list become project IDs, `--add-opens` is removed on Java 8 images, and a cut-off `data/.cache/curseforge/cache-index.json` from an interrupted install is deleted along with its cache folder.
 - `AUTO_CURSEFORGE` needs the key inside the container as `CF_API_KEY`. The compose file contains the literal `CF_API_KEY=${CF_API_KEY}`, so the secret is never written to an instance folder. At startup the backend exports the key as `CF_API_KEY` into its own environment, and every `docker compose` subprocess inherits it for the interpolation.
 
 **Keep the key off other hosts.** `cf_api_headers()` builds the `x-api-key` header per request. Don't put it on a shared `httpx.AsyncClient`: several handlers reuse one client for Modrinth and CurseForge calls.
@@ -228,7 +261,15 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 - `cf_newest_file()` picks the newest file (by `fileDate`, skipping server packs and client-only files) for the server's `VERSION` and loader. `CF_MOD_LOADER_TYPES` maps each server TYPE to the `modLoaderType` values it runs, in order: Quilt falls back to Fabric, NeoForge to Forge.
 - Saving the config downloads missing CurseForge mods into `mods/` (or `plugins/`) right away, like Modrinth ones. Each download is recorded in `isopod-meta.json` under `curseforge_files` (project ID -> `slug`, `name`, `file`, `mod_id`). The mods list uses it to show a jar under its project ID, so enable, disable, and remove find the right `CURSEFORGE_FILES` entry. It matches by the jar's mod ID too, so the link survives itzg swapping in a newer file.
 - `GET /api/mods/dependencies?provider=curseforge&project_id=&mc_version=&loader=` walks the `relationType` 3 (required) dependencies of each chosen file, breadth first, up to 50 projects. itzg only warns about missing CurseForge dependencies, so Isopod adds them to `CURSEFORGE_FILES` itself.
-- `POST /api/mods/check-compatibility` also takes `curseforge_ids`. Entries that aren't numeric IDs (hand-written slugs or URLs) count as compatible and are left alone.
+- **What `latest` means** (#371) depends on the server software, because the image picks the newest version that software has: `backend/server_versions.py` looks it up and `real_mc_version(version, server_type)` uses it for searches, dependencies and downloads. `GET /api/meta/latest?loader=` gives it to the dashboard. Pass the server type wherever a server's version is resolved, or mods for a version the server doesn't run get in.
+- Adding a mod first asks `check-compatibility`. One without a file for the server isn't added: the image stops at every start when `MODRINTH_PROJECTS` or `CURSEFORGE_FILES` has an entry it finds no file for. A check that fails or can't tell doesn't stop it.
+- `POST /api/mods/check-compatibility` also takes `curseforge_ids`. Entries that aren't numeric IDs (hand-written slugs or URLs) count as compatible and are left alone. Mods that nobody could check, for example because Modrinth or CurseForge didn't answer, come back in `unchecked`. Never treat those as incompatible: the dashboard removes incompatible mods.
+
+**Checking downloads** (`backend/published_files.py`): mods and resource packs are downloaded to a temporary file next to their place, and moved there only if the size and the strongest published hash match. Pass `published=PublishedFile.modrinth(file)` or `.curseforge(file)` to `content_limits.stream_download_to_file` for any new kind of download.
+- Modrinth publishes a SHA-512 for every file, so a file without a hash is refused. CurseForge has SHA-1 or MD5, and none at all for some files; then the size has to match. With neither, the file is refused.
+- This covers what Isopod downloads. The server image also downloads the mods in `MODRINTH_PROJECTS` and `CURSEFORGE_FILES` that are missing when the server starts, and does its own checks.
+- `POST /api/instances/{id}/mods/sync` and saving the config return `{downloaded, failed, reasons}`, where `reasons` maps each failed name to a sentence for the user.
+- If a server's resource pack can't be downloaded, the server still starts, with the bundle from before. The start answers with a `warning`, and the next start tries again.
 
 **Not covered yet:** CurseForge resource packs. Resource pack search uses Modrinth only.
 
@@ -238,8 +279,10 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 `backend/auth.py` adds a single admin login:
 
-- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
-- **Sessions:** `POST /api/auth/setup` (only while no account exists) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS, 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. After 10 failed logins from one address in 15 minutes, logins from it get `429`.
+- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session and device tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
+- **Setup code (#228):** while `.isopod_auth.json` doesn't exist, `SERVERS_DIR/.isopod_setup_code` (mode `0600`) holds a random 12-character one-time code. Isopod makes it on startup or on the first `/api/auth/status` call, prints `Isopod setup code: XXXX-XXXX-XXXX` to stdout once per process, and keeps it across restarts. No API route returns it. `POST /api/auth/setup` needs it as `setup_code` (case, spaces and dashes ignored) and answers `403` to a wrong one. Wrong codes have no lockout, because every client shares one address behind Docker (#260). Creating the admin deletes the file; deleting `.isopod_auth.json` later makes a new code.
+- **Sessions:** `POST /api/auth/setup` (only while no account exists, with the setup code) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS (see [HTTPS](#-https)), 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. Setup, login and password change also set an `isopod_device` cookie (random, `HttpOnly`, `SameSite=Strict`, one year; logout keeps it), stored hashed in `.isopod_auth.json`. After 10 failed logins in 15 minutes a counter gets `429` with `Retry-After`, even for the right password. A browser with a valid device cookie has its own counter; every other login shares its client address's counter, which in a standard install is every browser because they all arrive through Docker's port mapping (#260). A correct login resets only its own counter. A password change forgets every device except the caller's.
+- **List of logins (#327):** `session_info` in `.isopod_auth.json` holds, by the same hashes as `sessions`, a random public `id`, the browser and system (known names only, taken from `User-Agent`), when the login started, and its last use (saved at most every 5 minutes). `GET /api/auth/sessions` lists the active logins with these ids, never tokens or hashes. `DELETE /api/auth/sessions/{id}` signs one out and `POST /api/auth/sessions/end-others` all but the caller's. Logins from before the list have no `session_info`; they get one when the list is opened or on their next use. An open console stream checks its login every 2 seconds (`console_stream.while_allowed`) and ends with it.
 - **Enforcement:** `AuthMiddleware` answers `401` to every `/api` request and WebSocket upgrade without a valid session. Only `/api/health` and `/api/auth/{status,login,setup,logout}` are open. The frontend files themselves are public.
 - **Frontend:** `AuthGate` (`frontend/src/components/AuthGate.tsx`) wraps `App`. It shows setup or login until `/api/auth/status` says the user is logged in, and goes back to the login screen whenever an `/api` call returns `401`. The e2e fixtures answer `/api/auth/status` as logged in, so other specs don't need to log in.
 
@@ -269,14 +312,178 @@ ISOPOD_CORS_ORIGINS=http://localhost:5173,https://isopod.example.com
 
 ---
 
-## 🛠️ Tech Stack
-- **Backend**: FastAPI (Python 3.14)
-- **Frontend**: React + Vite (TypeScript)
-- **Dev Tooling**: Uvicorn (Auto-reload), Node.js 24
+## 🎨 Colours
 
-The Docker runtime, release-bundle dependency target, and CI use Python 3.14.
-Python 3.15 is supported upstream, but the pinned PyYAML 6.0.3 release lacks
-3.15 wheels required by our binary-only release bundles. Before raising the
-runtime again, verify bundle wheels for both amd64 and arm64 and run the backend
-compatibility workflow. Runtime changes also require raising `docker/image-rev`
-so existing images cannot load bundles for an incompatible Python ABI.
+Every colour has a name and a value for each theme in `frontend/src/index.css` (#329). Components use the names, such as `bg-surface`, `text-muted`, `border-line` and `hover:bg-hover`, and look right in both themes without extra classes.
+
+- **No hex values or Tailwind palette colours** such as `text-neutral-400` in components. They stay the same in the light theme. `npm test` fails on them.
+- **Text:** `text-strong`, `text-body`, `text-soft`, `text-muted` and `text-faint`, from most to least prominent. Don't fade text with `opacity`.
+- **Filled buttons and badges:** `bg-accent`, `bg-ok-solid`, `bg-warn-solid` or `bg-danger-solid` with `text-on-solid`, which is white in both themes.
+- **Status:** `text-ok`, `text-warn`, `text-danger` and `text-info` for text and icons, the same names with `/10` for tinted boxes (`bg-ok/10`), and `bg-ok-mark` and so on for dots and bars.
+- **The setting** is `Dark`, `Light` or `System` (the device's, live). `lib/theme.ts` applies it, and remembers the last one in the browser for the login page.
+- **Checks:** `tests/colours.test.mjs` checks each colour against the backgrounds. `e2e/contrast.spec.ts` checks the text on the main screens in both themes. Add new screens there.
+
+---
+
+## 🔐 HTTPS
+
+Isopod itself serves plain HTTP. A proxy adds HTTPS, for example Caddy with `docker/isopod-compose.https.yml` (#229).
+
+- **No forwarded headers.** `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For` could come from any client that reaches port 8000, and behind Docker's port mapping every client has the same address, so a list of trusted proxies can't tell them apart. The admin sets the address in `ISOPOD_PUBLIC_URL` instead, and `backend/security.py` compares with it. (Uvicorn itself only believes these headers from 127.0.0.1, which nobody outside the container has.)
+- **Cookies** are `Secure` when the request's `Origin`, or its `Host` if there's no `Origin`, is that address (`came_over_https`). Someone who fakes these headers only changes their own cookie.
+- **Origin check:** the public address is always allowed as an origin. For requests sent to it, `http://` pages of the same name are refused.
+- **What it doesn't do:** HTTPS hides passwords and sessions from the network. It doesn't limit who can reach the login page or what a logged-in user can do to the host.
+
+`python scripts/test_https.py` (Docker Compose 2.24.4 or newer) starts Isopod and Caddy in throwaway containers with both Compose files, and checks the certificate, setup, login, logout, cookies, origin check and faked headers. CI runs it too.
+
+---
+
+## ⏳ Docker Commands and the Event Loop
+
+All of Isopod's requests share one event loop, so a blocking call inside an `async def` handler freezes the whole dashboard until it ends. Put such work in `asyncio.to_thread`, or make the handler a plain `def`.
+
+`backend/server_operations.py` runs the Docker commands that change a server (#317):
+
+- `with operation(path, "start")` claims a server. Each server has one operation at a time, and a second one gets a 409. Stop, Force Kill and Delete name the operations they may interrupt instead, so a long image download can be called off. The interrupted request gets a 409 with an `X-Isopod-Interrupted` header, which the dashboard doesn't show as an error.
+- `run(...)` runs the command with a timeout and ends its child processes too, because `docker compose` does its work in a separate process. A start gets 5 minutes, or 60 when the image has to be downloaded.
+- Starts have their own threads, so downloads can't use up the ones other requests need.
+
+Compose finds a server's containers by a project name made from its folder's name. Anything that renames the folder must check that the server is stopped and remove its container first, as `remove_stopped_containers` does (#318).
+
+Status and resource checks go through `shared_docker_check`, which has its own threads. Requests that arrive during the same check share its answer and its deadline: 10 seconds, then a 504. A stuck Docker can't tie up all of the browser's connections that way.
+
+## 🔗 Files in a server's data folder
+
+A server's mods and plugins can put anything in its `data/` folder, including links to Isopod's own files or to other servers. Isopod runs as root, so it must not follow them. Use `backend/safe_files.py` instead of plain `open`, `shutil` or `zipf.write` for anything in `data/`:
+- `open_file`, `open_text` and `read_json` read a file directly in `data/`. `open_inside` reads deeper ones.
+- `write_text` and `write_json` replace a file and keep its owner. Pass `root` for files in subfolders.
+- `zip_tree` and `copy_tree` archive or copy a folder. `open_folder` and `walk` hold folders open, so swapping one for a link can't redirect what follows.
+
+`backend/tests/test_planted_links.py` covers this. It needs Linux, or Windows with permission to create symbolic links.
+
+---
+
+## 💾 Isopod's own JSON files
+
+Server metadata (`isopod-meta.json`) and settings (`isopod_settings.json`) go through `backend/state_files.py` (#320). Don't open them for writing yourself.
+
+A server's name is in its metadata under `name`, as it was typed (#332). Get it with `server_name(path)`, which makes one from the folder's name for servers without it. The folder's name is the ID, from `generate_slug`. Names in an import come from someone else: `clean_server_name` removes control characters, and the dashboard shows names as plain text.
+
+`last_active` in the metadata is when the server last ran (#334), and 0 if it never did. The crash watchdog saves it whenever Docker says a container stopped. `last_active()` also takes the finish time of a container that's still there, for stops Isopod missed. A server from before has no `last_active` until it runs again, so its log's modified time is used. Code that makes a server from another one's metadata must set it to 0.
+
+- **Saving** writes a temporary file and swaps it in with `os.replace`, so a save that is cut off leaves the previous file. Saves to one file wait for each other.
+- **Metadata**: `save_instance_meta(path, {...})` merges the keys you pass, so pass only the ones you change. If the new value depends on the saved one, use `change_instance_meta(path, change)`, which hands you the current metadata and saves what you return.
+- **Clearing a value you looked at earlier**: pass `only_if` with that value, so one saved meanwhile stays. Player changes also run console commands in between, so their handlers use `@one_player_change_at_a_time`.
+- **Damaged files**: reading one logs a warning and gives the defaults. The next save first copies it to `<name>.damaged-<date>-<time>` next to the original. A file that can't be opened at all is left alone and the save fails.
+
+---
+
+## 🗄️ Scheduled backups
+
+`backups.run_due_backups` runs once a minute (#321).
+
+- **Unchanged worlds** are skipped. `create_backup(skip_unchanged=True)` compares the world with the newest backup by file name, size and contents, so a restored world counts as unchanged too. A running server first saves everything and has to confirm it (`Saved the game`, or `Data saved` on Bedrock); if it doesn't, a backup is made anyway. A stopped or sleeping server is compared as it is, without waking it.
+- **Overlaps**: `backups.archive_lock` lets one archive or restore at a time touch a server's worlds. The schedule doesn't wait for it, or for a busy server: that server gets its turn in the next run.
+- **The result** goes in `isopod-meta.json` under `backup_status`: `time`, `result` (`created`, `unchanged`, `failed` or `no_world`) and `error`. `GET /api/instances/{id}/backups` returns it as `last_scheduled`.
+- **Failures** show as `backup_failure` in the server's status, which draws the Backup Failed badge, until a scheduled or manual backup works or the schedule is turned off.
+
+---
+
+## 📤 Exports and copies of a running server
+
+- Copy a server's files inside `with server_operations.copying(path, cancelled), backups.saving_paused(path, cancelled) as is_saved:` and call `backups.require_saved` first (#322).
+  - `copying` keeps the files from changing. Start, rename, restore and rollback are refused meanwhile, Stop and Delete set `cancelled`, and Force Kill goes ahead. Several copies can go on at once.
+  - `saving_paused` pauses a running server's saving, turns it back on afterwards, and waits for other backups and restores of that server. If saving can't be turned back on, or Isopod stops in between, the marker file `.isopod-saving-paused` stays in the server's folder, and the backup schedule tries again every minute until the server confirms or is stopped.
+  - A duplicate is made in `<servers>/.isopod-copy-<random>/server` and moved to its own folder once it has its own container name, ports and password, so nobody sees or starts half a server. What a restart leaves there is removed when Isopod starts.
+  - `require_saved` refuses to copy the worlds of a running server that doesn't confirm that they're saved.
+- `POST /api/instances/{id}/export` prepares an export and returns a `download` path that works once, for 5 minutes. `GET /api/instances/{id}/export` does both in one request, for scripts. Both take `world`, `mods`, `configs`, `plugins` and `logs`.
+- The export is a temporary file without a name (`backend/exports.py`), so the system removes it when the download ends or Isopod stops. Closing the connection while it's being prepared calls it off.
+- Don't add a `BaseHTTPMiddleware`: `Request.is_disconnected()` never returns true behind one. Write a plain ASGI middleware, like those in `backend/security.py`.
+
+---
+
+## 🗑️ Deleted servers
+
+- `DELETE /api/instances/{id}` moves the server to `<servers>/.isopod-trash/<token>/` (`backend/trash.py`, #323), where it stays for 7 days. With `?permanent=true` it's removed from there right away. If Docker can't confirm that the server is stopped, nothing is deleted.
+- Backups in the server's folder move along. From a global backup folder, only the archives Isopod made are moved, to `.isopod-trash-<token>` next to the server's backup folder. So a new server with the same name doesn't get them, and other files stay.
+- Moving the server's folder is one rename, and it decides whether the server is deleted. Backups go before it when deleting and after it when restoring. If Isopod is stopped in between, `trash.settle` gives them back to the server, which a marker file in its folder identifies even if it was renamed. It runs at startup and every minute, and also removes servers whose time is up.
+- `GET /api/trash` lists deleted servers, `POST /api/trash/{token}/restore` brings one back and `DELETE /api/trash/{token}` removes it. A restored server gets another id or port if its old one is taken.
+- What can't be removed stays listed with the reason, and isn't tried again on its own.
+- Hold `main._publishing` while a new, copied, imported, renamed or restored server takes its name or ports.
+
+---
+
+## ✅ Tests
+
+| Command | What it does |
+|---|---|
+| `python scripts/test_backend.py --docker` | The whole backend suite in the production image, several files at once |
+| `npm run test:e2e` in `frontend/` | The whole browser suite against a production build |
+| `E2E_BUILD=development npm run test:e2e` | The same against a development build, where React's warnings fail a test |
+| `python scripts/walkthrough.py up` | A throwaway Isopod with a running Java and Bedrock server |
+| `python scripts/walkthrough.py check` | Exports, backups, restores, duplicates and restarts on those servers |
+| `python scripts/walkthrough.py down` | Removes it with all its data |
+
+- Add `--build` to `test_backend.py --docker` after changing the Dockerfile or `backend/requirements.txt`.
+- In PowerShell, set a variable first: `$env:E2E_BUILD = "development"; npm run test:e2e`.
+- Set `E2E_PORT` to run the browser tests from two checkouts at once.
+- CI splits the browser tests for each build into parts that run at the same time. The `e2e` check passes only if all parts do.
+- CI keeps the compiled Docker Compose between runs (`.github/actions/build-image`) until its stage in the Dockerfile changes. The rest of the image is always built fresh, and releases are built from scratch.
+
+---
+
+## Pinned Dependencies
+
+Python packages and the downloaded Docker programs have to match a SHA-256 in the repository, or the build fails. CI checks both architectures (amd64 and arm64). Debian's packages aren't pinned: `apt` checks their signatures, and each build takes the newest security fixes.
+
+### Python packages
+
+`backend/requirements.in` lists the packages Isopod uses. `backend/requirements.txt` is made from it, and has the exact version and hashes of these and of every package they need. Don't edit it by hand. You need [uv](https://docs.astral.sh/uv/).
+
+| After or for | Run |
+| --- | --- |
+| Changing `requirements.in` | `python scripts/lock_python.py` |
+| Updating everything the packages need | `python scripts/lock_python.py --upgrade` |
+| Updating one of those, such as `starlette` | `uv pip compile --universal --python-version 3.11 --generate-hashes requirements.in -o requirements.txt -P starlette` in `backend/` |
+
+Look at which versions changed, then run `python scripts/test_backend.py --docker --build`. Dependabot changes both files. CI fails if they don't belong together.
+
+### Docker CLI and Compose
+
+The Dockerfile has the version of the Docker CLI and a digest for each architecture. Docker Compose is compiled from a pinned commit, whose modules Go checks against `go.sum` and its checksum database. The development image downloads Compose with pinned digests.
+
+```bash
+python scripts/pinned_downloads.py --update DOCKER_CLI 29.10.2   # new version and digests
+python scripts/pinned_downloads.py                               # check all of them
+```
+
+Docker publishes no digests for the CLI archives, so the script writes down what it downloads. Compare the digest with a download from another network before committing it. For Compose it also compares with the published one. Raise `docker/image-rev` if the last release has the same number, because **Update Now** can't change these programs.
+
+---
+
+## 🛠️ Tech Stack
+- **Backend**: FastAPI (Python 3.15)
+- **Frontend**: React + Vite (TypeScript)
+- **Dev Tooling**: Uvicorn (Auto-reload), Node.js 26
+
+The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Before raising the runtime again, verify bundle wheels for both amd64 and arm64 and run the backend compatibility workflow. Runtime changes also require raising `docker/image-rev` so existing images cannot load bundles for an incompatible Python ABI.
+
+## Messages and questions in the dashboard
+
+`App.tsx` has one dialog and one short message, and passes them to the panels (types in `frontend/src/lib/dialogs.ts`):
+
+- `showToast(message)` for what worked, such as a save. It never needs a click. Don't use a dialog for that.
+- `showAlert(message, title, kind)` for a failure (`"error"`, the default), something that only partly worked (`"warning"`), or a note (`"info"`). A second alert replaces the first.
+- `showConfirm(message, title, { confirmLabel, destructive })`: always name the action on the button. `destructive` is for what loses something: the button is red, and **Cancel** has the focus.
+
+## Keyboard and screen readers
+
+Everything has to work with only a keyboard (#330). `frontend/e2e/keyboard.spec.ts` checks it, and also that every control has a name.
+
+- **Windows:** use `DialogPanel` for the box on the dimmed backdrop. It keeps Tab inside, starts there, and gives the focus back when it closes. `App.tsx` closes windows on Escape; a window that it doesn't know about passes `onEscape`. The stack of open windows is in `frontend/src/lib/layers.ts`.
+- **Menus:** use `Menu` with `role="menuitem"` on its buttons, and give every right-click menu a visible button too.
+- **On/off:** use `Switch`, with the setting's name as `label`.
+- **Picking one from a list:** put `Choices` around the list and spread `choice(picked, onPick)` on each item. The list is one stop for Tab and the arrow keys move through it.
+- **Anything else you can click** is a `<button>`, not a `div` with `onClick`. One with only an icon needs an `aria-label` or `title`.
+- **Shown on hover** also needs `focus-visible:` or `group-focus-within:`, and `pointer-coarse:` for touch screens.
+- The outline comes from `:focus-visible` in `index.css`. Don't turn it off.

@@ -53,20 +53,35 @@
   - Integrated RCON command input to execute commands on the fly.
 - **Status Awareness**: Distinguishes between `Offline`, `Starting`, and `Online` states using log-based heartbeat detection.
 - **Update World**: Offers a one-click Minecraft version upgrade when a newer release is available for an instance.
-- **Self-Updating Dashboard**: Install new releases with **Update Now**. Servers save and stop first, and Isopod goes back to the previous version if the new one fails to start.
+- **Self-Updating Dashboard**: Install new releases with **Update Now**, which checks who built them first. Servers save and stop first, and Isopod goes back to the previous version if the new one fails to start.
 - **Desktop-Grade File Explorer**: Built-in file manager with right-click context menu (delete, rename, download, cut, copy, paste), drag-and-drop file moves & direct OS uploads, breadcrumb drop targets, multi-select batch actions, and collision resolution.
-- **Automatic World Backups**: Schedule per-instance world backups with retention limits, or back up on demand; download, restore, or delete backups from the instance's Backups tab.
+- **Automatic World Backups**: Schedule per-instance world backups with retention limits, or back up on demand; unchanged worlds are skipped and failures show on the dashboard; download, restore, or delete backups from the instance's Backups tab.
 - **Pre-update Snapshots**: Isopod snapshots the world, mods, config, and server settings before you change the Minecraft version, loader, or mods, so you can roll a bad update back in one click.
 - **Crash Watchdog**: Crashed servers are flagged with the exit code, restart on their own (Always, Only after a crash, or Never), and stop restarting after 3 crashes in 2 minutes. A Crash Report view shows the root cause and suspected mods, and suggests rolling a suspect back to the version recorded in a pre-update snapshot.
 - **Modern UI**: Dark-mode, glassmorphic design built with React, Tailwind, and Lucide icons.
 
 ## 🚀 Quick Start
+
+### Linux one-command install (Ubuntu/Debian)
+
+Download and read the installer, then run it with sudo.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Isopod-Project/Isopod/main/scripts/install-linux.sh
+less install-linux.sh
+sudo bash install-linux.sh
+```
+
+Open the dashboard at `http://localhost:8000`. Run the installer again to update. Use `--port` or `--bind` to [change its port or address](documentation/everyone/getting-started.md#change-the-port-or-address). See the [installation guide](documentation/everyone/getting-started.md#-installation) for options.
+
+### Manual installation
+
 1. Ensure you have **Docker** and **Docker Compose** installed.
 2. Clone this repository: `git clone https://github.com/Isopod-Project/Isopod.git`
-3. On Linux, start the application with `docker compose up -d --build`. Minecraft servers run on the host Docker daemon and stay up when the dashboard stops. If you already run Isopod with Docker-in-Docker, follow the [migration guide](documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) first.
+3. From the cloned directory on Linux, start the application with `docker compose up -d --build`. Minecraft servers run on the host Docker daemon and stay up when the dashboard stops. If you already run Isopod with Docker-in-Docker, follow the [migration guide](documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) first.
    - On macOS, first run `echo "COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml" > .env` once, then start with plain `docker compose up -d --build`. See [Running on macOS](documentation/everyone/getting-started.md#-running-on-macos).
    - On Windows, `scripts\start-isopod.ps1` starts the Docker-in-Docker setup and opens the dashboard in your default browser.
-4. Access the dashboard at `http://localhost:8000`.
+4. Access the dashboard at `http://localhost:8000`. To use another port, or only listen on one address, set `ISOPOD_PORT` and `ISOPOD_BIND` in `.env`. See [Change the port or address](documentation/everyone/getting-started.md#change-the-port-or-address).
 
 ### CurseForge (optional)
 CurseForge modpack search and installs use the official CurseForge API, which needs a key from [console.curseforge.com](https://console.curseforge.com). Put it in a `.env` file next to the compose file, in single quotes because keys contain `$`:
@@ -78,7 +93,7 @@ CURSEFORGE_API_KEY='your-key-here'
 Then restart Isopod. Without a key, CurseForge search returns an error and Modrinth keeps working.
 
 ## 🔒 Security
-The first time you open the dashboard, it asks you to create the admin login, so open it right after installing. Isopod manages Docker on its host and serves plain HTTP, so keep port 8000 on your local network or behind a VPN and never forward it to the internet. To report a vulnerability, see [SECURITY.md](SECURITY.md). Every pull request and release goes through an automated [security audit](docs/security-audit.md).
+The first time you open the dashboard, it asks for the one-time setup code from `docker logs isopod` (also in `.isopod_setup_code` in the servers folder) and then for the admin login. Isopod manages Docker on its host and serves plain HTTP, so keep port 8000 on your local network or behind a VPN and never forward it to the internet. You can [add HTTPS](documentation/everyone/getting-started.md#https) with Tailscale or the included Caddy setup. To report a vulnerability, see [SECURITY.md](SECURITY.md). Every pull request and release goes through an automated [security audit](docs/security-audit.md).
 
 ## 🛠 Tech Stack
 - **Frontend**: React, TypeScript, Vite, TailwindCSS, Lucide Icons.

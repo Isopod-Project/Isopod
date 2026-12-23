@@ -9,6 +9,7 @@ const WIKI_URL = "https://isopod-project.github.io/Isopod-Website/#/wiki";
 const HELP_TOPICS = {
    dashboard: "dashboard-guide/manage-instances",
    networking: "port-forwarding",
+   layout: "console-rcon/layouts",
 
    // New Instance modal tabs
    "new-custom": "dashboard-guide/create-instance",
@@ -23,8 +24,10 @@ const HELP_TOPICS = {
    loader: "versions-loaders/loaders",
    files: "file-manager",
    world: "world-settings",
+   properties: "server-settings/settings-form",
    backups: "backups",
    mods: "mod-management",
+   modpack: "dashboard-guide/modpack-updates",
    "resource-pack": "mod-management/resource-packs",
    "mod-search": "mod-management/curseforge-mods",
    config: "server-tuning",
@@ -34,6 +37,7 @@ const HELP_TOPICS = {
    "bedrock-version": "bedrock/bedrock-server",
    "bedrock-files": "file-manager",
    "bedrock-world": "bedrock/bedrock-server",
+   "bedrock-properties": "server-settings/settings-form",
    "bedrock-backups": "backups",
    "bedrock-mods": "bedrock/bedrock-addons",
    "bedrock-resource-pack": "bedrock/bedrock-resource-packs",
@@ -54,6 +58,8 @@ const HELP_TOPICS = {
    "settings-appearance": "app-settings/appearance",
    "settings-defaults": "app-settings/defaults",
    "settings-updates": "app-settings/updates",
+   "settings-curseforge": "app-settings/curseforge",
+   "settings-deleted": "app-settings/deleted-servers",
    "settings-advanced": "app-settings/advanced",
 } as const;
 
@@ -68,11 +74,13 @@ interface HelpButtonProps {
    // Unknown topics (e.g. a newly added tab) fall back to the wiki home
    topic: HelpTopic | (string & {});
    label?: string;
+   /** Anchor for spotlight tours (#302) */
+   dataTour?: string;
    className?: string;
    iconClassName?: string;
 }
 
-export function HelpButton({ topic, label, className, iconClassName }: HelpButtonProps) {
+export function HelpButton({ topic, label, dataTour, className, iconClassName }: HelpButtonProps) {
    const openHelp = (e: React.MouseEvent) => {
       // Help buttons sit inside clickable rows (e.g. the copy-address row)
       e.stopPropagation();
@@ -83,9 +91,9 @@ export function HelpButton({ topic, label, className, iconClassName }: HelpButto
       <button
          type="button"
          onClick={openHelp}
-         aria-label={label}
+         data-tour={dataTour}
          title="Open help for this section in the Isopod wiki"
-         className={cn("flex items-center gap-2 text-neutral-500 hover:text-white transition-colors", className)}
+         className={cn("flex items-center gap-2 text-faint hover:text-strong transition-colors", className)}
       >
          <HelpCircle className={cn("w-4 h-4", iconClassName)} />
          {label && <span className="toolbar-label">{label}</span>}

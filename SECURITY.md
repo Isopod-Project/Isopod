@@ -10,11 +10,11 @@ If that button isn't available, open an issue that asks for a private contact. L
 
 Isopod is built to run on a trusted home network. Today:
 
-- The dashboard and API on port 8000 need a login. The admin account is created the first time someone opens the dashboard, so open it yourself right after installing.
-- Isopod serves plain HTTP. Over an untrusted network, the password and session cookie can be read in transit.
+- The dashboard and API on port 8000 need a login. Creating the admin account the first time needs a one-time setup code that Isopod prints in its container log and saves in `.isopod_setup_code` in the servers folder, so only someone with access to the host can do it.
+- Isopod serves plain HTTP. Over an untrusted network, the password and session cookie can be read in transit. To encrypt them, put a proxy in front of it, see [HTTPS](documentation/everyone/getting-started.md#https). That doesn't make the dashboard safe to open to the internet: a logged-in user still controls the host.
 - The container runs its own Docker daemon. It no longer needs privileged mode, but it still has enough permissions that control of Isopod amounts to control of the machine it runs on. See [docs/adr/0001-unprivileged-docker-in-docker.md](docs/adr/0001-unprivileged-docker-in-docker.md).
 
-Don't forward port 8000 to the internet. To reach Isopod remotely, use a VPN such as Tailscale or WireGuard.
+Don't forward the dashboard's port (8000, unless you changed it) to the internet. To reach Isopod remotely, use a VPN such as Tailscale or WireGuard. You can also make the dashboard listen only on the machine itself or on its VPN address, with `ISOPOD_BIND` (see [Change the port or address](documentation/everyone/getting-started.md#change-the-port-or-address)).
 
 ## How releases are checked
 

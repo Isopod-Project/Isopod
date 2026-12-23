@@ -1,8 +1,127 @@
 @import "tailwindcss";
 
+/* The colours of both themes (#329). Use these names in classes (bg-surface, text-muted, border-line), not
+   hex values or Tailwind's palette: only these change with the theme, and `npm run test:e2e` checks that
+   text in these colours can be read. The values here are the dark theme's. */
+@theme static {
+    /* Backgrounds, from the deepest to the most raised */
+    --color-console: #0D0D0D;
+    --color-sunken: #141414;
+    --color-inset: #1A1A1A;
+    --color-panel: #1E1E1E;
+    --color-surface: #242424;
+    --color-page: #2A2A2A;
+    --color-raised: #2A2A2A;
+    --color-control: #323232;
+    --color-control-strong: #3A3A3A;
+    --color-bar: #333333;
+    --color-overlay: rgba(0, 0, 0, 0.7);
+
+    /* Hovered: a little for rows, more for buttons */
+    --color-hover-soft: #303030;
+    --color-hover: #333333;
+    --color-hover-strong: #404040;
+
+    --color-line-soft: #2C2C2C;
+    --color-line: #383838;
+    --color-line-strong: #4A4A4A;
+
+    /* Tracks of usage bars and of switches that are off */
+    --color-track: #505050;
+    --color-switch-off: #767676;
+
+    --color-strong: #FFFFFF;
+    --color-body: #E0E0E0;
+    --color-soft: #D4D4D4;
+    --color-muted: #B5B5B5;
+    --color-faint: #A3A3A3;
+
+    /* Buttons and badges that are filled in. Their text is on-solid in both themes. */
+    --color-on-solid: #FFFFFF;
+    --color-accent: #2F77B3;
+    --color-accent-hover: #265F8F;
+    --color-ok-solid: #048060;
+    --color-ok-solid-hover: #03664D;
+    --color-warn-solid: #B45309;
+    --color-warn-solid-hover: #92400E;
+    --color-danger-solid: #DC2626;
+    --color-danger-solid-hover: #B91C1C;
+    --color-info-solid: #0369A1;
+    --color-info-solid-hover: #075985;
+
+    /* Text, icons, dots, lines and, with /10, tinted boxes */
+    --color-accent-text: #62ADE8;
+    --color-accent-line: #3E8ED0;
+    --color-ok: #34D399;
+    --color-warn: #FBBF24;
+    --color-danger: #FCA5A5;
+    --color-info: #38BDF8;
+    --color-violet: #D0A2FD;
+    --color-teal: #2DD4BF;
+
+    /* Status dots and usage bars, brighter than text in the light theme */
+    --color-ok-mark: #34D399;
+    --color-warn-mark: #FBBF24;
+    --color-danger-mark: #FB8A8A;
+    --color-info-mark: #38BDF8;
+}
+
+html {
+    color-scheme: dark;
+    /* The browser's own are light grey on a dark page */
+    scrollbar-color: var(--color-switch-off) transparent;
+}
+
+html[data-theme="light"] {
+    color-scheme: light;
+
+    --color-console: #FFFFFF;
+    --color-sunken: #F1F5F9;
+    --color-inset: #F1F5F9;
+    --color-panel: #FFFFFF;
+    --color-surface: #FFFFFF;
+    --color-page: #FFFFFF;
+    --color-raised: #F8FAFC;
+    --color-control: #E9EEF4;
+    --color-control-strong: #E2E8F0;
+    --color-bar: #F1F5F9;
+    --color-overlay: rgba(15, 23, 42, 0.45);
+
+    --color-hover-soft: #E6ECF3;
+    --color-hover: #E2E8F0;
+    --color-hover-strong: #CBD5E1;
+
+    --color-line-soft: #E2E8F0;
+    --color-line: #CBD5E1;
+    --color-line-strong: #94A3B8;
+
+    --color-track: #CBD5E1;
+    --color-switch-off: #64748B;
+
+    --color-strong: #0F172A;
+    --color-body: #0F172A;
+    --color-soft: #334155;
+    --color-muted: #475569;
+    --color-faint: #4F5B6C;
+
+    --color-accent-text: #1D5F99;
+    --color-accent-line: #2F77B3;
+    --color-ok: #04573F;
+    --color-warn: #92400E;
+    --color-danger: #A31515;
+    --color-info: #075985;
+    --color-violet: #7E22CE;
+    --color-teal: #115E59;
+
+    --color-ok-mark: #048060;
+    --color-warn-mark: #B45309;
+    --color-danger-mark: #DC2626;
+    --color-info-mark: #0369A1;
+}
+
 body {
-    background-color: #242424;
-    color: #E0E0E0;
+    background-color: var(--color-surface);
+    color: var(--color-body);
     margin: 0;
     padding: 0;
     transition: background-color 0.15s ease, color 0.15s ease;
@@ -27,6 +146,11 @@ body {
     input[type="file"] {
         cursor: pointer;
     }
+
+    ::placeholder {
+        color: var(--color-faint);
+        opacity: 1;
+    }
 }
 
 /* Disabled controls never show the hand cursor. !important so that
@@ -36,284 +160,18 @@ body {
     cursor: not-allowed !important;
 }
 
-/* ==========================================================================
-   Light Mode Theme
-   ========================================================================== */
-html[data-theme="light"],
-html[data-theme="light"] body {
-    background-color: #f8fafc !important;
-    color: #0f172a !important;
+/* The item the keyboard is on (#330). Outside any layer, so it wins from `outline-none`. */
+:focus-visible {
+    outline: 2px solid var(--color-accent-text);
+    outline-offset: 2px;
 }
-
-/* Gradients elimination in Light Mode */
-html[data-theme="light"] .bg-gradient-to-r,
-html[data-theme="light"] [class*="bg-gradient"] {
-    background-image: none !important;
+/* Inside the edge, where a list or a scrolling box would cut the line off */
+:is(input, select, textarea, [role="menuitem"], [role="radio"], [role="tab"], [data-file-row], td button, nav button):focus-visible {
+    outline-offset: -2px;
 }
-html[data-theme="light"] [class*="from-\[\#"] {
-    --tw-gradient-from: transparent !important;
-}
-html[data-theme="light"] [class*="to-\[\#"] {
-    --tw-gradient-to: transparent !important;
-}
-
-/* Structural headers, asides, containers, modals */
-html[data-theme="light"] header,
-html[data-theme="light"] aside,
-html[data-theme="light"] [class*="bg-[#242424]"],
-html[data-theme="light"] [class*="bg-[#2B2B2B]"],
-html[data-theme="light"] [class*="bg-[#2A2A2A]"],
-html[data-theme="light"] [class*="bg-[#2D2D2D]"],
-html[data-theme="light"] [class*="bg-[#202020]"],
-html[data-theme="light"] [class*="bg-[#1E1E1E]"],
-html[data-theme="light"] [class*="bg-[#222222]"],
-html[data-theme="light"] [class*="bg-[#222]"],
-html[data-theme="light"] [class*="bg-[#252525]"],
-html[data-theme="light"] [class*="bg-[#262626]"],
-html[data-theme="light"] [class*="bg-[#282828]"] {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-}
-
-html[data-theme="light"] main {
-    background-color: #f1f5f9 !important;
-}
-
-/* Secondary inner panels, sub-panels, search bars, table containers */
-html[data-theme="light"] [class*="bg-[#1A1A1A]"],
-html[data-theme="light"] [class*="bg-[#141414]"],
-html[data-theme="light"] [class*="bg-[#121212]"],
-html[data-theme="light"] [class*="bg-[#0F0F0F]"],
-html[data-theme="light"] [class*="bg-[#181818]"],
-html[data-theme="light"] [class*="bg-[#1F1F1F]"],
-html[data-theme="light"] [class*="bg-[#1C1C1C]"],
-html[data-theme="light"] [class*="bg-[#3B3B3B]"],
-html[data-theme="light"] [class*="bg-[#323232]"],
-html[data-theme="light"] [class*="bg-[#333]"] {
-    background-color: #f1f5f9 !important;
-    color: #0f172a !important;
-}
-
-/* Buttons with neutral-800 or dark shades */
-html[data-theme="light"] [class*="bg-neutral-800"],
-html[data-theme="light"] [class*="bg-neutral-900"] {
-    background-color: #e2e8f0 !important;
-    color: #334155 !important;
-}
-
-/* Launch action button - make it clean, prominent emerald in light mode */
-html[data-theme="light"] [class*="bg-[#1A3A22]"],
-html[data-theme="light"] .bg-\[\#1A3A22\] {
-    background-color: #059669 !important;
-    color: #ffffff !important;
-    border-color: #047857 !important;
-}
-html[data-theme="light"] [class*="hover:bg-[#204A2A]"]:hover,
-html[data-theme="light"] .hover\:bg-\[\#204A2A\]:hover {
-    background-color: #047857 !important;
-    color: #ffffff !important;
-}
-
-/* Inputs, selects, and textareas */
-html[data-theme="light"] input,
-html[data-theme="light"] select,
-html[data-theme="light"] textarea {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important;
-}
-html[data-theme="light"] input::placeholder,
-html[data-theme="light"] textarea::placeholder {
-    color: #94a3b8 !important;
-}
-html[data-theme="light"] input.text-emerald-400 {
-    color: #047857 !important;
-}
-
-/* Hover surfaces */
-html[data-theme="light"] [class*="hover:bg-[#323232]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#3A3A3A]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#4A4A4A]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#404040]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#3D3D3D]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#282828]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#252525]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#2A2A2A]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#343434]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#222]"]:hover,
-html[data-theme="light"] [class*="hover:bg-[#333]"]:hover,
-html[data-theme="light"] [class*="hover:bg-white"]:hover {
-    background-color: #e2e8f0 !important;
-    color: #0f172a !important;
-}
-
-/* Text colors */
-html[data-theme="light"] .text-white,
-html[data-theme="light"] [class*="text-[#E0E0E0]"],
-html[data-theme="light"] [class*="text-neutral-100"],
-html[data-theme="light"] [class*="text-neutral-200"],
-html[data-theme="light"] [class*="text-neutral-300"] {
-    color: #0f172a !important;
-}
-
-html[data-theme="light"] [class*="text-neutral-400"],
-html[data-theme="light"] [class*="text-neutral-500"] {
-    color: #475569 !important;
-}
-
-html[data-theme="light"] [class*="text-neutral-600"],
-html[data-theme="light"] [class*="text-neutral-700"] {
-    color: #64748b !important;
-}
-
-/* Table headers & rows in Light Mode */
-html[data-theme="light"] thead tr,
-html[data-theme="light"] th {
-    background-color: #f1f5f9 !important;
-    color: #334155 !important;
-}
-
-/* Pills, tags, badges like author tags in Modrinth list */
-html[data-theme="light"] [class*="bg-[#111]"] {
-    background-color: #e2e8f0 !important;
-    color: #334155 !important;
-}
-
-/* Border overrides */
-html[data-theme="light"] [class*="border-[#"],
-html[data-theme="light"] [class*="border-neutral-700"],
-html[data-theme="light"] [class*="border-neutral-800"] {
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] [class*="divide-[#"] > :not([hidden]) ~ :not([hidden]),
-html[data-theme="light"] [class*="divide-neutral-"] > :not([hidden]) ~ :not([hidden]) {
-    border-color: #e2e8f0 !important;
-}
-
-/* ==========================================================================
-   Console Output / Pre Terminal in Light Mode
-   ========================================================================== */
-html[data-theme="light"] pre,
-html[data-theme="light"] pre[class*="bg-[#0D0D0D]"],
-html[data-theme="light"] [class*="bg-[#0D0D0D]"] {
-    background-color: #ffffff !important;
-    color: #1e293b !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] pre .text-neutral-300,
-html[data-theme="light"] pre [class*="text-neutral-300"] {
-    color: #1e293b !important;
-}
-
-html[data-theme="light"] pre .text-neutral-400,
-html[data-theme="light"] pre [class*="text-neutral-400"] {
-    color: #475569 !important;
-}
-
-html[data-theme="light"] pre .text-neutral-500,
-html[data-theme="light"] pre [class*="text-neutral-500"] {
-    color: #64748b !important;
-}
-
-/* Syntax colored lines in console readable on white background */
-html[data-theme="light"] pre .text-\[\#4ADE80\],
-html[data-theme="light"] pre [class*="text-[#4ADE80]"] {
-    color: #15803d !important;
-}
-html[data-theme="light"] pre .text-\[\#F87171\],
-html[data-theme="light"] pre [class*="text-[#F87171]"] {
-    color: #dc2626 !important;
-}
-html[data-theme="light"] pre .text-\[\#FBBF24\],
-html[data-theme="light"] pre [class*="text-[#FBBF24]"] {
-    color: #b45309 !important;
-}
-html[data-theme="light"] pre .text-\[\#60A5FA\],
-html[data-theme="light"] pre [class*="text-[#60A5FA]"] {
-    color: #2563eb !important;
-}
-html[data-theme="light"] pre .text-\[\#2DD4BF\],
-html[data-theme="light"] pre [class*="text-[#2DD4BF]"] {
-    color: #0f766e !important;
-}
-html[data-theme="light"] pre .text-\[\#C084FC\],
-html[data-theme="light"] pre [class*="text-[#C084FC]"] {
-    color: #7e22ce !important;
-}
-
-/* Light mode container highlights for console rows */
-html[data-theme="light"] pre [class*="bg-[#14532D]"] {
-    background-color: #dcfce7 !important;
-    border-color: #bbf7d0 !important;
-}
-html[data-theme="light"] pre [class*="bg-[#7F1D1D]"] {
-    background-color: #fee2e2 !important;
-    border-color: #fecaca !important;
-}
-html[data-theme="light"] pre [class*="bg-[#78350F]"] {
-    background-color: #fef3c7 !important;
-    border-color: #fde68a !important;
-}
-
-/* Console Search Bar, Navigation Buttons, and Command Bar */
-html[data-theme="light"] [class*="bg-[#202020]"],
-html[data-theme="light"] .bg-\[\#202020\] {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] [class*="bg-[#202020]"] input {
-    background-color: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] [class*="bg-[#202020]"] button {
-    background-color: #f1f5f9 !important;
-    color: #1e293b !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] [class*="bg-[#202020]"] button:hover:not(:disabled) {
-    background-color: #e2e8f0 !important;
-    color: #0f172a !important;
-}
-
-html[data-theme="light"] [class*="bg-[#202020]"] button:disabled {
-    background-color: #f8fafc !important;
-    color: #94a3b8 !important;
-    border-color: #e2e8f0 !important;
-    opacity: 0.6 !important;
-}
-
-html[data-theme="light"] div[class*="bg-[#181818]"] [class*="bg-[#1A1A1A]"] {
-    background-color: #ffffff !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] div[class*="bg-[#181818]"] [class*="bg-[#1A1A1A]"] input {
-    background-color: #ffffff !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] div[class*="bg-[#181818]"] [class*="bg-[#1A1A1A]"] button {
-    background-color: #f1f5f9 !important;
-    color: #1e293b !important;
-    border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] div[class*="bg-[#181818]"] [class*="bg-[#1A1A1A]"] button:hover:not(:disabled) {
-    background-color: #e2e8f0 !important;
-    color: #0f172a !important;
-}
-
-/* Modal overlays */
-html[data-theme="light"] .bg-black\/70,
-html[data-theme="light"] .bg-black\/75 {
-    background-color: rgba(15, 23, 42, 0.45) !important;
+/* A window or menu gets the focus so Tab starts inside it; it isn't something to press */
+[tabindex="-1"]:is([role="dialog"], [role="alertdialog"], [role="menu"]):focus-visible {
+    outline: none;
 }
 
 @keyframes slideInFromTop {
@@ -392,17 +250,19 @@ html[data-theme="light"] .bg-black\/75 {
   }
 }
 
-@media (max-width: 1365px) {
-  .dashboard-toolbar .toolbar-label { display: none; }
-  .dashboard-toolbar { padding-inline: .5rem; gap: .25rem; }
-  .dashboard-toolbar button { padding-inline: .5rem; }
-  .dashboard-toolbar > div:first-child { margin: 0; padding-right: .5rem; }
+/* ==========================================================================
+   Spotlight tours (#302)
+   ========================================================================== */
+/* The ring's huge shadow dims everything outside the highlighted element */
+.tour-spotlight {
+    box-shadow: 0 0 0 3px var(--color-accent-line), 0 0 0 9999px var(--color-overlay);
+}
+@media (prefers-reduced-motion: reduce) {
+    .tour-spotlight { transition: none; }
 }
 
-@media (max-width: 1023px) {
-  .instance-panel { width: 14rem; }
-  .file-actions button { font-size: 0; gap: 0; }
-  .dashboard-toolbar > div:first-child span { display: none; }
-  .dashboard-toolbar > div:last-child { gap: .5rem; }
-  .modal-nav { width: 10rem; padding-inline: .5rem; flex-shrink: 0; }
+/* Cat mode (issue #134): a darker MEOW pattern that is visible on white */
+html[data-theme="light"] .cat-mode {
+    background-color: transparent;
+    background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(15,23,42,0.08)' transform='rotate(-20 130 65)'>MEOW</text></svg>") !important;
 }

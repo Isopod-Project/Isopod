@@ -39,16 +39,16 @@ test.describe("Top navigation bar", () => {
     await expect(page.getByRole("button", { name: /Custom Instance|Custom/ }).first()).toBeVisible()
   })
 
-  test("Folders button opens the global file browser", async ({ page }) => {
-    await page.getByRole("button", { name: /Folders/ }).click()
-    await expect(page.getByRole("button", { name: /Folders/ })).toBeVisible()
+  test("All Files button opens the global file browser", async ({ page }) => {
+    await page.getByRole("button", { name: "All Files" }).click()
+    await expect(page.getByRole("button", { name: "All Files" })).toBeVisible()
   })
 
-  test("Folders browser survives a response without a path", async ({ page, errors }) => {
+  test("The browser of all files survives a response without a path", async ({ page, errors }) => {
     await page.route("**/api/files?**", (route) =>
       route.fulfill({ json: { items: [{ name: "alpha", is_dir: true, size: 0, modified: 0, ext: "" }] } }),
     )
-    await page.getByRole("button", { name: /Folders/ }).click()
+    await page.getByRole("button", { name: "All Files" }).click()
     await expect(page.getByText("alpha", { exact: true })).toBeVisible()
     expect(errors.problems).toEqual([])
   })
@@ -76,6 +76,31 @@ test.describe("Application Settings", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light")
     await page.getByRole("button", { name: /Dark Mode/ }).click()
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark")
+  })
+
+  test("Same as Device follows the device while the page is open, and on the login page (#336)", async ({ page }) => {
+    const html = page.locator("html")
+    await page.emulateMedia({ colorScheme: "light" })
+    await expect(html).toHaveAttribute("data-theme", "dark") // Dark is a choice, not the device's
+    await page.getByRole("button", { name: "Appearance", exact: true }).click()
+    const system = page.getByRole("button", { name: "Same as Device" })
+    await system.click()
+    await expect(system).toHaveAttribute("aria-pressed", "true")
+    await expect(html).toHaveAttribute("data-theme", "light")
+    await page.emulateMedia({ colorScheme: "dark" })
+    await expect(html).toHaveAttribute("data-theme", "dark")
+    await page.emulateMedia({ colorScheme: "light" })
+    await expect(html).toHaveAttribute("data-theme", "light")
+
+    await page.route("**/api/settings", (route) => route.request().method() === "PUT" ? route.fulfill({ json: {} }) : route.fallback())
+    await page.getByRole("button", { name: "Save Settings" }).click()
+    await expect(page.getByText("Settings saved.")).toBeVisible()
+    await page.route("**/api/auth/status", (route) => route.fulfill({ json: { setup_required: false, authenticated: false, username: null } }))
+    await page.reload()
+    await expect(page.locator("input[type=password]")).toBeVisible()
+    await expect(html).toHaveAttribute("data-theme", "light")
+    await page.emulateMedia({ colorScheme: "dark" })
+    await expect(html).toHaveAttribute("data-theme", "dark")
   })
 
   test("close button dismisses the modal", async ({ page }) => {

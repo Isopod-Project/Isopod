@@ -39,7 +39,7 @@ else
     mkdir -p /var/log /var/run
     prepare_unprivileged_dind
     enable_cgroup_nesting
-    dockerd > /var/log/dockerd.log 2>&1 &
+    dockerd --log-driver=json-file --log-opt=max-size=10m --log-opt=max-file=3 > /var/log/dockerd.log 2>&1 &
     DOCKERD_PID=$!
     WAIT_COUNT=0
     while [ $WAIT_COUNT -lt 30 ]; do
@@ -56,7 +56,7 @@ fi
 echo "📦 Checking Python dependencies..."
 if [ -f "backend/requirements.txt" ]; then
     # Using default cache location which is mapped to a volume
-    pip install -r backend/requirements.txt
+    pip install --require-hashes --only-binary=:all: -r backend/requirements.txt
 fi
 
 # 2. Build Frontend (if source exists)

@@ -12,11 +12,27 @@ on:
       - "compose.yml"
       - "isopod-compose.yml"
       - "scripts/build_app_bundle.py"
+      - "scripts/lock_python.py"
+      - "scripts/pinned_downloads.py"
+      - "scripts/test_backend.py"
+      - "scripts/test_https.py"
+      - ".github/actions/build-image/**"
       - ".github/workflows/backend.yml"
+  # Pull requests can use the build cache of main, but not each other's
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "Dockerfile"
+      - ".github/actions/build-image/**"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   backend:
@@ -27,32 +43,47 @@ jobs:
         with:
           persist-credentials: false
       - name: Build production image
-        run: docker build -t isopod:backend-test .
+        uses: $/.github/actions/build-image
+        with:
+          tag: isopod:backend-test
       - name: Verify Docker Compose plugin
         run: |
           docker run --rm --entrypoint docker isopod:backend-test compose version
           docker run --rm -v "$PWD:/source:ro" --entrypoint docker isopod:backend-test compose -f /source/compose.yml config --quiet
           docker run --rm -v "$PWD:/source:ro" --entrypoint docker isopod:backend-test compose -f /source/isopod-compose.yml config --quiet
           docker run --rm -v "$PWD:/source:ro" --entrypoint docker isopod:backend-test compose -f /source/isopod-compose.yml -f /source/docker/isopod-compose.macos.yml config --quiet
+      - name: Test HTTPS through the proxy
+        run: python3 scripts/test_https.py --image isopod:backend-test
       - name: Run full backend suite on the production runtime
-        run: docker run --rm -v "$PWD/frontend/src:/app/frontend/src:ro" --entrypoint python isopod:backend-test -m unittest discover -v backend/tests
+        # The image's own copy of the backend, not the checkout's
+        run: >
+          docker run --rm -v "$PWD/frontend/src:/app/frontend/src:ro" -v "$PWD/scripts:/app/scripts:ro"
+          --entrypoint python isopod:backend-test scripts/test_backend.py --jobs 4
+
+  wheels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: "3.15"
+      - name: Check that requirements.txt belongs to requirements.in
+        run: |
+          pipx install uv==0.12.5
+          python scripts/lock_python.py --check
       - name: Verify release bundle wheels for both architectures
         run: |
           python - <<'PY'
           import runpy
-          import subprocess
-          import sys
           import tempfile
 
           bundle = runpy.run_path("scripts/build_app_bundle.py")
-          for arch, platforms in bundle["PLATFORMS"].items():
+          for arch in bundle["PLATFORMS"]:
               with tempfile.TemporaryDirectory() as dest:
-                  flags = [flag for platform in platforms for flag in ("--platform", platform)]
-                  subprocess.run([sys.executable, "-m", "pip", "download", "--dest", dest,
-                                  "--only-binary=:all:", "--implementation", "cp",
-                                  "--python-version", bundle["PYTHON_VERSION"], *flags,
-                                  "-r", "backend/requirements.txt"], check=True)
+                  bundle["install_dependencies"](arch, dest)
           PY
+      - name: Verify the Docker downloads for both architectures
+        run: python scripts/pinned_downloads.py

@@ -143,9 +143,9 @@ test.describe("Custom instance: world settings", () => {
     await selectWith(page, "FLAT").selectOption("FLAT")
     await selectWith(page, "hard").selectOption("hard")
     await selectWith(page, "creative").selectOption("creative")
-    const structures = page.getByRole("button", { name: "Enabled" })
+    const structures = page.getByRole("switch", { name: "Generate Structures" })
     await structures.click()
-    await expect(page.getByRole("button", { name: "Disabled" })).toBeVisible()
+    await expect(structures).not.toBeChecked()
 
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
     await page.getByRole("button", { name: "Create Instance" }).click()
@@ -164,7 +164,7 @@ test.describe("Custom instance: world settings", () => {
     await expect(page.getByText("No players added yet. The whitelist is off, so anyone can join.")).toBeVisible()
     await expect(page.getByText(/blocked until added/)).toHaveCount(0)
 
-    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch").click()
     await expect(page.getByText("No players added yet. Everyone will be blocked until added to the whitelist.")).toBeVisible()
   })
 
@@ -183,7 +183,7 @@ test.describe("Custom instance: world settings", () => {
     await expect(page.getByText("Allowed Players (1)")).toBeVisible()
 
     await expect(page.getByText("Whitelist inactive (players saved to server roster)")).toBeVisible()
-    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("button").click()
+    await page.getByText("Server Whitelist").locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByRole("switch").click()
     await expect(page.getByText("Whitelist active")).toBeVisible()
 
     await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
@@ -224,6 +224,18 @@ test.describe("Modrinth modpacks", () => {
     await expect(page.getByRole("button", { name: /Next/ })).toBeDisabled()
   })
 
+  test("warns before saving a RAM allocation and clears the warning for a smaller heap", async ({ page }) => {
+    await page.route("**/api/system/memory-check?**", route => route.fulfill({ json: {
+      overcommitted: new URL(route.request().url()).searchParams.get("memory") === "8G",
+      message: "Reduce RAM allocations or run fewer servers at once.",
+    } }))
+    await page.getByRole("button", { name: "8G", exact: true }).click()
+    const warning = page.getByText("Reduce RAM allocations or run fewer servers at once.")
+    await expect(warning).toBeVisible()
+    await page.getByRole("button", { name: "2G", exact: true }).click()
+    await expect(warning).toHaveCount(0)
+  })
+
   test("choosing a pack fills the name, picks the latest release and creates from the chosen version", async ({ page }) => {
     await page.getByText("Fabulously Optimized").click()
     await expect(page.getByPlaceholder("e.g. My Modded World")).toHaveValue("Fabulously Optimized")
@@ -237,13 +249,56 @@ test.describe("Modrinth modpacks", () => {
     await expect.poll(() => created.length).toBe(1)
     expect(created[0]).toMatchObject({ name: "Fabulously Optimized", modrinth_id: "fabulously", modpack_version: "v2" })
   })
+
+  test("choosing a pack fills in the suggested RAM, and a value you pick yourself stays (#284)", async ({ page }) => {
+    const asked: URL[] = []
+    await page.route("**/api/modpacks/memory?**", (route) => {
+      const url = new URL(route.request().url())
+      asked.push(url)
+      const capped = url.searchParams.get("version") === "v2"
+      return route.fulfill({ json: {
+        memory: capped ? "5G" : "4G", wanted: capped ? "8G" : "4G", capped, mods: capped ? 450 : 120,
+        basis: "mods", host_memory: 7.7 * 1024 ** 3,
+      } })
+    })
+    await page.getByText("Fabulously Optimized").click()
+    const ram = page.getByLabel("RAM", { exact: true })
+    await expect(ram).toHaveValue("4G")
+    await expect(page.getByText("Suggested for 120 mods: 4G.")).toBeVisible()
+    expect(asked[0].searchParams.get("source")).toBe("modrinth")
+    expect(asked[0].searchParams.get("project")).toBe("fabulously")
+
+    await page.getByRole("button", { name: "2G", exact: true }).click()
+    await page.locator("select").filter({ has: page.locator('option[value="v2"]') }).selectOption("v2")
+    await expect(page.getByText(/Docker only has 7\.7 GB, so 5G is the most that fits/)).toBeVisible()
+    await expect(ram).toHaveValue("2G")
+    await page.getByRole("button", { name: "Use 5G" }).click()
+    await expect(ram).toHaveValue("5G")
+
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect.poll(() => created.length).toBe(1)
+    expect(created[0]).toMatchObject({ memory: "5G", modpack_version: "v2" })
+  })
 })
 
 test.describe("Import archive", () => {
+  test("a modpack's name isn't given to an import", async ({ page }) => {
+    await page.route("**/api/mods/search/modrinth?**", (route) => route.fulfill({ json: [{ id: "fabulously", name: "Fabulously Optimized", author: "robotkoer", downloads: 5000000, description: "A pack" }] }))
+    await page.route("**/api/mods/modrinth/fabulously/versions", (route) => route.fulfill({ json: [] }))
+    await openAdd(page)
+    await page.getByRole("button", { name: "Modrinth", exact: true }).click()
+    await page.getByText("Fabulously Optimized").click()
+    await expect(page.getByPlaceholder("e.g. My Modded World")).toHaveValue("Fabulously Optimized")
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await expect(page.getByPlaceholder("Leave empty to keep the name it has")).toHaveValue("")
+  })
+
   test("Clear removes the chosen file and disables Next", async ({ page }) => {
     await openAdd(page)
     await page.getByRole("button", { name: "Import", exact: true }).click()
-    await page.getByPlaceholder("e.g. My Modded World").fill("Imported")
+    await page.getByPlaceholder("Leave empty to keep the name it has").fill("Imported")
     await page.locator('input[type="file"][accept=".zip"]').setInputFiles({ name: "world.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
     await expect(page.getByText("world.zip")).toBeVisible()
     await expect(page.getByRole("button", { name: /Next/ })).toBeEnabled()

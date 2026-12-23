@@ -41,7 +41,8 @@ test.describe("Application Settings dismissal", () => {
 
   for (const [how, close] of [
     ["Escape", (page: Page) => page.keyboard.press("Escape")],
-    ["the close button", (page: Page) => page.getByTitle("Close", { exact: true }).click()],
+    ["the close button", (page: Page) => settingsHeading(page)
+      .locator("xpath=ancestor::div[contains(@class,'justify-between')][1]").getByTitle("Close", { exact: true }).click()],
     ["a backdrop click", clickBackdrop],
   ] as const) {
     test(`closing with ${how} puts back an unsaved theme`, async ({ page }) => {
@@ -91,7 +92,7 @@ test.describe("Context menu and dialog dismissal", () => {
 
   test("Escape closes the instance context menu", async ({ page }) => {
     await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
-    const rename = page.getByRole("button", { name: "Rename" })
+    const rename = page.getByRole("menuitem", { name: "Rename" })
     await expect(rename).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(rename).toBeHidden()
@@ -110,7 +111,7 @@ test.describe("Context menu and dialog dismissal", () => {
       })
       await page.getByRole("main").getByText("Alpha Server").click()
       await page.locator("aside").getByRole("button", { name: "Delete" }).click()
-      const question = page.getByText("permanently delete this instance")
+      const question = page.getByRole("dialog", { name: "Delete Alpha Server?" })
       await expect(question).toBeVisible()
       await dismiss(page)
       await expect(question).toBeHidden()
@@ -126,7 +127,7 @@ test.describe("Context menu and dialog dismissal", () => {
       return route.fulfill({ json: { id: "alpha" } })
     })
     await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
-    await page.getByRole("button", { name: "Rename" }).click()
+    await page.getByRole("menuitem", { name: "Rename" }).click()
     await page.locator("#dialog-input").fill("Something else")
     await page.keyboard.press("Escape")
     await expect(page.locator("#dialog-input")).toHaveCount(0)
@@ -172,7 +173,7 @@ test.describe("Edit window dismissal", () => {
   })
 
   test("Escape in a new-folder name cancels the name, not the window", async ({ page }) => {
-    await page.getByRole("button", { name: "Files", exact: true }).click()
+    await page.getByRole("button", { name: "Files", exact: true }).last().click()
     await page.getByTitle("New Folder").click()
     const name = page.getByPlaceholder("Folder name...")
     await expect(name).toBeVisible()

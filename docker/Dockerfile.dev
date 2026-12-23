@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 # Install system dependencies: Node.js, Docker CLI, and build tools
 RUN apt-get update && apt-get install -y \
@@ -11,9 +11,20 @@ RUN apt-get update && apt-get install -y \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Docker Compose v2 for subprocess invocation
-RUN mkdir -p /usr/lib/docker/cli-plugins/ && \
-    curl -SL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64" -o /usr/lib/docker/cli-plugins/docker-compose && \
+# Install Docker Compose v2 for subprocess invocation.
+# Set a new version with `python scripts/pinned_downloads.py --update COMPOSE <version>`.
+ARG COMPOSE_VERSION=5.8.0
+ARG COMPOSE_SHA256_X86_64=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6
+ARG COMPOSE_SHA256_AARCH64=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3
+RUN ARCH="$(uname -m)" && \
+    case "$ARCH" in \
+        x86_64) COMPOSE_SHA256="$COMPOSE_SHA256_X86_64" ;; \
+        aarch64) COMPOSE_SHA256="$COMPOSE_SHA256_AARCH64" ;; \
+        *) echo "Isopod has no Docker Compose for $ARCH" >&2; exit 1 ;; \
+    esac && \
+    mkdir -p /usr/lib/docker/cli-plugins/ && \
+    curl -fsSL "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-${ARCH}" -o /usr/lib/docker/cli-plugins/docker-compose && \
+    echo "${COMPOSE_SHA256}  /usr/lib/docker/cli-plugins/docker-compose" | sha256sum -c - && \
     chmod +x /usr/lib/docker/cli-plugins/docker-compose
 
 WORKDIR /app

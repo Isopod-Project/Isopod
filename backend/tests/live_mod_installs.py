@@ -33,6 +33,7 @@ class LiveModInstalls(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="isopod-mods-")))
         self.enterContext(patch.object(main, "SERVERS_DIR", str(self.root)))
         self.enterContext(patch.object(main.auth_store, "path", str(self.root / ".isopod_auth.json")))
+        self.enterContext(patch.object(main.auth_store, "code_path", str(self.root / ".isopod_setup_code")))
         self.enterContext(patch.object(main, "mod_metadata_cache", {}))
         # Do not enter the TestClient lifespan. The app's background tasks manage Docker
         # instances and backups, which are outside the request paths under test.
@@ -41,6 +42,7 @@ class LiveModInstalls(unittest.TestCase):
         self.request("POST", "/api/auth/setup", json={
             "username": "integration",
             "password": uuid4().hex,
+            "setup_code": main.auth_store.setup_code(),
         })
 
     def request(self, method, path, status=200, **kwargs):
@@ -92,9 +94,9 @@ class LiveModInstalls(unittest.TestCase):
 
     def test_curseforge_without_key(self):
         instance = self.create()
-        with patch.object(main, "CF_API_KEY", ""):
+        with patch.object(main, "cf_api_key", return_value=""):
             result = self.request("GET", "/api/mods/search/curseforge", status=503)
-            self.assertEqual(result["detail"], "CURSEFORGE_API_KEY is not set")
+            self.assertEqual(result["detail"], main.CF_KEY_MISSING)
             result = self.configure_mods(instance, CURSEFORGE_FILES=CURSEFORGE_FABRIC_API)
         self.assertEqual(result["downloaded"], [])
         self.assertEqual(result["failed"], [CURSEFORGE_FABRIC_API])
@@ -102,7 +104,7 @@ class LiveModInstalls(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("ISOPOD_TEST_CURSEFORGE") == "1", "Set ISOPOD_TEST_CURSEFORGE=1 for live CurseForge")
     def test_curseforge_install_with_key(self):
-        self.assertTrue(main.CF_API_KEY, "Set CURSEFORGE_API_KEY to a valid CurseForge API key")
+        self.assertTrue(main.cf_api_key(), "Set CURSEFORGE_API_KEY to a valid CurseForge API key")
         hits = self.request("GET", "/api/mods/search/curseforge", params={
             "q": "Fabric API", "mc_version": MC_VERSION, "loader": "fabric",
         })
@@ -116,7 +118,7 @@ class LiveModInstalls(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("ISOPOD_TEST_CURSEFORGE") == "1", "Set ISOPOD_TEST_CURSEFORGE=1 for live CurseForge")
     def test_curseforge_modpack_configuration_with_key(self):
-        self.assertTrue(main.CF_API_KEY, "Set CURSEFORGE_API_KEY to a valid CurseForge API key")
+        self.assertTrue(main.cf_api_key(), "Set CURSEFORGE_API_KEY to a valid CurseForge API key")
         versions = self.request("GET", f"/api/mods/curseforge/{CURSEFORGE_ATM9}/versions")
         release = next((v for v in versions if "1.20.1" in v["game_versions"] and "forge" in v["loaders"]), None)
         self.assertIsNotNone(release, "All the Mods 9 has no listed Forge file for Minecraft 1.20.1")

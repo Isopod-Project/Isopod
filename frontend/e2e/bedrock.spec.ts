@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures"
+import { test, expect, routeServerProperties } from "./fixtures"
 import type { Page } from "@playwright/test"
 
 test.describe("Bedrock in Add Instance", () => {
@@ -63,7 +63,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
       return route.fulfill({ json: { image: "itzg/minecraft-server", environment } })
     })
     await page.route("**/api/instances/*/status", (route) =>
-      route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], ...status } }),
+      route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], bedrock_address: null, ...status } }),
     )
     await page.goto("/")
     await page.getByText("Alpha Server").first().click()
@@ -71,6 +71,7 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
   }
 
   test("a Bedrock server hides the Java-only tabs and picks Bedrock versions", async ({ page }) => {
+    await routeServerProperties(page, true)
     await openEdit(page, { TYPE: "BEDROCK", VERSION: "LATEST", GAMEMODE: "creative", LEVEL_SEED: "42" })
     for (const tab of ["Loaders", "Mods"]) {
       await expect(page.getByRole("button", { name: tab, exact: true })).toHaveCount(0)
@@ -79,13 +80,14 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await expect(page.getByRole("button", { name: "Resource Packs", exact: true })).toBeVisible()
 
     await page.getByRole("button", { name: "World", exact: true }).click()
-    await expect(page.locator("select").filter({ hasText: "Survival" })).toHaveValue("creative")
     await expect(page.getByPlaceholder("Random Seed")).toHaveValue("42")
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    await expect(page.getByLabel("Game mode")).toHaveValue("creative")
 
     await page.getByRole("button", { name: "Versions", exact: true }).click()
     await page.getByRole("button", { name: /Preview/ }).click()
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "BEDROCK", VERSION: "PREVIEW" })
   })
@@ -94,9 +96,9 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await openEdit(page, { TYPE: "PAPER", VERSION: "1.21.4" })
     await page.getByRole("button", { name: "Loaders", exact: true }).click()
     await page.getByRole("switch", { name: "Bedrock cross-play" }).click()
-    await page.getByLabel("Bedrock port (UDP)").fill("19140")
+    await page.getByLabel("Bedrock port (TCP and UDP)").fill("19140")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "PAPER", ISOPOD_CROSSPLAY: "true", ISOPOD_BEDROCK_PORT: "19140" })
@@ -115,9 +117,15 @@ test.describe("Bedrock and cross-play in the Edit window", () => {
     await expect(page.getByTestId("crossplay-card")).toContainText("available on Paper, Purpur, Fabric, and NeoForge")
   })
 
+  test("the sidebar shows the configured address for a Bedrock server", async ({ page }) => {
+    await openEdit(page, { TYPE: "BEDROCK" }, { type: "BEDROCK", port: 19132, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
+    // Bedrock servers send players to this one address, so the others aren't offered
+    await expect(page.getByRole("complementary").getByRole("group", { name: "Server addresses" }).getByRole("button", { name: /^Copy/ })).toHaveText("Address192.168.1.20:19132")
+  })
+
   test("the sidebar shows the Bedrock address of a cross-play server", async ({ page }) => {
-    await openEdit(page, { TYPE: "PAPER" }, { type: "PAPER", port: 25565, bedrock_port: 19133, public_ip: "203.0.113.5" })
-    await expect(page.getByTestId("bedrock-address")).toContainText("203.0.113.5:19133")
+    await openEdit(page, { TYPE: "PAPER" }, { type: "PAPER", port: 25565, bedrock_port: 19133, bedrock_address: "192.168.1.20", public_ip: "203.0.113.5" })
+    await expect(page.getByRole("complementary").getByRole("button", { name: "Copy Bedrock address 192.168.1.20:19133" })).toBeVisible()
   })
 })
 
@@ -131,11 +139,42 @@ test.describe("Bedrock User Management", () => {
     await page.route("**/api/instances/alpha/config", (route) =>
       route.fulfill({ json: { image: "itzg/minecraft-bedrock-server", environment: { TYPE: "BEDROCK", ALLOW_LIST: "true", ALLOW_LIST_USERS: "Blocky Builder" } } }),
     )
+    await page.route("**/api/instances/alpha/users/sync", (route) =>
+      route.fulfill({
+        json: {
+          status: "applied",
+          saved: true,
+          applied_live: true,
+          retry_recommended: false,
+          restart_required: false,
+          restart_only: false,
+          summary: "Permissions saved and applied to the running server.",
+          failed_commands: [],
+          pending_commands: [],
+        },
+      }),
+    )
     await page.route("**/api/instances/alpha/users", (route) => {
       if (route.request().method() === "PUT") {
         saves.push(route.request().postDataJSON())
         return route.fulfill({
-          json: { message: "Users updated successfully", whitelist_enabled: true, environment: { ALLOW_LIST: "true", ALLOW_LIST_USERS: "Blocky Builder,Steve Two", OPS: "Steve Two" } },
+          json: {
+            message: "Permissions saved and applied to the running server.",
+            whitelist_enabled: true,
+            restart_required: false,
+            environment: { ALLOW_LIST: "true", ALLOW_LIST_USERS: "Blocky Builder,Steve Two", OPS: "Steve Two" },
+            live_sync: {
+              status: "applied",
+              saved: true,
+              applied_live: true,
+              retry_recommended: false,
+              restart_required: false,
+              restart_only: false,
+              summary: "Permissions saved and applied to the running server.",
+              failed_commands: [],
+              pending_commands: [],
+            },
+          },
         })
       }
       return route.fulfill({
@@ -168,7 +207,7 @@ test.describe("Bedrock User Management", () => {
     await page.getByRole("button", { name: "Add Player" }).click()
     await page.getByLabel("Permission for Steve Two").selectOption("4")
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Allowlist and operators saved.")).toBeVisible()
+    await expect(page.getByText("Permissions saved and applied to the running server.")).toBeVisible()
 
     expect(saves).toHaveLength(1)
     expect(saves[0].whitelist_enabled).toBe(true)
@@ -181,12 +220,32 @@ test.describe("Bedrock User Management", () => {
   })
 
   test("reports that toggling the allowlist requires a restart", async ({ page }) => {
+    const summary = "Allowlist and operators saved. Restart the server to apply the allowlist on/off change."
     await page.route("**/api/instances/alpha/users", (route) =>
-      route.fulfill({ json: { whitelist_enabled: false, restart_required: true, environment: { ALLOW_LIST: "false", ALLOW_LIST_USERS: "", OPS: "" } } }),
+      route.fulfill({
+        json: {
+          message: summary,
+          whitelist_enabled: false,
+          restart_required: true,
+          environment: { ALLOW_LIST: "false", ALLOW_LIST_USERS: "", OPS: "" },
+          live_sync: {
+            status: "restart_required",
+            saved: true,
+            applied_live: false,
+            retry_recommended: false,
+            restart_required: true,
+            restart_only: true,
+            summary,
+            failed_commands: [],
+            pending_commands: [],
+          },
+        },
+      }),
     )
-    await page.getByRole("button", { name: "Toggle Allowlist" }).click()
+    await page.getByRole("switch", { name: "Allowlist" }).click()
     await page.getByRole("button", { name: "Save User Configuration" }).click()
-    await expect(page.getByText("Allowlist and operators saved. Restart the server to apply the allowlist on/off change.")).toBeVisible()
+    await expect(page.getByText("Saved — Restart Required")).toBeVisible()
+    await expect(page.getByRole("alert").getByText(summary)).toBeVisible()
   })
 
   test("shows the server's error when a gamertag is rejected", async ({ page, errors }) => {
@@ -284,7 +343,7 @@ test.describe("Bedrock Add-ons tab", () => {
     expect(toggles).toEqual([{ uuid: BP, enabled: false }])
 
     await page.getByRole("button", { name: "Remove Mob Pack" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
     await expect(page.getByTestId("addon-row")).toHaveCount(0)
     expect(deletes).toEqual([{ uuid: BP }])
   })
@@ -383,7 +442,7 @@ test.describe("Bedrock Resource Packs tab", () => {
   test("removes a resource pack", async ({ page }) => {
     await openResourcePacks(page, [pack()])
     await page.getByRole("button", { name: "Remove Crisp Textures" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
     await expect(page.getByTestId("addon-row")).toHaveCount(0)
     expect(deletes).toEqual([{ uuid: RP }])
   })
@@ -395,7 +454,7 @@ test.describe("Bedrock Resource Packs tab", () => {
     await toggle.click()
     await expect(toggle).toHaveAttribute("aria-checked", "true")
     await page.getByRole("button", { name: "Save Changes" }).click()
-    await page.getByRole("button", { name: "OK" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
 
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "BEDROCK", TEXTUREPACK_REQUIRED: "true" })

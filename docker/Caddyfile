@@ -1,0 +1,18 @@
+# Used by isopod-compose.https.yml.
+#
+# ISOPOD_TLS says where the certificate comes from:
+#   internal                        Caddy makes one with its own authority, which your devices have to trust once
+#   /certs/cert.pem /certs/key.pem  your own files, in the certs folder of the checkout
+#   you@example.com                 Let's Encrypt. Only for a public domain name whose ports 80 and 443 reach this machine.
+{
+	admin off
+	# Its own certificate is only trusted where you install it
+	skip_install_trust
+}
+
+{$ISOPOD_PUBLIC_URL} {
+	tls {$ISOPOD_TLS}
+	# Keeps the Host header, which Isopod's origin check compares with, and replaces any
+	# X-Forwarded-* header a client sends. Isopod doesn't use those headers.
+	reverse_proxy isopod:8000
+}

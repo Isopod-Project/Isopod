@@ -70,7 +70,8 @@ if [ "$USE_EXTERNAL_DOCKER" = "false" ]; then
 
     # Isolated non-overlapping subnet to avoid collision with host bridge
     # The long shutdown timeout gives servers time to save when an update stops the daemon
-    DOCKERD_FLAGS="--bip=172.28.0.1/16 --shutdown-timeout=60"
+    # The log limit is for containers that don't set their own (server_hardening.py sets the servers')
+    DOCKERD_FLAGS="--bip=172.28.0.1/16 --shutdown-timeout=60 --log-driver=json-file --log-opt=max-size=10m --log-opt=max-file=3"
     DOCKER_READY=false
 
     for DRIVER in $DRIVERS; do
