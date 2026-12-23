@@ -6373,6 +6373,7 @@ export default function App() {
 
                         {editTab === "backups" && selectedId && (
                            <BackupsPanel
+                              modText={modText}
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}

@@ -253,6 +253,15 @@ class EndpointTests(unittest.TestCase):
             target.start()
             self.addCleanup(target.stop)
 
+    def test_snapshot_reasons_say_plugins_on_plugin_servers(self):
+        for server_type, word in (("PAPER", "plugins"), ("FABRIC", "mods")):
+            with self.subTest(type=server_type):
+                old, new = ({"TYPE": server_type, "MODRINTH_PROJECTS": ids} for ids in ("a", "a,b"))
+                self.assertEqual(self.main.describe_update(old, new), f"Before changing {word}")
+                with open(os.path.join(self.path, "docker-compose.yml"), "w") as f:
+                    f.write(json.dumps({"services": {"mc": {"environment": [f"TYPE={server_type}"]}}}))
+                self.assertEqual(self.main.before_changing_mods("pack"), f"Before changing {word}")
+
     def test_suggestions_for_a_crash_report(self):
         info = self.main.mod_rollback_suggestions("pack", ["sodium-0.6.jar"], time_after(self.snapshot))
         [s] = info["suggestions"]

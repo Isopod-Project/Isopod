@@ -4567,7 +4567,14 @@ def describe_update(old_env: dict, new_env: dict) -> Optional[str]:
         label = UPDATE_ENV_KEYS.get(key, "CurseForge settings")
         if label not in labels:
             labels.append(label)
+    if is_plugin_server(new_env.get("TYPE")):
+        labels = ["plugins" if label == "mods" else label for label in labels]
     return "Before changing " + ", ".join(labels)
+
+def before_changing_mods(instance_id: str) -> str:
+    """The reason of a snapshot, in the words of the server's kind."""
+    env = read_compose_env(get_instance_path(instance_id))
+    return "Before changing " + ("plugins" if is_plugin_server(env.get("TYPE")) else "mods")
 
 def take_pre_update_snapshot(path: str, reason: str, fresh: bool = False, requested: bool = False) -> Optional[dict]:
     """Snapshot the instance before an update, unless snapshots are off or one was just taken.
@@ -5921,7 +5928,7 @@ class ToggleModRequest(BaseModel):
 def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
     """Toggle a mod between enabled (.jar) and disabled (.jar.disabled) state."""
     mods_dir = get_instance_mods_dir(instance_id)
-    take_pre_update_snapshot(get_instance_path(instance_id), "Before changing mods")
+    take_pre_update_snapshot(get_instance_path(instance_id), before_changing_mods(instance_id))
     target_file = None
     new_filename = None
 
@@ -6047,7 +6054,7 @@ class DeleteModRequest(BaseModel):
 def delete_instance_mod(instance_id: str, req: DeleteModRequest):
     """Delete a mod file from an instance and remove it from compose configuration."""
     mods_dir = get_instance_mods_dir(instance_id)
-    take_pre_update_snapshot(get_instance_path(instance_id), "Before changing mods")
+    take_pre_update_snapshot(get_instance_path(instance_id), before_changing_mods(instance_id))
     deleted = False
 
     # Check file
@@ -6131,7 +6138,7 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     dest_path = mod_file_path(mods_dir, filename)
     if not dest_path or os.path.isdir(dest_path):
         raise HTTPException(status_code=400, detail="Invalid file name")
-    await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), "Before changing mods")
+    await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), before_changing_mods(instance_id))
 
     # Stream into a bounded temp file first so oversized or failed uploads never leave partial jars (#222)
     tmp_path = content_limits._part_path(dest_path)

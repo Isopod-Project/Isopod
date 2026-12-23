@@ -107,6 +107,11 @@ test.describe("Plugin server types in the Edit window", () => {
       await expect(page.getByText(`No ${one.toLowerCase()}s found matching your query and filters.`)).toBeVisible()
       await expect(wrong).toHaveCount(0)
 
+      await page.getByRole("button", { name: "Backups", exact: true }).click()
+      await expect(page.getByText(`Taken automatically before you change the Minecraft version, loader, or ${one.toLowerCase()}s.`)).toBeVisible()
+      await expect(wrong).toHaveCount(0)
+
+      await page.getByRole("button", { name: `${one}s`, exact: true }).click()
       await page.getByRole("button", { name: `Back to ${one}s` }).click()
       const opened = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === folder)
       await page.getByRole("button", { name: "View Folder" }).click()
