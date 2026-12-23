@@ -195,6 +195,25 @@ class ResourcePackTests(ServerCase):
         self.assertEqual(main.read_compose_env(self.path)["RESOURCE_PACK"], "https://packs.test/new.zip")
         self.assertEqual(self.start()[1], [])
 
+    def test_a_server_on_the_latest_version_keeps_its_bundle_until_the_next_release(self):
+        self.modrinth("nice", pack("nice"), pack("nice"), "zip")
+        for version in ("LATEST", "SNAPSHOT", None):
+            with self.subTest(version):
+                self.write_env(TYPE="FABRIC", RESOURCE_PACKS_MODRINTH="nice", **({"VERSION": version} if version else {}))
+                releases = mock.AsyncMock(return_value={"latest": {"release": "26.4.1"}})
+                with mock.patch.object(main, "get_mc_versions", new=releases):
+                    self.assertEqual(len(self.start()[1]), 1)
+                    self.assertEqual(main.read_compose_env(self.path)["RESOURCE_PACK"], "https://packs.test/new.zip")
+                    self.assertEqual(self.start(), ({"message": "Started"}, []))
+                    releases.side_effect = OSError("offline")
+                    self.assertEqual(self.start(), ({"message": "Started"}, []))
+                    releases.side_effect, releases.return_value = None, {"latest": {"release": "26.5"}}
+                    self.assertEqual(len(self.start()[1]), 0 if version == "SNAPSHOT" else 1)
+                    releases.reset_mock()
+                    self.write_env(TYPE="FABRIC")
+                    self.start()
+                    releases.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
