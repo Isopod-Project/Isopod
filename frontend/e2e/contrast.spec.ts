@@ -85,7 +85,7 @@ for (const theme of ["Dark", "Light"]) {
       await page.locator("aside").getByRole("button", { name: "Edit" }).click()
       const found: string[] = []
       for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Plugins", "Resource Packs", "Configuration", "User Management", "Console"]) {
-        await button(page, name).click()
+        await button(page, name).last().click() // Files is in the side panel too
         await expect(page.getByText(/^Loading/)).toHaveCount(0)
         found.push(...await unreadable(page, name))
       }
@@ -147,7 +147,7 @@ for (const theme of ["Dark", "Light"]) {
         found.push(...await unreadable(page, `hovered ${name}`))
       }
       await aside.getByRole("button", { name: "Edit" }).click()
-      await button(page, "Files").click()
+      await button(page, "Files").last().click()
       const file = page.locator("div.grid.grid-cols-12").filter({ hasText: "server.properties" })
       await file.click()
       await file.getByText("VIEW").hover()
