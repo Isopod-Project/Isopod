@@ -148,10 +148,15 @@ interface PendingSnapshot {
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
 const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
+/** For texts about mods: on a plugin server, says plugins instead. Leaves the ${values} alone. */
+const modTextFor = (isPluginServer: boolean) => (strings: TemplateStringsArray, ...values: (string | number)[]) =>
+   String.raw({ raw: isPluginServer ? strings.map(s => s.replace(/\bmod(s?)\b/g, "plugin$1").replace(/\bMod(s?)\b/g, "Plugin$1")) : strings }, ...values);
+type ModText = ReturnType<typeof modTextFor>;
+
 /** The mods a sync couldn't download and why, one per line. Empty if there were none. */
-const failedDownloads = (sync: { failed?: string[]; reasons?: Record<string, string> }) => sync.failed?.length
+const failedDownloads = (sync: { failed?: string[]; reasons?: Record<string, string> }, modText: ModText) => sync.failed?.length
    ? ["Couldn't download:", ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || "no reason given"}`),
-      "The server tries to download missing mods that are enabled itself when it starts."].join("\n")
+      modText`The server tries to download missing mods that are enabled itself when it starts.`].join("\n")
    : "";
 const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
 const NEW_GROUP_OPTION = "+ New Group...";
@@ -1717,14 +1722,14 @@ export default function App() {
          await fetchInstanceMods(selectedId, true);
          void refreshFiles();
 
-         const notDownloaded = failedDownloads(saved);
+         const notDownloaded = failedDownloads(saved, modText);
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
             // The restart can show a message too, and there's only room for one at a time
             await handleRestart(selectedId);
-            if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, "Some Mods Weren't Downloaded");
+            if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`);
          } else if (notDownloaded) {
-            await showAlert(`Changes saved.\n${notDownloaded}`, "Some Mods Weren't Downloaded");
+            await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`);
             fetchStatus(selectedId);
          } else {
             await showAlert(
@@ -2331,30 +2336,34 @@ export default function App() {
       setIsInstanceModsLoading(true);
       try {
          const res = await fetch(`/api/instances/${selectedId}/mods/sync`, { method: "POST" });
-         if (!res.ok) throw await responseError(res, "Failed to sync mods");
+         if (!res.ok) throw await responseError(res, modText`Failed to sync mods`);
          const data = await res.json();
          await fetchInstanceMods(selectedId);
          const downloaded: string[] = data.downloaded || [];
-         const failed = failedDownloads(data);
+         const failed = failedDownloads(data, modText);
          const lines = [];
-         if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing mod${downloaded.length === 1 ? "" : "s"}: ${downloaded.join(", ")}.`);
+         if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing ${downloaded.length === 1 ? modText`mod` : modText`mods`}: ${downloaded.join(", ")}.`);
          if (failed) lines.push(failed);
-         await showAlert(lines.length ? lines.join("\n") : "All configured mods are already installed.", failed ? "Mod Sync Incomplete" : "Mod Sync");
+         await showAlert(lines.length ? lines.join("\n") : modText`All configured mods are already installed.`, failed ? modText`Mod Sync Incomplete` : modText`Mod Sync`);
       } catch (e) {
          console.error("Error syncing mods", e);
-         await showAlert(`Could not check mods: ${errorMessage(e)}`, "Mod Sync Failed");
+         await showAlert(modText`Could not check mods: ${errorMessage(e)}`, modText`Mod Sync Failed`);
       } finally {
          if (selectedIdRef.current === selectedId) setIsInstanceModsLoading(false);
       }
    };
 
    const loaderVersionKey = (type?: string) => LOADER_VERSION_ENV[(type || "").toUpperCase()] || "LOADER_VERSION";
-   const isPluginServer = PLUGIN_SERVER_TYPES.includes((config.environment?.["TYPE"] || "").toUpperCase());
+   // As saved, because that's whose files the Mods tab changes. Until the settings are loaded, the status says it.
+   const savedType = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.["TYPE"] || "" : "", [originalConfig]);
+   const serverType = (configLoaded ? savedType : selectedId && statuses[selectedId]?.type) || "";
+   const isPluginServer = PLUGIN_SERVER_TYPES.includes(serverType.toUpperCase());
+   const modText = modTextFor(isPluginServer);
    // Only jars on disk are installed; configured, modpack and in-flight mods download on start
    const installedModCount = instanceMods.filter(m => m.source === "file").length;
    const pendingModCount = instanceMods.length - installedModCount;
    // Bedrock servers have no mods, resource pack bundling, or Java player management, and name some world settings differently
-   const editingBedrock = isBedrockType(config.environment?.["TYPE"]);
+   const editingBedrock = isBedrockType(serverType);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
    const worldEnv = editingBedrock ? { seed: "LEVEL_SEED" } : { seed: "SEED" };
@@ -2456,8 +2465,8 @@ export default function App() {
    const deleteMods = async (mods: InstanceModItem[]) => {
       if (!selectedId || mods.length === 0) return;
       const confirmed = mods.length === 1
-         ? await showConfirm(`Are you sure you want to remove "${mods[0].name}"? This will delete the mod file.`, "Remove Mod")
-         : await showConfirm(`Are you sure you want to remove ${mods.length} mods? This will delete their mod files.`, "Remove Mods");
+         ? await showConfirm(modText`Are you sure you want to remove "${mods[0].name}"? This will delete the mod file.`, modText`Remove Mod`)
+         : await showConfirm(modText`Are you sure you want to remove ${mods.length} mods? This will delete their mod files.`, modText`Remove Mods`);
       if (!confirmed) return;
 
       const removed: InstanceModItem[] = [];
@@ -2511,10 +2520,10 @@ export default function App() {
             throw new Error(errData.detail || "Upload failed");
          }
          await fetchInstanceMods(selectedId);
-         await showAlert(`Mod "${file.name}" uploaded successfully!`, "Mod Added");
+         await showAlert(modText`Mod "${file.name}" uploaded successfully!`, modText`Mod Added`);
       } catch (e: any) {
          console.error("Upload error", e);
-         await showAlert("Failed to upload mod: " + e.message, "Upload Error");
+         await showAlert(modText`Failed to upload mod: ${e.message}`, "Upload Error");
       } finally {
          if (modFileInputRef.current) {
             modFileInputRef.current.value = "";
@@ -2524,14 +2533,14 @@ export default function App() {
 
    const exportModsList = () => {
       if (instanceMods.length === 0) {
-         showAlert("No mods installed to export.", "Export List");
+         showAlert(modText`No mods installed to export.`, "Export List");
          return;
       }
       const text = instanceMods
          .map(m => `${m.name} (${m.version || 'unknown'}) [${m.enabled ? 'Enabled' : 'Disabled'}]`)
          .join('\n');
       navigator.clipboard.writeText(text);
-      showAlert(`Copied list of ${instanceMods.length} mods to clipboard!`, "Export List");
+      showAlert(instanceMods.length === 1 ? modText`Copied a list of 1 mod to the clipboard.` : modText`Copied a list of ${instanceMods.length} mods to the clipboard.`, "Export List");
    };
 
    const filteredInstanceMods = useMemo(() => {
@@ -2899,12 +2908,12 @@ export default function App() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ...saved, environment: addIds(saved.environment || {}) })
          });
-         if (!putRes.ok) throw await responseError(putRes, "Failed to install mod");
+         if (!putRes.ok) throw await responseError(putRes, modText`Failed to install mod`);
          const data = await putRes.json().catch(() => ({}));
          applySavedEnv(id, addIds);
          fetchStatus(id);
-         const failed = failedDownloads(data);
-         if (failed) await showAlert(`Added to the server.\n${failed}`, "Mod Download Incomplete");
+         const failed = failedDownloads(data, modText);
+         if (failed) await showAlert(`Added to the server.\n${failed}`, modText`Mod Download Incomplete`);
       } catch (e) {
          console.error("Error installing mod", e);
          await showAlert(`Could not install ${res.name || res.id}: ${errorMessage(e)}`, "Install Failed");
@@ -5149,7 +5158,7 @@ export default function App() {
                      <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-line bg-raised overflow-x-auto overflow-y-hidden">
                         {[
                            { tab: "logs", label: "Console", Icon: Terminal },
-                           { tab: "mods", label: editingBedrock ? "Add-ons" : "Mods", Icon: Box },
+                           { tab: "mods", label: editingBedrock ? "Add-ons" : modText`Mods`, Icon: Box },
                            { tab: "files", label: "Files", Icon: Folder },
                            { tab: "properties", label: "Server Settings", Icon: Settings },
                            { tab: "backups", label: "Backups", Icon: Archive },
@@ -5302,7 +5311,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Box className="w-4 h-4" />
-                              {editingBedrock ? "Add-ons" : "Mods"}
+                              {editingBedrock ? "Add-ons" : modText`Mods`}
                            </button>
                            {!!config.environment?.["MODRINTH_MODPACK"] && (
                            <button
@@ -6214,7 +6223,7 @@ export default function App() {
                                     <h3 className="text-xl font-bold mb-2 flex items-center gap-2">
                                        <Cpu className="text-accent-text" /> Mod Loader
                                     </h3>
-                                    <p className="text-muted text-sm">Choose how Minecraft should load its mods. Vanilla has no mod support.</p>
+                                    <p className="text-muted text-sm">Choose what runs this server: a mod loader, or a server for plugins. Vanilla has neither.</p>
                                  </div>
 
                                  <div className="grid grid-cols-2 gap-4">
@@ -6256,7 +6265,7 @@ export default function App() {
                                     <>
                                        <div className="bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn">
                                           <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-                                          <p>Warning: Changing the mod loader type or version may cause existing mods to stop loading or fail to start. Ensure your mods are compatible with the selected loader and version.</p>
+                                          <p>Warning: Changing the loader or its version can stop your mods or plugins from working. Check first that they support the new one.</p>
                                        </div>
 
                                        {config.environment["TYPE"] === "FOLIA" && (
@@ -6360,6 +6369,7 @@ export default function App() {
 
                         {editTab === "backups" && selectedId && (
                            <BackupsPanel
+                              modText={modText}
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
@@ -6490,13 +6500,13 @@ export default function App() {
                                     {/* Top Header */}
                                     <div className="px-5 py-3 border-b border-line-soft bg-surface flex items-center justify-between">
                                        <h3 className="text-base font-bold text-strong flex items-center gap-2">
-                                          {isPluginServer ? "Plugins" : "Mods"} ({installedModCount} installed{pendingModCount > 0 ? `, ${pendingModCount} pending` : ""})
+                                          {modText`Mods`} ({installedModCount} installed{pendingModCount > 0 ? `, ${pendingModCount} pending` : ""})
                                           {isInstanceModsLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" />}
                                           <span className="text-[11px] font-normal text-faint">Changes here apply right away; no need to Save.</span>
                                        </h3>
                                        {selectedMods.length > 1 && (
                                           <div className="flex items-center gap-2 text-xs" data-testid="mod-selection-count">
-                                             <span className="font-semibold text-accent-text">{selectedMods.length} mods selected</span>
+                                             <span className="font-semibold text-accent-text">{modText`${selectedMods.length} mods selected`}</span>
                                              <button
                                                 onClick={clearModSelection}
                                                 className="text-faint hover:text-strong transition-colors"
@@ -6531,8 +6541,8 @@ export default function App() {
                                                       <tr>
                                                          <td colSpan={5} className="py-16 text-center text-faint italic text-xs">
                                                             {instanceMods.length === 0
-                                                               ? 'No mods installed. Click "Download Mods" or "Add File" to install mods.'
-                                                               : 'No mods match your search filter.'}
+                                                               ? modText`No mods installed. Click "Download Mods" or "Add File" to install mods.`
+                                                               : modText`No mods match your search filter.`}
                                                          </td>
                                                       </tr>
                                                    ) : (
@@ -6664,7 +6674,7 @@ export default function App() {
                                              onClick={() => setModListView("search")}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
-                                             {isPluginServer ? "Download Plugins" : "Download Mods"}
+                                             {modText`Download Mods`}
                                           </button>
 
                                           <button
@@ -6729,7 +6739,7 @@ export default function App() {
                                           <button
                                              disabled={!selectedModHomepage}
                                              onClick={() => openModHomepage(selectedModHomepage)}
-                                             title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
+                                             title={selectedMod && !selectedModHomepage ? modText`No valid HTTP/HTTPS homepage URL for this mod` : undefined}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedModHomepage
                                                    ? 'bg-raised hover:bg-hover text-body border border-line'
                                                    : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
@@ -6750,7 +6760,7 @@ export default function App() {
                                           <button
                                              onClick={() => {
                                                 setEditTab("files");
-                                                fetchFileList(selectedId, "data/mods");
+                                                fetchFileList(selectedId, isPluginServer ? "data/plugins" : "data/mods");
                                              }}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
@@ -6777,13 +6787,13 @@ export default function App() {
                                           onClick={() => setModListView("list")}
                                           className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-hover text-soft hover:text-strong rounded border border-line transition-colors text-xs font-semibold"
                                        >
-                                          <ArrowLeft className="w-4 h-4" /> Back to Mods
+                                          <ArrowLeft className="w-4 h-4" /> {modText`Back to Mods`}
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
-                                          Mod Search
+                                          {modText`Mod Search`}
                                           {isModSearching && <RefreshCw className="w-4 h-4 animate-spin text-accent-text" />}
                                        </h3>
-                                       <div className="ml-auto flex rounded border border-line overflow-hidden" role="group" aria-label="Mod source">
+                                       <div className="ml-auto flex rounded border border-line overflow-hidden" role="group" aria-label={modText`Mod source`}>
                                           {MOD_PROVIDERS.map(p => (
                                              <button
                                                 key={p.id}
@@ -6810,7 +6820,7 @@ export default function App() {
                                              <input
                                                 type="text"
                                                 className="w-full bg-inset border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm transition-all"
-                                                placeholder="Search for mods..."
+                                                placeholder={modText`Search for mods...`}
                                                 value={modSearchQuery}
                                                 onChange={(e) => setModSearchQuery(e.target.value)}
                                                 onKeyDown={(e) => e.key === 'Enter' && handleModSearch()}
@@ -6859,14 +6869,14 @@ export default function App() {
                                           {modSearchResults.length === 0 ? (
                                              <div className="flex flex-col items-center justify-center p-12 text-faint">
                                                 <Search className="w-12 h-12 mb-3" />
-                                                <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? "No mods found matching your query and filters." : "Search for something above!"}</p>
+                                                <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? modText`No mods found matching your query and filters.` : "Search for something above!"}</p>
                                              </div>
                                           ) : (
                                              modSearchResults.map((res) => {
                                                 const envKey = MOD_ENV_KEYS[modSearchProvider].enabled;
                                                 const currentList: string = config.environment[envKey] || "";
                                                 const isAdded = currentList.split(',').map(s => envModId(s.trim()).toLowerCase()).includes(res.id.toLowerCase()) || instanceMods.some(m => m.id.toLowerCase() === res.id.toLowerCase());
-                                                const blockedReason = res.downloadable === false ? "The author only allows downloads through the CurseForge app, so Isopod can't install this mod." : undefined;
+                                                const blockedReason = res.downloadable === false ? modText`The author only allows downloads through the CurseForge app, so Isopod can't install this mod.` : undefined;
 
                                                 return (
                                                    <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-line bg-surface hover:bg-hover-soft transition-colors group">
@@ -6916,7 +6926,7 @@ export default function App() {
                                                                   </button>
                                                                   <button
                                                                      onClick={() => addWithDependencies(res, modSearchProvider)}
-                                                                     title="Also installs every mod this one requires"
+                                                                     title={modText`Also installs every mod this one requires`}
                                                                      className="flex items-center gap-1.5 px-3 py-1 bg-accent-line/10 hover:bg-accent text-accent-text hover:text-on-solid rounded border border-accent-line/30 transition-all text-[11px] font-bold"
                                                                   >
                                                                      <RefreshCw className="w-3 h-3" /> Add with Deps
@@ -8000,7 +8010,7 @@ export default function App() {
                               <div className="max-w-4xl w-full mx-auto">
                                  <div className="flex items-center gap-3 mb-6">
                                     <Settings className="w-6 h-6 text-accent-text" />
-                                    <h3 className="text-xl font-bold">Advanced: RAW Environment</h3>
+                                    <h3 className="text-xl font-bold">Configuration</h3>
                                  </div>
 
                                  <div className="space-y-6">
@@ -8090,9 +8100,12 @@ export default function App() {
                                        </div>
                                     )}
 
-                                    <div className="bg-surface border border-line rounded-lg overflow-hidden">
-                                       <div className="px-4 py-2.5 bg-raised border-b border-line flex justify-between items-center">
-                                          <span className="text-xs font-bold text-muted uppercase">Environment Variables</span>
+                                    <section aria-labelledby="environment-heading" className="bg-surface border border-line rounded-lg overflow-hidden">
+                                       <div className="px-4 py-2.5 bg-raised border-b border-line space-y-1">
+                                          <h4 id="environment-heading" className="text-sm font-bold text-strong">Advanced: environment variables</h4>
+                                          <p className="text-xs text-muted">
+                                             The values the server's container starts with. Wrong ones can keep it from starting, so use the other tabs where they have the setting.
+                                          </p>
                                        </div>
                                        <div className="p-4 space-y-3">
                                           {Object.entries(config.environment).map(([k, v]) => (
@@ -8116,19 +8129,7 @@ export default function App() {
                                              </div>
                                           ))}
                                        </div>
-                                    </div>
-
-
-
-                                    <div className="bg-danger/10 border border-danger/30 p-4 rounded-lg">
-                                       <div className="flex items-center gap-2 text-danger mb-2 font-bold text-sm">
-                                          <AlertCircle className="w-4 h-4" /> Hard Reset
-                                       </div>
-                                       <p className="text-xs text-faint mb-3 leading-relaxed">
-                                          Manually editing the environment variables can cause the container to fail if invalid values are provided.
-                                          It is recommended to use the dedicated tabs for Versions, Loaders, and Mods.
-                                       </p>
-                                    </div>
+                                    </section>
                                  </div>
                               </div>
                            </div>
@@ -8340,8 +8341,8 @@ export default function App() {
                               {updateLoader && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
                            <div className="flex-1">
-                              <p className="text-sm font-bold text-body">Automatically update Mod Loader</p>
-                              <p className="text-xs text-faint">Pick the latest recommended loader for {pendingVersion}</p>
+                              <p className="text-sm font-bold text-body">{isPluginServer ? "Automatically update the server software" : "Automatically update the mod loader"}</p>
+                              <p className="text-xs text-faint">Pick the latest recommended {isPluginServer ? "build" : "loader"} for {pendingVersion}</p>
                            </div>
                         </div>
 
@@ -8350,8 +8351,8 @@ export default function App() {
                               {updateMods && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
                            <div className="flex-1">
-                              <p className="text-sm font-bold text-body">Verify & Disable incompatible Mods</p>
-                              <p className="text-xs text-faint">Check compatibility and keep only working mods.</p>
+                              <p className="text-sm font-bold text-body">{modText`Disable incompatible mods`}</p>
+                              <p className="text-xs text-faint">{modText`Check compatibility and keep only working mods.`}</p>
                            </div>
                         </div>
                      </div>
@@ -8359,7 +8360,7 @@ export default function App() {
                      {isCheckingCompatibility ? (
                         <div className="flex flex-col items-center justify-center p-8 bg-surface border border-dashed border-line rounded-lg gap-3">
                            <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
-                           <p className="text-sm text-muted font-medium">Checking mod compatibility with {pendingVersion}...</p>
+                           <p className="text-sm text-muted font-medium">{modText`Checking mod compatibility with ${pendingVersion}...`}</p>
                         </div>
                      ) : (
                         <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
@@ -8367,11 +8368,11 @@ export default function App() {
                               <div role="alert" className="p-5 bg-warn/10 border border-warn/30 rounded-lg space-y-3">
                                  <div className="flex items-center gap-2 text-warn text-warn font-bold">
                                     <AlertCircle className="w-5 h-5 shrink-0" />
-                                    <span>{compatibilityError ? "Couldn't check mod compatibility" : `Couldn't check ${compatibility.unchecked.length} of your mods`}</span>
+                                    <span>{compatibilityError ? modText`Couldn't check mod compatibility` : modText`Couldn't check ${compatibility.unchecked.length} of your mods`}</span>
                                  </div>
                                  <p className="text-xs text-muted leading-relaxed break-words">
                                     {compatibilityError && <>{compatibilityError.replace(/\.$/, "")}. </>}
-                                    If you continue, {compatibilityError ? "all your mods" : "these mods"} are kept, but they may not work on {pendingVersion}.
+                                    If you continue, {compatibilityError ? modText`all your mods` : modText`these mods`} are kept, but they may not work on {pendingVersion}.
                                  </p>
                                  {compatibility.unchecked.length > 0 && (
                                     <div className="flex flex-wrap gap-2">
@@ -8390,10 +8391,10 @@ export default function App() {
                               <div className="p-5 bg-danger/10 border border-danger/30 rounded-lg space-y-3 shadow-[0_0_20px_rgba(239,68,68,0.1)]">
                                  <div className="flex items-center gap-2 text-danger font-bold">
                                     <AlertCircle className="w-5 h-5" />
-                                    <span>{compatibility.incompatible.length} Mods are INCOMPATIBLE!</span>
+                                    <span>{compatibility.incompatible.length === 1 ? modText`1 mod is incompatible` : modText`${compatibility.incompatible.length} mods are incompatible`}</span>
                                  </div>
                                  <p className="text-xs text-muted leading-relaxed">
-                                    The following mods don't seem to have a version for <span className="font-bold text-strong">{pendingVersion}</span> yet.
+                                    {modText`These mods don't seem to have a version for`} <span className="font-bold text-strong">{pendingVersion}</span> yet.
                                     If you proceed, they will be <span className="text-danger font-bold uppercase underline">automatically disabled</span> to prevent server crashes.
                                  </p>
                                  <div className="flex flex-wrap gap-2 pt-2">
@@ -8409,12 +8410,12 @@ export default function App() {
                            {compatibility.compatible.length > 0 && (
                               <div className="flex items-center gap-2 text-ok text-xs font-bold px-1">
                                  <Check className="w-4 h-4" />
-                                 <span>{compatibility.compatible.length} Mods verified compatible.</span>
+                                 <span>{compatibility.compatible.length === 1 ? modText`1 mod is compatible` : modText`${compatibility.compatible.length} mods are compatible`}</span>
                               </div>
                            )}
 
                            {compatibility.incompatible.length === 0 && compatibility.compatible.length === 0 && !compatibilityUnknown && updateMods && (
-                              <p className="text-xs text-faint italic text-center py-4">No mods detected to check compatibility for.</p>
+                              <p className="text-xs text-faint italic text-center py-4">{modText`No mods to check.`}</p>
                            )}
                         </div>
                      )}
@@ -9038,7 +9039,7 @@ export default function App() {
                onClick={(e) => e.stopPropagation()}
             >
                <div className="px-3 py-1.5 text-[10px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1">
-                  {selectedMods.length} {selectedMods.length === 1 ? "mod" : "mods"} selected
+                  {selectedMods.length} {selectedMods.length === 1 ? modText`mod` : modText`mods`} selected
                </div>
                <button
                   disabled={selectedDisabledMods.length === 0}
@@ -9074,7 +9075,7 @@ export default function App() {
                      openModHomepage(selectedModHomepage);
                      setModContextMenu(null);
                   }}
-                  title={selectedMod && !selectedModHomepage ? "No valid HTTP/HTTPS homepage URL for this mod" : undefined}
+                  title={selectedMod && !selectedModHomepage ? modText`No valid HTTP/HTTPS homepage URL for this mod` : undefined}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedModHomepage
                      ? 'hover:bg-accent hover:text-on-solid'
                      : 'text-faint cursor-not-allowed'}`}
