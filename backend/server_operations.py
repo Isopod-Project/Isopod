@@ -172,12 +172,21 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (), alo
             op.raise_if_cancelled()
         if kind in ("stop", "kill"):
             _stop_requests[key] = _stop_requests.get(key, 0) + 1
+        # Stop during a restart that's still stopping: that goes on, and the server stays stopped after it
+        stopping = _active.get(key) if kind == "stop" and key in _restarting else None
+        if stopping and stopping.kind == "stop":
+            _restarting.discard(key)
+            deadline = time.monotonic() + STOP_TIMEOUT
+        else:
+            stopping = None
         while others := [o for o in [_active.get(key), *_copies.get(key, [])] if o and o.kind not in alongside]:
             left = deadline - time.monotonic()
             for other in others:
-                if other.kind not in interrupts or left <= 0:
+                if (other.kind not in interrupts and other is not stopping) or left <= 0:
                     raise HTTPException(status_code=409, detail=_BUSY[other.kind])
             for other in others:
+                if other is stopping:
+                    continue
                 other.cancel()
                 op.interrupted.add(other.kind)
             _changed.wait(left)

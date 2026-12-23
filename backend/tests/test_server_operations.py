@@ -374,6 +374,28 @@ class RestartTests(ServerCase):
         self.assertRegex(caught.exception.detail, "stopped but did not start again.*port is taken")
         self.assertFalse(server_operations.is_restarting(self.path))
 
+    def test_any_other_error_says_that_too(self):
+        self.stopped.set()
+        with mock.patch.object(main, "repair_install_settings", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.restart_instance("one"))
+        self.assertRegex(caught.exception.detail, "stopped but did not start again.*No space left")
+
+    def test_stop_while_it_is_stopping_works_and_the_server_stays_stopped(self):
+        async def scenario():
+            request = await self.begin()
+            stop = asyncio.create_task(asyncio.to_thread(main.stop_instance, "one"))
+            while server_operations.is_restarting(self.path):
+                await asyncio.sleep(0.01)
+            self.assertFalse(stop.done())
+            self.stopped.set()
+            with self.assertRaises(HTTPException) as caught:
+                await request
+            self.assertIn(server_operations.INTERRUPTED_HEADER, caught.exception.headers)
+            return await stop
+        self.assertEqual(asyncio.run(asyncio.wait_for(scenario(), 10)), {"message": "Stopped"})
+        self.assertEqual(self.calls, ["down", "down"])
+
     def test_force_kill_calls_it_off_and_the_server_stays_stopped(self):
         async def scenario():
             request = await self.begin()
