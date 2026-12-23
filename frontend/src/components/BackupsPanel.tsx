@@ -79,7 +79,7 @@ export function BackupFailedBadge({ failure }: { failure?: BackupFailure | null 
    if (!failure) return null;
    const when = failure.time ? ` on ${formatTime(failure.time)}` : "";
    return (
-      <span className="mt-1 flex items-center gap-1 text-[10px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The scheduled backup${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The scheduled backup${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
          <AlertTriangle className="w-3 h-3" />
          Backup Failed
       </span>

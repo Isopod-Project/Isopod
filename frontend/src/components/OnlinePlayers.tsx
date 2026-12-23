@@ -36,7 +36,7 @@ const isOnline = (list: PlayerList | undefined, name: string) =>
 export function PlayerCount({ list }: { list: PlayerList | undefined }) {
    if (!list?.available) return null;
    return (
-      <span className="text-[10px] text-faint font-mono flex items-center gap-1" title={list.players.join(", ") || "No players online"} data-testid="player-count">
+      <span className="text-[11px] text-faint font-mono flex items-center gap-1" title={list.players.join(", ") || "No players online"} data-testid="player-count">
          <Users className="w-2.5 h-2.5" /> {list.online}/{list.max}
       </span>
    );
@@ -76,7 +76,7 @@ export function OnlinePlayers({ instanceId, list, onChanged, readOnly, ...dialog
    return (
       <div className="w-full mt-3 px-4" data-testid="online-players">
          <div className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-1.5 shadow-inner">
-            <div className="flex justify-between text-[10px] text-muted font-mono">
+            <div className="flex justify-between text-[11px] text-muted font-mono">
                <span className="flex items-center gap-1"><Users className="w-3 h-3" /> Players <HelpButton topic="online-players" iconClassName="w-3 h-3" /></span>
                <span>{list.online}/{list.max}</span>
             </div>
@@ -196,7 +196,7 @@ export function PlayerRowActions({ instanceId, name, list, ready, banned, onChan
 export function BannedBadge({ banned }: { banned: boolean }) {
    if (!banned) return null;
    return (
-      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-danger/15 border border-danger/40 text-danger" data-testid="user-banned">
+      <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-danger/15 border border-danger/40 text-danger" data-testid="user-banned">
          BANNED
       </span>
    );
@@ -206,7 +206,7 @@ export function BannedBadge({ banned }: { banned: boolean }) {
 export function OnlineBadge({ list, name }: { list: PlayerList | undefined; name: string }) {
    if (!isOnline(list, name)) return null;
    return (
-      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-ok/15 border border-ok/40 text-ok" data-testid="user-online">
+      <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-ok/15 border border-ok/40 text-ok" data-testid="user-online">
          ONLINE
       </span>
    );
@@ -246,7 +246,7 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                      />
                      <div className="flex flex-col min-w-0 flex-1">
                         <span className="text-sm font-bold text-body truncate" title={b.name}>{b.name}</span>
-                        <span className="text-[10px] text-faint truncate">
+                        <span className="text-[11px] text-faint truncate">
                            {b.reason || "No reason given"}
                            {b.created ? ` · ${new Date(b.created.replace(" ", "T").replace(/ ([+-]\d{2})(\d{2})$/, "$1:$2")).toLocaleDateString()}` : ""}
                            {b.source && b.source !== "Server" && b.source !== "Rcon" ? ` · by ${b.source}` : ""}
@@ -256,7 +256,7 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                         type="button"
                         disabled={actions.busy}
                         onClick={() => actions.unban(b.name)}
-                        className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded text-[10px] font-bold border bg-ok/10 border-ok/40 text-ok hover:bg-ok/20 transition-all disabled:opacity-50"
+                        className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-bold border bg-ok/10 border-ok/40 text-ok hover:bg-ok/20 transition-all disabled:opacity-50"
                      >
                         <Undo2 className="w-3 h-3" /> Unban
                      </button>

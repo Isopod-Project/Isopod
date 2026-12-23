@@ -820,6 +820,7 @@ def read_instance_status(instance_id: str) -> dict:
     port = 25565
     bedrock_port = None
     server_type = "VANILLA"
+    modpack_loader = None
     last_online = None
     modpack_update = None
     try:
@@ -842,6 +843,8 @@ def read_instance_status(instance_id: str) -> dict:
                    env = env_dict
                version = env.get("VERSION", "Unknown") if isinstance(env, dict) else "Unknown"
                server_type = (env.get("TYPE") or "VANILLA").upper() if isinstance(env, dict) else "VANILLA"
+               if server_type == "MODRINTH":
+                   modpack_loader = env.get("ISOPOD_MODPACK_LOADER") or None
                
                # Extract port
                ports = mc_config.get("ports", [])
@@ -909,6 +912,8 @@ def read_instance_status(instance_id: str) -> dict:
         "backup_failure": backup_failure,
         "version": version,
         "type": server_type,
+        # What a Modrinth modpack runs on, if known
+        "modpack_loader": modpack_loader,
         "port": port,
         # UDP port Bedrock players join on (the game port itself on a Bedrock server); None without cross-play
         "bedrock_port": bedrock_port,

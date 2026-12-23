@@ -97,7 +97,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
                      key={m}
                      type="button"
                      onClick={() => onChange(m)}
-                     className={`px-2 py-1 rounded text-[10px] font-bold transition-all ${value === m ? "bg-accent text-on-solid" : "text-faint hover:text-strong"}`}
+                     className={`px-2 py-1 rounded text-[11px] font-bold transition-all ${value === m ? "bg-accent text-on-solid" : "text-faint hover:text-strong"}`}
                   >
                      {m}
                   </button>
@@ -107,7 +107,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
                <button
                   type="button"
                   onClick={() => onChange(advice.memory)}
-                  className="px-2 py-1 rounded text-[10px] font-bold border border-accent-line/40 text-accent-text hover:bg-accent-line/10"
+                  className="px-2 py-1 rounded text-[11px] font-bold border border-accent-line/40 text-accent-text hover:bg-accent-line/10"
                >
                   Use {advice.memory}
                </button>
@@ -115,18 +115,18 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
          </div>
          {warning && <p role="status" className="text-xs text-warn">{warning}</p>}
          {loading && (
-            <p className="text-[10px] text-faint flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Checking how much RAM this pack needs...</p>
+            <p className="text-[11px] text-faint flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Checking how much RAM this pack needs...</p>
          )}
          {!loading && advice && (
-            <p className={`text-[10px] flex items-start gap-1 ${advice.capped ? "text-warn" : "text-faint"}`}>
+            <p className={`text-[11px] flex items-start gap-1 ${advice.capped ? "text-warn" : "text-faint"}`}>
                <MemoryStick className="w-3 h-3 mt-px shrink-0" /> {adviceText(advice)}
             </p>
          )}
          {!loading && tooLittle && !advice?.capped && (
-            <p className="text-[10px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> Less than suggested. The server may run out of memory while loading mods.</p>
+            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> Less than suggested. The server may run out of memory while loading mods.</p>
          )}
          {!loading && overHost && (
-            <p className="text-[10px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((hostMemory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
+            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((hostMemory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
          )}
       </div>
    );
