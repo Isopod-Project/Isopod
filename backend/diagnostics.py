@@ -224,7 +224,7 @@ HIDDEN = "<hidden>"
 SECRET_NAME = r"(?:password|passwd|passphrase|secret|token|api[-_. ]?key|credential|webhook|private[-_. ]?key)"
 SECRET_NAME_RE = re.compile(SECRET_NAME, re.I)
 # Colours, which could also split what the rules look for
-_ANSI = re.compile(r"\x1b\[[0-9;]{0,40}[A-Za-z]")
+ANSI = re.compile(r"\x1b\[[0-9;]{0,40}[A-Za-z]")
 # Quotes, also in JSON that's in a string itself
 _QUOTE = r"""(?:\\{0,7}["'])"""
 # A quoted value ends at the same quote, with as many backslashes. Without one, the rest of the line goes.
@@ -288,7 +288,7 @@ def _is_public(address: str) -> bool:
 
 def redact(text: str, secrets: Iterable[str] = ()) -> str:
     """Take out passwords, keys and login data, and the public addresses of players and this network."""
-    text = _ANSI.sub("", text)
+    text = ANSI.sub("", text)
     for secret in sorted({s for s in secrets if s and len(s.encode("utf-8", "replace")) >= 4}, key=len, reverse=True):
         text = text.replace(secret, HIDDEN)
     for rule, replacement in _RULES:

@@ -42,6 +42,7 @@ import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./comp
 import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
 import { useCollapsedGroups } from "./lib/collapsedGroups";
+import { COPY_FAILED, copyText } from "./lib/clipboard";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
@@ -2720,7 +2721,7 @@ export default function App() {
       }
    };
 
-   const exportModsList = () => {
+   const exportModsList = async () => {
       if (instanceMods.length === 0) {
          showAlert(modText`No mods installed to export.`, "Export List", "info");
          return;
@@ -2728,7 +2729,13 @@ export default function App() {
       const text = instanceMods
          .map(m => `${m.name} (${m.version || 'unknown'}) [${m.enabled ? 'Enabled' : 'Disabled'}]`)
          .join('\n');
-      navigator.clipboard.writeText(text);
+      try {
+         await copyText(text);
+      } catch (err) {
+         console.error("Failed to copy the mods list:", err);
+         showAlert(COPY_FAILED, "Couldn't Copy");
+         return;
+      }
       showToast(instanceMods.length === 1 ? modText`Copied a list of 1 mod to the clipboard.` : modText`Copied a list of ${instanceMods.length} mods to the clipboard.`);
    };
 
@@ -3845,11 +3852,12 @@ export default function App() {
       const textToCopy = displayLogLines.join('\n') || logs;
       if (!textToCopy) return;
       try {
-         await navigator.clipboard.writeText(textToCopy);
+         await copyText(textToCopy);
          setLogCopied(true);
          setTimeout(() => setLogCopied(false), 2000);
       } catch (err) {
          console.error("Failed to copy logs:", err);
+         showAlert(COPY_FAILED, "Couldn't Copy");
       }
    };
 
@@ -3881,38 +3889,14 @@ export default function App() {
 
 
    const copyToClipboard = (text: string, id?: string) => {
-      // Robust copy to clipboard
-      const performCopy = () => {
-         if (navigator.clipboard && window.isSecureContext) {
-            return navigator.clipboard.writeText(text);
-         } else {
-            // Fallback for non-secure contexts
-            const textArea = document.createElement("textarea");
-            textArea.value = text;
-            textArea.style.position = "fixed";
-            textArea.style.left = "-9999px";
-            textArea.style.top = "0";
-            document.body.appendChild(textArea);
-            textArea.focus();
-            textArea.select();
-            try {
-               document.execCommand('copy');
-               return Promise.resolve();
-            } catch (err) {
-               return Promise.reject(err);
-            } finally {
-               document.body.removeChild(textArea);
-            }
-         }
-      };
-
-      performCopy().then(() => {
+      copyText(text).then(() => {
          if (id) {
             setCopiedId(id);
             setTimeout(() => setCopiedId(null), 1500);
          }
       }).catch(err => {
          console.error('Failed to copy: ', err);
+         showAlert(COPY_FAILED, "Couldn't Copy");
       });
    };
 

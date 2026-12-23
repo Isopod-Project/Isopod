@@ -46,6 +46,12 @@ async function saveAndConfirm(page: Page) {
 const selectWith = (page: Page, value: string) => page.locator("select").filter({ has: page.locator(`option[value="${value}"]`) })
 const logBox = (page: Page) => page.getByTestId("console-output")
 
+// As on http://<network address>. What's copied can then only be read while it's copied.
+const withoutClipboard = (page: Page) => page.evaluate(() => {
+  Object.defineProperty(navigator, "clipboard", { value: undefined })
+  document.addEventListener("copy", () => { (window as any).copied = (document.activeElement as HTMLTextAreaElement).value })
+})
+
 test.describe("Console tab", () => {
   test.beforeEach(async ({ page }) => {
     await page.route("**/api/instances/alpha/console/stream", (route) => route.fulfill(consoleStream("run1", "running", LOGS)))
@@ -59,6 +65,14 @@ test.describe("Console tab", () => {
     await expect(logBox(page)).toContainText("Preparing spawn area")
     await page.getByRole("button", { name: "Simplified" }).click()
     await expect(logBox(page)).not.toContainText("Preparing spawn area")
+  })
+
+  test("Copy works over plain HTTP, without navigator.clipboard", async ({ page }) => {
+    await expect(logBox(page)).toContainText("Alex joined the game")
+    await withoutClipboard(page)
+    await page.getByTitle("Copy log output to clipboard").click()
+    await expect(page.getByTitle("Copy log output to clipboard")).toHaveText("Copied")
+    expect(await page.evaluate(() => (window as any).copied)).toContain("Alex joined the game")
   })
 
   test("The logo stays above the log in both views and out of it", async ({ page }) => {
@@ -856,5 +870,12 @@ test.describe("Mods tab files", () => {
     await page.getByRole("button", { name: "Export List" }).click()
     await expect(page.getByText("Copied a list of 1 mod to the clipboard.")).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Apple Mod (1.0) [Enabled]")
+  })
+
+  test("Export List works over plain HTTP, without navigator.clipboard", async ({ page }) => {
+    await withoutClipboard(page)
+    await page.getByRole("button", { name: "Export List" }).click()
+    await expect(page.getByText("Copied a list of 1 mod to the clipboard.")).toBeVisible()
+    expect(await page.evaluate(() => (window as any).copied)).toBe("Apple Mod (1.0) [Enabled]")
   })
 })

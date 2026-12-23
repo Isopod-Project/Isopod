@@ -78,6 +78,49 @@ test.describe("Crash detection", () => {
     await expect(page.getByText("java.lang.OutOfMemoryError: Java heap space")).toBeVisible()
   })
 
+  for (const secure of [true, false]) {
+    test(`Copy logs copies the report and the last log lines ${secure ? "on localhost" : "over plain HTTP"}`, async ({ page, context, errors }) => {
+      if (secure) await context.grantPermissions(["clipboard-read", "clipboard-write"])
+      // What browsers do on http://<network address>; the text can then only be read as it's copied
+      else await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", { value: undefined })
+        document.addEventListener("copy", () => { (window as any).copied = (document.activeElement as HTMLTextAreaElement).value })
+      })
+      const copied = () => page.evaluate((secure) => secure ? navigator.clipboard.readText() : (window as any).copied, secure)
+      let body: unknown = { report: REPORT, log_tail: "[Server thread/ERROR]: Unexpected exception\n" }
+      await mockStatus(page, { is_running: false, is_ready: false, crash: { state: "crashed", exit_code: 1, oom_killed: false, time: 1792756800 } })
+      await page.route("**/api/instances/alpha/crash-report", (route) => route.fulfill({ json: body }))
+      await page.goto("/")
+      await page.getByRole("main").getByText("Alpha Server").click()
+      await page.getByRole("button", { name: "View Crash Report" }).click()
+
+      const copy = page.getByRole("button", { name: "Copy logs" })
+      await copy.click()
+      await expect(page.getByRole("button", { name: "Copied", exact: true })).toBeFocused()
+      expect((await copied()).replaceAll("\r\n", "\n")).toBe(`${REPORT.name}\n\n${REPORT.text}\n\nLast log lines:\n\n[Server thread/ERROR]: Unexpected exception\n`)
+
+      await expect(copy).toBeVisible()
+      body = { report: null, log_tail: "java.lang.OutOfMemoryError: Java heap space" }
+      await page.getByTitle("Load the newest crash report").click()
+      await expect(page.getByText("No crash report found")).toBeVisible()
+      await copy.click()
+      await expect.poll(async () => (await copied()).replaceAll("\r\n", "\n")).toBe("Last log lines:\n\njava.lang.OutOfMemoryError: Java heap space\n")
+
+      if (!secure) {
+        errors.expect(/Failed to copy the crash report/)
+        await page.evaluate(() => { document.execCommand = () => false })
+        await expect(copy).toBeVisible()
+        await copy.click()
+        await expect(page.getByText("The browser didn't allow copying.")).toBeVisible()
+        await page.getByRole("button", { name: "OK" }).click()
+      }
+
+      body = { report: null, log_tail: "" }
+      await page.getByTitle("Load the newest crash report").click()
+      await expect(copy).toBeDisabled()
+    })
+  }
+
   test("rollback suggestions show the recorded version and roll back only on request", async ({ page }) => {
     const SNAPSHOT = { name: "snapshot-20261020-120000.zip", reason: "Before changing mods", created: 1792500000 }
     const rollback = {

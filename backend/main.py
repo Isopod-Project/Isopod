@@ -4883,7 +4883,7 @@ def get_crash_report(instance_id: str):
             instance_compose.command(path, "logs", "--no-log-prefix", "--tail=80", "mc"),
             cwd=path, capture_output=True, text=True, timeout=10,
         )
-        log_tail = result.stdout
+        log_tail = diagnostics.ANSI.sub("", result.stdout)
     except Exception as e:
         print(f"Error reading logs for crash report: {e}")
     return {"report": report, "log_tail": log_tail, "rollback": rollback_info}
