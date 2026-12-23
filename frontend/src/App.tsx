@@ -7721,7 +7721,7 @@ export default function App() {
                                                                const instanceId = isGlobalBrowser ? null : selectedId;
                                                                handleOpenFile(instanceId, folderFullPath, file.name);
                                                             }}
-                                                            className="bg-accent-line/10 text-[9px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-accent-line/20"
+                                                            className="bg-accent-line/10 text-[9px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block shrink-0 cursor-pointer hover:bg-accent hover:text-on-solid"
                                                          >
                                                             VIEW
                                                          </span>

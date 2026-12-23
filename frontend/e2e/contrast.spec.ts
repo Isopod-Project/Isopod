@@ -147,6 +147,11 @@ for (const theme of ["Dark", "Light"]) {
         found.push(...await unreadable(page, `hovered ${name}`))
       }
       await aside.getByRole("button", { name: "Edit" }).click()
+      await button(page, "Files").click()
+      const file = page.locator("div.grid.grid-cols-12").filter({ hasText: "server.properties" })
+      await file.click()
+      await file.getByText("VIEW").hover()
+      found.push(...await unreadable(page, "hovered VIEW of a selected file"))
       await button(page, "Console").click()
       await page.getByPlaceholder(/search/i).last().fill("alex")
       await expect(page.locator("mark")).toHaveCount(3)
