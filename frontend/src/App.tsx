@@ -1235,13 +1235,13 @@ export default function App() {
    // Everything the picked servers can do together. One that fails doesn't keep the others from it.
    const runBatch = async (action: BatchAction) => {
       const servers = instances.filter(i => picked.ids.includes(i.id));
-      const each = async (doing: string, did: string, act: (server: Instance) => Promise<string | void>, skip?: (server: Instance) => string | false) => {
+      const each = async (doing: string, did: string, act: (server: Instance) => Promise<string | void>, skip?: (server: Instance) => string | false | Promise<string | false>) => {
          let left = servers.length;
          const progress = () => setBatchBusy(`${doing} ${servers.length} servers, ${left} to go...`);
          progress();
          const results = await runForEach(servers, async (server): Promise<BatchResult> => {
-            const reason = !latest.current.instances.some(i => i.id === server.id) ? "deleted meanwhile" : skip?.(server);
             try {
+               const reason = !latest.current.instances.some(i => i.id === server.id) ? "deleted meanwhile" : await skip?.(server);
                if (reason) return { name: server.name, outcome: "skipped", reason };
                // Something to know about, though it worked
                const note = await act(server);
@@ -1275,10 +1275,15 @@ export default function App() {
             fetchStatus(id);
          }
       };
-      const isRunning = (server: Instance) => !!latest.current.statuses[server.id]?.is_running;
-      if (action === "start") return each("Starting", "Started", power("start", "Starting..."), s => isRunning(s) && "already running");
-      if (action === "stop") return each("Stopping", "Stopped", power("stop", "Stopping..."), s => !isRunning(s) && "not running");
-      if (action === "restart") return each("Restarting", "Restarted", power("restart", "Restarting..."), s => !isRunning(s) && "not running");
+      // Asked right before its turn: someone else can have stopped or started it since this page last looked
+      const isRunning = async ({ id }: Instance) => {
+         const res = await fetch(`/api/instances/${id}/status`).catch(() => null);
+         const status = res?.ok ? await res.json().catch(() => null) : null;
+         return !!(status ?? latest.current.statuses[id])?.is_running;
+      };
+      if (action === "start") return each("Starting", "Started", power("start", "Starting..."), async s => await isRunning(s) && "already running");
+      if (action === "stop") return each("Stopping", "Stopped", power("stop", "Stopping..."), async s => !(await isRunning(s)) && "not running");
+      if (action === "restart") return each("Restarting", "Restarted", power("restart", "Restarting..."), async s => !(await isRunning(s)) && "not running");
       if (action === "move") {
          const group = await chooseGroup(`Select a group for these ${servers.length} servers:`);
          if (!group) return;

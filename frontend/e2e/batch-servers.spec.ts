@@ -114,6 +114,15 @@ test.describe("Several servers at once", () => {
     expect(calls).not.toContain("restart delta")
   })
 
+  test("a server that someone else stopped isn't restarted", async ({ page }) => {
+    await page.keyboard.press("ControlOrMeta+a")
+    // The page still shows it as online
+    running = ["alpha"]
+    await bar(page).getByRole("button", { name: "Restart", exact: true }).click()
+    await expect(page.getByText("Restarted 1 server. Skipped Bravo, Charlie, Delta: not running.")).toBeVisible()
+    expect(calls).toEqual(["restart alpha"])
+  })
+
   test("a server that's gone isn't picked any more when another gets its name", async ({ page }) => {
     await tile(page, "Alpha").click({ modifiers: ["ControlOrMeta"] })
     await expect(chosen(page)).toHaveCount(1)
