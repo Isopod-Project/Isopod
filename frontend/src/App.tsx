@@ -127,6 +127,11 @@ interface PendingSnapshot {
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
 const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
+/** The mods a sync couldn't download and why, one per line. Empty if there were none. */
+const failedDownloads = (sync: { failed?: string[]; reasons?: Record<string, string> }) => sync.failed?.length
+   ? ["Couldn't download:", ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || "no reason given"}`),
+      "The server tries to download missing mods that are enabled itself when it starts."].join("\n")
+   : "";
 const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
 const NEW_GROUP_OPTION = "+ New Group...";
 
@@ -724,6 +729,8 @@ export default function App() {
             throw new Error(data.detail || "Failed to start container");
          }
          setTimeout(() => fetchStatus(id), 2000);
+         const { warning } = await res.json().catch(() => ({}));
+         if (warning) await showAlert(warning, "Resource Packs Not Updated");
       } catch (e) {
          console.error(e);
          await showAlert(`Start Error: ${e instanceof Error ? e.message : String(e)}`, "Start Failed");
@@ -1579,9 +1586,15 @@ export default function App() {
          await fetchInstanceMods(selectedId, true);
          void refreshFiles();
 
+         const notDownloaded = failedDownloads(saved);
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
-            handleRestart(selectedId);
+            // The restart can show a message too, and there's only room for one at a time
+            await handleRestart(selectedId);
+            if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, "Some Mods Weren't Downloaded");
+         } else if (notDownloaded) {
+            await showAlert(`Changes saved.\n${notDownloaded}`, "Some Mods Weren't Downloaded");
+            fetchStatus(selectedId);
          } else {
             await showAlert(
                saved.snapshot
@@ -1661,6 +1674,8 @@ export default function App() {
          setTimeout(() => {
             fetchStatus(id);
          }, 2000);
+         const { warning } = await startRes.json().catch(() => ({}));
+         if (warning) await showAlert(warning, "Resource Packs Not Updated");
       } catch (e) {
          console.error("Restart failed", e);
          fetchStatus(id);
@@ -2201,11 +2216,11 @@ export default function App() {
          const data = await res.json();
          await fetchInstanceMods(selectedId);
          const downloaded: string[] = data.downloaded || [];
-         const failed: string[] = data.failed || [];
+         const failed = failedDownloads(data);
          const lines = [];
          if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing mod${downloaded.length === 1 ? "" : "s"}: ${downloaded.join(", ")}.`);
-         if (failed.length) lines.push(`Could not download: ${failed.join(", ")}.`);
-         await showAlert(lines.length ? lines.join("\n") : "All configured mods are already installed.", failed.length ? "Mod Sync Incomplete" : "Mod Sync");
+         if (failed) lines.push(failed);
+         await showAlert(lines.length ? lines.join("\n") : "All configured mods are already installed.", failed ? "Mod Sync Incomplete" : "Mod Sync");
       } catch (e) {
          console.error("Error syncing mods", e);
          await showAlert(`Could not check mods: ${errorMessage(e)}`, "Mod Sync Failed");
@@ -2770,10 +2785,8 @@ export default function App() {
          const data = await putRes.json().catch(() => ({}));
          applySavedEnv(addIds);
          fetchStatus(id);
-         const failed: string[] = Array.isArray(data.failed) ? data.failed : [];
-         if (failed.length > 0) {
-            await showAlert(`Added to the server, but could not download yet: ${failed.join(", ")}. The server downloads it when it starts.`, "Mod Download Incomplete");
-         }
+         const failed = failedDownloads(data);
+         if (failed) await showAlert(`Added to the server.\n${failed}`, "Mod Download Incomplete");
       } catch (e) {
          console.error("Error installing mod", e);
          await showAlert(`Could not install ${res.name || res.id}: ${errorMessage(e)}`, "Install Failed");

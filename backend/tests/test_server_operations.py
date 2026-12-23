@@ -431,8 +431,7 @@ class OneOperationTests(ServerCase):
         self.assertIn("25566:25565", run.call_args.kwargs["input"])
 
         save(25566, RESOURCE_PACKS_MODRINTH="pack")
-        with mock.patch.object(main.rp, "get_latest_version_url", new=mock.AsyncMock(return_value="https://example.test/p.zip")), \
-                mock.patch.object(main.rp, "download_file", new=mock.AsyncMock(return_value=True)), \
+        with mock.patch.object(main.rp, "download_pack", new=mock.AsyncMock()), \
                 mock.patch.object(main.rp, "merge_resource_packs"), \
                 mock.patch.object(main.rp, "upload_to_mcpacks", new=upload), \
                 mock.patch.object(server_operations, "run", return_value=done) as run:

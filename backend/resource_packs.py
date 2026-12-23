@@ -6,97 +6,56 @@ import json
 import hashlib
 import tempfile
 import asyncio
-from typing import List, Dict, Optional
+from typing import Optional
 
 from . import content_limits
+from .published_files import MismatchError, PublishedFile
 
 # Constants
 MCPACKS_API_URL = "https://mcpacks.dev/api/v1/packs"
 
 
-async def _fetch_pack_url(client: httpx.AsyncClient, pack_id: str, provider: str, mc_version: str):
-    """Try to find a download URL for a specific pack + MC version combo."""
-    if provider == 'modrinth':
-        try:
-            # Don't filter by loader — most resource packs have no loader tag
-            res = await client.get(
-                f"https://api.modrinth.com/v2/project/{pack_id}/version",
-                params={"game_versions": f'["{mc_version}"]'}
-            )
-            if res.status_code == 200:
-                data = res.json()
-                if data and len(data) > 0:
-                    files = data[0].get("files", [])
-                    primary = next((f for f in files if f.get("primary")), files[0] if files else None)
-                    if primary:
-                        return primary["url"]
-        except Exception as e:
-            print(f"  [modrinth] Error fetching {pack_id} for {mc_version}: {e}")
-
-    return None
+class PackError(RuntimeError):
+    """Why a pack couldn't be downloaded."""
 
 
-async def get_latest_version_url(client: httpx.AsyncClient, provider: str, pack_id: str, mc_version: str):
-    """
-    Fetch the download URL for a pack. Tries the exact MC version first,
-    then falls back to latest version.
-    """
-    print(f"  Resolving {provider}/{pack_id} for MC {mc_version}...")
-    url = await _fetch_pack_url(client, pack_id, provider, mc_version)
-    if url:
-        print(f"    -> Found for {mc_version}")
-        return url
-
-    # Fallback: try without version filter (get latest release)
-    if provider == 'modrinth':
-        try:
-            res = await client.get(
-                f"https://api.modrinth.com/v2/project/{pack_id}/version",
-            )
-            if res.status_code == 200:
-                data = res.json()
-                if data and len(data) > 0:
-                    files = data[0].get("files", [])
-                    primary = next((f for f in files if f.get("primary")), files[0] if files else None)
-                    if primary:
-                        print(f"    -> Using latest available version (no version filter)")
-                        return primary["url"]
-        except Exception as e:
-            print(f"    -> Fallback failed: {e}")
-
-    return None
+async def find_pack_file(client: httpx.AsyncClient, pack_id: str, mc_version: str) -> dict:
+    """Modrinth's entry for the pack's newest file for this Minecraft version, or else its newest file."""
+    print(f"  Resolving {pack_id} for MC {mc_version}...")
+    # Don't filter by loader: most resource packs have no loader tag
+    for params in ({"game_versions": json.dumps([mc_version])}, None):
+        res = await client.get(f"https://api.modrinth.com/v2/project/{pack_id}/version", params=params)
+        if res.status_code == 404:
+            raise PackError("Modrinth doesn't have it.")
+        if res.status_code != 200:
+            raise PackError(f"Modrinth answered with an error ({res.status_code}).")
+        versions = res.json()
+        files = versions[0].get("files") or [] if versions else []
+        if files:
+            return next((f for f in files if f.get("primary")), files[0])
+    raise PackError("Modrinth has no file for it.")
 
 
-async def download_file(
-    client: httpx.AsyncClient,
-    url: str,
-    dest_path: str,
-    *,
-    max_bytes: Optional[int] = None,
-    deadline_seconds: Optional[float] = None,
-    raise_on_limit: bool = False,
-):
-    """Download a resource pack file with a transfer budget and cleanup on failure (#222)."""
-    print(f"  Downloading {url}...")
-    effective_max = content_limits.MAX_RESOURCE_PACK_DOWNLOAD_BYTES if max_bytes is None else max_bytes
-    effective_deadline = content_limits.DEFAULT_DOWNLOAD_DEADLINE if deadline_seconds is None else deadline_seconds
+async def download_pack(client: httpx.AsyncClient, pack_id: str, mc_version: str, dest_path: str) -> None:
+    """Download a pack and check it against Modrinth's hash. Raises PackError, and then dest_path stays as it was."""
     try:
-        size = await content_limits.stream_download_to_file(
+        file = await find_pack_file(client, pack_id, mc_version)
+        await content_limits.stream_download_to_file(
             client,
-            url,
+            file["url"],
             dest_path,
-            max_bytes=effective_max,
-            deadline_seconds=effective_deadline,
+            max_bytes=content_limits.MAX_RESOURCE_PACK_DOWNLOAD_BYTES,
+            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
             follow_redirects=True,
-            label="Resource pack download",
+            label="The download",
+            published=PublishedFile.modrinth(file),
         )
-        print(f"    -> Saved ({size} bytes)")
-        return True
-    except content_limits.ContentLimitError as e:
-        print(f"    -> FAILED ({e})")
-        if raise_on_limit:
-            raise
-        return False
+    except (content_limits.ContentLimitError, MismatchError) as e:
+        raise PackError(str(e)) from e
+    except httpx.HTTPError as e:
+        raise PackError("The connection to Modrinth failed.") from e
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise PackError("Modrinth's answer couldn't be read.") from e
 
 
 def _inside(root: str, rel_path: str) -> Optional[str]:
@@ -180,7 +139,8 @@ def merge_resource_packs(
                 except content_limits.ContentLimitError:
                     raise
                 except Exception as e:
-                    print(f"    -> Error unpacking {path}: {e}")
+                    # Leaving it out would give players a bundle that silently misses a pack
+                    raise PackError(f"{os.path.splitext(base_name)[0]}: The pack can't be unpacked ({e}).") from e
 
             # Ensure a basic pack.mcmeta exists
             mcmeta_path = os.path.join(temp_dir, "pack.mcmeta")

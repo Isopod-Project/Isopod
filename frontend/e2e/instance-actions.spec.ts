@@ -42,6 +42,16 @@ test.describe("Sidebar actions on a stopped server", () => {
     await page.getByRole("button", { name: "OK" }).click()
   })
 
+  test("a start that couldn't update the resource packs says so", async ({ page }) => {
+    await page.route("**/api/instances/alpha/start", (route) =>
+      route.fulfill({ json: { message: "Started", warning: "The resource packs weren't updated.\nfaithful: It was changed." } }),
+    )
+    await sidebar(page).getByRole("button", { name: "Start" }).click()
+    await expect(page.getByText("Resource Packs Not Updated")).toBeVisible()
+    await expect(page.getByText("faithful: It was changed.")).toBeVisible()
+    await page.getByRole("button", { name: "OK" }).click()
+  })
+
   test("Stop during a long start calls it off without an error", async ({ page, errors }) => {
     errors.expect(/Failed to load resource/)
     let starting: Route | undefined
