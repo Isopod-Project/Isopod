@@ -199,7 +199,10 @@ def up(name: str, port: int | None, with_servers: bool) -> None:
     status, answer = _request(opener, url, "POST", "/api/auth/setup", {**LOGIN, "setup_code": code})
     if status >= 400:
         raise WalkthroughError(f"Couldn't make the account: {answer}")
-    print(f"{url}   container {container}   user tester, password walkthrough-only", flush=True)
+    # Browsers share the cookies of all ports of one host. With a host of its own, logging in to one
+    # walkthrough doesn't log out another. Only browsers know that these names are this computer.
+    host = f"walk-{name}.localhost" if re.fullmatch(r"[a-z0-9-]+", name) else "localhost"
+    print(f"http://{host}:{port}   container {container}   user tester, password walkthrough-only", flush=True)
     if with_servers:
         print("Starting a Java and a Bedrock server...", flush=True)
         _seed_images(container)
