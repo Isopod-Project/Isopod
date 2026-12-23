@@ -379,8 +379,9 @@ export default function App() {
    const modFileInputRef = useRef<HTMLInputElement>(null);
    // The newest mod search, so a slower older one can't replace its results
    const latestModSearchRef = useRef(0);
-   // The server changed since the last mod search, so opening the search runs it again
-   const modSearchOutdatedRef = useRef(true);
+   const modSearchTimerRef = useRef(0);
+   // What the mod results on screen are for, so opening the search again doesn't repeat it
+   const modResultsForRef = useRef("");
    const [consoleCommand, setConsoleCommand] = useState("");
    const [commandHistory, setCommandHistory] = useState<string[]>([]);
    const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -2072,23 +2073,18 @@ export default function App() {
    const getInstanceModLoader = (env: Record<string, string>) =>
       env["TYPE"] === "MODRINTH" ? (env["ISOPOD_MODPACK_LOADER"] || "") : (env["TYPE"] || "");
 
-   const handleModSearch = async (query: string, provider: string, forceVersion?: string, forceLoader?: string) => {
+   const modSearchKey = JSON.stringify([selectedId, modSearchQuery, modSearchProvider, modSearchVersion, modSearchLoader]);
+   const handleModSearch = async () => {
+      window.clearTimeout(modSearchTimerRef.current);
       const searchId = ++latestModSearchRef.current;
       setIsModSearching(true);
       try {
-         // Default to what's in the search inputs, or fallback to instance configuration
-         let mc_version = forceVersion !== undefined ? forceVersion : (modSearchVersion || (config?.environment ? (config.environment["VERSION"] || "") : ""));
-         let raw_loader = forceLoader !== undefined ? forceLoader : (modSearchLoader || (config?.environment ? getInstanceModLoader(config.environment) : ""));
-
-         // Fix potential "undefined" literals
-         if (mc_version === "undefined") mc_version = "";
-         if (raw_loader === "undefined") raw_loader = "";
-
-         const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&mc_version=${mc_version}&loader=${raw_loader}`);
+         const res = await fetch(`/api/mods/search/${modSearchProvider}?q=${encodeURIComponent(modSearchQuery)}&mc_version=${encodeURIComponent(modSearchVersion)}&loader=${encodeURIComponent(modSearchLoader)}`);
          if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
          const data = await res.json();
          if (searchId !== latestModSearchRef.current) return;
          setModSearchResults(data);
+         modResultsForRef.current = modSearchKey;
          if (Array.isArray(data)) {
             setModMetaCache(prev => {
                const updated = { ...prev };
@@ -3164,20 +3160,29 @@ export default function App() {
       if (!editorOpen || !config.environment) return;
       setModSearchVersion(searchableVersion);
       setModSearchLoader(searchableLoader);
-      latestModSearchRef.current++;
       setModSearchResults([]);
-      setIsModSearching(false);
-      modSearchOutdatedRef.current = true;
+      modResultsForRef.current = "";
       handleResourcePackSearch(resourcePackQuery, resourcePackProvider);
    }, [editorOpen, selectedId, searchableVersion, searchableLoader]);
 
-   // Only while the mod search is open: a failed search shows a dialog, wherever the user is
+   // Only while the mod search is open: a failed search shows a dialog, wherever the user is.
+   // Leaving it or changing what to search for drops a search that's still waiting or running.
+   const lastModQueryRef = useRef("");
    const modSearchOpen = editorOpen && !!config.environment && editTab === "mods" && modListView === "search" && !editingBedrock;
    useEffect(() => {
-      if (!modSearchOpen || !modSearchOutdatedRef.current) return;
-      modSearchOutdatedRef.current = false;
-      handleModSearch(modSearchQuery, modSearchProvider, searchableVersion, searchableLoader);
-   }, [modSearchOpen, selectedId, searchableVersion, searchableLoader]);
+      const typed = lastModQueryRef.current !== modSearchQuery;
+      lastModQueryRef.current = modSearchQuery;
+      if (!modSearchOpen) return;
+      if (modResultsForRef.current !== modSearchKey) {
+         setIsModSearching(true);
+         modSearchTimerRef.current = window.setTimeout(handleModSearch, typed ? 500 : 0);
+      }
+      return () => {
+         window.clearTimeout(modSearchTimerRef.current);
+         latestModSearchRef.current++;
+         setIsModSearching(false);
+      };
+   }, [modSearchOpen, modSearchKey, searchableVersion, searchableLoader]);
 
    useEffect(() => {
       if (editorOpen && selectedId && editTab === "mods" && !editingBedrock) {
@@ -3210,16 +3215,6 @@ export default function App() {
          return () => clearTimeout(timer);
       }
    }, [resourcePackQuery, resourcePackProvider, editTab, editingBedrock]);
-
-   // Debounced search
-   useEffect(() => {
-      if (modListView === "search") {
-         const timer = setTimeout(() => {
-            handleModSearch(modSearchQuery, modSearchProvider);
-         }, 500);
-         return () => clearTimeout(timer);
-      }
-   }, [modSearchQuery, modSearchProvider]);
 
    // Re-run modpack search when toggle changes
    useEffect(() => {
@@ -6595,9 +6590,8 @@ export default function App() {
                                                 key={p.id}
                                                 onClick={() => {
                                                    if (p.id === modSearchProvider) return;
-                                                   // Drop any search still running: its results belong to the other source
-                                                   latestModSearchRef.current++;
                                                    setModSearchResults([]);
+                                                   modResultsForRef.current = "";
                                                    setModSearchProvider(p.id);
                                                 }}
                                                 aria-pressed={modSearchProvider === p.id}
@@ -6620,17 +6614,14 @@ export default function App() {
                                                 placeholder="Search for mods..."
                                                 value={modSearchQuery}
                                                 onChange={(e) => setModSearchQuery(e.target.value)}
-                                                onKeyDown={(e) => e.key === 'Enter' && handleModSearch(modSearchQuery, modSearchProvider)}
+                                                onKeyDown={(e) => e.key === 'Enter' && handleModSearch()}
                                              />
                                           </div>
 
                                           <select
                                              className="bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-2 rounded text-xs focus:outline-none focus:border-[#3E8ED0]"
                                              value={modSearchVersion}
-                                             onChange={(e) => {
-                                                setModSearchVersion(e.target.value);
-                                                handleModSearch(modSearchQuery, modSearchProvider, e.target.value, modSearchLoader);
-                                             }}
+                                             onChange={(e) => setModSearchVersion(e.target.value)}
                                           >
                                              <option value="">Any Version</option>
                                              {mcVersions.filter((v: any) => v.type === "release").slice(0, 150).map((v: any) => (
@@ -6641,10 +6632,7 @@ export default function App() {
                                           <select
                                              className="bg-[#1A1A1A] border border-[#3A3A3A] px-3 py-2 rounded text-xs focus:outline-none focus:border-[#3E8ED0]"
                                              value={modSearchLoader}
-                                             onChange={(e) => {
-                                                setModSearchLoader(e.target.value);
-                                                handleModSearch(modSearchQuery, modSearchProvider, modSearchVersion, e.target.value);
-                                             }}
+                                             onChange={(e) => setModSearchLoader(e.target.value)}
                                           >
                                              <option value="">Any Loader</option>
                                              <option value="VANILLA">Vanilla</option>
@@ -6655,7 +6643,7 @@ export default function App() {
                                           </select>
 
                                           <button
-                                             onClick={() => handleModSearch(modSearchQuery, modSearchProvider)}
+                                             onClick={handleModSearch}
                                              className="px-6 py-2 bg-[#3E8ED0] hover:bg-[#2B6A9E] text-white rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
                                           >
                                              Search

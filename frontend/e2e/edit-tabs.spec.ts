@@ -512,6 +512,52 @@ test.describe("Resource Packs tab", () => {
     expect(searches).toHaveLength(1)
   })
 
+  test("leaving the mod search drops a search that's waiting or running", async ({ page, errors }) => {
+    errors.expect(/status of 502/, /Mod search failed/)
+    const searches: URLSearchParams[] = []
+    let answer = () => {}
+    const slow = new Promise<void>((resolve) => { answer = resolve })
+    await page.route("**/api/mods/search/modrinth?**", async (route) => {
+      const params = new URL(route.request().url()).searchParams
+      if (params.get("class_type")) return route.fulfill({ json: [] })
+      searches.push(params)
+      if (params.get("q") !== "slow") return route.fulfill({ json: [] })
+      await slow
+      return route.fulfill({ status: 502, json: { detail: "Modrinth didn't answer." } }).catch(() => {})
+    })
+    const searchBox = page.getByPlaceholder("Search for mods...")
+    const versions = page.getByRole("button", { name: "Versions", exact: true })
+    const mods = page.getByRole("button", { name: "Mods", exact: true })
+    await openEdit(page)
+    await mods.click()
+    await page.getByRole("button", { name: "Download Mods" }).click()
+    await expect.poll(() => searches.length).toBe(1)
+
+    // Changing the loader right after typing searches once, for both
+    await searchBox.fill("sodium")
+    await page.locator("select").filter({ hasText: "Any Loader" }).selectOption("QUILT")
+    await page.waitForTimeout(800)
+    expect(searches.slice(1).map((s) => [s.get("q"), s.get("loader")])).toEqual([["sodium", "QUILT"]])
+
+    // Still waiting for the typing to stop
+    await searchBox.fill("never")
+    await versions.click()
+    await page.waitForTimeout(800)
+    expect(searches).toHaveLength(2)
+
+    // Reopened: it's searched now. Then leave one that's running.
+    await mods.click()
+    await expect.poll(() => searches.at(-1)?.get("q")).toBe("never")
+    await searchBox.fill("slow")
+    await expect.poll(() => searches.at(-1)?.get("q")).toBe("slow")
+    await versions.click()
+    const failed = page.waitForResponse((r) => r.status() === 502)
+    answer()
+    await failed
+    await page.waitForTimeout(200)
+    await expect(page.getByText("Search Failed")).toHaveCount(0)
+  })
+
   test("a failed resource pack search says so and can be retried", async ({ page, errors }) => {
     errors.expect(/502/, /Resource pack search failed/)
     let fails = true
