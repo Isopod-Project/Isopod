@@ -28,7 +28,7 @@ async function open(page: Page, theme: string) {
   await page.route("**/api/instances/*/users", (route) => route.fulfill({ json: [
     { name: "Alex", uuid: "", level: 4, is_op: true, whitelisted: true, active: true }, { name: "Steve", uuid: "", level: 0, is_op: false, whitelisted: false, active: false }] }))
   await page.route("**/api/instances/*/files**", (route) => route.fulfill({ json: { path: ".", items: [
-    { name: "world", is_dir: true, size: 0, modified: 0 }, { name: "server.properties", is_dir: false, size: 900, modified: 0 }] } }))
+    { name: "world", is_dir: true, size: 0, modified: 0 }, { name: "server.properties", is_dir: false, size: 900, modified: 0, ext: ".properties" }] } }))
   await page.route("**/api/instances/*/backups", (route) => route.fulfill({ json: { settings: { interval_hours: 24, keep: 5 }, worlds: ["world"], deleted_with_server: { backups: 1, snapshots: 1 },
     backups: [{ name: "backup-1.zip", size: 1000, created: 1700000000 }], snapshots: [{ name: "snapshot-1", size: 1000, created: 1700000000, reason: "Before a change" }] } }))
   await page.route("**/api/instances/*/console/stream", (route) => route.fulfill(consoleStream("alpha", "running", LINES)))
