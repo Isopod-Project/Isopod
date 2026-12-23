@@ -235,6 +235,8 @@ say "Server data: $DATA_DIR"
 
 if [ -z "$saved_dir" ]; then
     touch "$ENV_FILE"
+    # Its last line may not end with a newline
+    [ -z "$(tail -c 1 "$ENV_FILE")" ] || printf '\n' >> "$ENV_FILE"
     printf 'ISOPOD_SERVERS_DIR=%s\n' "$DATA_DIR" >> "$ENV_FILE"
 fi
 chmod 600 "$ENV_FILE"
@@ -249,6 +251,7 @@ step "Checking the dashboard's port"
 # Compose reads and checks the settings in .env. The options win over them, and variables of
 # the same names in this shell don't count.
 settings=(env -u ISOPOD_PORT -u ISOPOD_BIND)
+case "$PORT_OPTION" in *[!0-9]*) die "--port needs a number from 1 to 65535, not '$PORT_OPTION'." ;; esac
 [ -z "$PORT_OPTION" ] || settings+=("ISOPOD_PORT=$PORT_OPTION")
 case "$BIND_OPTION" in
     "") ;;
@@ -286,10 +289,10 @@ case "$DASHBOARD_BIND" in
 esac
 
 # Who listens on the port already, as "address name" lines
-published='{{ $name := .Name }}{{ range .NetworkSettings.Ports }}{{ range . }}{{ .HostPort }} {{ .HostIp }} {{ $name }}{{ println }}{{ end }}{{ end }}'
+published='{{ $name := .Name }}{{ range $port, $hosts := .NetworkSettings.Ports }}{{ range $hosts }}{{ $port }} {{ .HostPort }} {{ .HostIp }} {{ $name }}{{ println }}{{ end }}{{ end }}'
 containers_on_port() {
     docker ps -q | xargs -r docker container inspect -f "$published" 2>/dev/null |
-        awk -v port="$DASHBOARD_PORT" '$1 == port { sub("^/", "", $3); print $2, $3 }' || true
+        awk -v port="$DASHBOARD_PORT" '$1 ~ /\/tcp$/ && $2 == port { sub("^/", "", $4); print $3, $4 }' || true
 }
 programs_on_port() {
     command -v ss >/dev/null 2>&1 || return 0
