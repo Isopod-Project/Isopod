@@ -248,7 +248,7 @@ _RULES = [
 ]
 # Bedrock's versions, such as 1.21.50.10, look the same. They only stay where something says it's a version.
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
-_BEFORE_VERSION = re.compile(r"(?:version[\"'\\:= \t]{0,8}|\bv|server-)$", re.I)
+_BEFORE_VERSION = re.compile(r"(?:version[\"'\\:= \t]{0,8}|\bv|server-)\Z", re.I)
 _IPV6 = re.compile(r"(?<!\w)[0-9a-f:]{3,60}+(?!\w)", re.I)
 
 
