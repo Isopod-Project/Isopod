@@ -450,7 +450,11 @@ def merge_excludes(index_data: dict, previous: List[str], old_mods: List[dict], 
     excluded_projects = {m["project_id"] for m in old_mods if m.get("project_id") and m["filename"].lower() in excluded}
     pack_files = {f.get("path", "").split("/")[-1].lower() for f in index_data.get("files", [])}
 
-    kept = [x for x in previous if not x.lower().endswith(".jar") or x.lower() in pack_files]
+    # Another mod can have the filename in the new version
+    before, now = ({m["filename"].lower(): m.get("project_id") for m in mods} for mods in (old_mods, new_mods))
+    reused = {name for name, project in now.items() if project and before.get(name) and before[name] != project}
+
+    kept = [x for x in previous if not x.lower().endswith(".jar") or x.lower() in pack_files - reused]
     followed = [m["filename"] for m in new_mods if m.get("project_id") in excluded_projects]
 
     merged = {}

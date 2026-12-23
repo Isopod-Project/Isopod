@@ -6136,12 +6136,13 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
             else:
                 new_filename = cur_name
 
-    # A modpack mod that itzg hasn't downloaded yet is toggled through the pack's exclude list
+    # A modpack mod that itzg hasn't downloaded yet is toggled through the pack's exclude list.
+    # One that was off during an update of the pack is on that list too.
     environment = {}
-    if not target_file:
+    if not target_file or req.enabled:
         try:
-            environment = set_modpack_mod_excluded(instance_id, req.filename, not req.enabled)
-            if environment:
+            environment = set_modpack_mod_excluded(instance_id, new_filename or req.filename, not req.enabled)
+            if environment and not target_file:
                 new_filename = req.filename.replace(".disabled", "") + ("" if req.enabled else ".disabled")
         except Exception as e:
             print(f"Error updating modpack excludes for mod toggle: {e}")
@@ -6226,26 +6227,26 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
     take_pre_update_snapshot(get_instance_path(instance_id), before_changing_mods(instance_id))
     deleted = False
     removed = req.filename
+    target = None
 
     # Check file
     if req.filename:
         for fname in [req.filename, req.filename + ".disabled", req.filename.replace(".disabled", "")]:
             p = mod_file_path(mods_dir, fname)
             if p and os.path.isfile(p):
-                os.remove(p)
-                deleted = True
+                target = p
                 break
 
-    if not deleted and req.mod_id and os.path.exists(mods_dir):
+    if not target and req.mod_id and os.path.exists(mods_dir):
         for entry in os.scandir(mods_dir):
             stem = entry.name.replace(".disabled", "").replace(".jar", "")
             if stem.lower() == req.mod_id.lower():
-                os.remove(entry.path)
+                target = entry.path
                 removed = entry.name
-                deleted = True
                 break
 
-    # The next start downloads a missing mod of the modpack again, unless it's excluded from the pack
+    # The next start downloads a missing mod of the modpack again, unless it's excluded from the pack.
+    # So that comes first: if it fails, the mod is still there to try again.
     environment = {}
     try:
         environment = set_modpack_mod_excluded(instance_id, removed, True)
@@ -6254,6 +6255,10 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             deleted = True
     except Exception as e:
         print(f"Error updating modpack excludes for mod delete: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't take the mod out of the modpack, so it wasn't removed.") from e
+    if target:
+        os.remove(target)
+        deleted = True
 
     # Remove from docker-compose.yml
     try:

@@ -97,6 +97,11 @@ class MergeExcludesTests(unittest.TestCase):
         merged = self.merge(["SODIUM-2.jar"], [])
         self.assertEqual(len([x for x in merged if x.lower() == "sodium-2.jar"]), 1)
 
+    def test_another_mod_with_the_filename_of_an_excluded_one_is_installed(self):
+        index = {"files": [{"path": "mods/lib.jar"}]}
+        self.assertEqual(modpacks.merge_excludes(index, ["lib.jar"], [{"filename": "lib.jar", "project_id": "a"}], [{"filename": "lib.jar", "project_id": "b"}]), [])
+        self.assertEqual(modpacks.merge_excludes(index, ["lib.jar"], [], [{"filename": "lib.jar", "project_id": "b"}]), ["lib.jar"])
+
     def test_removed_mods_stay_hidden_in_the_new_list(self):
         new_mods = modpacks.mods_from_index(self.INDEX)
         modpacks.carry_removed([{"filename": "foo-1.jar", "project_id": "foo", "removed": True}], new_mods)
@@ -251,6 +256,26 @@ class ModpackEndpointTests(unittest.TestCase):
         env = dict(item.split("=", 1) for item in self.read_compose()["environment"])
         self.assertEqual(env["MODRINTH_EXCLUDE_FILES"], "foo-1.jar,bar-1.jar")
         self.assertEqual([m["filename"] for m in modpacks.load_saved(self.path, None)["mods"] if m.get("removed")], ["foo-1.jar", "bar-1.jar"])
+
+    def pack_mod(self, name):
+        mods_dir = os.path.join(self.path, "data", "mods")
+        os.makedirs(mods_dir)
+        open(os.path.join(mods_dir, name), "w").close()
+        modpacks.save(self.path, "my-pack", "old11111", [{"filename": "foo-1.jar", "project_id": "foo"}])
+        return mods_dir
+
+    def test_turning_a_mod_on_again_takes_it_off_the_exclude_list(self):
+        mods_dir = self.pack_mod("foo-1.jar.disabled")
+        res = self.client.post("/api/instances/packy/mods/toggle", json={"filename": "foo-1.jar.disabled", "enabled": True})
+        self.assertEqual((res.json()["filename"], res.json()["environment"]["MODRINTH_EXCLUDE_FILES"]), ("foo-1.jar", "typed"))
+        self.assertEqual(os.listdir(mods_dir), ["foo-1.jar"])
+
+    def test_a_mod_that_cannot_be_taken_out_of_the_pack_is_not_removed(self):
+        mods_dir = self.pack_mod("foo-1.jar")
+        with mock.patch.object(main.instance_compose, "write_yaml", side_effect=OSError("full")):
+            res = self.client.post("/api/instances/packy/mods/delete", json={"filename": "foo-1.jar"})
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(os.listdir(mods_dir), ["foo-1.jar"])
 
     def test_update_rewrites_the_compose_file(self):
         res = self.post_update()
