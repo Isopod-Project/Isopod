@@ -146,15 +146,17 @@ class RedactTests(unittest.TestCase):
             self.assertIn("<public address>", diagnostics.redact(text))
             self.assertNotRegex(diagnostics.redact(text), r"2600|1\.18|1\.21")
         self.assertNotIn("8.8.8", diagnostics.redact("8.8.8.8-8.8.8.9"))
+        self.assertNotIn("1.18", diagnostics.redact("version\n1.18.123.123"))
         self.assertNotIn("1.18", diagnostics.redact("ip=1.18.123.123-1.18.123.124"))
         self.assertEqual(diagnostics._redact_values({"mc_version": "1.21.50.10", "ip": "1.21.50.10"}, []), {"mc_version": "1.21.50.10", "ip": "<public address>"})
-        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Version: 1.21.50.10", '"version": "1.21.50.10"', "::1", "fe80::1", "Foo::bar", "aa:bb:cc:dd:ee:ff", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
+        for text in ("Version 1.21.50.10", "bedrock-server-1.21.50.10.zip", "bedrock-server-26.1.5.2.zip", "Version: 1.21.50.10", '"version": "1.21.50.10"', "::1", "fe80::1", "Foo::bar", "abc::add", "dec::feed", "aa:bb:cc:dd:ee:ff", "Alex[/192.168.1.20:5123]", "12:30:45 [Server thread/INFO]: Done (5.1s)!"):
             self.assertEqual(diagnostics.redact(text), text)
 
     def test_a_password_java_wrote_with_backslashes(self):
         self.assertIn("hunter:22", diagnostics.secrets_in_properties("rcon.password=hunter\\:22\n"))
         self.assertIn("hunter\u00e9", diagnostics.secrets_in_properties("rcon.password=hunter\\u00E9\n"))
         self.assertIn("hello\U0001F980world", diagnostics.secrets_in_properties("rcon.password=hello\\uD83E\\uDD80world\n"))
+        self.assertEqual(diagnostics.redact("a\U0001F600b", ["a\U0001F600b"]), "<hidden>")
 
     def test_a_line_made_to_be_slow_is_not(self):
         started = time.monotonic()

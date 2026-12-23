@@ -248,7 +248,7 @@ _RULES = [
 ]
 # Bedrock's versions, such as 1.21.50.10, look the same. They only stay where something says it's a version.
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
-_BEFORE_VERSION = re.compile(r"(?:version[\"'\\:=\s]{0,8}|\bv|server-)$", re.I)
+_BEFORE_VERSION = re.compile(r"(?:version[\"'\\:= \t]{0,8}|\bv|server-)\Z", re.I)
 _IPV6 = re.compile(r"(?<!\w)[0-9a-f:]{3,60}+(?!\w)", re.I)
 
 
@@ -270,9 +270,14 @@ def _hide_ipv6(match: re.Match) -> str:
     return f"<public address>:{port}" if _is_public(address) else text
 
 
+# All public ones so far. Code can have something like abc::add in it.
+_PUBLIC_IPV6 = ipaddress.ip_network("2000::/3")
+
+
 def _is_public(address: str) -> bool:
     try:
-        return ipaddress.ip_address(address).is_global
+        ip = ipaddress.ip_address(address)
+        return ip.is_global and (ip.version == 4 or ip in _PUBLIC_IPV6)
     except ValueError:
         return False
 
@@ -280,7 +285,7 @@ def _is_public(address: str) -> bool:
 def redact(text: str, secrets: Iterable[str] = ()) -> str:
     """Take out passwords, keys and login data, and the public addresses of players and this network."""
     text = _ANSI.sub("", text)
-    for secret in sorted({s for s in secrets if s and len(s) >= 4}, key=len, reverse=True):
+    for secret in sorted({s for s in secrets if s and len(s.encode("utf-8", "replace")) >= 4}, key=len, reverse=True):
         text = text.replace(secret, HIDDEN)
     for rule, replacement in _RULES:
         text = rule.sub(replacement, text)
