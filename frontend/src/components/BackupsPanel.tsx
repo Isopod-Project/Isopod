@@ -413,7 +413,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
                {failure?.on_start && (
                   <div role="status" className="flex items-start gap-2 text-xs text-warn">
                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
-                     <span className="min-w-0 [overflow-wrap:anywhere]">The backup before the last start failed{failure.time ? ` on ${formatTime(failure.time)}` : ""}: {failure.error || "unknown error"}</span>
+                     <span className="min-w-0 [overflow-wrap:anywhere]">A backup before starting failed{failure.time ? ` on ${formatTime(failure.time)}` : ""}: {failure.error || "unknown error"}</span>
                   </div>
                )}
 

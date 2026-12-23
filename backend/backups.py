@@ -326,10 +326,10 @@ def _resume_if_left_paused(instance_path: str, is_idle: Callable[[str], bool], i
 SMALLEST_SHARE = 0.5
 
 
-def _data_size(instance_path: str, folders: List[str]) -> int:
+def _data_size(instance_path: str, folders: List[str], check: Callable[[], None] = lambda: None) -> int:
     """How big these folders in data/ are, without the files backups leave out."""
     data_dir = os.path.join(instance_path, "data")
-    return sum(safe_files.tree_size(data_dir, os.path.join(data_dir, f), SKIPPED_FILES) for f in folders)
+    return sum(safe_files.tree_size(data_dir, os.path.join(data_dir, f), SKIPPED_FILES, check) for f in folders)
 
 
 @_with_archive_lock
@@ -373,12 +373,18 @@ class NoWorldError(ValueError):
     pass
 
 
-def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str]) -> bool:
+class IncompleteWorldError(ValueError):
+    pass
+
+
+def _matches_newest_backup(instance_path: str, data_dir: str, worlds: List[str], check: Callable[[], None]) -> bool:
     try:
         newest = list_backups(instance_path)[0]["name"]
         with zipfile.ZipFile(os.path.join(backups_dir(instance_path), newest)) as zipf:
             return safe_files.trees_match_zip(
-                zipf, data_dir, [os.path.join(data_dir, w) for w in worlds], data_dir, skip=SKIPPED_FILES)
+                zipf, data_dir, [os.path.join(data_dir, w) for w in worlds], data_dir, skip=SKIPPED_FILES, check=check)
+    except CopyCancelled:
+        raise
     except Exception:
         # No backup yet, or something can't be read. Making a backup will say what's wrong.
         return False
@@ -397,8 +403,12 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
         raise NoWorldError("No world folders found to back up.")
     data_dir = os.path.join(instance_path, "data")
 
+    def check_cancelled() -> None:
+        if cancelled and cancelled.is_set():
+            raise CopyCancelled()
+
     def unchanged() -> bool:
-        return _matches_newest_backup(instance_path, data_dir, worlds)
+        return _matches_newest_backup(instance_path, data_dir, worlds, check_cancelled)
 
     if skip_unchanged and server_idle and unchanged():
         return None
@@ -406,8 +416,13 @@ def create_backup(instance_path: str, skip_unchanged: bool = False, server_idle:
     def fill(zipf: zipfile.ZipFile, check: Callable[[], None]) -> None:
         for world in worlds:
             _zip_tree(zipf, data_dir, os.path.join(data_dir, world), data_dir, check)
+        # Links are left out. Without its level.dat a world is lost, so this may not replace a good backup.
+        archived = set(zipf.namelist())
+        for world in worlds:
+            if world != "worlds" and f"{world}/level.dat" not in archived:
+                raise IncompleteWorldError(f"The level.dat of {world} can't be backed up. It may be a link to another file.")
 
-    return _write_archive(instance_path, "backup", _data_size(instance_path, worlds), fill,
+    return _write_archive(instance_path, "backup", _data_size(instance_path, worlds, check_cancelled), fill,
                           unneeded=unchanged if skip_unchanged else None, label=label, cancelled=cancelled)
 
 
@@ -425,7 +440,7 @@ def back_up_before_start(instance_path: str, keep: int, is_stopped: Callable[[st
             return None
         backup = create_backup(instance_path, skip_unchanged=True, server_idle=True, label="-start", cancelled=cancelled)
         if backup:
-            prune_backups(instance_path, keep)
+            prune_backups(instance_path, keep, backup["name"])
         return backup
 
 
@@ -474,8 +489,10 @@ def _prune(instance_path: str, items: List[dict], keep: int) -> None:
             print(f"Failed to prune {old['name']}: {e}")
 
 
-def prune_backups(instance_path: str, keep: int) -> None:
-    _prune(instance_path, list_backups(instance_path), keep)
+def prune_backups(instance_path: str, keep: int, made: str) -> None:
+    """Keep the backup that was just made and the newest others. After the clock was set back, older ones
+    can look newer than it."""
+    _prune(instance_path, sorted(list_backups(instance_path), key=lambda b: b["name"] != made), keep)
 
 
 def prune_snapshots(instance_path: str, keep: int) -> None:
@@ -646,7 +663,7 @@ def _run_if_due(path: str, meta: dict, save_meta: Callable[[str, dict], None], i
         backup = create_backup(path, skip_unchanged=True, server_idle=is_idle(path))
         if backup:
             print(f"Scheduled backup created for {name}: {backup['name']}")
-            prune_backups(path, settings["keep"])
+            prune_backups(path, settings["keep"], backup["name"])
         else:
             status["result"] = "unchanged"
     except Exception as e:

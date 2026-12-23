@@ -184,14 +184,14 @@ class ReadTests(PlantedLinksTestCase):
             undo[0]()
 
     def test_file_deleted_while_copying_is_left_out(self):
-        paths = [os.path.join(self.data, "world", n) for n in ("level.dat", "temp.dat")]
+        # Not the level.dat, which a backup can't do without
+        path = os.path.join(self.data, "world", "temp.dat")
 
         def change():
-            for path in paths:
-                os.remove(path)
-            return lambda: [self.write(p, "x") for p in paths]
+            os.remove(path)
+            return lambda: self.write(path, "x")
 
-        self.write(paths[1], "x")
+        self.write(path, "x")
         self.during_copy(change)
 
     @unittest.skipUnless(os.open in os.supports_dir_fd, "needs dir_fd")

@@ -1,6 +1,9 @@
 """A server can be backed up right before each start (#218)."""
+import asyncio
 import os
 import threading
+import time
+import unittest
 import zipfile
 from unittest import mock
 
@@ -79,6 +82,28 @@ class StartBackupTests(StartBackupCase):
         kept = backups.list_backups(self.server)
         self.assertEqual([b["on_start"] for b in kept], [True, False])
 
+    def test_the_new_backup_stays_after_the_clock_was_set_back(self):
+        self.use(on_start=True, keep=1)
+        self.start()
+        old = self.names()[0]
+        future = time.time() + 24 * test_scheduled_backups.HOUR
+        os.utime(os.path.join(backups.backups_dir(self.server), old), (future, future))
+        self.change_world("new")
+        self.start()
+        self.assertEqual(len(self.names()), 1)
+        self.assertNotEqual(self.names(), [old])
+
+    @unittest.skipIf(os.name == "nt", "needs links")
+    def test_a_world_without_its_level_does_not_replace_a_good_backup(self):
+        self.use(on_start=True, keep=1)
+        self.start()
+        good = self.names()
+        level = os.path.join(self.server, "data", "world", "level.dat")
+        os.remove(level)
+        os.symlink("/etc/hostname", level)
+        self.assertIn("level.dat", self.start(minutes=60))
+        self.assertEqual(self.names(), good)
+
     def test_nothing_to_back_up(self):
         self.server = self.add_server("empty", world=False)
         self.use(on_start=True)
@@ -139,6 +164,20 @@ class FailedStartBackupTests(StartBackupCase):
         self.assertEqual(os.listdir(backups.backups_dir(self.server)), [])
         self.assertIsNone(self.failure())
 
+    def test_stopping_works_while_it_compares_the_world(self):
+        self.start()
+        operation = server_operations.Operation("start")
+        real, compared = backups.safe_files._same_contents, []
+
+        def stop_then_compare(*args):
+            compared.append(args)
+            operation.cancel()
+            return real(*args)
+
+        with mock.patch.object(backups.safe_files, "_same_contents", stop_then_compare), self.assertRaises(HTTPException):
+            self.start(minutes=60, operation=operation)
+        self.assertEqual(len(compared), 1)
+
     def test_stopping_works_while_it_waits_for_another_backup(self):
         operation = server_operations.Operation("start")
         holding, done = threading.Event(), threading.Event()
@@ -158,3 +197,32 @@ class FailedStartBackupTests(StartBackupCase):
         finally:
             done.set()
             other.join()
+
+
+class WholeStartTests(StartBackupCase):
+    """Through the function behind the Start button, with only Docker pretended."""
+
+    def start_server(self):
+        self.docker_ran_with = None
+
+        def compose(command, **_):
+            if "up" in command:
+                self.docker_ran_with = self.names()
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with open(os.path.join(self.server, "docker-compose.yml"), "w", encoding="utf-8") as f:
+            f.write("services:\n  mc:\n    image: itzg/minecraft-server\n    environment:\n      EULA: 'TRUE'\n    volumes:\n      - ./data:/data\n")
+        with mock.patch.object(main, "get_instance_path", return_value=self.server), \
+             mock.patch.object(main, "bedrock_advertise_address", mock.AsyncMock(return_value=None)), \
+             mock.patch.object(main.server_operations, "run", side_effect=compose):
+            return asyncio.run(main.start_instance(os.path.basename(self.server)))
+
+    def test_the_backup_is_there_before_docker_starts_the_server(self):
+        self.assertNotIn("warning", self.start_server())
+        self.assertEqual(len(self.docker_ran_with), 1)
+
+    def test_a_failed_backup_is_reported_and_the_server_still_starts(self):
+        with mock.patch.object(backups, "create_backup", side_effect=OSError(28, "No space left on device")):
+            answer = self.start_server()
+        self.assertEqual(self.docker_ran_with, [])
+        self.assertIn("No space left on device", answer["warning"])
