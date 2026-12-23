@@ -68,6 +68,8 @@
 
 html {
     color-scheme: dark;
+    /* The browser's own are light grey on a dark page */
+    scrollbar-color: var(--color-switch-off) transparent;
 }
 
 html[data-theme="light"] {
