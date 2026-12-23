@@ -145,7 +145,7 @@ class ModTests(ServerCase):
 def pack(name):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
-        z.writestr(f"assets/{name}.txt", name)
+        z.writestr(zipfile.ZipInfo(f"assets/{name}.txt"), name)  # No time in it, so it's the same bytes each time
     return data.getvalue()
 
 

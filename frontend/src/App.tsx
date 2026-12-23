@@ -130,7 +130,7 @@ const isNamed = (player: Player | null, name: string) => player?.name.toLowerCas
 /** The mods a sync couldn't download and why, one per line. Empty if there were none. */
 const failedDownloads = (sync: { failed?: string[]; reasons?: Record<string, string> }) => sync.failed?.length
    ? ["Couldn't download:", ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || "no reason given"}`),
-      "The server tries to download what's missing itself when it starts."].join("\n")
+      "The server tries to download missing mods that are enabled itself when it starts."].join("\n")
    : "";
 const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
 const NEW_GROUP_OPTION = "+ New Group...";
