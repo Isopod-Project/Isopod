@@ -579,7 +579,7 @@ class TimeoutSafetyAndHardeningRegressionTests(unittest.TestCase):
             self.assertEqual(ctx.exception.status_code, 400)
         self.assertEqual(os.listdir(servers_dir), [])
 
-    def test_start_instance_surfaces_over_budget_resource_pack_bundle(self):
+    def _server_with_two_packs(self) -> str:
         inst_dir = os.path.join(self.tmp.name, "srv")
         os.makedirs(inst_dir, exist_ok=True)
         with open(os.path.join(inst_dir, "docker-compose.yml"), "w") as f:
@@ -594,6 +594,10 @@ class TimeoutSafetyAndHardeningRegressionTests(unittest.TestCase):
                 "      - VERSION=1.21.1\n"
                 "      - RESOURCE_PACKS_MODRINTH=pack1,pack2\n"
             )
+        return inst_dir
+
+    def test_start_instance_surfaces_over_budget_resource_pack_bundle(self):
+        inst_dir = self._server_with_two_packs()
         pack1_bytes = _make_zip_bytes({"assets/a.txt": b"A" * 600})
         pack2_bytes = _make_zip_bytes({"assets/b.txt": b"B" * 600})
 
@@ -609,6 +613,22 @@ class TimeoutSafetyAndHardeningRegressionTests(unittest.TestCase):
                 asyncio.run(main.start_instance("srv"))
             self.assertEqual(ctx.exception.status_code, 400)
             self.assertIn("Resource pack bundling failed", ctx.exception.detail)
+
+    def test_a_pack_with_an_unsafe_path_does_not_stop_the_server_from_starting(self):
+        inst_dir = self._server_with_two_packs()
+
+        async def fake_dl(client, mid, mc_version, dest_path):
+            with open(dest_path, "wb") as out:
+                out.write(_make_zip_bytes({"assets/a.txt": b"A", **({"../b.txt": b"B"} if mid == "pack2" else {})}))
+
+        with mock.patch.object(main, "SERVERS_DIR", self.tmp.name), \
+             mock.patch.object(main, "get_instance_path", return_value=inst_dir), \
+             mock.patch.object(main.rp, "download_pack", side_effect=fake_dl), \
+             mock.patch.object(main.rp, "upload_to_mcpacks") as upload, \
+             mock.patch.object(main.server_operations, "run_start", return_value=mock.Mock(returncode=0)):
+            answer = asyncio.run(main.start_instance("srv"))
+        self.assertIn("pack2: The pack can't be unpacked (it contains an unsafe path, ../b.txt).", answer["warning"])
+        upload.assert_not_called()
 
     def test_rollback_read_jar_bounds_nested_jar_reads(self):
         nested_jar = _make_zip_bytes({
