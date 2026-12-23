@@ -1,3 +1,4 @@
+import { Switch } from "./Switch";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { AlertCircle, Box, FlaskConical, Image as ImageIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { BEDROCK_ADDON_EXTENSIONS, BEDROCK_ADDONS_NOTE, BEDROCK_RESOURCE_PACK_EXTENSIONS, BEDROCK_RESOURCE_PACKS_NOTE } from "../lib/bedrock";
@@ -205,16 +206,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                         Players must accept the server's resource packs to join. When it's off they're asked and can decline. Saved with Save Changes.
                      </div>
                   </div>
-                  <button
-                     type="button"
-                     role="switch"
-                     aria-checked={!!packRequired}
-                     aria-label="Require pack"
-                     onClick={() => onPackRequiredChange(!packRequired)}
-                     className={`w-10 h-5 rounded-full transition-all relative flex-shrink-0 ${packRequired ? "bg-accent" : "bg-switch-off"}`}
-                  >
-                     <div className={`absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all ${packRequired ? "left-5" : "left-0.5"}`} />
-                  </button>
+                  <Switch small label="Require pack" checked={!!packRequired} onChange={onPackRequiredChange} />
                </div>
             )}
 
@@ -240,17 +232,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                <div className="bg-panel border border-line-soft rounded divide-y divide-line-soft">
                   {addons.map((addon) => (
                      <div key={`${addon.type}/${addon.folder}`} className="px-4 py-3 flex items-center gap-4" data-testid="addon-row">
-                        <button
-                           type="button"
-                           role="switch"
-                           aria-checked={addon.enabled}
-                           aria-label={`Enable ${addon.name}`}
-                           disabled={!addon.uuid || busyId === addon.uuid}
-                           onClick={() => toggle(addon)}
-                           className={`w-10 h-5 rounded-full transition-all relative flex-shrink-0 disabled:opacity-40 ${addon.enabled ? "bg-accent" : "bg-switch-off"}`}
-                        >
-                           <div className={`absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all ${addon.enabled ? "left-5" : "left-0.5"}`} />
-                        </button>
+                        <Switch small label={`Enable ${addon.name}`} checked={addon.enabled} onChange={() => toggle(addon)} disabled={!addon.uuid || busyId === addon.uuid} />
                         {addon.type === "behavior"
                            ? <Box className="w-4 h-4 text-faint flex-shrink-0" />
                            : <ImageIcon className="w-4 h-4 text-faint flex-shrink-0" />}

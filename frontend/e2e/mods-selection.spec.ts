@@ -122,11 +122,11 @@ test.describe("Mods tab multi-selection", () => {
 
     const menu = page.getByRole("menu")
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole("button", { name: "Disable (2)" })).toBeVisible()
-    await expect(menu.getByRole("button", { name: "Remove (2)" })).toBeVisible()
-    await expect(menu.getByRole("button", { name: "View Homepage" })).toBeDisabled()
+    await expect(menu.getByRole("menuitem", { name: "Disable (2)" })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: "Remove (2)" })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: "View Homepage" })).toBeDisabled()
 
-    await menu.getByRole("button", { name: "Disable (2)" }).click()
+    await menu.getByRole("menuitem", { name: "Disable (2)" }).click()
     await expect.poll(() => toggled.length).toBe(2)
     expect(toggled.every((t) => !t.enabled)).toBe(true)
     await expect(menu).toHaveCount(0)

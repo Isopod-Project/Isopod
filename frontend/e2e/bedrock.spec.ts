@@ -242,7 +242,7 @@ test.describe("Bedrock User Management", () => {
         },
       }),
     )
-    await page.getByRole("button", { name: "Toggle Allowlist" }).click()
+    await page.getByRole("switch", { name: "Allowlist" }).click()
     await page.getByRole("button", { name: "Save User Configuration" }).click()
     await expect(page.getByText("Saved — Restart Required")).toBeVisible()
     await expect(page.getByRole("alert").getByText(summary)).toBeVisible()

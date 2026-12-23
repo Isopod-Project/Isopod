@@ -1,3 +1,4 @@
+import { DialogPanel } from "./DialogPanel";
 import { useEffect, useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
 
@@ -47,7 +48,7 @@ export function DeleteServerDialog({ id, name, onExport, onCancel, onDelete }: P
          onMouseDown={(e) => { if (e.target === e.currentTarget && !deleting) onCancel(); }}
          className="fixed inset-0 z-[1000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200"
       >
-         <div role="dialog" aria-modal="true" aria-labelledby="delete-server-title" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden">
+         <DialogPanel labelledBy="delete-server-title" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden">
             <h3 id="delete-server-title" className="px-6 py-4 border-b border-line bg-surface font-bold text-strong flex items-center gap-2">
                <Trash2 className="w-4 h-4 text-danger shrink-0" /> <span className="truncate">Delete {name}?</span>
             </h3>
@@ -80,7 +81,7 @@ export function DeleteServerDialog({ id, name, onExport, onCancel, onDelete }: P
                   {deleting ? "Deleting…" : permanent ? "Delete permanently" : "Delete"}
                </button>
             </div>
-         </div>
+         </DialogPanel>
       </div>
    );
 }

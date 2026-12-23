@@ -1,3 +1,4 @@
+import { Switch } from "./Switch";
 import { AlertCircle, Smartphone } from "lucide-react";
 import { BEDROCK_DEFAULT_PORT, BEDROCK_PORT_ENV, CROSSPLAY_ENV, supportsCrossplay } from "../lib/bedrock";
 
@@ -57,17 +58,7 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
                   </p>
                </div>
             </div>
-            <button
-               type="button"
-               role="switch"
-               aria-checked={enabled}
-               aria-label="Bedrock cross-play"
-               disabled={!supported && !enabled}
-               onClick={toggle}
-               className={`w-12 h-6 rounded-full transition-all relative flex-shrink-0 ${enabled ? "bg-accent" : "bg-switch-off"} ${!supported && !enabled ? "opacity-40 cursor-not-allowed" : ""}`}
-            >
-               <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${enabled ? "left-7" : "left-1"}`} />
-            </button>
+            <Switch label="Bedrock cross-play" checked={enabled} onChange={toggle} disabled={!supported && !enabled} />
          </div>
 
          {!supported && (

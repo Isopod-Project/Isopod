@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react";
-import { Gamepad2 } from "lucide-react";
+import { Gamepad2, MoreVertical } from "lucide-react";
 import { formatBytes } from "../lib/utils";
 import { serverTypeName } from "../lib/serverTypes";
 import type { CrashInfo } from "../lib/crash";
@@ -31,6 +31,9 @@ interface ServerTileProps {
    players?: PlayerList;
    onSelect: () => void;
    onContextMenu: (e: MouseEvent) => void;
+   /** The same menu from a button, for keyboards and touch */
+   onOpenMenu: (e: MouseEvent) => void;
+   menuOpen: boolean;
 }
 
 // One word, because colour alone doesn't tell everyone apart
@@ -53,7 +56,7 @@ const lookOf = (status: TileStatus | undefined, connectionLost: boolean) => {
 };
 
 /** A server on the dashboard. Everything has its place from the top down, so tiles in a row line up. */
-export function ServerTile({ name, iconUrl, selected, status, connectionLost, memoryUsed, players, onSelect, onContextMenu }: ServerTileProps) {
+export function ServerTile({ name, iconUrl, selected, status, connectionLost, memoryUsed, players, onSelect, onContextMenu, onOpenMenu, menuOpen }: ServerTileProps) {
    const look = lookOf(status, connectionLost);
    const running = !!status?.is_running && !connectionLost;
    const crashed = !connectionLost && status?.crash && status.crash.state !== "recovered";
@@ -61,13 +64,13 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
    // A modpack's loader says more than that it's a pack, and there's little room
    const what = status?.type ? `${serverTypeName(status.modpack_loader || status.type)} ${version}`.trim() : "";
    return (
+      <div className="relative" onContextMenu={onContextMenu}>
       <button
          type="button"
          aria-pressed={selected}
          data-testid="server-tile"
          onClick={onSelect}
-         onContextMenu={onContextMenu}
-         className={`flex flex-col items-center justify-start px-1 py-3 rounded cursor-pointer transition-all w-[144px] select-none border border-transparent ${selected ? "bg-accent-line/20 outline outline-2 outline-accent-line shadow-sm" : "hover:bg-hover-strong"}`}
+         className={`flex flex-col items-center justify-start px-1 py-3 rounded cursor-pointer transition-all w-[144px] select-none border border-transparent ${selected ? "bg-accent-line/20 ring-2 ring-accent-line shadow-sm" : "hover:bg-hover-strong"}`}
       >
          <span className="relative mb-2 flex items-center justify-center w-[72px] h-[72px] bg-bar rounded shadow-inner shrink-0">
             {iconUrl
@@ -92,5 +95,17 @@ export function ServerTile({ name, iconUrl, selected, status, connectionLost, me
          {!connectionLost && <BackupFailedBadge failure={status?.backup_failure} />}
          {!connectionLost && <ModpackUpdateBadge update={status?.modpack_update} />}
       </button>
+      <button
+         type="button"
+         onClick={onOpenMenu}
+         title="Actions"
+         aria-label={`Actions for ${name}`}
+         aria-haspopup="menu"
+         aria-expanded={menuOpen}
+         className="absolute top-1 right-1 p-1 rounded text-faint hover:text-strong hover:bg-hover transition-colors"
+      >
+         <MoreVertical className="w-4 h-4" />
+      </button>
+      </div>
    );
 }

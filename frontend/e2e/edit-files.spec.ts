@@ -144,7 +144,7 @@ test.describe("Files tab", () => {
 
   test("Rename from the right-click menu sends the new name", async ({ page }) => {
     await row(page, "eula.txt").click({ button: "right" })
-    await page.getByRole("button", { name: "Rename (F2)" }).click()
+    await page.getByRole("menuitem", { name: "Rename (F2)" }).click()
     // The rename box replaces the name and takes focus
     const input = page.locator("input:focus")
     await expect(input).toHaveValue("eula.txt")

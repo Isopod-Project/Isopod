@@ -92,7 +92,7 @@ test.describe("Context menu and dialog dismissal", () => {
 
   test("Escape closes the instance context menu", async ({ page }) => {
     await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
-    const rename = page.getByRole("button", { name: "Rename" })
+    const rename = page.getByRole("menuitem", { name: "Rename" })
     await expect(rename).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(rename).toBeHidden()
@@ -127,7 +127,7 @@ test.describe("Context menu and dialog dismissal", () => {
       return route.fulfill({ json: { id: "alpha" } })
     })
     await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
-    await page.getByRole("button", { name: "Rename" }).click()
+    await page.getByRole("menuitem", { name: "Rename" }).click()
     await page.locator("#dialog-input").fill("Something else")
     await page.keyboard.press("Escape")
     await expect(page.locator("#dialog-input")).toHaveCount(0)

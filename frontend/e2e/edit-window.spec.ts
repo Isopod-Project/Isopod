@@ -126,7 +126,7 @@ test.describe("Edit window saving", () => {
 
     await openEdit(page)
     await page.getByRole("button", { name: "User Management" }).click()
-    await page.getByRole("button", { name: "Toggle Whitelist" }).click()
+    await page.getByRole("switch", { name: "Whitelist" }).click()
     await expect(page.getByText("Unsaved Changes")).toHaveCount(0)
 
     await closeButton(page).click()

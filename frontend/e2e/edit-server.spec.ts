@@ -199,7 +199,7 @@ test.describe("in Console view", () => {
 
   const rename = async (page: Page, name: string, to: string) => {
     await server(page, name).click({ button: "right" })
-    await page.getByRole("button", { name: "Rename" }).click()
+    await page.getByRole("menuitem", { name: "Rename" }).click()
     await page.getByRole("textbox").last().fill(to)
     await page.keyboard.press("Enter")
   }
@@ -451,6 +451,7 @@ test("Modrinth's shorter names for installed mods aren't unsaved changes, and ow
   await page.getByRole("button", { name: "Save Changes" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(() => puts.length).toBe(0) // the route above answers
+  await expect(page.getByText("Unsaved Changes")).toHaveCount(0) // saved
   await version(page).fill("1.20")
   await expect(page.getByText("Unsaved Changes")).toBeVisible()
   await version(page).fill("1.21")

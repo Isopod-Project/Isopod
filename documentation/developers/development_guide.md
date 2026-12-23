@@ -475,3 +475,15 @@ The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Be
 - `showToast(message)` for what worked, such as a save. It never needs a click. Don't use a dialog for that.
 - `showAlert(message, title, kind)` for a failure (`"error"`, the default), something that only partly worked (`"warning"`), or a note (`"info"`). A second alert replaces the first.
 - `showConfirm(message, title, { confirmLabel, destructive })`: always name the action on the button. `destructive` is for what loses something: the button is red, and **Cancel** has the focus.
+
+## Keyboard and screen readers
+
+Everything has to work with only a keyboard (#330). `frontend/e2e/keyboard.spec.ts` checks it, and also that every control has a name.
+
+- **Windows:** use `DialogPanel` for the box on the dimmed backdrop. It keeps Tab inside, starts there, and gives the focus back when it closes. `App.tsx` closes windows on Escape; a window that it doesn't know about passes `onEscape`. The stack of open windows is in `frontend/src/lib/layers.ts`.
+- **Menus:** use `Menu` with `role="menuitem"` on its buttons, and give every right-click menu a visible button too.
+- **On/off:** use `Switch`, with the setting's name as `label`.
+- **Picking one from a list:** put `Choices` around the list and spread `choice(picked, onPick)` on each item. The list is one stop for Tab and the arrow keys move through it.
+- **Anything else you can click** is a `<button>`, not a `div` with `onClick`. One with only an icon needs an `aria-label` or `title`.
+- **Shown on hover** also needs `focus-visible:` or `group-focus-within:`, and `pointer-coarse:` for touch screens.
+- The outline comes from `:focus-visible` in `index.css`. Don't turn it off.

@@ -14,7 +14,7 @@ test("a name is shown as typed on the tile, in the side panel and in every dialo
   await expect(aside.getByText(NAME, { exact: true })).toBeVisible()
 
   await main.getByText(NAME, { exact: true }).click({ button: "right" })
-  await page.getByRole("button", { name: "Rename" }).click()
+  await page.getByRole("menuitem", { name: "Rename" }).click()
   await expect(page.locator(`input[value*="McDonald"]`)).toHaveValue(NAME)
   await page.keyboard.press("Escape")
 
