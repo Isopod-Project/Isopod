@@ -1,0 +1,44 @@
+# HTTPS for the dashboard, with Caddy in front of it. An overlay for compose.yml or isopod-compose.yml.
+# See "HTTPS" in documentation/everyone/getting-started.md. In .env:
+#   ISOPOD_PUBLIC_URL=https://isopod.home.arpa    the address you open, without a path
+#   ISOPOD_BIND=127.0.0.1                         so nobody can go around Caddy over plain HTTP
+#   ISOPOD_TLS=internal                           where the certificate comes from, see docker/Caddyfile
+services:
+  isopod:
+    # isopod-compose.yml uses Docker's old default network, where containers can't find each other by name
+    network_mode: !reset null
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: isopod-https
+    restart: unless-stopped
+    depends_on: [isopod]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Caddy only needs to listen on ports below 1024 and to write its certificates
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports:
+      # The port in ISOPOD_PUBLIC_URL. Set ISOPOD_HTTPS_PORT too if that isn't 443.
+      - "${ISOPOD_HTTPS_PORT:-443}:${ISOPOD_HTTPS_PORT:-443}"
+      # Only sends browsers on to HTTPS
+      - "${ISOPOD_HTTP_PORT:-80}:80"
+    environment:
+      ISOPOD_PUBLIC_URL: "${ISOPOD_PUBLIC_URL:?Set ISOPOD_PUBLIC_URL in .env, for example https://isopod.home.arpa}"
+      ISOPOD_TLS: "${ISOPOD_TLS:-internal}"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Your own certificate, if you use one
+      - ./certs:/certs:ro
+      # Certificates and Caddy's own certificate authority. Deleting it means trusting a new one everywhere.
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

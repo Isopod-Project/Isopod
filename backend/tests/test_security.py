@@ -2,7 +2,9 @@
 
 Run from the repo root: python -m unittest discover backend/tests
 """
+import os
 import unittest
+from unittest import mock
 
 from fastapi import FastAPI, Response, WebSocket
 from fastapi.testclient import TestClient
@@ -80,6 +82,40 @@ class IsOriginAllowedTests(unittest.TestCase):
 
     def test_listed_origin(self):
         self.assertTrue(security.is_origin_allowed("http://localhost:5173/", "192.168.1.5:8000", ["http://localhost:5173"]))
+
+
+class PublicAddressTests(unittest.TestCase):
+    """ISOPOD_PUBLIC_URL, for a proxy that adds HTTPS (#229). scripts/test_https.py tries it with a real proxy."""
+    PUBLIC = "https://isopod.example.com"
+
+    def test_reads_the_setting(self):
+        for value, origin in ((None, None), ("", None), (" https://Isopod.Example.com/ ", self.PUBLIC), ("https://isopod.example.com:443", self.PUBLIC),
+                              ("https://isopod.example.com:8443", self.PUBLIC + ":8443"), ("http://isopod.lan", "http://isopod.lan"),
+                              ("isopod.example.com", None), ("https://isopod.example.com/isopod", None), ("https://a:b@isopod.example.com", None),
+                              ("ftp://isopod.example.com", None), ("https://isopod.example.com:port", None), ("https://", None), ("https://x?y", None)):
+            with self.subTest(value), mock.patch.dict(os.environ, {"ISOPOD_PUBLIC_URL": value or ""}), mock.patch("builtins.print"):
+                self.assertEqual(security.public_origin_from_env(), origin)
+
+    def test_knows_https_by_the_address_alone(self):
+        for scheme, origin, host, public, secure in (
+                ("https", None, "x", None, True), ("http", None, "isopod.example.com", None, False),
+                ("http", self.PUBLIC, "isopod:8000", self.PUBLIC, True),  # the proxy rewrote Host
+                ("http", None, "isopod.example.com", self.PUBLIC, True), ("http", None, "isopod.example.com:443", self.PUBLIC, True),
+                ("http", "http://192.168.1.5:8000", "192.168.1.5:8000", self.PUBLIC, False),
+                ("http", "http://isopod.example.com", "isopod.example.com", self.PUBLIC, False),
+                ("http", None, "isopod.example.com:8000", self.PUBLIC, False), ("http", "http://isopod.lan", "isopod.lan", "http://isopod.lan", False)):
+            with self.subTest(origin=origin, host=host, public=public):
+                self.assertEqual(security.came_over_https(scheme, origin, host, public), secure)
+
+    def test_only_its_own_origin_may_change_things_there(self):
+        guard = security.OriginGuardMiddleware(None, ["https://other.example.com"], self.PUBLIC)
+        for origin, host, allowed in (
+                (self.PUBLIC, "isopod.example.com", True), (self.PUBLIC, "isopod:8000", True), ("https://other.example.com", "isopod.example.com", True),
+                ("http://isopod.example.com", "isopod.example.com", False), ("null", "isopod.example.com", False),
+                ("https://evil.test", "isopod.example.com", False), ("https://evil.test", "isopod:8000", False),
+                ("http://192.168.1.5:8000", "192.168.1.5:8000", True)):  # opened directly
+            with self.subTest(origin=origin, host=host):
+                self.assertEqual(guard._allows(origin, host), allowed)
 
 
 class MiddlewareTests(unittest.TestCase):

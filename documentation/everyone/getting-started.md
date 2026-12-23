@@ -76,6 +76,74 @@ With a VPN or LAN address, any device that can send traffic to that address can 
 
 This only changes the dashboard. The ports of Minecraft servers stay reachable.
 
+### HTTPS
+
+By default, Isopod serves plain HTTP. On your home network that's usually fine. Anywhere else, someone on the way can read your password and session. HTTPS encrypts the connection.
+
+HTTPS doesn't make it safe to open the dashboard to the internet. Whoever logs in controls the machine through Docker, and a weak password or a bug in Isopod would be enough. Keep the dashboard on your network or a VPN, with or without HTTPS.
+
+**With Tailscale.** Your devices reach the dashboard from anywhere, and Tailscale takes care of the certificate. Turn on HTTPS certificates in Tailscale's admin console, put these lines in `.env` with your machine's name, and start Isopod again:
+
+```
+ISOPOD_BIND=127.0.0.1
+ISOPOD_PUBLIC_URL=https://my-server.my-tailnet.ts.net
+```
+
+Then run `sudo tailscale serve --bg 8000`. Don't use `tailscale funnel`, which opens it to the internet.
+
+**With Caddy.** `docker/isopod-compose.https.yml` starts [Caddy](https://caddyserver.com) next to Isopod. It needs Docker Compose 2.24 or newer, free ports 80 and 443, and a name that your devices find the machine under, for example from your router's DNS.
+
+1. Add to `.env`:
+
+   ```
+   ISOPOD_BIND=127.0.0.1
+   ISOPOD_PUBLIC_URL=https://isopod.home.arpa
+   ```
+
+2. Start both:
+
+   ```bash
+   docker compose -f compose.yml -f docker/isopod-compose.https.yml up -d --build
+   ```
+
+   With Docker-in-Docker, use `-f isopod-compose.yml` as the first file, and on a Mac add `-f docker/isopod-compose.macos.yml` after it. To leave out the `-f` options, put all of these files in `COMPOSE_FILE` in `.env`, as in [Running on macOS](#-running-on-macos). Don't do that if you used the Linux installer; it updates Isopod by itself and leaves Caddy running.
+
+3. Caddy makes its own certificate, so your devices have to trust it once. Get its root certificate, and add it to the trusted authorities of each device:
+
+   ```bash
+   docker cp isopod-https:/data/caddy/pki/authorities/local/root.crt isopod-root.crt
+   ```
+
+   Only install it on your own devices. Anyone who gets the private key in the `caddy-data` volume could pretend to be any website for them.
+
+4. Open the address in `ISOPOD_PUBLIC_URL`.
+
+Caddy renews certificates by itself. To use another certificate, set `ISOPOD_TLS` in `.env`:
+
+| `ISOPOD_TLS` | Certificate |
+| --- | --- |
+| `internal` | Caddy's own (default). |
+| `/certs/cert.pem /certs/key.pem` | Your files, in a `certs` folder in the checkout. Restart Caddy after replacing them: `docker restart isopod-https`. |
+| `you@example.com` | Let's Encrypt. It has to reach ports 80 and 443 of a public domain name from the internet, so only use it for a machine that is public anyway, and limit who gets to the dashboard with a firewall. |
+
+If port 443 or 80 is taken, set `ISOPOD_HTTPS_PORT` and `ISOPOD_HTTP_PORT`, and put the HTTPS port in the address too: `ISOPOD_PUBLIC_URL=https://isopod.home.arpa:8443`.
+
+**With your own reverse proxy.** Set `ISOPOD_PUBLIC_URL` to the address you open. Isopod needs it to mark its cookies as HTTPS-only and to refuse requests from other websites. It ignores `X-Forwarded-*` headers, so there's no list of trusted proxies to keep. The proxy has to serve Isopod at the root of a host name, let large uploads through, and pass the console on without buffering. For nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 1h;
+    client_max_body_size 0;
+}
+```
+
+If you log in and are sent back to the login screen, the address in your browser and `ISOPOD_PUBLIC_URL` differ, or you opened an `http://` address after logging in over HTTPS.
+
 ## Migrate from Docker-in-Docker on Linux
 
 Existing installs can keep using `docker compose -f isopod-compose.yml`. To switch to host Docker, schedule downtime and follow these steps from the repository directory:

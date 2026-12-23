@@ -13,6 +13,7 @@ on:
       - "isopod-compose.yml"
       - "scripts/build_app_bundle.py"
       - "scripts/test_backend.py"
+      - "scripts/test_https.py"
       - ".github/actions/build-image/**"
       - ".github/workflows/backend.yml"
   # Pull requests can use the build cache of main, but not each other's
@@ -49,6 +50,8 @@ jobs:
           docker run --rm -v "$PWD:/source:ro" --entrypoint docker isopod:backend-test compose -f /source/compose.yml config --quiet
           docker run --rm -v "$PWD:/source:ro" --entrypoint docker isopod:backend-test compose -f /source/isopod-compose.yml config --quiet
           docker run --rm -v "$PWD:/source:ro" --entrypoint docker isopod:backend-test compose -f /source/isopod-compose.yml -f /source/docker/isopod-compose.macos.yml config --quiet
+      - name: Test HTTPS through the proxy
+        run: python3 scripts/test_https.py --image isopod:backend-test
       - name: Run full backend suite on the production runtime
         # The image's own copy of the backend, not the checkout's
         run: >

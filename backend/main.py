@@ -161,14 +161,16 @@ cf_key_store = curseforge_key.KeyStore(
     os.path.join(SERVERS_DIR, ".isopod_curseforge_key.json"),
     os.getenv("CURSEFORGE_API_KEY") or os.getenv("CF_API_KEY") or "")
 cf_key_store.apply()
-app.include_router(auth.create_router(auth_store))
+# The address with HTTPS, when a proxy adds it
+PUBLIC_ORIGIN = security.public_origin_from_env()
+app.include_router(auth.create_router(auth_store, PUBLIC_ORIGIN))
 app.include_router(tours.create_router(tour_store, lambda: ISOPOD_VERSION))
 app.add_middleware(auth.AuthMiddleware, store=auth_store)
 
 # The frontend is served from this same origin, so cross-origin access is off unless
 # ISOPOD_CORS_ORIGINS lists extra origins (e.g. the Vite dev server). See backend/security.py.
 CORS_ORIGINS = security.allowed_origins_from_env()
-app.add_middleware(security.OriginGuardMiddleware, allowed_origins=CORS_ORIGINS)
+app.add_middleware(security.OriginGuardMiddleware, allowed_origins=CORS_ORIGINS, public_origin=PUBLIC_ORIGIN)
 if CORS_ORIGINS:
     app.add_middleware(
         CORSMiddleware,
