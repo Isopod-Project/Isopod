@@ -157,11 +157,13 @@ class LatestVersionTest(unittest.TestCase):
 
     def test_a_bad_answer_isnt_kept_as_the_version_list(self):
         good = {"latest": {"release": "26.4.1"}, "versions": [{"id": "26.4.1"}]}
-        answers = [httpx.Response(503, json=good), httpx.Response(200, json={"error": "x"}), httpx.Response(200, json=good), httpx.Response(503, json={})]
+        answers = [httpx.Response(503, json=good), httpx.Response(200, json={"error": "x"}),
+                   httpx.Response(200, json={**good, "versions": {"error": "x"}}), httpx.Response(200, json={**good, "versions": ["x"]}),
+                   httpx.Response(200, json=good), httpx.Response(503, json={})]
         real = httpx.AsyncClient
         with mock.patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: real(transport=httpx.MockTransport(lambda r: answers.pop(0)))), \
                 mock.patch.object(main, "cached_versions", {"time": 0, "data": None}):
-            for _ in range(2):
+            for _ in range(4):
                 with self.assertRaises(main.HTTPException):
                     run(main.get_mc_versions())
             self.assertEqual(run(main.get_mc_versions()), good)

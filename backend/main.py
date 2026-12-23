@@ -2639,7 +2639,9 @@ async def get_mc_versions():
             res = await client.get(VERSION_MANIFEST_URL)
         data = res.json()
         release = data["latest"]["release"]
-        if res.status_code != 200 or not data["versions"] or not isinstance(release, str) or not release:
+        listed = data["versions"]
+        if (res.status_code != 200 or not isinstance(release, str) or not release or not isinstance(listed, list) or not listed
+                or not all(isinstance(v, dict) and isinstance(v.get("id"), str) for v in listed)):
             raise ValueError(f"unexpected answer ({res.status_code})")
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
         print(f"Couldn't load the Minecraft version list: {type(e).__name__}: {e}")
