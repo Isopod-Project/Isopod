@@ -229,6 +229,8 @@ The live cases depend on external providers and run separately from normal test 
 
 ## 🩹 Crash Rollback Suggestions
 
+A server only loads its mods when it starts. Every endpoint that changes files in the mods folder calls `mark_mods_changed`, and the status then has `mods_changed: true` while the container that was running at that time still is. `DELETE /api/instances/{id}/mods/changed` dismisses it.
+
 `backend/rollback.py` turns a crash report's suspect mods into rollback suggestions. `GET /api/instances/{id}/crash-report` returns them as `rollback` (`suggestions`, the newest `snapshot`, and `changes` since it).
 
 - Evidence comes only from snapshots taken before the crash, newest first, skipping the `Before rolling back …` snapshots a rollback takes of the crashing setup. For each suspect, the first snapshot whose jar differs from the installed one is used.

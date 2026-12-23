@@ -1,5 +1,6 @@
 """Starting a server leaves the rest of Isopod answering, and one operation runs per server (#317, #250)."""
 import asyncio
+import io
 import os
 import stat
 import subprocess
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest import mock
@@ -214,6 +216,71 @@ class OnlineStatusTests(ServerCase):
                 status = self.status(log, health="healthy")
                 self.assertFalse(status["is_ready"])
                 self.assertEqual((status["startup_status"], status["startup_percent"]), ("Stopping...", 0))
+
+
+class ChangedModsTests(ServerCase):
+    """A running server only loads changed mods when it restarts (#106)."""
+
+    def setUp(self):
+        super().setUp()
+        self.mods = os.path.join(self.path, "data", "plugins")
+        os.makedirs(self.mods, exist_ok=True)
+        with open(os.path.join(self.mods, "a.jar"), "w"):
+            pass
+        self.enterContext(mock.patch.object(main, "take_pre_update_snapshot"))
+        self.container = mock.Mock(id="c1", short_id="c1", status="running")
+        self.container.name, self.container.image.tags = "isopod_one", ["itzg/minecraft-server"]
+        self.docker.containers.list.side_effect = lambda **kw: [self.container]
+        self.started(ago=60)
+
+    def started(self, ago, status="running"):
+        self.container.status = status
+        self.container.attrs = {"State": {"StartedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))}}
+
+    def changed(self):
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(main.subprocess, "run", return_value=done):
+            return main.read_instance_status("one")["mods_changed"]
+
+    def toggle(self, enabled=False):
+        main.toggle_instance_mod("one", main.ToggleModRequest(filename="a.jar" + ("" if not enabled else ".disabled"), enabled=enabled))
+
+    def test_from_a_change_until_the_next_start(self):
+        self.assertFalse(self.changed())
+        self.toggle()
+        self.assertTrue(self.changed())
+        with server_operations.operation(self.path, "stop"):
+            self.assertFalse(self.changed())
+        self.started(ago=60, status="exited")
+        self.assertFalse(self.changed())
+        self.started(ago=-2)
+        self.assertFalse(self.changed())
+
+    def test_dismissing_lasts_until_the_next_change(self):
+        self.toggle()
+        main.dismiss_mods_changed("one")
+        self.assertFalse(self.changed())
+        self.toggle(enabled=True)
+        self.assertTrue(self.changed())
+
+    def test_removing_uploading_and_downloading_count_too(self):
+        def upload():
+            jar = io.BytesIO()
+            with zipfile.ZipFile(jar, "w") as z:
+                z.writestr("plugin.yml", "name: B")
+            jar.seek(0)
+            asyncio.run(main.upload_instance_mod("one", main.UploadFile(jar, filename="b.jar")))
+
+        def sync(downloaded):
+            with mock.patch.object(main, "sync_instance_mods_to_disk", return_value={"downloaded": downloaded}):
+                asyncio.run(main.sync_instance_mods("one"))
+
+        for change in (lambda: main.delete_instance_mod("one", main.DeleteModRequest(filename="a.jar")), upload, lambda: sync(["b"])):
+            change()
+            self.assertTrue(self.changed())
+            main.dismiss_mods_changed("one")
+        sync([])
+        self.assertFalse(self.changed())
 
 
 class StatusDuringOperationTests(ServerCase):

@@ -110,6 +110,8 @@ interface InstanceStatus {
    // Snapshot taken before the last update, offered for rollback until the server starts fine
    pending_snapshot?: PendingSnapshot | null;
    crash?: CrashInfo | null;
+   // Mods were changed since it started, so it runs without those changes
+   mods_changed?: boolean;
    // Set while the last scheduled backup failed and none has worked since
    backup_failure?: BackupFailure | null;
    // A newer version of the Modrinth modpack this server runs
@@ -1759,8 +1761,8 @@ export default function App() {
             fetchStatus(selectedId);
          } else {
             toastFor(selectedId)(saved.snapshot
-               ? "Changes saved. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
-               : "Changes saved.");
+               ? "Saved. Changes apply on next launch. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
+               : "Saved. Changes apply on next launch.");
             fetchStatus(selectedId);
          }
 
@@ -1812,7 +1814,7 @@ export default function App() {
       try {
          setStatuses((prev: Record<string, InstanceStatus>) => ({
             ...prev,
-            [id]: { ...prev[id], is_running: true, is_ready: false, startup_status: "Restarting...", startup_percent: 0 }
+            [id]: { ...prev[id], is_running: true, is_ready: false, mods_changed: false, startup_status: "Restarting...", startup_percent: 0 }
          }));
          // We use stop then start for a clean reload of compose
          const stopRes = await fetch(`/api/instances/${id}/stop`, { method: "POST" });
@@ -2401,6 +2403,7 @@ export default function App() {
          const res = await fetch(`/api/instances/${selectedId}/mods/sync`, { method: "POST" });
          if (!res.ok) throw await responseError(res, modText`Failed to sync mods`);
          const data = await res.json();
+         fetchStatus(selectedId);
          await fetchInstanceMods(selectedId);
          const downloaded: string[] = data.downloaded || [];
          const failed = failedDownloads(data, modText);
@@ -2520,6 +2523,7 @@ export default function App() {
 
       if (toggled.length > 0) {
          applySavedEnv(selectedId, env => moveModsInEnv(env, toggled, targetEnabled));
+         fetchStatus(selectedId);
       }
 
       fetchInstanceMods(selectedId);
@@ -2563,6 +2567,7 @@ export default function App() {
          const removedKeys = new Set(removed.map(modKey));
          setSelectedModKeys(prev => prev.filter(k => !removedKeys.has(k)));
          applySavedEnv(selectedId, env => removeModsFromEnv(env, removed));
+         fetchStatus(selectedId);
          fetchInstanceMods(selectedId);
       }
       if (failed.length > 0) {
@@ -2585,6 +2590,7 @@ export default function App() {
             const errData = await res.json().catch(() => ({}));
             throw new Error(errData.detail || "Upload failed");
          }
+         fetchStatus(selectedId);
          await fetchInstanceMods(selectedId);
          toastFor(selectedId)(modText`Mod "${file.name}" uploaded.`);
       } catch (e: any) {
@@ -3165,6 +3171,18 @@ export default function App() {
          if (!res.ok) throw await responseError(res, "Failed to dismiss");
       } catch (e) {
          console.error("Dismiss crash failed", e);
+         await showAlert(errorMessage(e), "Error");
+      } finally {
+         fetchStatus(id);
+      }
+   };
+
+   const handleDismissModsChanged = async (id: string) => {
+      try {
+         const res = await fetch(`/api/instances/${id}/mods/changed`, { method: "DELETE" });
+         if (!res.ok) throw await responseError(res, "Failed to dismiss");
+      } catch (e) {
+         console.error("Dismiss mod changes failed", e);
          await showAlert(errorMessage(e), "Error");
       } finally {
          fetchStatus(id);
@@ -6610,6 +6628,25 @@ export default function App() {
                                           </div>
                                        )}
                                     </div>
+
+                                    {selectedId && selectedStatus?.mods_changed && (
+                                       <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
+                                          <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                                          <span className="flex-1 min-w-48">{modText`Restart to apply mod changes. The server is still running with the mods it started with.`}</span>
+                                          <button
+                                             onClick={() => handleRestart(selectedId)}
+                                             className="px-2.5 py-1 rounded border border-warn/40 font-bold hover:bg-warn/10 transition-colors"
+                                          >
+                                             Restart
+                                          </button>
+                                          <button
+                                             onClick={() => handleDismissModsChanged(selectedId)}
+                                             className="px-2.5 py-1 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-colors"
+                                          >
+                                             Dismiss
+                                          </button>
+                                       </div>
+                                    )}
 
                                     {/* Main Content: Split Table (Left) + Action Sidebar (Right) */}
                                     <div className="flex-1 flex max-lg:flex-col-reverse overflow-hidden p-3 gap-3">

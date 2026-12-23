@@ -91,6 +91,7 @@ test("a slow answer for the server before is ignored", async ({ page }) => {
   await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(() => puts.length).toBe(1)
   expect(puts[0]).toMatchObject({ id: "beta", environment: { TYPE: "FABRIC", VERSION: "1.21", MOTD: "beta's" } })
+  await expect(page.getByText("Saved. Changes apply on next launch.")).toBeVisible()
 })
 
 test("settings that can't be loaded say why, and can't be saved", async ({ page, errors }) => {

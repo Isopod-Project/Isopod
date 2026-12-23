@@ -875,8 +875,11 @@ def read_instance_status(instance_id: str) -> dict:
     pending_snapshot = None
     crash = None
     backup_failure = None
+    mods_changed = False
     try:
         instance_path = get_instance_path(instance_id)
+        started_at = max((_container_started_at(c) for c in containers if c.status == "running"), default=0)
+        mods_changed = 0 < started_at < (get_instance_meta(instance_path).get("mods_changed_at") or 0)
         pending_snapshot = current_pending_snapshot(instance_path, containers, is_ready)
         crash = current_crash_state(instance_path, containers, is_running)
         backup_failure = backups.current_failure(get_instance_meta(instance_path))
@@ -900,7 +903,7 @@ def read_instance_status(instance_id: str) -> dict:
         startup_status = operation.detail or "Starting..."
         startup_percent = 0
     elif operation and operation.kind in ("stop", "kill") and is_running:
-        is_ready = is_paused = False
+        is_ready = is_paused = mods_changed = False
         startup_status = "Stopping..."
         startup_percent = 0
 
@@ -912,6 +915,8 @@ def read_instance_status(instance_id: str) -> dict:
         "is_paused": is_paused,
         "pending_snapshot": pending_snapshot,
         "crash": crash,
+        # Mods were changed since it started, so it runs without those changes
+        "mods_changed": mods_changed,
         # The last scheduled backup's time and error if it failed; drives the Backup Failed badge
         "backup_failure": backup_failure,
         "version": version,
@@ -1492,6 +1497,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     try:
         if not bedrock.is_bedrock(new_config.environment.get("TYPE")):
             sync_result = await sync_instance_mods_to_disk(instance_id, new_config.environment) or {}
+            if sync_result.get("downloaded"):
+                await asyncio.to_thread(mark_mods_changed, instance_id)
     except Exception as e:
         print(f"Error syncing mods to disk during config save: {e}")
         
@@ -4667,6 +4674,10 @@ def describe_update(old_env: dict, new_env: dict) -> Optional[str]:
         labels = ["plugins" if label == "mods" else label for label in labels]
     return "Before changing " + ", ".join(labels)
 
+def mark_mods_changed(instance_id: str) -> None:
+    """A server only loads its mods when it starts, so until then the dashboard says it needs a restart."""
+    try_save_instance_meta(get_instance_path(instance_id), {"mods_changed_at": time.time()})
+
 def before_changing_mods(instance_id: str) -> str:
     """The reason of a snapshot, in the words of the server's kind."""
     env = read_compose_env(get_instance_path(instance_id))
@@ -6154,6 +6165,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
     except Exception as e:
         print(f"Error updating compose for mod toggle: {e}")
 
+    mark_mods_changed(instance_id)
     return {"message": "Mod state updated successfully", "filename": new_filename, "enabled": req.enabled}
 
 
@@ -6237,7 +6249,16 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
     except Exception as e:
         print(f"Error removing mod from compose: {e}")
 
+    if deleted:
+        mark_mods_changed(instance_id)
     return {"message": "Mod deleted successfully", "deleted": deleted}
+
+
+@app.delete("/api/instances/{instance_id}/mods/changed")
+def dismiss_mods_changed(instance_id: str):
+    """Stop saying that the server needs a restart to load its changed mods."""
+    save_instance_meta(get_instance_path(instance_id), {"mods_changed_at": None})
+    return {"dismissed": True}
 
 
 @app.post("/api/instances/{instance_id}/mods/upload")
@@ -6284,6 +6305,7 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     finally:
         content_limits._cleanup_quietly(tmp_path)
 
+    await asyncio.to_thread(mark_mods_changed, instance_id)
     return {
         "message": f"Mod {filename} uploaded successfully",
         "filename": filename,
@@ -6622,6 +6644,8 @@ async def sync_instance_mods(instance_id: str):
     """Explicitly synchronize missing mods to data/mods on disk."""
     try:
         result = await sync_instance_mods_to_disk(instance_id)
+        if result.get("downloaded"):
+            await asyncio.to_thread(mark_mods_changed, instance_id)
         return {"message": "Mods synchronized successfully", **result}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
