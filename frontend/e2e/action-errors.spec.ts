@@ -50,18 +50,12 @@ test.describe("Instance actions report failures", () => {
       await page.getByRole("button", { name: "Edit" }).first().click()
     })
 
-    test("restart stops at the step that failed", async ({ page }) => {
-      let startCalled = false
-      await page.route("**/api/instances/alpha/stop", (route) =>
+    test("a failed restart says why", async ({ page }) => {
+      await page.route("**/api/instances/alpha/restart", (route) =>
         route.fulfill({ status: 500, json: { detail: "docker compose down timed out" } }),
       )
-      await page.route("**/api/instances/alpha/start", (route) => {
-        startCalled = true
-        return route.fulfill({ json: {} })
-      })
       await page.getByRole("region", { name: "Server controls" }).getByRole("button", { name: "Restart", exact: true }).click()
       await expect(page.getByText("Restart Error: docker compose down timed out")).toBeVisible()
-      expect(startCalled).toBe(false)
     })
 
     test("a failed console command stays in the box and logs an error", async ({ page }) => {

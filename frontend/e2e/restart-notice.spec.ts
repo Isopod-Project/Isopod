@@ -18,13 +18,11 @@ test("changing a mod on a running server says it needs a restart, until it's res
     changed = false
     return route.fulfill({ json: { dismissed: true } })
   })
-  for (const action of ["stop", "start"]) {
-    await page.route(`**/api/instances/*/${action}`, (route) => {
-      calls.push(action)
-      changed = false
-      return route.fulfill({ json: {} })
-    })
-  }
+  await page.route("**/api/instances/*/restart", (route) => {
+    calls.push("restart")
+    changed = false
+    return route.fulfill({ json: {} })
+  })
 
   await page.goto("/")
   await page.getByText("Alpha Server").first().click()
@@ -43,6 +41,6 @@ test("changing a mod on a running server says it needs a restart, until it's res
   await row.getByRole("checkbox").click()
   await notice.getByRole("button", { name: "Restart" }).click()
   await expect(notice).toHaveCount(0)
-  await expect.poll(() => calls).toEqual(["DELETE", "stop", "start"])
+  await expect.poll(() => calls).toEqual(["DELETE", "restart"])
   expect(errors.problems).toEqual([])
 })

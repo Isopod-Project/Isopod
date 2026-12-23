@@ -194,16 +194,16 @@ test.describe("Sidebar actions on a running server", () => {
     await expect.poll(() => stops.length).toBe(1)
   })
 
-  test("Restart stops the server, then starts it again", async ({ page }) => {
+  test("Restart is one request, so it doesn't need the tab to stay open", async ({ page }) => {
     const calls: string[] = []
-    for (const action of ["stop", "start"]) {
+    for (const action of ["stop", "start", "restart"]) {
       await page.route(`**/api/instances/alpha/${action}`, (route) => {
         calls.push(action)
         return route.fulfill({ json: {} })
       })
     }
     await sidebar(page).getByRole("button", { name: "Restart" }).click()
-    await expect.poll(() => calls).toEqual(["stop", "start"])
+    await expect.poll(() => calls).toEqual(["restart"])
   })
 
   test("Force Kill asks for confirmation before killing", async ({ page }) => {

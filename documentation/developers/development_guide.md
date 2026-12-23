@@ -356,6 +356,7 @@ All of Isopod's requests share one event loop, so a blocking call inside an `asy
 
 - `with operation(path, "start")` claims a server. Each server has one operation at a time, and a second one gets a 409. Stop, Force Kill and Delete name the operations they may interrupt instead, so a long image download can be called off. The interrupted request gets a 409 with an `X-Isopod-Interrupted` header, which the dashboard doesn't show as an error.
 - `run(...)` runs the command with a timeout and ends its child processes too, because `docker compose` does its work in a separate process. A start gets 5 minutes, or 60 when the image has to be downloaded.
+- `POST /api/instances/{id}/restart` stops and starts the server in a task of its own, so it goes on when the browser that asked is closed (#383). `with restarting(path)` marks the server from before the stop until after the start. Another restart or start gets a 409 meanwhile, while Stop and Force Kill still call off the step that's going on.
 - Starts have their own threads, so downloads can't use up the ones other requests need.
 
 Compose finds a server's containers by a project name made from its folder's name. Anything that renames the folder must check that the server is stopped and remove its container first, as `remove_stopped_containers` does (#318).

@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Union, Tuple
+from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Set, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import io
@@ -894,8 +894,10 @@ def read_instance_status(instance_id: str) -> dict:
 
     try:
         operation = server_operations.current(get_instance_path(instance_id))
+        restarting = server_operations.is_restarting(get_instance_path(instance_id))
     except HTTPException:
         operation = None
+        restarting = False
     if operation and operation.kind == "start" and not is_running:
         # No container yet, for as long as the image takes to download
         is_running = True
@@ -906,6 +908,15 @@ def read_instance_status(instance_id: str) -> dict:
         is_ready = is_paused = mods_changed = False
         startup_status = "Stopping..."
         startup_percent = 0
+    if restarting:
+        mods_changed = False
+        # The new container shows its own progress. Until there is one, a download may have more to say.
+        if not is_running or (operation and startup_status in ("Starting...", "Stopping...")):
+            is_running = True
+            is_ready = is_paused = False
+            crash = None
+            startup_status = "Restarting..."
+            startup_percent = 0
 
     return {
         "instance_id": instance_id,
@@ -1057,6 +1068,9 @@ def validate_start_compose(config, path: str) -> None:
 
 @app.post("/api/instances/{instance_id}/start")
 async def start_instance(instance_id: str):
+    # Also in the moment between a restart's stop and its start
+    if server_operations.is_restarting(get_instance_path(instance_id)):
+        raise HTTPException(status_code=409, detail="This server is already restarting.")
     return await start_server(instance_id)
 
 async def start_server(instance_id: str, expected_stops: Optional[int] = None):
@@ -1298,6 +1312,31 @@ def stop_server(instance_id: str, expected_stops: Optional[int] = None):
         clean_err = result.stderr.strip() or "Unknown error"
         raise HTTPException(status_code=400, detail=f"Docker Compose failed: {clean_err}")
     return {"message": "Stopped"}
+
+_restarts: Set[asyncio.Task] = set()
+
+@app.post("/api/instances/{instance_id}/restart")
+async def restart_instance(instance_id: str):
+    # A task of its own, so the server also comes back when the browser that asked is gone (#383)
+    task = asyncio.create_task(restart_server(instance_id))
+    _restarts.add(task)
+    task.add_done_callback(_restarts.discard)
+    return await asyncio.shield(task)
+
+async def restart_server(instance_id: str):
+    path = get_instance_path(instance_id)
+    with server_operations.restarting(path):
+        stops = server_operations.stop_requests(path)
+        if stops is None:
+            raise HTTPException(status_code=409, detail="This server is being stopped. Try again in a moment.")
+        # Someone who stops the server meanwhile wants it to stay stopped
+        await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
+        try:
+            return await start_server(instance_id, expected_stops=stops + 1)
+        except HTTPException as e:
+            if server_operations.INTERRUPTED_HEADER in (e.headers or {}):
+                raise
+            raise HTTPException(status_code=e.status_code, detail=f"The server stopped but did not start again. {e.detail}") from e
 
 @app.post("/api/instances/{instance_id}/kill")
 def kill_instance(instance_id: str):

@@ -93,6 +93,8 @@ _copies: Dict[str, List[Operation]] = {}
 _ended: Dict[str, float] = {}
 # How many times each server was asked to stop, counted when the request arrives
 _stop_requests: Dict[str, int] = {}
+# Servers that a request is stopping to start again
+_restarting: Set[str] = set()
 _changed = threading.Condition()
 
 
@@ -103,6 +105,27 @@ def _key(instance_path: str) -> str:
 def current(instance_path: str) -> Optional[Operation]:
     with _changed:
         return _active.get(_key(instance_path))
+
+
+def is_restarting(instance_path: str) -> bool:
+    with _changed:
+        return _key(instance_path) in _restarting
+
+
+@contextlib.contextmanager
+def restarting(instance_path: str) -> Iterator[None]:
+    """Mark the server as restarting, from before its stop until after its start, or raise a 409 if it is already.
+    The stop and the start are operations of their own, so Stop and Force Kill can still call them off."""
+    key = _key(instance_path)
+    with _changed:
+        if key in _restarting:
+            raise HTTPException(status_code=409, detail="This server is already restarting.")
+        _restarting.add(key)
+    try:
+        yield
+    finally:
+        with _changed:
+            _restarting.discard(key)
 
 
 def reserved_ports(exclude: Optional[str] = None) -> Set[int]:

@@ -306,6 +306,86 @@ class StatusDuringOperationTests(ServerCase):
                 self.assertEqual(op.detail is not None, missing)
 
 
+class RestartTests(ServerCase):
+    """Isopod restarts a server itself, so it doesn't matter what happens to the browser (#383)."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        self.stopping, self.stopped = threading.Event(), threading.Event()
+        self.up = SimpleNamespace(returncode=0, stdout="", stderr="")
+        self.enterContext(mock.patch.object(server_operations, "run", side_effect=self.run_docker))
+
+    def run_docker(self, args, op, **_):
+        step = next(a for a in args if a in ("down", "up", "kill"))
+        self.calls.append(step)
+        if step == "down":
+            self.stopping.set()
+            while not self.stopped.wait(0.02):
+                op.raise_if_cancelled()
+        return self.up if step == "up" else SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    async def begin(self):
+        request = asyncio.create_task(main.restart_instance("one"))
+        self.assertTrue(await asyncio.to_thread(self.stopping.wait, 10))
+        return request
+
+    async def finish(self):
+        self.stopped.set()
+        async with asyncio.timeout(10):
+            while main._restarts:
+                await asyncio.sleep(0.02)
+
+    def test_it_goes_on_when_the_browser_is_gone(self):
+        async def scenario():
+            request = await self.begin()
+            request.cancel()
+            await asyncio.wait([request])
+            self.assertTrue(request.cancelled())
+            await self.finish()
+        asyncio.run(scenario())
+        self.assertEqual(self.calls, ["down", "up"])
+        self.assertFalse(server_operations.is_restarting(self.path))
+
+    def test_every_tab_sees_it_and_nothing_else_starts_meanwhile(self):
+        async def scenario():
+            request = await self.begin()
+            status = main.read_instance_status("one")
+            self.assertEqual((status["is_running"], status["is_ready"], status["startup_status"]), (True, False, "Restarting..."))
+            for other in (main.restart_instance, main.start_instance):
+                with self.assertRaises(HTTPException) as caught:
+                    await other("one")
+                self.assertEqual((caught.exception.status_code, caught.exception.detail), (409, "This server is already restarting."))
+            self.stopped.set()
+            return await request
+        self.assertEqual(asyncio.run(scenario()), {"message": "Started"})
+        self.assertEqual(self.calls, ["down", "up"])
+
+    def test_a_failed_start_says_that_the_server_is_stopped(self):
+        self.up = SimpleNamespace(returncode=1, stdout="", stderr="port is taken")
+        self.stopped.set()
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.restart_instance("one"))
+        self.assertRegex(caught.exception.detail, "stopped but did not start again.*port is taken")
+        self.assertFalse(server_operations.is_restarting(self.path))
+
+    def test_force_kill_calls_it_off_and_the_server_stays_stopped(self):
+        async def scenario():
+            request = await self.begin()
+            await asyncio.to_thread(main.kill_instance, "one")
+            with self.assertRaises(HTTPException) as caught:
+                await request
+            self.assertIn(server_operations.INTERRUPTED_HEADER, caught.exception.headers)
+        asyncio.run(scenario())
+        self.assertEqual(self.calls, ["down", "kill"])
+
+    def test_a_server_that_is_being_stopped_isnt_restarted(self):
+        with server_operations.operation(self.path, "stop"), self.assertRaises(HTTPException) as caught:
+            asyncio.run(main.restart_instance("one"))
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(self.calls, [])
+
+
 class RenameTests(ServerCase):
     def rename(self, *containers, slug="one"):
         """Containers belong to their own project, or to `one` if they have none."""

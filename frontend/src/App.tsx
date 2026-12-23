@@ -1816,27 +1816,16 @@ export default function App() {
             ...prev,
             [id]: { ...prev[id], is_running: true, is_ready: false, mods_changed: false, startup_status: "Restarting...", startup_percent: 0 }
          }));
-         // We use stop then start for a clean reload of compose
-         const stopRes = await fetch(`/api/instances/${id}/stop`, { method: "POST" });
-         if (wasInterrupted(stopRes)) return;
-         if (!stopRes.ok) throw await responseError(stopRes, "Failed to stop container");
-         setStatuses((prev: Record<string, InstanceStatus>) => ({
-            ...prev,
-            [id]: { ...prev[id], is_running: true, is_ready: false, startup_status: "Starting...", startup_percent: 0 }
-         }));
-         const startRes = await fetch(`/api/instances/${id}/start`, { method: "POST" });
-         if (wasInterrupted(startRes)) return;
-         if (!startRes.ok) {
-            const err = await responseError(startRes, "Failed to start container");
-            throw new Error(`The server stopped but did not start again. ${err.message}`);
-         }
+         const res = await fetch(`/api/instances/${id}/restart`, { method: "POST" });
+         if (wasInterrupted(res)) return;
+         if (!res.ok) throw await responseError(res, "Failed to restart the server");
 
          // Modal closure already handled by handleSaveConfig if coming from there
 
          setTimeout(() => {
             fetchStatus(id);
          }, 2000);
-         const { warning } = await startRes.json().catch(() => ({}));
+         const { warning } = await res.json().catch(() => ({}));
          if (warning) await showAlert(warning, "Started with a Warning", "warning");
       } catch (e) {
          console.error("Restart failed", e);

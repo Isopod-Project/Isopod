@@ -292,7 +292,7 @@ test.describe("Versions tab", () => {
   test("a failed restart doesn't hide which mods couldn't be downloaded", async ({ page, errors }) => {
     errors.expect(/500/, /Restart failed/)
     await page.route("**/api/instances/alpha/status", (route) => route.fulfill({ json: { instance_id: "alpha", is_running: true, is_ready: true, containers: [] } }))
-    await page.route("**/api/instances/alpha/stop", (route) => route.fulfill({ status: 500, json: { detail: "Docker is busy" } }))
+    await page.route("**/api/instances/alpha/restart", (route) => route.fulfill({ status: 500, json: { detail: "Docker is busy" } }))
     await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
     await openEdit(page)
     await page.route("**/api/instances/alpha/config", (route) => route.request().method() === "PUT"
