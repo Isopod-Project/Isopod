@@ -309,7 +309,7 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 ## 🧱 Server Types
 Pick a server type when you add an instance, or change it later in the Edit window's **Loaders** tab. (For Bedrock servers, see [Bedrock Edition](#-bedrock-edition).) Each type lets you pin a loader version or build, or use **Latest Recommended**.
 
-A server on the **latest** Minecraft version runs the newest version its server type has a build for. Right after a Minecraft release that can be an older version: Paper, for example, stays on the version before until it has a stable build. Isopod searches for mods and plugins that fit the version the server really runs, and doesn't add one that has no file for it, since the server couldn't start.
+A server on the **latest** Minecraft version runs the newest version its server type has a build for. Right after a Minecraft release that can be an older version: Paper, for example, stays on the version before until it has a stable build. Isopod searches for mods and plugins that fit the version the server really runs, and doesn't add one that has no file for it, since the server couldn't start. Isopod picks the Java for the Minecraft version, also when you change it later.
 - **Mod servers**: Fabric, Forge, NeoForge, and Quilt load mods from the `mods` folder.
 - **Plugin servers**: Paper, Purpur, Spigot, and Folia load plugins from the `plugins` folder. On these servers the **Mods** tab is called **Plugins**, and **Download Plugins** searches Modrinth or CurseForge for plugins that run on that server type.
   - **Paper** runs Paper, Spigot, and Bukkit plugins.
