@@ -38,6 +38,7 @@ from . import exports
 from . import resource_usage, server_memory
 from . import players
 from . import modpacks
+from . import notes
 from . import memory_advice
 from . import curseforge_key
 from . import diagnostics
@@ -4021,6 +4022,33 @@ def remove_unfinished_copies() -> None:
     for entry in list(os.scandir(SERVERS_DIR)):
         if entry.name.startswith(UNFINISHED_COPY_PREFIX) and entry.is_dir(follow_symlinks=False):
             shutil.rmtree(entry.path, ignore_errors=True)
+
+class NotesRequest(BaseModel):
+    text: str
+    # What GET answered, so that notes changed in another window aren't overwritten
+    revision: str
+
+@app.get("/api/instances/{instance_id}/notes")
+def get_notes(instance_id: str):
+    try:
+        text, revision = notes.read(get_instance_path(instance_id))
+    except notes.TooLong:
+        raise HTTPException(status_code=413, detail="notes.md is too long to edit here. Open it in the Files tab.")
+    except (OSError, UnicodeDecodeError):
+        raise HTTPException(status_code=500, detail="Couldn't read notes.md in the server's folder.")
+    return {"text": text, "revision": revision}
+
+@app.put("/api/instances/{instance_id}/notes")
+def save_notes(instance_id: str, req: NotesRequest):
+    path = get_instance_path(instance_id)
+    try:
+        return {"revision": notes.save(path, req.text, req.revision)}
+    except notes.ChangedMeanwhile:
+        raise HTTPException(status_code=409, detail="These notes were changed somewhere else.")
+    except notes.TooLong:
+        raise HTTPException(status_code=413, detail=f"Notes can have at most {notes.MAX_LENGTH:,} characters.")
+    except (OSError, UnicodeError):
+        raise HTTPException(status_code=500, detail="Couldn't save notes.md in the server's folder.")
 
 @app.post("/api/instances/{instance_id}/duplicate")
 def duplicate_instance(instance_id: str, req: DuplicateInstanceRequest):

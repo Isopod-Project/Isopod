@@ -68,6 +68,7 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
     return { backups: [], snapshots: [], worlds: [], settings: {}, deleted_with_server: { backups: 0, snapshots: 0 } }
   if (path.endsWith("/mods")) return []
   if (path.endsWith("/config")) return {}
+  if (path.endsWith("/notes")) return { text: "", revision: "" }
   return []
 }
 

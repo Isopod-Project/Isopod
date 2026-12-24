@@ -421,6 +421,13 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 - The export is a temporary file without a name (`backend/exports.py`), so the system removes it when the download ends or Isopod stops. Closing the connection while it's being prepared calls it off.
 - Don't add a `BaseHTTPMiddleware`: `Request.is_disconnected()` never returns true behind one. Write a plain ASGI middleware, like those in `backend/security.py`.
 
+## 📝 Notes
+
+- A server's notes are `notes.md` in its folder, next to `docker-compose.yml`, where the server can't reach them (#53). `GET /api/instances/{id}/notes` returns `text` and `revision`, a hash of the text. `PUT` needs the revision the change is based on, and answers 409 if the notes have changed since.
+- `frontend/src/lib/notes.ts` saves them one request at a time, also after the tab is closed. Notes that can't be saved stay in memory.
+- `frontend/src/components/Markdown.tsx` uses `marked` only to read the Markdown, and makes React elements from that. Never pass its HTML output to the page: notes can come from someone else's export.
+- A new file in a server's main folder is only kept by an import if it's in `ROOT_ENTRIES` in `backend/exported_compose.py`.
+
 ---
 
 ## 🗑️ Deleted servers

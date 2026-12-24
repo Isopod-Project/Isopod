@@ -2,7 +2,7 @@ import { test, expect, MOCK_SETTINGS } from "./fixtures"
 import type { Locator, Page } from "@playwright/test"
 
 // Narrow windows (#98) and phones (#99)
-const EDIT_TABS = ["Console", "Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Mods", "Resource Packs", "Configuration", "User Management"]
+const EDIT_TABS = ["Console", "Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Mods", "Resource Packs", "Configuration", "User Management", "Notes"]
 const SETTINGS_TABS = ["General", "Appearance", "Server Defaults", "Updates", "Account", "Diagnostics", "Advanced"]
 
 const tile = (page: Page, name: string) => page.getByTestId("server-tile").filter({ hasText: name })

@@ -17,7 +17,7 @@ JAVA_IMAGE = "itzg/minecraft-server"
 # Files Isopod keeps in an instance's folder. Anything else at the top of an export is
 # dropped, because Compose reads some files there on its own: .env, compose.yaml,
 # docker-compose.override.yml.
-ROOT_ENTRIES = {"data", "docker-compose.yml", "isopod-meta.json", "icon.png", "modpack_mods.json"}
+ROOT_ENTRIES = {"data", "docker-compose.yml", "isopod-meta.json", "icon.png", "modpack_mods.json", "notes.md"}
 
 _TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")

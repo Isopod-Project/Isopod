@@ -31,6 +31,7 @@ const HELP_TOPICS = {
    "resource-pack": "mod-management/resource-packs",
    "mod-search": "mod-management/curseforge-mods",
    config: "server-tuning",
+   notes: "dashboard-guide/notes",
 
    // Instance editor tabs on a Bedrock server ("bedrock-" + editTab)
    "bedrock-logs": "bedrock/bedrock-console",
@@ -42,6 +43,7 @@ const HELP_TOPICS = {
    "bedrock-mods": "bedrock/bedrock-addons",
    "bedrock-resource-pack": "bedrock/bedrock-resource-packs",
    "bedrock-config": "server-tuning",
+   "bedrock-notes": "dashboard-guide/notes",
    "bedrock-users": "bedrock/bedrock-allowlist",
 
    // Side panel and Logs tab cards

@@ -86,7 +86,7 @@ for (const theme of ["Dark", "Light"]) {
       await page.getByRole("main").getByText("Alpha Server").click()
       await page.locator("aside").getByRole("button", { name: "Edit" }).click()
       const found: string[] = []
-      for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Plugins", "Resource Packs", "Configuration", "User Management", "Console"]) {
+      for (const name of ["Versions", "Loaders", "Files", "World", "Server Settings", "Backups", "Plugins", "Resource Packs", "Configuration", "User Management", "Notes", "Console"]) {
         await (name === "Files" ? filesTab(page) : button(page, name)).click()
         await expect(page.getByText(/^Loading/)).toHaveCount(0)
         found.push(...await unreadable(page, name))

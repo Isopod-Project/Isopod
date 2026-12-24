@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -36,6 +36,8 @@ import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./component
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
+import { NotesPanel } from "./components/NotesPanel";
+import { moveNotes, unsavedNotes } from "./lib/notes";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
@@ -721,9 +723,10 @@ export default function App() {
                body: JSON.stringify({ name: newName })
             });
             if (res.ok) {
+               const data = await res.json();
+               moveNotes(id, data.id);
                await fetchInstances();
                fetchGroups();
-               const data = await res.json();
                // Not if another server was selected in the meantime
                if (selectedIdRef.current === id) {
                   reloadAfterRename(id, data.id);
@@ -1501,6 +1504,7 @@ export default function App() {
    const forgetDeleted = (id: string) => {
       deletions.current[id] = deletionsOf(id) + 1;
       // A new server can get the same ID
+      moveNotes(id, null);
       setStatuses(({ [id]: _, ...others }) => others);
       forgetConfig(id);
    };
@@ -3450,6 +3454,13 @@ export default function App() {
       } else {
          checkSystemUpdates();
       }
+   }, []);
+
+   // After logging in again: what closed the notes was the session ending, so nobody could say so then
+   useEffect(() => {
+      const ids = unsavedNotes();
+      if (ids.length) void showAlert(`Your last changes to the notes of ${ids.join(", ")} aren't saved. Open the Notes tab there to save them.`, "Notes Not Saved");
+      // eslint-disable-next-line react-hooks/exhaustive-deps
    }, []);
 
    // Refs so the heartbeat below always sees the current state and handlers
@@ -5544,6 +5555,14 @@ export default function App() {
                               <Users className="w-4 h-4" />
                               User Management
                            </button>
+                           <button
+                              onClick={() => setEditTab("notes")}
+                              aria-current={editTab === "notes" ? "page" : undefined}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "notes" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
+                           >
+                              <NotebookPen className="w-4 h-4" />
+                              Notes
+                           </button>
                            </>)}
                         </div>
 
@@ -6570,6 +6589,8 @@ export default function App() {
                               showConfirm={showConfirm}
                            />
                         )}
+
+                        {editTab === "notes" && selectedId && <NotesPanel key={selectedId} instanceId={selectedId} showAlert={showAlert} />}
 
                         {shownTab === "modpack" && selectedId && (
                            <ModpackPanel
@@ -9635,7 +9656,7 @@ export default function App() {
                            />
                            <div className="ml-3">
                               <div className="text-sm font-semibold text-body">Configurations & Settings</div>
-                              <div className="text-xs text-muted">Includes server.properties, compose files, and mod configs.</div>
+                              <div className="text-xs text-muted">Includes server.properties, compose files, mod configs, and your notes.</div>
                            </div>
                         </label>
 
