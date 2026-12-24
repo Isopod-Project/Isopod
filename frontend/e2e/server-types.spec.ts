@@ -57,6 +57,30 @@ test.describe("Purpur and Folia in Add Instance", () => {
     await expect(note).toContainText("Isopod can't build Spigot for")
   })
 
+  test("a slow answer for another version doesn't hide that this one can't be built (#45)", async ({ page }) => {
+    let answerFirst = () => {}
+    const waiting = new Promise<void>((go) => { answerFirst = go })
+    const answered: string[] = []
+    await page.route("**/api/meta/versions", (route) => route.fulfill({ json: { versions: [{ id: "1.21.1", type: "release" }, { id: "1.18.2", type: "release" }] } }))
+    await page.reload()
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.route(/\/api\/meta\/loaders\/spigot/i, async (route) => {
+      const first = answered.push(route.request().url()) === 1
+      if (first) await waiting
+      await route.fulfill({ json: first ? [{ id: "latest", stable: true }] : [] })
+    })
+    await page.getByRole("button", { name: "SPIGOT", exact: true }).click()
+    await expect.poll(() => answered.length).toBe(1)
+    await page.getByRole("radiogroup", { name: "Minecraft version" }).getByText("1.18.2").click()
+    const note = page.getByRole("note")
+    await expect(note).toContainText("Isopod can't build Spigot for Minecraft 1.18.2")
+    const late = page.waitForResponse((response) => response.url() === answered[0])
+    answerFirst()
+    await (await late).finished()
+    await page.waitForTimeout(200)
+    await expect(note).toContainText("Isopod can't build Spigot for")
+  })
+
   test("Folia warns about plugins and says when the version has no builds", async ({ page }) => {
     await expect(page.getByRole("note")).toHaveCount(0)
     await page.getByRole("button", { name: "FOLIA", exact: true }).click()

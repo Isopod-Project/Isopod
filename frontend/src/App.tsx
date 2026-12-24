@@ -934,9 +934,13 @@ export default function App() {
       }
    };
 
+   // Counts the lookups, so a slow answer for another type or version isn't shown for this one
+   const loaderLookup = useRef(0);
    const fetchLoaderVersions = async (loader: string, mcVersion: string) => {
+      const lookup = ++loaderLookup.current;
       if (!loader || loader === "VANILLA" || isBedrockType(loader)) {
          setLoaderVersions([]);
+         setIsLoaderLoading(false);
          return;
       }
       setIsLoaderLoading(true);
@@ -947,14 +951,16 @@ export default function App() {
          const res = await fetch(`/api/meta/loaders/${loader}?mc_version=${finalMcVersion}`);
          if (!res.ok) throw new Error("Loader fetch failed");
          const data = await res.json();
+         if (lookup !== loaderLookup.current) return;
          console.log(`DEBUG: Loader versions data:`, data);
          setLoaderVersions(Array.isArray(data) ? data : []);
          setSelectedAddLoaderVersion("latest");
       } catch (e) {
+         if (lookup !== loaderLookup.current) return;
          console.error("Failed to fetch loader versions", e);
          setLoaderVersions([]);
       } finally {
-         setIsLoaderLoading(false);
+         if (lookup === loaderLookup.current) setIsLoaderLoading(false);
       }
    };
 
