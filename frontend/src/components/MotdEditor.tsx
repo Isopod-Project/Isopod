@@ -46,11 +46,12 @@ function ListPreview({ text, context }: { text: string; context: MotdContext }) 
       return () => window.clearInterval(timer);
    }, [scrambles, still]);
    return (
-      <figure aria-label="Preview of the server list" className="flex gap-3 p-2 bg-game rounded border border-line font-mono text-sm leading-5 overflow-hidden">
+      // Scrolls on a narrow screen: a message as narrow as that would wrap where the game doesn't, and hide its second line
+      <figure aria-label="Preview of the server list" tabIndex={0} className="flex gap-3 p-2 bg-game rounded border border-line font-mono text-sm leading-5 overflow-x-auto">
          {context.iconUrl
             ? <img src={context.iconUrl} alt="Server icon" className="w-16 h-16 shrink-0 object-contain [image-rendering:pixelated]" />
             : <span className="w-16 h-16 shrink-0 flex items-center justify-center text-game-text"><Gamepad2 className="w-10 h-10" /></span>}
-         <div className="min-w-0 flex-1">
+         <div className="min-w-[45ch] flex-1">
             <div className="flex justify-between gap-3 text-game-text">
                <span className="truncate">{context.name}</span>
                <span className="shrink-0 flex items-center gap-1.5" aria-hidden="true">0/{context.maxPlayers || "20"} <Signal className="w-3.5 h-3.5" /></span>
@@ -141,7 +142,7 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
             onChange={(e) => onChange(motdValue(e.target.value, value))}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? `${id}-error` : `${id}-hint`}
-            className={`${className} font-mono resize-none`}
+            className={`${className} font-mono resize-none phone:min-h-28`}
          />
          <p id={`${id}-hint`} className="text-[11px] text-faint pl-1">Select text, then pick a color or style. Minecraft shows two lines, and wraps a line that's too long.</p>
          {hexInText && !context.hex && (

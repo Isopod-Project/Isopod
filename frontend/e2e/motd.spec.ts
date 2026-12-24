@@ -233,3 +233,14 @@ test("a picture that takes long to read doesn't arrive in a New Instance opened 
   await letGo(1)
   await expect(page.getByRole("dialog", { name: "Crop icon" })).toHaveCount(0)
 })
+
+test("on a phone the preview keeps both lines, and scrolls instead of the page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openSettings(page, { TYPE: "PAPER", MOTD: "A first line that's 40 characters long!!\\nSecond" })
+  const box = (await preview(page).boundingBox())!
+  const second = (await preview(page).getByText("S", { exact: true }).boundingBox())!
+  expect(second.y + second.height).toBeLessThanOrEqual(box.y + box.height + 1)
+  const list = page.getByLabel("Preview of the server list")
+  expect(await list.evaluate((e) => e.scrollWidth > e.clientWidth && e.getBoundingClientRect().right <= innerWidth)).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
