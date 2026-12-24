@@ -456,6 +456,9 @@ class ModUpdatesTest(Case):
         job = self.update(check)
         self.assertEqual(job["failed"], [{"name": "Lithium", "reason": "Its file changed since the check."}])
         self.assertEqual(self.files(), ["lithium-1.0.jar"])
+        os.remove(os.path.join(self.mods, "lithium-1.0.jar"))
+        self.assertEqual(self.update(check)["failed"], [{"name": "Lithium", "reason": "Its file isn't there anymore."}])
+        self.assertEqual(self.files(), [])
 
     def test_a_file_uploaded_during_the_update_isnt_lost(self):
         self.install(self.modrinth.version("lithium", "1.0", "01-01"))

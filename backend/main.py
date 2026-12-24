@@ -7482,7 +7482,7 @@ def _put_updates(instance_id: str, path: str, plan: dict, updates: List[dict], n
                     except OSError:
                         same = False
                     if not same:
-                        failed.append({"name": update["name"], "reason": "Its file changed since the check."})
+                        failed.append({"name": update["name"], "reason": "Its file changed since the check." if names else "Its file isn't there anymore."})
                         continue
                     if names[0] == base and update["needs_later"] or not all(folder.is_plugin(n) for n in update["uses"]):
                         failed.append({"name": update["name"], "reason": "The mods it needs changed since the check. Check for updates again."})
