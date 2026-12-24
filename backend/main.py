@@ -70,6 +70,7 @@ from . import safe_files
 from . import image_mods
 from . import state_files
 from . import uptime
+from . import schedules
 from . import server_operations
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -4322,6 +4323,7 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
     meta = get_instance_meta(path)
     if meta.get(backups.STATUS_KEY) or meta.get(backups.START_STATUS_KEY):
         try_save_instance_meta(path, {backups.STATUS_KEY: None, backups.START_STATUS_KEY: None})
+    change_instance_meta(path, schedules.turned_off)
 
 async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
     """Write the export in a thread, and stop if the client goes away."""
@@ -4576,6 +4578,7 @@ async def import_instance(
                     save_instance_meta(target_path, {
                         "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0,
                         **uptime.NEW})
+                    change_instance_meta(target_path, schedules.turned_off)
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)
@@ -5353,6 +5356,142 @@ async def backup_schedule_loop():
         except Exception as e:
             print(f"Couldn't check the deleted servers: {e}")
         await asyncio.sleep(60)
+
+# How long a scheduled action waits for an export or a start to end before it gives up
+SCHEDULE_PATIENCE = 5 * 60
+SCHEDULE_RETRY = 5
+
+def schedules_path() -> str:
+    return os.path.join(SERVERS_DIR, "isopod_schedules.json")
+
+def read_schedules(path: Optional[str]) -> Optional[dict]:
+    """What holds the schedules of the server in this folder, or of all servers (None)."""
+    return state_files.read(schedules_path()) if path is None else get_instance_meta(path)
+
+def change_schedules(path: Optional[str], change: Callable[[Optional[dict]], Optional[dict]]) -> bool:
+    return state_files.update(schedules_path(), change) if path is None else change_instance_meta(path, change)
+
+def _scheduled_servers() -> List[Tuple[str, str]]:
+    return [(i.path, i.name) for i in sorted(list_instances(), key=lambda i: i.name.lower())]
+
+def _schedule_skips(path: str, action: str) -> Optional[str]:
+    """Why a scheduled action has nothing to do on this server, if so."""
+    up = is_instance_up(path)
+    if action == "start":
+        return "It was already running." if up else None
+    if not up:
+        return "It wasn't running."
+    if action == "command" and is_instance_idle(path):
+        return "It was asleep, because nobody was playing."
+    return None
+
+async def run_schedule(path: str, schedule: dict) -> Tuple[str, str]:
+    """Do what a schedule says to one server. Unlike the buttons, it never calls off what someone else is doing."""
+    instance_id, action = os.path.basename(path), schedule["action"]
+    deadline = time.monotonic() + SCHEDULE_PATIENCE
+    while True:
+        try:
+            if server_operations.is_busy(path):
+                raise HTTPException(status_code=409, detail="The server was busy with something else, such as an export or a restore.")
+            if skipped := await asyncio.to_thread(_schedule_skips, path, action):
+                return schedules.SKIPPED, skipped
+            if action == "command":
+                answer = await asyncio.to_thread(execute_command, instance_id, CommandRequest(command=schedule["command"]))
+                if not answer["success"] and "connect to RCON" in answer["output"]:
+                    return schedules.FAILED, "The server didn't answer. It may still have been starting."
+                said = " ".join(players.FORMATTING.sub("", answer["output"]).split())[:300]
+                return (schedules.DONE, f"The server answered: {said}" if said else "") if answer["success"] else \
+                    (schedules.FAILED, f"The server didn't take the command. {said}".strip())
+            if action == "stop":
+                await asyncio.to_thread(stop_server, instance_id)
+                return schedules.DONE, ""
+            result = await (restart_server if action == "restart" else start_server)(instance_id)
+            return schedules.DONE, result.get("warning") or ""
+        except HTTPException as e:
+            if server_operations.INTERRUPTED_HEADER in (e.headers or {}):
+                return schedules.SKIPPED, "Someone called it off."
+            if e.status_code != 409 or time.monotonic() >= deadline:
+                return schedules.FAILED, str(e.detail)
+        except DockerStatusError as e:
+            return schedules.FAILED, str(e)
+        await asyncio.sleep(SCHEDULE_RETRY)
+
+scheduler = schedules.Scheduler(_scheduled_servers, read_schedules, change_schedules, run_schedule)
+
+class ScheduleTimes(BaseModel):
+    every: Optional[int] = None
+    unit: Optional[str] = None
+    cron: Optional[str] = None
+    timezone: Optional[str] = None
+
+class ScheduleRequest(ScheduleTimes):
+    name: str = ""
+    action: str
+    command: str = ""
+    enabled: bool = True
+
+def _save_schedule(path: Optional[str], req: ScheduleRequest, schedule_id: Optional[str] = None) -> dict:
+    saved = {}
+    def change(current: Optional[dict]) -> dict:
+        found = schedules.load(current)
+        previous = next((s for s in found if s["id"] == schedule_id), None)
+        if schedule_id and not previous:
+            raise HTTPException(status_code=404, detail="This schedule was deleted.")
+        if not previous and len(found) >= schedules.MAX_SCHEDULES:
+            raise HTTPException(status_code=400, detail=f"There can be at most {schedules.MAX_SCHEDULES} schedules here. Delete one first.")
+        try:
+            saved.update(schedules.validate(req.model_dump(), previous))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {schedules.META_KEY: [saved if s is previous else s for s in found] + ([] if previous else [saved])}
+    change_schedules(path, change)
+    return saved
+
+def _delete_schedule(path: Optional[str], schedule_id: str) -> dict:
+    # Gone already is fine too
+    change_schedules(path, lambda current: {schedules.META_KEY: [s for s in schedules.load(current) if s["id"] != schedule_id]})
+    return {"message": "Deleted"}
+
+@app.post("/api/schedules/preview")
+def preview_schedule(req: ScheduleTimes):
+    """When a schedule with these times would run next."""
+    try:
+        times = schedules.validate_times(req.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"next": schedules.next_runs(times, time.time(), 3)}
+
+@app.get("/api/schedules")
+def get_shared_schedules():
+    return {"all": schedules.load(read_schedules(None))}
+
+@app.post("/api/schedules")
+def add_shared_schedule(req: ScheduleRequest):
+    return _save_schedule(None, req)
+
+@app.put("/api/schedules/{schedule_id}")
+def update_shared_schedule(schedule_id: str, req: ScheduleRequest):
+    return _save_schedule(None, req, schedule_id)
+
+@app.delete("/api/schedules/{schedule_id}")
+def delete_shared_schedule(schedule_id: str):
+    return _delete_schedule(None, schedule_id)
+
+@app.get("/api/instances/{instance_id}/schedules")
+def get_schedules(instance_id: str):
+    return {"server": schedules.load(read_schedules(get_instance_path(instance_id))), **get_shared_schedules()}
+
+@app.post("/api/instances/{instance_id}/schedules")
+def add_schedule(instance_id: str, req: ScheduleRequest):
+    return _save_schedule(get_instance_path(instance_id), req)
+
+@app.put("/api/instances/{instance_id}/schedules/{schedule_id}")
+def update_schedule(instance_id: str, schedule_id: str, req: ScheduleRequest):
+    return _save_schedule(get_instance_path(instance_id), req, schedule_id)
+
+@app.delete("/api/instances/{instance_id}/schedules/{schedule_id}")
+def delete_schedule(instance_id: str, schedule_id: str):
+    return _delete_schedule(get_instance_path(instance_id), schedule_id)
 
 async def modpack_update_loop():
     """Background task that keeps every modpack's version list recent, for the Update Available badges."""
@@ -8053,6 +8192,7 @@ async def startup_event():
     # Start the periodic update check in the background
     asyncio.create_task(update_check_loop())
     asyncio.create_task(backup_schedule_loop())
+    asyncio.create_task(scheduler.loop())
     asyncio.create_task(modpack_update_loop())
     asyncio.create_task(uptime_loop())
     threading.Thread(target=crash_watchdog.run, args=(get_docker_client,), daemon=True, name="crash-watchdog").start()

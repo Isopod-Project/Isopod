@@ -460,6 +460,19 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 
 ---
 
+## ⏰ Schedules
+
+`schedules.Scheduler.loop` starts what's due just after each whole minute (#63). `main.run_schedule` does the action on one server.
+
+- **Storage**: a server's schedules are in `isopod-meta.json` under `schedules`, those for all servers in `isopod_schedules.json` in the servers folder. `schedules.load` drops anything invalid, as an imported server's metadata could hold anything. `schedules.turned_off` turns off those of a duplicated or imported server.
+- **When**: either `cron` with a `timezone`, or `every` and `unit`. `schedules.parse_cron` reads the usual five fields with names, ranges, steps and `@daily`-like aliases. When the clocks change, a set time runs once that night and an expression for every hour goes on without a gap. The `tzdata` package has the older zone names that browsers still send and the image lacks.
+- **At most once**: `next_at` is saved before the action starts. If that fails, the action doesn't run. A schedule that's over `GRACE` (5 minutes) late is recorded as skipped.
+- **Overlaps**: actions on one server go one after another, commands first. `run_schedule` waits up to `SCHEDULE_PATIENCE` while `server_operations.is_busy`, so unlike the buttons it never calls off an export or a start. A schedule that hasn't ended yet isn't started again.
+- **The result** is in `last`: `time`, `result` (`done`, `skipped` or `failed`) and `text`.
+- `GET`/`POST /api/instances/{id}/schedules` and `PUT`/`DELETE …/schedules/{schedule_id}` manage a server's; the `GET` returns `{server, all}`. `/api/schedules` does the same for all servers. `POST /api/schedules/preview` returns the next three times for `cron`/`timezone` or `every`/`unit`.
+
+---
+
 ## 📤 Exports and copies of a running server
 
 - Copy a server's files inside `with server_operations.copying(path, cancelled), backups.saving_paused(path, cancelled) as is_saved:` and call `backups.require_saved` first (#322).

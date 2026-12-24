@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -34,6 +34,7 @@ import { DeleteServerDialog } from "./components/DeleteServerDialog";
 import { DeletedServers } from "./components/DeletedServers";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { isCurseForgeKeyError } from "./lib/curseforge";
+import { SchedulesPanel } from "./components/SchedulesPanel";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
@@ -5638,6 +5639,14 @@ export default function App() {
                               Backups
                            </button>
                            <button
+                              onClick={() => setEditTab("schedules")}
+                              aria-current={editTab === "schedules" ? "page" : undefined}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "schedules" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
+                           >
+                              <CalendarClock className="w-4 h-4" />
+                              Schedules
+                           </button>
+                           <button
                               onClick={() => setEditTab("mods")}
                               aria-current={editTab === "mods" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
@@ -6747,6 +6756,8 @@ export default function App() {
                               showConfirm={showConfirm}
                            />
                         )}
+
+                        {editTab === "schedules" && selectedId && <SchedulesPanel key={selectedId} instanceId={selectedId} showAlert={showAlert} showConfirm={showConfirm} />}
 
                         {editTab === "notes" && selectedId && <NotesPanel key={selectedId} instanceId={selectedId} showAlert={showAlert} />}
 

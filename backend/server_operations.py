@@ -107,6 +107,13 @@ def current(instance_path: str) -> Optional[Operation]:
         return _active.get(_key(instance_path))
 
 
+def is_busy(instance_path: str) -> bool:
+    """Whether anything is going on with the server that a scheduled action has to wait for."""
+    key = _key(instance_path)
+    with _changed:
+        return key in _active or key in _restarting or bool(_copies.get(key))
+
+
 def is_restarting(instance_path: str) -> bool:
     with _changed:
         return _key(instance_path) in _restarting
