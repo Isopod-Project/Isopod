@@ -39,6 +39,7 @@ from . import exports
 from . import resource_usage, server_memory
 from . import players
 from . import modpacks
+from . import manual_downloads
 from . import notes
 from . import memory_advice
 from . import curseforge_key
@@ -1019,6 +1020,9 @@ def read_instance_status(instance_id: str) -> dict:
         mods_changed = 0 < started_at < (get_instance_meta(instance_path).get("mods_changed_at") or 0)
         pending_snapshot = current_pending_snapshot(instance_path, containers, is_ready)
         crash = current_crash_state(instance_path, containers, is_running)
+        if crash and crash["state"] in ("crashed", "restarting", "halted") \
+                and (by_hand := manual_downloads.needed(instance_path, crash.get("time"))):
+            crash["manual_downloads"] = sum(not mod["added"] for mod in by_hand)
         backup_failure = backups.current_failure(get_instance_meta(instance_path))
     except HTTPException:
         pass
@@ -1178,6 +1182,19 @@ def repair_compose_service(instance_path: str) -> List[str]:
         instance_compose.write_yaml(compose_path, config)
         print(f"Repaired docker-compose.yml for {os.path.basename(instance_path)}: restored {', '.join(restored)}")
     return restored
+
+
+def set_downloads_folder(config: dict, path: str) -> bool:
+    """Let the installer of a CurseForge pack use the mods someone downloaded by hand (#421)."""
+    service = ((config or {}).get("services") or {}).get("mc")
+    if not isinstance(service, dict):
+        return False
+    raw_env = service.get("environment")
+    env = env_as_dict(raw_env)
+    if not manual_downloads.set_folder(env, path):
+        return False
+    service["environment"] = env if isinstance(raw_env, dict) else [f"{k}={v}" for k, v in env.items()]
+    return True
 
 
 def repair_install_settings(config: dict) -> List[str]:
@@ -1496,6 +1513,8 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
         instance_compose.write_yaml(compose_path, config)
     # Older servers' CurseForge excludes and Java 8 options stopped them installing or starting (#182)
     if repair_install_settings(config):
+        instance_compose.write_yaml(compose_path, config)
+    if set_downloads_folder(config, path):
         instance_compose.write_yaml(compose_path, config)
     # Bedrock servers and cross-play move to NetherNet and learn the address players use (#176)
     mc_service = (config.get("services") or {}).get("mc")
@@ -6001,7 +6020,9 @@ def get_crash_report(instance_id: str):
         log_tail = diagnostics.ANSI.sub("", result.stdout)
     except Exception as e:
         print(f"Error reading logs for crash report: {e}")
-    return {"report": report, "log_tail": log_tail, "rollback": rollback_info}
+    crashed_at = (get_instance_meta(path).get("last_crash") or {}).get("time")
+    return {"report": report, "log_tail": log_tail, "rollback": rollback_info,
+            "manual_downloads": manual_downloads.needed(path, crashed_at)}
 
 def _mods_folder(instance_id: str) -> Tuple[str, str]:
     """The mods (or plugins) folder, and its path relative to the instance as snapshots store it."""

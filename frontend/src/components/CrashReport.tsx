@@ -2,6 +2,7 @@ import { movedPorts } from "../lib/ports";
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, Check, Copy, History, Power, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
+import { ManualDownloads, type ManualDownload } from "./ManualDownloads";
 import { useAuth } from "../lib/auth";
 import { COPY_FAILED, copyText } from "../lib/clipboard";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "../lib/crash";
@@ -18,6 +19,7 @@ interface CrashReportData {
    } | null;
    log_tail: string;
    rollback?: RollbackInfo | null;
+   manual_downloads?: ManualDownload[];
 }
 
 interface SnapshotRef {
@@ -274,6 +276,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
    useEffect(() => { load(); }, [load]);
 
    const report = data?.report;
+   const byHand = data?.manual_downloads ?? [];
    const logs = [
       report && `${report.name}\n\n${report.text.trimEnd()}`,
       data?.log_tail && `Last log lines:\n\n${data.log_tail.trimEnd()}`,
@@ -317,7 +320,10 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
 
          <div className="flex-1 overflow-auto p-5 space-y-4 scrollbar-custom">
             {error && <p className="text-sm text-danger">{error}</p>}
-            {!isLoading && !error && !report && (
+            {byHand.length > 0 && (
+               <ManualDownloads instanceId={instanceId} mods={byHand} onAdded={load} showAlert={showAlert} showToast={showToast} />
+            )}
+            {!isLoading && !error && !report && !byHand.length && (
                <p className="text-sm text-muted">
                   No crash report found in <span className="font-mono">crash-reports/</span>. Crashes like running out of memory or a port already in use don't write one; the last log lines below usually show why the server stopped.
                </p>

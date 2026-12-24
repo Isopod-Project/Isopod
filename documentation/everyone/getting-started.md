@@ -386,8 +386,18 @@ The Minecraft version, loader, and Java version all come from the pack. [What a 
 
 **Good to know**
 - If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. **CurseForge is blocking requests from your network for now** means its firewall stopped answering, which can happen after installing several big modpacks in a row. Your key is fine; wait, for example half an hour, and try again. The **Open CurseForge settings** button under the first two takes you there.
-- Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed. If only the server pack is blocked, Isopod uses the client pack.
+- Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs. If only the server pack is blocked, Isopod uses the client pack. If it's only some of the pack's mods, you can [download those yourself](#-mods-you-have-to-download-yourself).
 - Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. Settings never shows it again after you save it, and it isn't written to the instance's `docker-compose.yml`.
+
+### 📥 Mods You Have to Download Yourself
+Some mod authors don't allow automated downloads. A pack with such a mod, for example **FTB Presents Direwolf20 1.21**, stops while it installs, and the side panel says how many mods must be downloaded by hand.
+
+1. Click **View Crash Report**. The list at the top has each mod, the file it needs, and a link to its download page.
+2. Open each link in your browser and download the file. Don't rename it, and don't pick another version.
+3. Click **Add downloaded files** and choose them. Each one then says **Added**. This needs the **Files** permission.
+4. Start the server. The install goes on with your files.
+
+The files go into the server's `downloads` folder. You can also put them there yourself in the **Files** tab. Leave them there, since the server can need them again. A new version of the pack can need other files, and then the list comes back.
 
 ### 🧳 Server Packs
 Many authors publish a server pack next to the pack players install, the client pack. It has no client-only mods, and its settings are made for a server. Isopod uses it when there is one.
