@@ -3121,7 +3121,7 @@ async def hostname_proxy_loop():
         _hostnames_changed.clear()
         await asyncio.to_thread(hostnames.sync)
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(_hostnames_changed.wait(), hostname_proxy.RETRY_SECONDS if hostnames.problem else hostname_proxy.SYNC_SECONDS)
+            await asyncio.wait_for(_hostnames_changed.wait(), hostname_proxy.SYNC_SECONDS)
 
 
 class HostnameProxyRequest(BaseModel):

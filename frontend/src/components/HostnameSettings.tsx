@@ -119,7 +119,7 @@ export function HostnameSettings() {
          {saved.status !== "off" && (
             <p role="status" className={`flex items-center gap-2 text-sm ${saved.status === "problem" ? "text-danger" : saved.status === "running" ? "text-ok" : "text-soft"}`}>
                {saved.status === "problem" ? <AlertTriangle className="w-4 h-4 shrink-0" /> : saved.status === "running" ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />}
-               {saved.status === "problem" ? `${saved.problem} Isopod tries again every minute.` : saved.status === "running" ? "Hostnames work." : "Starting. The first time, Docker downloads about 10 MB."}
+               {saved.status === "problem" ? `${saved.problem} Isopod keeps trying.` : saved.status === "running" ? "Hostnames work." : "Starting. The first time, Docker downloads about 10 MB."}
             </p>
          )}
 

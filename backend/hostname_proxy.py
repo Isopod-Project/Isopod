@@ -37,7 +37,6 @@ HOST = "host.docker.internal"
 # Connections a second. Each server in a player's list is one, and they refresh all at once.
 RATE_LIMIT = 50
 SYNC_SECONDS = 15
-RETRY_SECONDS = 60
 # In a server's metadata
 META_KEY = "hostname_proxy"
 # For a copied or imported server: a hostname belongs to one server
@@ -164,15 +163,21 @@ class HostnameProxy:
                     raise ProxyError("Docker isn't running.")
                 settings = self.settings()
                 if settings["enabled"]:
-                    self._run(client, settings["port"], routes(self._servers()))
+                    ports = running_ports(client, self._servers_dir())
+                    servers = [s._replace(port=ports.get(s.id, s.port)) for s in self._servers()]
+                    if busy := next((s.name for s in servers if s.port == settings["port"]), None):
+                        self._remove(client)
+                        raise ProxyError(f"{busy} still runs on port {settings['port']}. Restart it, so it changes to its new port.")
+                    self._run(client, settings["port"], routes(servers))
                 else:
                     self._remove(client)
                 # Turned on, off or to another port meanwhile: the next round is about that
                 if settings == self.settings():
                     self.running, self.problem = settings["enabled"], None
             except (ProxyError, docker.errors.DockerException, OSError) as e:
-                self.running, self.problem = False, _explain(e)
-                print(f"Hostname proxy: {e}")
+                before, self.running, self.problem = self.problem, False, _explain(e)
+                if self.problem != before:
+                    print(f"Hostname proxy: {e}")
 
     def _existing(self, client: docker.DockerClient):
         try:
@@ -239,6 +244,17 @@ class HostnameProxy:
             "pids_limit": 256,
             "log_config": {"Type": server_hardening.log_limit()["driver"], "Config": server_hardening.log_limit()["options"]},
         }
+
+
+def running_ports(client: docker.DockerClient, servers_dir: str) -> Dict[str, int]:
+    """The game ports of the servers that run, by ID. One that was given another port has the old one until it restarts."""
+    found = {}
+    for container in client.api.containers(filters={"label": "com.docker.compose.service=mc"}):
+        folder, server_id = os.path.split((container.get("Labels") or {}).get("com.docker.compose.project.working_dir") or "")
+        port = next((p["PublicPort"] for p in container.get("Ports") or [] if p.get("PrivatePort") == LISTEN_PORT and p.get("PublicPort")), None)
+        if port and folder == servers_dir:
+            found[server_id] = port
+    return found
 
 
 class ProxyError(Exception):

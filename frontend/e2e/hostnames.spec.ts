@@ -46,7 +46,7 @@ test("hostnames are turned on, and the page follows until they work", async ({ p
   await expect(dialog.getByText("Docker downloads about 10 MB")).toBeVisible()
   expect(sent).toEqual({ enabled: true, port: 25565, default_server: "gamma" })
   state = { ...OFF, enabled: true, status: "problem", problem: "Another program already uses the port." }
-  await expect(dialog.getByText("Another program already uses the port. Isopod tries again every minute.")).toBeVisible()
+  await expect(dialog.getByText("Another program already uses the port. Isopod keeps trying.")).toBeVisible()
   state = { ...OFF, enabled: true, status: "running" }
   await expect(dialog.getByText("Hostnames work.")).toBeVisible()
   expect(errors.problems).toEqual([])

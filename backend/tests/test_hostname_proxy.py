@@ -34,6 +34,17 @@ class FakeDocker:
     def __init__(self):
         self.container, self.made, self.has_image, self.pull_error, self.start_error = None, 0, False, None, None
         self.containers = self.images = self
+        # The low-level client, which lists the servers that run
+        self.api, self.running = self.Api(self), {}
+
+    class Api:
+        def __init__(self, client):
+            self.client = client
+
+        def containers(self, filters):
+            return [{"Labels": {"com.docker.compose.project.working_dir": folder}, "Ports": [
+                {"PrivatePort": 19132, "Type": "udp"}, {"PrivatePort": 25565, "PublicPort": port, "Type": "tcp"}]}
+                for folder, port in self.client.running.items()]
 
     def get(self, name):
         if name == hostname_proxy.IMAGE:
@@ -171,6 +182,21 @@ class HostnameProxyTests(unittest.TestCase):
         self.docker.start_error = None
         self.proxy.sync()
         self.assertEqual((self.proxy.status(), self.proxy.problem), ("running", None))
+
+    def test_a_running_server_has_its_old_port_until_it_restarts(self):
+        path = os.path.join(self.folder, "smp")
+        self.docker.running = {path: 25565, "/elsewhere/creative": 1}
+        self.turn_on()
+        self.name("smp", "smp.example.com")
+        self.name("creative", "c.example.com")
+        self.proxy.sync()
+        self.assertIn("SMP still runs on port 25565. Restart it", self.proxy.problem)
+        self.docker.running = {path: 25570}
+        self.proxy.sync()
+        self.assertEqual(self.routes()["mappings"], {"c.example.com": "host.docker.internal:25567", "smp.example.com": "host.docker.internal:25570"})
+        self.docker.running = {}
+        self.proxy.sync()
+        self.assertEqual(self.routes()["mappings"]["smp.example.com"], "host.docker.internal:25566")
 
     def test_a_container_of_someone_else_is_left_alone(self):
         theirs = self.docker.create("x", {})

@@ -45,6 +45,11 @@ _Avoid_: level, save, map
 **Reset a dimension**: delete The Nether or The End of a world, so the server makes it anew.
 _Avoid_: regenerate, wipe
 
+## Hostname
+
+The name Java players enter to join a server, such as `smp.example.com`, without a port. A server has at most one. The **proxy** listens on one port for all of them and passes players on.
+_Avoid_: domain (that's `example.com`), subdomain, URL
+
 ## Datapack
 
 A `.zip` file or folder in a Java world that changes recipes, loot, terrain and such without a mod. It belongs to one world. Bedrock has **add-ons** instead.
