@@ -188,9 +188,11 @@ def explain(state: Optional[dict], crash: Optional[dict], ran_before: bool, manu
     container, None if it has none, and `crash` what the dashboard says about its last crash."""
     kind = (crash or {}).get("state")
     code = (crash or {}).get("exit_code")
-    cause = "ran out of memory" if (crash or {}).get("oom_killed") else f"stopped unexpectedly with exit code {code if code is not None else '?'}"
+    cause = "ran out of memory" if (crash or {}).get("oom_killed") else \
+        f"failed to start, with exit code {code}" if (crash or {}).get("failed_start") else f"stopped unexpectedly with exit code {code if code is not None else '?'}"
     if kind == "halted":
-        return f"It {cause}. That happened {crash.get('count') or 'several'} times within 2 minutes, so Isopod stopped restarting it."
+        often = "times in a row" if crash.get("failed_starts") else "times within 2 minutes"
+        return f"It {cause}. That happened {crash.get('count') or 'several'} {often}, so Isopod stopped restarting it."
     if kind == "restarting":
         return f"It {cause}, and is being started again."
     if kind == "recovered":

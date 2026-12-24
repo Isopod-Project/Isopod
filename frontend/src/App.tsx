@@ -8323,7 +8323,7 @@ export default function App() {
                                        <div>
                                           <label htmlFor="restart-policy" className="text-sm font-bold text-strong">Restart automatically</label>
                                           <p className="text-xs text-faint">
-                                             If the server crashes 3 times within 2 minutes, Isopod stops it instead of restarting it again. Takes effect the next time the server starts.
+                                             If the server crashes 3 times within 2 minutes, or fails to start 3 times in a row, Isopod stops it instead of restarting it again. Takes effect the next time the server starts.
                                           </p>
                                        </div>
                                        <select

@@ -2,15 +2,16 @@
 
 The watchdog follows Docker's container events. `docker compose stop/down/kill` send a
 `kill` through the Docker API before the container dies, so a container that dies
-without one, with a non-zero exit code or after running out of memory, has crashed.
+without one, with a non-zero exit code, after running out of memory, or before it had
+finished starting, has crashed.
 Docker's restart policy restarts it, waiting longer after each quick failure; if it
-crashes CRASH_LOOP_LIMIT times within CRASH_LOOP_WINDOW seconds, the watchdog stops the
-server instead of letting it bootloop.
+crashes CRASH_LOOP_LIMIT times within CRASH_LOOP_WINDOW seconds, or fails to start that many
+times in a row, the watchdog stops the server instead of letting it bootloop.
 """
 import os
 import re
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Set
 
 from . import safe_files
 
@@ -45,6 +46,9 @@ class CrashWatchdog:
         container_log: Optional[Callable[[str], str]] = None,
         # Gets the folder and when its server stopped, for whatever reason
         stopped: Callable[[str, float], None] = lambda path, at: None,
+        # Gets a container and when its run began and ended. Whether the server finished starting in it,
+        # or None if that isn't clear.
+        got_ready: Callable[[str, float, float], Optional[bool]] = lambda container_id, began, ended: None,
     ):
         self.resolve_instance = resolve_instance
         self.save_meta = save_meta
@@ -54,9 +58,15 @@ class CrashWatchdog:
         # records the error, so only the container output says it ran out of heap.
         self.container_log = container_log
         self.stopped = stopped
+        self.got_ready = got_ready
+        self._starts: Dict[str, float] = {}
+        self._healthy: Set[str] = set()
         self._kills: Dict[str, float] = {}
         self._ooms: Dict[str, float] = {}
         self._crashes: Dict[str, List[float]] = {}
+        # Crashes in a row before the server had finished starting. A big modpack can take a minute to
+        # fail, so these count however long they take.
+        self._failed_starts: Dict[str, List[float]] = {}
 
     def handle_event(self, event: dict, now: Optional[float] = None) -> Optional[dict]:
         """Process one Docker event. Returns the crash it recorded, if any."""
@@ -76,39 +86,85 @@ class CrashWatchdog:
         if action == "oom":
             self._ooms[container_id] = now
             return None
+        at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
+        if action == "start":
+            self._starts[container_id] = at
+            self._healthy.discard(container_id)
+            return None
+        if action == "health_status: healthy":
+            self._healthy.add(container_id)
+            return None
+        if action == "destroy":
+            for seen in (self._kills, self._ooms, self._starts):
+                seen.pop(container_id, None)
+            self._healthy.discard(container_id)
+            return None
         if action != "die":
             return None
         stopped_on_purpose = now - self._kills.pop(container_id, 0) < KILL_GRACE_SECONDS
         out_of_memory = now - self._ooms.pop(container_id, 0) < KILL_GRACE_SECONDS
+        began = self._starts.pop(container_id, None)
+        was_healthy = container_id in self._healthy
+        self._healthy.discard(container_id)
         path = self.resolve_instance(project)
         if not path:
             return None
-        stopped_at = min(now, (event.get("timeNano") or now * 1e9) / 1e9)
+        stopped_at = at
         self.stopped(path, stopped_at)
 
         try:
             exit_code = int(attrs.get("exitCode", 0))
         except (TypeError, ValueError):
             exit_code = 0
-        if stopped_on_purpose or (exit_code == 0 and not out_of_memory):
+        # Forge exits with 0 when it can't start, just like after /stop. That only works once a server has started (#67).
+        failed_start = not stopped_on_purpose and not was_healthy and self._failed_to_start(container_id, began, stopped_at)
+        if stopped_on_purpose or (exit_code == 0 and not out_of_memory and not failed_start):
+            self._failed_starts.pop(path, None)
             return None
         # Java running out of heap exits with code 1; only the log says why (#284)
         out_of_memory = out_of_memory or heap_exhausted(path) or self._log_says_oom(container_id)
 
         history = [t for t in self._crashes.get(path, []) if now - t < CRASH_LOOP_WINDOW] + [now]
         self._crashes[path] = history
-        crash = {"time": now, "exit_code": exit_code, "oom_killed": out_of_memory, "count": len(history)}
+        streak = self._failed_starts.pop(path, [])
+        # Docker waits a minute at most, so after longer than that someone started it again
+        if not failed_start or (streak and began - streak[-1] > CRASH_LOOP_WINDOW):
+            streak = []
+        if failed_start:
+            streak = self._failed_starts[path] = [*streak, now]
+        count = max(len(history), len(streak))
+        crash = {"time": now, "exit_code": exit_code, "oom_killed": out_of_memory, "count": count}
+        if failed_start:
+            crash["failed_start"] = True
         name = os.path.basename(path)
-        print(f"[watchdog] {name} crashed (exit code {exit_code}{', out of memory' if out_of_memory else ''}).")
+        print(f"[watchdog] {name} {'failed to start' if failed_start else 'crashed'} "
+              f"(exit code {exit_code}{', out of memory' if out_of_memory else ''}).")
 
-        if self.get_policy(path) != "never" and len(history) >= CRASH_LOOP_LIMIT:
+        if self.get_policy(path) != "never" and count >= CRASH_LOOP_LIMIT:
             self._crashes[path] = []
-            print(f"[watchdog] {name} crashed {len(history)} times within {CRASH_LOOP_WINDOW} seconds; "
-                  "stopping it instead of restarting it again.")
-            self.halt(path, stopped_at, {"last_crash": crash, "crash_loop_halted": {"time": now, "count": len(history)}})
+            self._failed_starts.pop(path, None)
+            how = "in a row" if len(streak) == count else f"within {CRASH_LOOP_WINDOW} seconds"
+            print(f"[watchdog] {name} crashed {count} times {how}; stopping it instead of restarting it again.")
+            self.halt(path, stopped_at, {"last_crash": crash, "crash_loop_halted": {
+                "time": now, "count": count, "failed_starts": len(streak) == count}})
         else:
             self.save_meta(path, {"last_crash": crash})
         return crash
+
+    def forget_runs(self) -> None:
+        """For when events may have been missed: servers can have stopped and started in the meantime."""
+        self._starts.clear()
+        self._healthy.clear()
+        self._failed_starts.clear()
+
+    def _failed_to_start(self, container_id: str, began: Optional[float], ended: float) -> bool:
+        # Without its start there's no telling which run the output is from
+        if began is None:
+            return False
+        try:
+            return self.got_ready(container_id, began, ended) is False
+        except Exception:
+            return False
 
     def _log_says_oom(self, container_id: str) -> bool:
         if not self.container_log or not container_id:
@@ -125,8 +181,9 @@ class CrashWatchdog:
             if client is None:
                 time.sleep(30)
                 continue
+            self.forget_runs()
             try:
-                events = client.events(decode=True, filters={"type": "container", "event": ["die", "kill", "oom"]})
+                events = client.events(decode=True, filters={"type": "container", "event": ["start", "health_status", "die", "kill", "oom", "destroy"]})
                 for event in events:
                     try:
                         self.handle_event(event)
