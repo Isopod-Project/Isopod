@@ -55,6 +55,7 @@ OTHER_KIND = "This version's server pack is made differently from the one before
 NOT_INSTALLED = "This pack's server pack couldn't be installed."
 MISSING_MODS = "CurseForge no longer has some mods of this pack's server pack."
 DOWNLOAD_FAILED = "This pack's server pack couldn't be downloaded."
+REASONS = (NO_SERVER_PACK, APP_ONLY, NO_MODS, SOME_MODS, UNREADABLE, UNCHECKED, OTHER_KIND, NOT_INSTALLED, MISSING_MODS, DOWNLOAD_FAILED)
 
 # In the pack's top folder: the image has its own of these, and Isopod manages the player lists
 _SKIPPED_FILES = {"eula.txt", "user_jvm_args.txt", "variables.txt", "ops.json", "whitelist.json", "banned-players.json", "banned-ips.json",

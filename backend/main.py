@@ -647,7 +647,8 @@ async def check_server_pack(project: str, version: str) -> dict:
         async with httpx.AsyncClient() as client:
             found = await server_packs.find(client, CF_API_BASE, cf_api_headers(), project_id, file_id)
     except server_packs.Unusable as e:
-        return {"source": "client", "reason": str(e), "size": None}
+        # Only ever one of ours, never an error's own text
+        return {"source": "client", "reason": next((r for r in server_packs.REASONS if r == str(e)), server_packs.UNCHECKED), "size": None}
     return {"source": "server", "reason": None, "size": found["file"].get("fileLength")}
 
 @app.get("/api/instances/{instance_id}/modpack-source")
@@ -1268,7 +1269,7 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
             raise HTTPException(status_code=409, detail="The server's modpack was changed while it was starting. Start it again.")
     found: Optional[dict] = None
     problem = None
-    operation.detail = "Looking for the server pack..."
+    operation.detail = "Finding server pack..."
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             try:
@@ -1305,11 +1306,11 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
 
     def on_progress(total: int) -> None:
         operation.raise_if_cancelled()
-        done = f" {min(100, total * 100 // size)}% of {disk_space.readable(size)}" if size else ""
-        operation.detail = f"Downloading the server pack...{done}"
+        # Short, for the side panel
+        operation.detail = f"Server pack: {min(100, total * 100 // size)}%" if size else "Server pack..."
 
     def unpack(archive: str, folder: str) -> None:
-        operation.detail = "Unpacking the server pack..."
+        operation.detail = "Unpacking server pack..."
         os.mkdir(folder)
         files = server_packs.unpack(archive, folder, operation.raise_if_cancelled)
         raise_if_changed()
