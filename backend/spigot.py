@@ -23,7 +23,7 @@ def java_tag(version: Optional[str]) -> Optional[str]:
     """
     if not version or version.lower() == "latest":
         return "java25-jdk"
-    match = re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)?", version)
+    match = re.fullmatch(r"(\d{1,4})\.(\d{1,4})(?:\.\d{1,4})?", version)
     if not match:
         return None  # Spigot doesn't have snapshots
     major, minor = int(match[1]), int(match[2])
@@ -45,5 +45,5 @@ def set_up(service: dict, env: dict) -> None:
     if tag is None:
         raise ValueError(cannot_build(version))
     env[BUILD_ENV] = "true"
-    if str(service.get("image") or "").partition(":")[0] in ("", server_hardening.JAVA_REPO):
+    if server_hardening.is_java_image(service.get("image")):
         service["image"] = server_hardening.java_image(tag)

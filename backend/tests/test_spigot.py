@@ -16,7 +16,7 @@ class VersionTests(unittest.TestCase):
     def test_the_image_has_a_compiler_and_a_java_that_buildtools_takes(self):
         for version, tag in {"latest": "java25-jdk", None: "java25-jdk", "": "java25-jdk", "26.4.1": "java25-jdk", "26.1": "java25-jdk",
                              "1.21.11": "java21-jdk", "1.20": "java21-jdk", "1.19.4": None, "1.17": None, "1.16.5": "java8-jdk",
-                             "1.8.8": "java8-jdk", "26w01a": None, "1.21-pre1": None, "SNAPSHOT": None}.items():
+                             "1.8.8": "java8-jdk", "26w01a": None, "1." + "9" * 5000: None, "1.21-pre1": None, "SNAPSHOT": None}.items():
             with self.subTest(version):
                 self.assertEqual(spigot.java_tag(version), tag)
                 self.assertTrue(tag is None or tag in server_hardening.JAVA_VARIANTS)
@@ -96,12 +96,52 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 400)
         self.assertEqual(self.service(), before)
 
-    def test_other_settings_leave_a_chosen_image_alone(self):
-        self.create("1.21.11")
+    def test_a_save_from_a_copy_of_the_old_settings_keeps_the_build(self):
+        self.create("1.21.11", "paper")
         service, env = self.service()
-        env["MOTD"] = "Hi"
-        asyncio.run(main.update_config("srv", main.InstanceConfig(image="itzg/minecraft-server:java25-jdk", environment=env)))
-        self.assertIn("java25-jdk", self.service()[0]["image"])
+
+        def save(**changes):
+            asyncio.run(main.update_config("srv", main.InstanceConfig(image=service["image"], environment={**env, **changes})))
+        save(TYPE="SPIGOT")
+        save(TYPE="SPIGOT", MOTD="Hi")
+        saved, now = self.service()
+        self.assertTrue(saved["image"].endswith("-java21-jdk"))
+        self.assertEqual((now["BUILD_FROM_SOURCE"], now["MOTD"]), ("true", "Hi"))
+
+    def test_leaving_spigot_brings_back_the_right_java(self):
+        self.create("1.16.5")
+        old, old_env = self.service()
+        for _ in range(2):  # The second one again from the copy of the old settings
+            asyncio.run(main.update_config("srv", main.InstanceConfig(
+                image=old["image"], environment={**old_env, "TYPE": "VANILLA", "VERSION": "1.21.11"})))
+            service, env = self.service()
+            self.assertTrue(service["image"].endswith("-java21"), service["image"])
+            self.assertNotIn("BUILD_FROM_SOURCE", env)
+
+    def test_a_server_that_downloads_spigot_itself_is_left_alone(self):
+        self.create("1.18.2", "paper")
+        path = os.path.join(self.folder, "srv", "docker-compose.yml")
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(text.replace("TYPE=PAPER", "TYPE=SPIGOT"))
+        image = self.service()[0]["image"]
+        self.save(MOTD="Hi")
+        service, env = self.service()
+        self.assertEqual((service["image"], env["MOTD"]), (image, "Hi"))
+        self.assertNotIn("BUILD_FROM_SOURCE", env)
+
+    def test_a_refused_change_keeps_the_cross_play_files(self):
+        self.create("1.19.4", "paper")
+        self.save(ISOPOD_CROSSPLAY="true")
+        with mock.patch.object(main.bedrock, "apply_crossplay") as crossplay, self.assertRaises(HTTPException):
+            self.save(TYPE="SPIGOT", ISOPOD_CROSSPLAY="false")
+        crossplay.assert_not_called()
+
+    def test_the_image_can_have_the_registry_in_its_name(self):
+        service, env = {"image": "docker.io/itzg/minecraft-server:java21"}, {"VERSION": "1.21.11"}
+        spigot.set_up(service, env)
+        self.assertTrue(service["image"].endswith("-java21-jdk"))
 
     def test_the_status_says_it_is_being_built(self):
         self.create("1.21.11")

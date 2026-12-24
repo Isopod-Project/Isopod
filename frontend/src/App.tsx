@@ -1912,8 +1912,10 @@ export default function App() {
          if (!res.ok) throw await responseError(res, "Failed to save config");
          const saved = await res.json().catch(() => ({}));
          if (configForRef.current === selectedId) {
-            setOriginalConfig(JSON.stringify(updatedConfig));
-            setConfig(updatedConfig); // Also update live state
+            // The server type and version can decide the image
+            const now = { ...updatedConfig, image: saved.image || updatedConfig.image };
+            setOriginalConfig(JSON.stringify(now));
+            setConfig(now); // Also update live state
          }
          await fetchInstanceMods(selectedId, true);
          void refreshFiles();

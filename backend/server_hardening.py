@@ -88,6 +88,11 @@ def _split_image(image: str) -> Tuple[str, str]:
     return repo, tag
 
 
+def is_java_image(image: Optional[str]) -> bool:
+    """Whether it's itzg's Java image, or none is set yet."""
+    return _split_image(image or "")[0] in ("", JAVA_REPO)
+
+
 def java_variant(image: str) -> Optional[str]:
     """The Java variant an itzg image tag names (java21, java17-alpine...), or "" for the default one."""
     _, tag = _split_image(image)

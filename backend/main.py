@@ -1564,6 +1564,12 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         # Added before comparing: the dashboard's copy of the config may not have it, and that isn't a change.
         if cf_api_key() and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
             new_config.environment["CF_API_KEY"] = instance_compose.CF_API_KEY_REF
+        # Before anything changes on disk
+        # Someone's own Spigot server from before Isopod had them downloads it instead. It stays that way.
+        builds_spigot = spigot.is_spigot(new_config.environment.get("TYPE")) and not (
+            spigot.is_spigot(old_env.get("TYPE")) and old_env.get(spigot.BUILD_ENV) != "true")
+        if builds_spigot and spigot.java_tag(new_config.environment.get("VERSION")) is None:
+            raise HTTPException(status_code=400, detail=spigot.cannot_build(new_config.environment["VERSION"]))
         reason = describe_update(old_env, new_config.environment)
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
@@ -1618,11 +1624,12 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             autopause.apply_settings(env)
-            if spigot.is_spigot(env.get("TYPE")) and any(env.get(k) != old_env.get(k) for k in ("TYPE", "VERSION")):
-                try:
-                    spigot.set_up(service, env)
-                except ValueError as e:
-                    raise HTTPException(status_code=400, detail=str(e))
+            # On every save, because the dashboard's copy can still have the image and settings from before the last one
+            if builds_spigot:
+                spigot.set_up(service, env)
+            elif not spigot.is_spigot(env.get("TYPE")) and env.pop(spigot.BUILD_ENV, None) and server_hardening.is_java_image(service.get("image")):
+                # No longer Spigot: only that build needed this Java
+                service["image"] = default_java_image(env)
         config['services'][first_service_name]['environment'] = env
 
     instance_compose.write_yaml(compose_path, config)
@@ -1639,7 +1646,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         
     if warning:
         sync_result["warning"] = warning
-    return {"message": "Config updated", "snapshot": snapshot, **sync_result}
+    image = next(iter(services.values())).get("image") if services else None
+    return {"message": "Config updated", "snapshot": snapshot, "image": image, **sync_result}
 
 class WhitelistUser(BaseModel):
     name: str

@@ -74,7 +74,7 @@ test.describe("Plugin server types in the Edit window", () => {
     await page.route("**/api/instances/*/config", (route) => {
       if (route.request().method() === "PUT") {
         puts.push(route.request().postDataJSON())
-        return route.fulfill({ json: { message: "Config updated" } })
+        return route.fulfill({ json: { message: "Config updated", image: "itzg/minecraft-server:java21-jdk" } })
       }
       return route.fulfill({ json: { image: "itzg/minecraft-server", environment: { VERSION: "1.21.4", TYPE: type } } })
     })
@@ -107,6 +107,14 @@ test.describe("Plugin server types in the Edit window", () => {
     await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "SPIGOT" })
+
+    // The backend picked another image, and the next save has it
+    await page.getByRole("button", { name: "Versions", exact: true }).click()
+    await page.getByPlaceholder("latest").fill("1.21.11")
+    await page.getByRole("button", { name: "Save Changes" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(() => puts.length).toBe(2)
+    expect(puts[1]).toMatchObject({ image: "itzg/minecraft-server:java21-jdk" })
   })
 
   for (const [type, one, other, folder] of [["PURPUR", "Plugin", "Mod", "data/plugins"], ["FABRIC", "Mod", "Plugin", "data/mods"]]) {
