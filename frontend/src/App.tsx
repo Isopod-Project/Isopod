@@ -1914,7 +1914,10 @@ export default function App() {
       }
    };
 
+   // Counts the searches, so the slow answer to an earlier one doesn't replace this one's
+   const modpackSearch = useRef(0);
    const handleModpackSearch = async (query: string, provider: string) => {
+      const search = ++modpackSearch.current;
       setIsModpackLoading(true);
       setModpackSearchError("");
       try {
@@ -1927,13 +1930,15 @@ export default function App() {
             throw new Error(typeof body?.detail === "string" ? body.detail : `${provider} search failed`);
          }
          const data = await res.json();
+         if (search !== modpackSearch.current) return;
          setModpackResults(Array.isArray(data) ? data : []);
       } catch (e) {
+         if (search !== modpackSearch.current) return;
          console.error("Search error:", e);
          setModpackSearchError(e instanceof Error ? e.message : `${provider} search failed`);
          setModpackResults([]);
       } finally {
-         setIsModpackLoading(false);
+         if (search === modpackSearch.current) setIsModpackLoading(false);
       }
    };
 
