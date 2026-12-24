@@ -24,6 +24,10 @@
     --color-bar: #333333;
     --color-overlay: rgba(0, 0, 0, 0.7);
 
+    /* Minecraft's server list, dark in both themes like the game */
+    --color-game: #14110F;
+    --color-game-text: #FFFFFF;
+
     /* Hovered: a little for rows, more for buttons */
     --color-hover-soft: #303030;
     --color-hover: #333333;
