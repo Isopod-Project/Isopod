@@ -52,6 +52,9 @@ from . import rollback
 from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
+from . import datapacks
+from . import level_dat
+from . import worlds
 from . import user_sync
 from . import content_limits
 from .published_files import MismatchError, PublishedFile
@@ -3512,6 +3515,9 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
     facets = [
         [f"project_type:{class_type}"],
     ]
+    if class_type == "datapack":
+        # They work with every loader
+        loader = None
     if class_type == "mod" or (class_type == "modpack" and only_server_side):
         facets.append(["server_side:required", "server_side:optional"])
     if mc_version:
@@ -3549,7 +3555,7 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
             "icon_url": item.get("icon_url"),
             "author": item.get("author", "Unknown"),
             "downloads": item.get("downloads", 0),
-            "url": f"https://modrinth.com/{'plugin' if plugin_loaders else 'mod'}/{item['slug']}",
+            "url": f"https://modrinth.com/{'plugin' if plugin_loaders else 'datapack' if class_type == 'datapack' else 'mod'}/{item['slug']}",
             "categories": item.get("categories", []),
             "provider": "modrinth",
             # As in the metadata of installed mods, which can come from here
@@ -4527,6 +4533,10 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
 
 async def prepare_export(request: Request, path: str, parts: exports.Parts) -> BinaryIO:
     """Write the export in a thread, and stop if the client goes away."""
+    return await copy_while_connected(request, path, lambda cancelled: exports.create(path, parts, cancelled, is_instance_idle))
+
+async def copy_while_connected(request: Request, path: str, write: Callable[[threading.Event], BinaryIO]) -> BinaryIO:
+    """Let write make a file from the server's files in a thread. Its event is set when the client goes away."""
     cancelled = threading.Event()
 
     async def watch() -> None:
@@ -4539,7 +4549,7 @@ async def prepare_export(request: Request, path: str, parts: exports.Parts) -> B
     # Claimed in the thread, which can outlive the request
     def create() -> BinaryIO:
         with server_operations.copying(path, cancelled):
-            return exports.create(path, parts, cancelled, is_instance_idle)
+            return write(cancelled)
     work = asyncio.ensure_future(asyncio.to_thread(create))
 
     def drop(done: asyncio.Future) -> None:
@@ -4599,6 +4609,329 @@ async def export_instance(instance_id: str, request: Request, parts: exports.Par
     path = get_instance_path(instance_id)
     filename = export_filename(path)
     return exports.ExportDownload(await prepare_export(request, path, parts), filename)
+
+# ==========================================
+# Worlds and datapacks (#51)
+# ==========================================
+
+class WorldRequest(BaseModel):
+    world: str
+
+
+class ResetDimensionRequest(WorldRequest):
+    dimension: Literal["nether", "end"]
+
+
+class DuplicateWorldRequest(WorldRequest):
+    name: str
+
+
+def world_env(path: str) -> dict:
+    """The server's environment, for finding its worlds. A running server uses the world it started with, which is in
+    server.properties, also when another one has been chosen for its next start."""
+    env = read_compose_env(path)
+    if (env.get("LEVEL") or env.get("LEVEL_NAME")) and is_instance_running(path):
+        with contextlib.suppress(OSError), safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
+            if re.search(r"^level-name *=", f.read(), re.MULTILINE):
+                return {key: value for key, value in env.items() if key not in ("LEVEL", "LEVEL_NAME")}
+    return env
+
+
+@contextlib.contextmanager
+def world_errors() -> Iterator[None]:
+    """Says what's wrong with a world or datapack as an answer to the request."""
+    try:
+        yield
+    except worlds.WorldNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except (worlds.WorldError, level_dat.LevelDatError) as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except (datapacks.DatapackError, content_limits.ContentLimitError) as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    except safe_files.UnsafePathError as e:
+        raise HTTPException(status_code=403, detail=f"{e} Delete the link in the Files tab.") from e
+    except disk_space.NotEnoughSpace as e:
+        raise HTTPException(status_code=507, detail=str(e)) from e
+    except backups.NotSavedError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+
+@app.get("/api/instances/{instance_id}/worlds")
+def get_worlds(instance_id: str):
+    """The server's worlds, the one in use first."""
+    path = get_instance_path(instance_id)
+    env = world_env(path)
+    return {
+        "worlds": worlds.list_worlds(path, env),
+        "bedrock": bedrock.is_bedrock(env.get("TYPE")),
+        # Whether starting a dimension over can be undone
+        "snapshots": backups.get_settings(get_instance_meta(path))["snapshot_keep"] > 0,
+    }
+
+
+@app.post("/api/instances/{instance_id}/worlds/reset")
+async def reset_world_dimension(instance_id: str, req: ResetDimensionRequest):
+    """Delete The Nether or The End of a world. The server makes it anew when it starts."""
+    path = get_instance_path(instance_id)
+    env = world_env(path)
+    if bedrock.is_bedrock(env.get("TYPE")):
+        raise HTTPException(status_code=400, detail="Bedrock servers keep all dimensions in one place, so one of them can't be reset.")
+
+    def reset() -> Optional[dict]:
+        if is_instance_running(path):
+            raise HTTPException(status_code=409, detail="Stop the server before resetting a dimension.")
+        name = worlds.DIMENSION_NAMES[req.dimension]
+        if not worlds.dimension_folders(os.path.join(path, "data"), check_world(path, env, req.world), req.dimension):
+            raise worlds.WorldNotFound(f"{name} isn't there. The server makes it when it starts.")
+        snapshot = take_pre_update_snapshot(path, f"Before resetting {name} of {req.world}", fresh=True)
+        with backups.archive_lock(path):
+            worlds.reset_dimension(path, env, req.world, req.dimension)
+        return snapshot
+    with world_errors(), server_operations.operation(path, "world"):
+        return {"snapshot": await server_operations.in_thread(reset)}
+
+
+def check_world(path: str, env: dict, name: str) -> str:
+    """The name of a world the server has. A WorldNotFound otherwise."""
+    worlds.world_folders(path, env, name)
+    return name
+
+
+@app.post("/api/instances/{instance_id}/worlds/duplicate")
+def duplicate_world(instance_id: str, req: DuplicateWorldRequest):
+    path = get_instance_path(instance_id)
+    cancelled = threading.Event()
+    with world_errors(), server_operations.copying(path, cancelled):
+        try:
+            name = worlds.duplicate(path, world_env(path), req.world, req.name, cancelled, is_instance_idle)
+        except backups.CopyCancelled:
+            raise HTTPException(status_code=409, detail="The server was stopped or deleted meanwhile, so the world wasn't duplicated.")
+        records = get_instance_meta(path).get(DATAPACK_RECORDS) or {}
+        prefix = f"{req.world}/"
+        _record_datapacks(path, name, {key[len(prefix):]: record for key, record in records.items() if key.startswith(prefix)})
+        return {"name": name}
+
+
+@app.post("/api/instances/{instance_id}/worlds/export")
+async def start_world_export(instance_id: str, req: WorldRequest, request: Request):
+    """Prepare a world as a zip. The answer comes when it's ready and says where to download it, once."""
+    path = get_instance_path(instance_id)
+    env = world_env(path)
+    with world_errors():
+        await asyncio.to_thread(check_world, path, env, req.world)
+        file = await copy_while_connected(request, path, lambda cancelled: worlds.export(path, env, req.world, cancelled, is_instance_idle))
+    ending = ".mcworld" if bedrock.is_bedrock(env.get("TYPE")) else ".zip"
+    name = os.path.basename(path)
+    filename = export_filename(path)[:-len(".zip")] + f" - {req.world}{ending}"
+    return {"download": f"/api/instances/{name}/worlds/export/{prepared_exports.add(name, file, filename)}"}
+
+
+@app.get("/api/instances/{instance_id}/worlds/export/{token}")
+async def download_world_export(instance_id: str, token: str):
+    return await download_export(instance_id, token)
+
+
+DATAPACKS_REASON = "Before changing datapacks"
+DATAPACK_RECORDS = "datapack_files"
+
+
+def datapack_state(path: str) -> str:
+    """What the server can do about its datapacks now."""
+    up = _containers_up(path)
+    if up is None:
+        raise HTTPException(status_code=503, detail="Couldn't check server status via Docker. Check that Docker is running and retry.")
+    if not up:
+        return datapacks.STOPPED
+    return datapacks.READY if all(c.status == "running" for c in up) and not is_instance_idle(path) else datapacks.BUSY
+
+
+def datapack_world(path: str, name: str) -> datapacks.World:
+    """The datapacks of a world, also of the one the server is going to make."""
+    env = world_env(path)
+    if bedrock.is_bedrock(env.get("TYPE")):
+        raise HTTPException(status_code=400, detail="Bedrock servers have add-ons instead of datapacks.")
+    data_dir = os.path.join(path, "data")
+    in_use = name == worlds.level_name(data_dir, env)
+    if not in_use or os.path.exists(os.path.join(data_dir, name, "level.dat")):
+        worlds.world_folders(path, env, name)
+    version = env.get("VERSION")
+    with contextlib.suppress(level_dat.LevelDatError):
+        version = level_dat.read(os.path.join(data_dir, name, "level.dat"), data_dir).text(("Data", "Version", "Name")) or version
+    if datapacks.too_old(version):
+        raise HTTPException(status_code=400, detail="Datapacks need Minecraft 1.13 or newer.")
+    return datapacks.World(path, name, in_use, datapack_state(path))
+
+
+def _record_datapacks(path: str, world: str, changes: Dict[str, Optional[dict]]) -> None:
+    """Remember which files came from which Modrinth project."""
+    record_files(path, {f"{world}/{name}": record for name, record in changes.items()}, DATAPACK_RECORDS)
+
+
+def _add_datapacks(path: str, world: str, packs: Dict[str, str], records: Dict[str, Optional[dict]]) -> dict:
+    with world_errors():
+        datapack_world(path, world)
+        take_pre_update_snapshot(path, DATAPACKS_REASON)
+        with server_operations.operation(path, "world"):
+            active, problem = datapack_world(path, world).add(packs)
+        _record_datapacks(path, world, {name: records.get(name) for name in packs})
+    return {"installed": list(packs), "active": active, "problem": problem}
+
+
+@app.get("/api/instances/{instance_id}/datapacks")
+def get_datapacks(instance_id: str, world: str):
+    path = get_instance_path(instance_id)
+    with world_errors():
+        shown = datapack_world(path, world)
+        packs = shown.packs()
+    records = get_instance_meta(path).get(DATAPACK_RECORDS) or {}
+    for pack in packs:
+        record = records.get(f"{world}/{re.sub(r'[.]disabled$', '', pack['filename'])}") or {}
+        pack.update({key: record.get(key) for key in ("project", "name", "icon_url", "url")})
+    # Not "ready" any more if it turned out that the server is starting
+    return {"packs": packs, "state": shown.state}
+
+
+# Names of files in a folder come with it. A folder with thousands of files is normal for a datapack.
+@app.post("/api/instances/{instance_id}/datapacks/upload")
+async def upload_datapack(instance_id: str, request: Request):
+    """Add one .zip, or all files of one folder, each under its path that starts with the folder's name."""
+    path = get_instance_path(instance_id)
+    async with request.form(max_files=datapacks.MAX_FILES, max_fields=5) as form:
+        world, files = form.get("world"), [f for f in form.getlist("files") if not isinstance(f, str)]
+        if not isinstance(world, str) or not files:
+            raise HTTPException(status_code=422, detail="The world or the files are missing.")
+        first = (files[0].filename or "").replace("\\", "/")
+        label = first.split("/")[0]
+        with tempfile.TemporaryDirectory() as uploads, world_errors():
+            archive, pack = os.path.join(uploads, "upload.zip"), os.path.join(uploads, "pack.zip")
+            if "/" in first:
+                name = datapacks.pack_name(label)
+                await _zip_uploads(files, archive, label)
+            elif len(files) == 1 and first.lower().endswith(".zip"):
+                name = datapacks.pack_name(first)
+                await content_limits.save_upload_bounded(files[0], archive, max_bytes=datapacks.MAX_UPLOAD_BYTES, label=label)
+            else:
+                raise HTTPException(status_code=400, detail="Choose a .zip file or a folder.")
+            try:
+                await asyncio.to_thread(datapacks.prepare, archive, pack, label)
+            except datapacks.DatapackError as e:
+                raise HTTPException(status_code=400, detail=f"{label} wasn't added. {e}")
+            return await asyncio.to_thread(_add_datapacks, path, world, {name: pack}, {})
+
+
+async def _zip_uploads(files: List[UploadFile], archive: str, label: str) -> None:
+    written = 0
+    seen = set()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zipf:
+        for file in files:
+            name = (file.filename or "").replace("\\", "/")
+            parts = name.split("/")
+            if any(p in ("", ".", "..") for p in parts) or parts[0] != label or name in seen:
+                raise HTTPException(status_code=400, detail=f"{label} wasn't added. It has a file with a name that can't be used.")
+            seen.add(name)
+            # Its paths start with the folder, like a zip of the folder. prepare takes that off again.
+            with zipf.open(name, "w") as out:
+                while chunk := await file.read(content_limits.CHUNK_SIZE):
+                    written += len(chunk)
+                    if written > datapacks.MAX_UPLOAD_BYTES:
+                        raise content_limits.ContentLimitError(
+                            f"{label} exceeds the {content_limits.format_limit(datapacks.MAX_UPLOAD_BYTES)} upload limit.", status_code=413)
+                    await asyncio.to_thread(out.write, chunk)
+
+
+class DatapackRequest(WorldRequest):
+    filename: str
+
+
+class ToggleDatapackRequest(DatapackRequest):
+    enabled: bool
+
+
+@app.post("/api/instances/{instance_id}/datapacks/toggle")
+def toggle_datapack(instance_id: str, req: ToggleDatapackRequest):
+    path = get_instance_path(instance_id)
+    with world_errors():
+        datapack_world(path, req.world)
+        take_pre_update_snapshot(path, DATAPACKS_REASON)
+        with server_operations.operation(path, "world"):
+            return {"filename": datapack_world(path, req.world).toggle(req.filename, req.enabled)}
+
+
+@app.post("/api/instances/{instance_id}/datapacks/delete")
+def delete_datapack(instance_id: str, req: DatapackRequest):
+    path = get_instance_path(instance_id)
+    with world_errors():
+        datapack_world(path, req.world)
+        take_pre_update_snapshot(path, DATAPACKS_REASON)
+        with server_operations.operation(path, "world"):
+            datapack_world(path, req.world).remove(req.filename)
+        _record_datapacks(path, req.world, {req.filename.removesuffix(".disabled"): None})
+    return {"deleted": True}
+
+
+class InstallDatapackRequest(WorldRequest):
+    project_id: str
+
+
+@app.post("/api/instances/{instance_id}/datapacks/install")
+async def install_datapack(instance_id: str, req: InstallDatapackRequest):
+    """Download a datapack from Modrinth, with the ones it requires. Installing one again gets its newest version."""
+    path = get_instance_path(instance_id)
+    env = world_env(path)
+    with world_errors():
+        await asyncio.to_thread(datapack_world, path, req.world)
+    # Nothing goes in the world until everything is here
+    with tempfile.TemporaryDirectory() as downloads:
+        packs: Dict[str, str] = {}
+        records: Dict[str, Optional[dict]] = {}
+        try:
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+                mc_version = await real_mc_version(env.get("VERSION") or "latest", env.get("TYPE"))
+                found = await _find_projects(client, req.project_id, ["datapack"], mc_version, "datapack", f"Minecraft {mc_version}")
+                for index, (project, file) in enumerate(found):
+                    # From Modrinth, so it may not be a path (#221). pack_name leaves nothing of one.
+                    name = datapacks.pack_name(file.get("filename") or project["id"])
+                    source, pack = os.path.join(downloads, f"{index}.zip"), os.path.join(downloads, f"{index}.pack.zip")
+                    await content_limits.stream_download_to_file(
+                        client, file["url"], source,
+                        max_bytes=datapacks.MAX_UPLOAD_BYTES,
+                        deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                        follow_redirects=True,
+                        label=f"The download of {project['title']}",
+                        published=PublishedFile.modrinth(file),
+                    )
+                    await asyncio.to_thread(datapacks.prepare, source, pack, project["title"])
+                    packs[name] = pack
+                    records[name] = {"project": project["id"], "name": project["title"], "icon_url": project.get("icon_url"),
+                                     "url": f"https://modrinth.com/datapack/{(project.get('slug') or project['id'])}"}
+        except datapacks.DatapackError as e:
+            raise HTTPException(status_code=409, detail=f"{e} Nothing was installed.") from e
+        except (content_limits.ContentLimitError, MismatchError) as e:
+            raise HTTPException(status_code=502, detail=f"{e} Nothing was installed.") from e
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            raise HTTPException(status_code=502, detail="Modrinth didn't answer, or its answer couldn't be read. Nothing was installed.") from e
+        return await asyncio.to_thread(_replace_datapacks, path, req.world, packs, records)
+
+
+def _replace_datapacks(path: str, world: str, packs: Dict[str, str], records: Dict[str, Optional[dict]]) -> dict:
+    """Add packs from Modrinth. Older files of the same projects go."""
+    before = get_instance_meta(path).get(DATAPACK_RECORDS) or {}
+    projects = {record["project"] for record in records.values() if record}
+    old = [key[len(world) + 1:] for key, record in before.items()
+           if key.startswith(f"{world}/") and record.get("project") in projects and key[len(world) + 1:] not in packs]
+    answer = _add_datapacks(path, world, packs, records)
+    if answer["problem"]:
+        # The older one may still work
+        return answer
+    with world_errors(), server_operations.operation(path, "world"):
+        shown = datapack_world(path, world)
+        there = {pack["filename"] for pack in shown.packs()}
+        for name in old:
+            for filename in {name, f"{name}.disabled"} & there:
+                shown.remove(filename)
+    _record_datapacks(path, world, {name: None for name in old})
+    return answer
+
 
 def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
     low, high = port_limits(bedrock_server)
@@ -7835,27 +8168,33 @@ async def list_hybrid_plugins(instance_id: str) -> List[dict]:
 async def _find_plugins(client: httpx.AsyncClient, project_id: str, server_type: str, mc_version: str) -> List[Tuple[dict, dict]]:
     """(project, file) for a Modrinth plugin and all it requires. A 409 if one has no file for the server."""
     hybrid = hybrids.get(server_type)
-    params = {"loaders": json.dumps(list(hybrid.plugin_loaders)), "game_versions": json.dumps([mc_version])}
+    return await _find_projects(client, project_id, list(hybrid.plugin_loaders), mc_version, "plugin", f"{hybrid.name} {mc_version}")
+
+
+async def _find_projects(client: httpx.AsyncClient, project_id: str, loaders: List[str], mc_version: str, kind: str,
+                         server: str) -> List[Tuple[dict, dict]]:
+    """(project, file) for a Modrinth project of this kind and all it requires. server says what they're for."""
+    params = {"loaders": json.dumps(loaders), "game_versions": json.dumps([mc_version])}
     found: List[Tuple[dict, dict]] = []
     seen = set()
     queue = [project_id]
     while queue:
         wanted = queue.pop(0)
-        res = await client.get(f"https://api.modrinth.com/v2/project/{url_segment(wanted, 'plugin ID')}")
+        res = await client.get(f"https://api.modrinth.com/v2/project/{url_segment(wanted, f'{kind} ID')}")
         if res.status_code == 404:
-            raise HTTPException(status_code=404, detail=f"Modrinth doesn't have the plugin {wanted}.")
+            raise HTTPException(status_code=404, detail=f"Modrinth doesn't have the {kind} {wanted}.")
         res.raise_for_status()
         project = res.json()
         if project["id"] in seen:
             continue
         seen.add(project["id"])
         if len(seen) > MAX_PLUGIN_DEPENDENCIES:
-            raise HTTPException(status_code=409, detail=f"This plugin needs more than {MAX_PLUGIN_DEPENDENCIES} others.")
+            raise HTTPException(status_code=409, detail=f"This {kind} needs more than {MAX_PLUGIN_DEPENDENCIES} others.")
         res = await client.get(f"https://api.modrinth.com/v2/project/{project['id']}/version", params=params)
         res.raise_for_status()
         versions = [v for v in res.json() if v.get("files")]
         if not versions:
-            raise HTTPException(status_code=409, detail=f"{project['title']} has no plugin file for {hybrid.name} {mc_version}. Nothing was installed.")
+            raise HTTPException(status_code=409, detail=f"{project['title']} has no {kind} file for {server}. Nothing was installed.")
         files = versions[0]["files"]
         found.append((project, next((f for f in files if f.get("primary")), files[0])))
         queue += [d["project_id"] for d in versions[0].get("dependencies") or []

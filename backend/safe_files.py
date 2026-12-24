@@ -182,6 +182,10 @@ def open_new(path: str) -> BinaryIO:
 
 
 def write_text(path: str, text: str, root: Optional[str] = None) -> None:
+    write_bytes(path, text.encode("utf-8"), root)
+
+
+def write_bytes(path: str, data: bytes, root: Optional[str] = None) -> None:
     """Replace path in one step. A link there is replaced itself, never written through.
 
     Pass root when path is deeper than a folder the server can't swap: missing folders are
@@ -204,8 +208,8 @@ def write_text(path: str, text: str, root: Optional[str] = None) -> None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
         fd = os.open(entry(tmp), flags, 0o600, dir_fd=at)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
                 # On the open file, so a link swapped in at tmp's name isn't touched

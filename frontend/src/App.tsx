@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock, BellRing, KeyRound, CircleUser } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, Sprout, CalendarClock, BellRing, KeyRound, CircleUser } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -43,6 +43,7 @@ import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { NotesPanel } from "./components/NotesPanel";
+import { WorldsPanel } from "./components/WorldsPanel";
 import { moveNotes, notesOf, unsavedNotes } from "./lib/notes";
 import { ModUpdatesDialog } from "./components/ModUpdatesDialog";
 import { updateKey, useModUpdates, withModUpdates, type UpdateJob } from "./components/useModUpdates";
@@ -2697,7 +2698,7 @@ export default function App() {
    const editingBedrock = isBedrockType(serverType);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
-   const worldEnv = editingBedrock ? { seed: "LEVEL_SEED" } : { seed: "SEED" };
+   const worldEnv = editingBedrock ? { seed: "LEVEL_SEED", name: "LEVEL_NAME" } : { seed: "SEED", name: "LEVEL" };
 
    const splitEnvList = (value?: string) => (value || "").split(',').map(s => s.trim()).filter(Boolean);
 
@@ -3885,6 +3886,7 @@ export default function App() {
    const selectedInstance = instances.find(i => i.id === selectedId);
    const selectedStatus = selectedId ? statuses[selectedId] : null;
    const rollbackNeedsStop = !!selectedStatus?.is_running && !can(selectedId, "control");
+   const savedLevel = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.[worldEnv.name] || "" : "", [originalConfig, worldEnv.name]);
    const savedVersion = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.["VERSION"] || "" : "", [originalConfig]) || selectedStatus?.version || "";
    const modsChangedNotice = selectedId && selectedStatus?.mods_changed && (
       <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
@@ -6921,11 +6923,25 @@ export default function App() {
                         )}
 
                         {shownTab === "world" && (
-                           <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+                           <div className="flex flex-col h-full p-10 phone:p-4 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
                               <div className="max-w-2xl mx-auto w-full space-y-10">
+                                 {selectedId && <WorldsPanel
+                                    key={selectedId}
+                                    instanceId={selectedId}
+                                    type={serverType}
+                                    version={savedVersion}
+                                    isRunning={!!selectedStatus?.is_running}
+                                    level={savedLevel}
+                                    canExport={can(selectedId, "files")}
+                                    onChanged={() => fetchStatus(selectedId)}
+                                    showAlert={showAlert}
+                                    showConfirm={showConfirm}
+                                    showPrompt={showPrompt}
+                                    showToast={toastFor(selectedId)}
+                                 />}
                                  <div>
                                     <div className="flex items-center gap-3 mb-2">
-                                       <Globe className="w-8 h-8 text-accent-text" />
+                                       <Sprout className="w-8 h-8 text-accent-text" />
                                        <h3 className="text-2xl font-bold text-strong">World Settings</h3>
                                     </div>
                                     <p className="text-faint text-sm">Configure your world generation and core gameplay settings.
@@ -6933,6 +6949,22 @@ export default function App() {
                                  </div>
 
                                  <div className="grid grid-cols-1 gap-8">
+                                    <div className="space-y-3">
+                                       <label htmlFor="world-name" className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">World Name</label>
+                                       <input
+                                          id="world-name"
+                                          type="text"
+                                          value={config.environment[worldEnv.name] || ""}
+                                          onChange={(e) => setConfig(prev => {
+                                             const environment = { ...prev.environment, [worldEnv.name]: e.target.value.replace(/[/\\]/g, "") };
+                                             if (!environment[worldEnv.name]) delete environment[worldEnv.name];
+                                             return { ...prev, environment };
+                                          })}
+                                          placeholder={editingBedrock ? "Bedrock level" : "world"}
+                                          className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all hover:border-line-strong"
+                                       />
+                                       <p className="text-[11px] text-faint pl-1 italic">The world the server uses from its next start. If there's none with this name, the server makes a new one. The others stay.</p>
+                                    </div>
                                     <div className="space-y-3">
                                        <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">World Seed</label>
                                        <div className="relative group">
@@ -6999,9 +7031,8 @@ export default function App() {
                                     <div className="space-y-2">
                                        <h4 className="font-bold text-body">World Management Info</h4>
                                        <p className="text-xs text-faint leading-relaxed">
-                                          Seed and Level Type only take effect during initial world creation. To generate a completely
-                                          new world with these settings, you may need to delete the <span className="font-mono text-muted bg-sunken px-1 rounded">world</span> folder
-                                          in the instance files.
+                                          Seed, Level Type and Structures only count when a world is made. To get a new world with these
+                                          settings, enter a World Name that isn't used yet, save, and restart the server.
                                        </p>
                                     </div>
                                  </div>

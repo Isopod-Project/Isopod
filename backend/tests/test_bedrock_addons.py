@@ -205,6 +205,13 @@ class InstallTests(unittest.TestCase):
         self.upload({"manifest.json": manifest()}, "pack.mcpack")
         self.assertEqual(len(self.world_packs("behavior", "My World")), 1)
 
+    def test_a_world_name_in_the_settings_wins(self):
+        """The image writes it to server.properties at the next start."""
+        with open(os.path.join(self.data, "server.properties"), "w") as f:
+            f.write("level-name=My World\n")
+        self.assertEqual(addons.level_name(self.data, {"LEVEL_NAME": "Other"}), "Other")
+        self.assertEqual(addons.level_name(self.data, {"LEVEL_NAME": ""}), "My World")
+
     def test_reinstall_replaces_the_old_version(self):
         self.upload({"manifest.json": manifest(name="Old")}, "pack.mcpack")
         self.upload({"manifest.json": manifest(name="New", version=(2, 0, 0))}, "pack.mcpack")

@@ -36,3 +36,16 @@ _Avoid_: member, account (for the person)
 What kind of user someone is: **Admin** (everything), **Operator** (chosen permissions on chosen servers) or **Viewer** (only looks). A Minecraft operator is something else: a player with `/op` on one server. Write "Minecraft operator" where both could be meant.
 
 **Permission**: one of the things an Operator can be allowed on a server, such as **Start and stop**.
+
+## World
+
+The folder a server saves its map and players in, with all its **dimensions**. A server can have several, and plays the one that's **in use**.
+_Avoid_: level, save, map
+
+**Reset a dimension**: delete The Nether or The End of a world, so the server makes it anew.
+_Avoid_: regenerate, wipe
+
+## Datapack
+
+A `.zip` file or folder in a Java world that changes recipes, loot, terrain and such without a mod. It belongs to one world. Bedrock has **add-ons** instead.
+_Avoid_: data pack

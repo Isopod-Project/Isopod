@@ -24,6 +24,7 @@ const HELP_TOPICS = {
    loader: "versions-loaders/loaders",
    files: "file-manager",
    world: "world-settings",
+   worlds: "world-settings/worlds",
    properties: "server-settings/settings-form",
    backups: "backups",
    schedules: "schedules",

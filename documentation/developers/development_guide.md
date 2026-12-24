@@ -533,6 +533,22 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 
 ---
 
+## 🌍 Worlds and datapacks
+
+- `backend/worlds.py` finds, copies, exports and resets worlds, and `backend/datapacks.py` handles their datapacks (#51). `main.world_env` decides which world is in use: a running server's is in `server.properties`, a stopped one's is `LEVEL` (`LEVEL_NAME` on Bedrock).
+- Where the dimensions are depends on the version and the server type:
+
+  | | The Nether | The End |
+  | --- | --- | --- |
+  | 26 and newer | `world/dimensions/minecraft/the_nether` | `world/dimensions/minecraft/the_end` |
+  | Older | `world/DIM-1` | `world/DIM1` |
+  | Older, Paper and its forks | `world_nether/DIM-1` | `world_the_end/DIM1` |
+
+- Before 26, `level.dat` remembers that the dragon was killed (`Data/DragonFight`), so a reset of The End removes that too. Paper's `paper-world.yml` in the dimension's folder stays.
+- `backend/level_dat.py` changes only the bytes of the values it's asked to, so everything mods keep in `level.dat` stays as it was. Don't write the file from a parsed copy.
+- A running server switches datapacks with the `datapack` command, and only knows a new file after `datapack list`. Don't read which packs are on from that list: Paper 26.3 cuts it off after a few. `datapacks._ask` asks for each pack instead, with a command that changes nothing. On a stopped server, `level.dat` is changed. Packs that are in neither of its lists are turned on at the next start. Isopod renames a `.zip` to `.zip.disabled` when there's no `level.dat` yet; a folder renamed like that would still be loaded.
+- Which file came from which Modrinth project is in `datapack_files` in `.isopod_meta.json`.
+
 ## 🗑️ Deleted servers
 
 - `DELETE /api/instances/{id}` moves the server to `<servers>/.isopod-trash/<token>/` (`backend/trash.py`, #323), where it stays for 7 days. With `?permanent=true` it's removed from there right away. If Docker can't confirm that the server is stopped, nothing is deleted.

@@ -138,6 +138,12 @@ def folder_size(folder: str, skip: Iterable[str] = ()) -> int:
     return size
 
 
+def forget_sizes(folder: str) -> None:
+    """Measure everything inside folder again, and folder itself, the next time it's asked for."""
+    for key in [key for key in _sizes if key[0] == folder or key[0].startswith(folder.rstrip(os.sep) + os.sep)]:
+        _sizes.pop(key, None)
+
+
 def files_size(folder: str, names: Iterable[str]) -> int:
     """The size of these files together. Ones that are gone, and links, count for next to nothing."""
     total = 0

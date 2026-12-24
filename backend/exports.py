@@ -98,14 +98,20 @@ def create(path: str, parts: Parts, cancelled: threading.Event, is_idle: Callabl
 
     `is_idle` says whether a server is stopped or asleep. A running one has to confirm that its
     world is saved, or this raises backups.NotSavedError."""
+    return write(path, lambda zipf: _fill(zipf, path, parts, cancelled), cancelled, is_idle, has_world=parts.world)
+
+
+def write(path: str, fill: Callable[[zipfile.ZipFile], None], cancelled: threading.Event, is_idle: Callable[[str], bool],
+          has_world: bool = True) -> BinaryIO:
+    """What fill puts in a zip while the server doesn't save. Otherwise like create."""
     out = tempfile.TemporaryFile()
     try:
         # Also waits for a backup or restore of this server to end
         with backups.saving_paused(path, cancelled) as is_saved:
-            if parts.world:
+            if has_world:
                 backups.require_saved(path, is_saved, is_idle)
             with zipfile.ZipFile(_StoppableFile(out, cancelled), "w", zipfile.ZIP_DEFLATED) as zipf:
-                _fill(zipf, path, parts, cancelled)
+                fill(zipf)
         out.seek(0)
         return out
     except BaseException as e:

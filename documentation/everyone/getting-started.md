@@ -209,7 +209,7 @@ Others can get their own login, with only what you allow them.
    - **Console and players**: read the console, run any command, and manage Minecraft operators, the whitelist and bans.
    - **Files**: view, download, edit, upload and delete everything in the server's `data` folder. Isopod's own files next to it stay out of reach.
    - **Backups**: make, restore and delete them. Downloading one also needs **Files**, because it can have the server's passwords in it. Restoring one while the server runs also needs **Start and stop**.
-   - **Settings and mods**: the version, loader, settings, mods, icon, notes and notifications. Restarting the server to apply them also needs **Start and stop**.
+   - **Settings and mods**: the version, loader, settings, worlds, datapacks, mods, icon, notes and notifications. Exporting a world also needs **Files**. Restarting the server to apply them also needs **Start and stop**.
 
    Schedules need both **Start and stop** and **Console and players**, because they can do both.
 3. Click **Create Invite Link** and send the link privately. Whoever opens it first chooses the password. It works once, for 7 days, and Isopod shows it only this once. It starts with the address you're using yourself, so replace that part if they reach Isopod at another one, for example over a VPN.
@@ -542,6 +542,19 @@ Good to know:
 - If the server is busy, for example with an export, a schedule waits up to 5 minutes for it. It never interrupts a backup, an export or a start.
 - Schedules only work while Isopod is running. One that is more than 5 minutes late is skipped until its next time, so a nightly restart never comes in the middle of the day.
 - Duplicated and imported servers keep their schedules, but turned off.
+
+## 🌍 Worlds and Datapacks
+The **World** tab in a server's **Edit** window lists the worlds in its folder, with their size, Minecraft version and when they were last saved. **In use** marks the one the server plays.
+- **Export** downloads a world as a `.zip` you can open in Minecraft or import in Isopod (a `.mcworld` on Bedrock). It works while the server runs.
+- **Duplicate** copies a world under a new name in the same server, for example to try something out.
+- **Switch worlds, or start a new one**: enter its name in **World Name** under World Settings, save, and restart the server. If there's no world with that name, the server makes one with the seed and level type set there. The other worlds stay.
+- **Reset** next to The Nether or The End deletes that dimension, and the server makes it anew with the same seed at its next start. Stop the server first. Everything built or stored there is gone, and resetting The End brings the dragon back. Isopod takes a snapshot first, so **Restore previous state** undoes it, unless snapshots are turned off for the server. Ask players to leave the dimension before: someone who logged out there comes back at the same spot, which can be inside a wall. Bedrock keeps all dimensions together, so they can't be reset one by one.
+
+**Datapacks** belong to a world. They need a Java server with Minecraft 1.13 or newer.
+- **Add**: drop a `.zip` file or a folder on the list, use **Add File** or **Add Folder**, or choose **Browse Modrinth**, which finds datapacks for the server's Minecraft version and also installs the ones they require.
+- **Turn on and off** with the switch, also while the server is online. A sleeping or starting server can't be asked, so wait until it's online or stop it.
+- Datapacks that add enchantments, biomes, structures or dimensions can't always be turned on while the server runs. Isopod says so; then stop the server, turn the datapack on, and start it again. New biomes and structures only appear in land nobody has visited yet. For a whole world made with them, enter a new **World Name**, save, add the datapack to the new world in the list, and then start the server.
+- Deleting a datapack, or turning it off, can remove the blocks and items it added. Isopod takes a snapshot before changing datapacks, and changes within 10 minutes share one.
 
 ## 🔔 Discord Notifications
 Isopod can post in a Discord channel when a server starts, comes online, stops or crashes.
