@@ -252,12 +252,9 @@ def is_missing(pack: str, data_dir: str) -> bool:
 
 
 def _has_mods(data_dir: str) -> bool:
-    """Whether there are any. An export without them still has the state file. Old packs have zips too."""
-    try:
-        return any(name.lower().removesuffix(".disabled").endswith(MOD_TYPES) or os.path.isdir(os.path.join(data_dir, "mods", name))
-                   for name in os.listdir(os.path.join(data_dir, "mods")))
-    except OSError:
-        return False
+    """Whether there are any, in subfolders too. An export without them still has the state file. Old packs have zips too."""
+    return any(name.lower().removesuffix(".disabled").endswith(MOD_TYPES)
+               for _, _, names in os.walk(os.path.join(data_dir, "mods")) for name in names)
 
 
 def _wanted(rel: str) -> bool:

@@ -327,6 +327,9 @@ class TechnicServerTests(unittest.TestCase):
         self.technic.packs["tekkit"] = pack({**OLD, "mods/a.jar": "a2"}, "2.0", f"{HOST}/pack2.zip")
         for name in ("a.jar", "b.zip"):
             (self.data / "mods" / name).unlink()
+        # Mods put settings here too
+        (self.data / "mods" / "OCSLua").mkdir()
+        (self.data / "mods" / "OCSLua" / "x.lua").write_text("")
         (self.data / "config" / "a.cfg").write_text("mine")
         self.start()
         self.assertEqual((self.data / "mods" / "a.jar").read_text(), "a1")

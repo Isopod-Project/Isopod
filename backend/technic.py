@@ -116,9 +116,10 @@ def _remember(cache: Dict[str, Tuple[float, Any]], key: str, value: Any) -> None
 
 
 def valid_slug(slug: str) -> str:
-    if not SLUG.fullmatch(slug or ""):
-        raise TechnicError(UNKNOWN_PACK, 404)
-    return slug
+    # In the form CodeQL recognizes as a check of the address
+    if slug and SLUG.fullmatch(slug):
+        return slug
+    raise TechnicError(UNKNOWN_PACK, 404)
 
 
 async def _ask(client: httpx.AsyncClient, path: str, **params: str) -> dict:
