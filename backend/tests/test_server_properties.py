@@ -39,6 +39,11 @@ class ParseTests(unittest.TestCase):
         # VIEW_DISTANCE isn't set, so the image leaves the file's value alone
         self.assertEqual(server_properties.env_updates(content, env, False), {"MAX_PLAYERS": "8"})
 
+    def test_a_second_motd_line_and_capitals_are_kept(self):
+        self.assertEqual(server_properties.env_updates("motd=\\u00a7aOne\\ntwo\n", {"MOTD": "One"}, False), {"MOTD": "\u00a7aOne\\ntwo"})
+        self.assertEqual(server_properties.env_updates("motd=one\\ntwo\n", {"MOTD": "one\\ntwo"}, False), {})
+        self.assertEqual(server_properties.env_updates("motd=HELLO\n", {"MOTD": "hello"}, False), {"MOTD": "HELLO"})
+
     def test_bedrock_uses_its_own_names(self):
         content = "server-name=Cave\ngamemode=creative\n"
         env = {"SERVER_NAME": "Old", "GAMEMODE": "survival", "MODE": "survival"}

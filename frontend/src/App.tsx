@@ -41,6 +41,9 @@ import { moveNotes, unsavedNotes } from "./lib/notes";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import JavaOptions from "./components/JavaOptions";
+import { IconCropper } from "./components/IconCropper";
+import { loadPicture, needsNoCrop } from "./lib/iconCrop";
+import { hasHexColours } from "./lib/motd";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
@@ -247,6 +250,7 @@ export default function App() {
    const [simplifiedConsole, setSimplifiedConsole] = useState(true);
    const [catMode, setCatMode] = useState(false);
    const [pendingIconId, setPendingIconId] = useState<string | null>(null);
+   const [iconToCrop, setIconToCrop] = useState<{ picture: HTMLImageElement; onDone: (file: File | null) => void } | null>(null);
    const iconInputRef = useRef<HTMLInputElement>(null);
    const [iconCacheBuster, setIconCacheBuster] = useState(Date.now());
    // Icon chosen in the New Instance modal; uploaded once the instance exists
@@ -1348,9 +1352,31 @@ export default function App() {
       }
    };
 
+   /** The picture as a square icon, after asking which part if it isn't square. null if that's called off. */
+   const squareIcon = async (file: File): Promise<File | null> => {
+      const picture = await loadPicture(file);
+      // The backend says what's wrong with a file that isn't a picture
+      if (!picture || needsNoCrop(picture)) return file;
+      return new Promise(resolve => setIconToCrop({ picture, onDone: (cropped) => { setIconToCrop(null); resolve(cropped); } }));
+   };
+
+   const handleRemoveIcon = async (id: string) => {
+      if (!await showConfirm("Remove this server's icon? It goes back to Minecraft's default.", "Remove Icon", { confirmLabel: "Remove", destructive: true })) return;
+      try {
+         const res = await fetch(`/api/instances/${id}/icon`, { method: "DELETE" });
+         if (!res.ok) throw await responseError(res, "Failed to remove the icon");
+         await fetchInstances();
+      } catch (e) {
+         await showAlert(errorMessage(e), "Remove Icon Failed");
+      }
+   };
+
    const handleIconUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (!pendingIconId || !e.target.files?.[0]) return;
-      const file = e.target.files[0];
+      const chosen = e.target.files?.[0];
+      e.target.value = "";
+      if (!pendingIconId || !chosen) return;
+      const file = await squareIcon(chosen);
+      if (!file) { setPendingIconId(null); return; }
       const formData = new FormData();
       formData.append("file", file);
       try {
@@ -1367,7 +1393,6 @@ export default function App() {
          await showAlert("Error uploading icon to server.", "Network Error");
       }
       setPendingIconId(null);
-      e.target.value = "";
    };
 
    const uploadNewInstanceIcon = async (instanceId: string): Promise<string | null> => {
@@ -5151,6 +5176,11 @@ export default function App() {
                                              errors={newPropertyErrors}
                                              allowBlank
                                              exclude={["DIFFICULTY", "MODE", "GAMEMODE"]}
+                                             motd={{
+                                                name: newName.trim() || "Minecraft Server",
+                                                iconUrl: newIconPreview || selectedModpack?.icon_url || undefined,
+                                                hex: addTab === "custom" && hasHexColours(selectedAddLoader, selectedAddVersion),
+                                             }}
                                              onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
                                           />
                                        </div>
@@ -6585,6 +6615,13 @@ export default function App() {
                                           .map(f => [f.env, config.environment[f.env]]))}
                                        current={instanceProperties.current}
                                        errors={editPropertyErrors}
+                                       motd={editingBedrock || !selectedInstance ? undefined : {
+                                          name: selectedInstance.name,
+                                          iconUrl: selectedInstance.icon_url ? `${selectedInstance.icon_url}?v=${iconCacheBuster}` : undefined,
+                                          hex: hasHexColours(config.environment.TYPE, config.environment.VERSION),
+                                          onChangeIcon: () => { setPendingIconId(selectedInstance.id); iconInputRef.current?.click(); },
+                                          onRemoveIcon: selectedInstance.icon_url ? () => void handleRemoveIcon(selectedInstance.id) : undefined,
+                                       }}
                                        onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value } }))}
                                     />
                                  ) : (
@@ -9765,10 +9802,12 @@ export default function App() {
             className="hidden"
             accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon"
             onChange={(e) => {
-               if (e.target.files?.[0]) setNewIconFile(e.target.files[0]);
+               const chosen = e.target.files?.[0];
                e.target.value = "";
+               if (chosen) void squareIcon(chosen).then(file => { if (file) setNewIconFile(file); });
             }}
          />
+         {iconToCrop && <IconCropper picture={iconToCrop.picture} onDone={iconToCrop.onDone} />}
 
          {/* System Update Progress Overlay Modal */}
          {updateProgressState && (

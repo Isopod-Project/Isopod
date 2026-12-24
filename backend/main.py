@@ -2736,6 +2736,19 @@ def get_icon(instance_id: str):
         )
     raise HTTPException(status_code=404, detail="Icon not found")
 
+@app.delete("/api/instances/{instance_id}/icon")
+def remove_icon(instance_id: str):
+    """Go back to Minecraft's default icon."""
+    path = get_instance_path(instance_id)
+    data_dir = os.path.join(path, "data")
+    if os.path.islink(data_dir):
+        raise HTTPException(status_code=400, detail="The server's data folder is a link, so its icon can't be removed.")
+    for icon in (os.path.join(data_dir, "server-icon.png"), os.path.join(path, "icon.png")):
+        # Of a link, this removes only the link
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(icon)
+    return {"message": "Icon removed"}
+
 DEFAULT_SETTINGS = {
     "language": "English",
     "theme": "Dark",

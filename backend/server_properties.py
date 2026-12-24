@@ -162,6 +162,10 @@ def _same(a: str, b: str) -> bool:
     return a.strip().lower() == b.strip().lower()
 
 
+def _one_line(text: str) -> str:
+    return text.replace("\r", "").replace("\n", "\\n")
+
+
 def env_updates(content: str, env: Dict[str, str], bedrock_server: bool) -> Dict[str, str]:
     """Env vars to change so the image keeps an edit made in server.properties.
 
@@ -170,7 +174,14 @@ def env_updates(content: str, env: Dict[str, str], bedrock_server: bool) -> Dict
     """
     updates = {}
     for env_name, value in current_values(content, bedrock_server).items():
-        if env_name not in env or _same(env[env_name], value):
+        if env_name not in env:
+            continue
+        if env_name == "MOTD":
+            # In the variable, a typed-out \\n starts the second line. Capitals matter here.
+            value = _one_line(value)
+            if value.strip() == _one_line(env[env_name]).strip():
+                continue
+        elif _same(env[env_name], value):
             continue
         if "\n" in value or "\r" in value:
             continue

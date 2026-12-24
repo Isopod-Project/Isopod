@@ -29,6 +29,7 @@ def _make_app() -> FastAPI:
     app = FastAPI()
     app.post("/api/instances/{instance_id}/icon")(main.upload_icon)
     app.get("/api/instances/{instance_id}/icon")(main.get_icon)
+    app.delete("/api/instances/{instance_id}/icon")(main.remove_icon)
     return app
 
 
@@ -158,6 +159,22 @@ class IconUploadTests(unittest.TestCase):
             res = self.upload(crafted_ico, filename="bomb.ico", content_type="image/x-icon")
         self.assertEqual(res.status_code, 400)
         self.assertIn("dimensions", res.json()["detail"].lower())
+
+    def test_removing_the_icon_takes_both_files_and_can_be_repeated(self):
+        self.assertEqual(self.upload(_make_image_bytes("PNG", size=(64, 64), color=(1, 2, 3))).status_code, 200)
+        for _ in range(2):
+            self.assertEqual(self.client.delete("/api/instances/srv1/icon").status_code, 200)
+            self.assertFalse(os.path.exists(self.icon_path) or os.path.exists(self.mc_icon_path))
+        self.assertEqual(self.client.get("/api/instances/srv1/icon").status_code, 404)
+
+    def test_removing_a_linked_icon_keeps_what_it_points_to(self):
+        outside = os.path.join(self.tmp.name, "outside.png")
+        open(outside, "w").close()
+        os.makedirs(os.path.dirname(self.mc_icon_path), exist_ok=True)
+        os.symlink(outside, self.mc_icon_path)
+        self.assertEqual(self.client.delete("/api/instances/srv1/icon").status_code, 200)
+        self.assertTrue(os.path.exists(outside))
+        self.assertFalse(os.path.lexists(self.mc_icon_path))
 
     def test_write_failure_preserves_both_prior_icon_files_and_leaves_no_temp_files(self):
         initial = _make_image_bytes("PNG", size=(32, 32), color=(11, 22, 33, 255))
