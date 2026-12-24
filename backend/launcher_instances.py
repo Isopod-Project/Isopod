@@ -263,5 +263,5 @@ def describe(instance: Instance, taken: Taken) -> str:
         said.append(f"{len(off)} mod{'s' if len(off) > 1 else ''} that only work{'' if len(off) > 1 else 's'} in the game "
                     f"{'are' if len(off) > 1 else 'is'} turned off: {shown}. You can turn mods on again in the Mods tab.")
     if len(taken.worlds) > 1:
-        said.append(f"It uses the world {taken.worlds[0]}, which was played last. The World tab has the others.")
+        said.append(f"It uses the world {taken.worlds[0]}, which was played last. The World tab shows it as {MAIN_WORLD}, next to the others.")
     return " ".join(said)

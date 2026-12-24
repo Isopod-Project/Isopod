@@ -549,7 +549,7 @@ Good to know:
 - **A Prism Launcher or MultiMC instance.** In the launcher, right-click the instance, choose **Export**, and as a zip, not as a modpack for Modrinth or CurseForge. Keep its `mods` and `config` folders ticked, and `saves` for its worlds.
   - The server gets the instance's name, icon, Minecraft version and mod loader, its mods and configs, and folders such as `kubejs` and `defaultconfigs`. Resource packs, shaders, screenshots, logs and the game's own settings aren't imported.
   - Mods that only work in the game, such as Sodium, Iris and OptiFine, are turned off, unless another mod needs them. Isopod can miss one. If the server crashes because of a mod, turn it off in the **Mods** tab.
-  - The server uses the world played last. If there are several, the **World** tab has the others.
+  - The server uses the world played last, under the name `world`. If there are several, the **World** tab has the others.
   - The RAM is chosen by the number of mods. Change it under **Edit → Configuration**.
   - Players need the same mods in their game, so they can keep using the instance.
 - **A singleplayer world**: the folder with its `level.dat`.

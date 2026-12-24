@@ -233,7 +233,7 @@ class LauncherImportTests(unittest.TestCase):
             ".minecraft/saves/notes.txt": "x",
         })
         self.assertEqual(self.files(result["id"]), ["Alt/level.dat", "mods-2/level.dat", "world-2/level.dat", "world/level.dat"])
-        self.assertIn("It uses the world Neu: ä, which was played last.", result["note"])
+        self.assertIn("It uses the world Neu: ä, which was played last. The World tab shows it as world, next to the others.", result["note"])
 
     def test_what_cannot_be_imported(self):
         self.assertIn("mmc-pack.json is missing", self.refused({"instance.cfg": "name=x\nIntendedVersion=1.7.10", ".minecraft/saves/a/level.dat": level()}))
