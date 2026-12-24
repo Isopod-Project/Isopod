@@ -132,13 +132,15 @@ test.describe("A server that runs mods and plugins (#87)", () => {
     const waiting = new Promise<void>((go) => { answerFirst = go })
     let requests = 0
     await page.route("**/api/instances/*/plugins", async (route) => {
-      const first = ++requests === 1
-      if (first) await waiting
-      await route.fulfill({ json: first ? [] : plugins })
+      requests++
+      // The development build asks twice when the list opens
+      const early = sent.length === 0
+      if (early) await waiting
+      await route.fulfill({ json: early ? [] : plugins })
     })
     const late = page.waitForResponse(async (response) => response.url().endsWith("/plugins") && (await response.text()) === "[]")
     await page.getByRole("button", { name: "plugins", exact: true }).click()
-    await expect.poll(() => requests).toBe(1)
+    await expect.poll(() => requests).toBeGreaterThan(0)
     await page.getByTestId("plugin-file-input").setInputFiles({ name: "mine.jar", mimeType: "application/java-archive", buffer: Buffer.from("x") })
     await expect(page.getByRole("heading", { name: "Plugins (1 installed)" })).toBeVisible()
     answerFirst()
