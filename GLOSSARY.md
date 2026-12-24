@@ -18,3 +18,8 @@ _Avoid_: folders, file manager, global browser
 ## Folder
 
 A directory on disk, such as `mods` or the one a server is in. Never a group.
+
+## Server pack
+
+The archive a CurseForge modpack's author publishes for servers, next to the **client pack** that players install.
+_Avoid_: server files, server version

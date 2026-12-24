@@ -303,11 +303,11 @@ A modpack is made for players, so some of its mods only work on a client and can
 
 | | Modrinth | CurseForge |
 |---|---|---|
-| **Installed from** | The pack file (`.mrpack`) your players use | The pack your players use. If its author also publishes a separate server pack, Isopod doesn't use that yet |
-| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names. If the pack marks none, also the mods that Modrinth lists as not for servers. A mod that another mod in the pack needs is kept, unless the pack itself marks it, or both its name and Modrinth say it's client-only | Well-known client-only mods, from a fixed list |
+| **Installed from** | The pack file (`.mrpack`) your players use | The server pack, if the author publishes one that Isopod can use. Otherwise the client pack your players use, see [Server Packs](#-server-packs) |
+| **Mods left out** | Mods the pack marks as not for servers, and well-known client-only mods, recognized by their file names. If the pack marks none, also the mods that Modrinth lists as not for servers. A mod that another mod in the pack needs is kept, unless the pack itself marks it, or both its name and Modrinth say it's client-only | With a server pack, whatever the author left out or turned off. With the client pack, well-known client-only mods from a fixed list |
 | **Configs** | The pack's shared files (`overrides`), then its files for servers (`server-overrides`), which win. Both are applied again on an update | The configs in the pack |
 
-The server image has a list of client-only mods of its own, so it can leave out a few more. In the **Mods** tab, a mod that's left out is either missing or shown as turned off.
+For Modrinth packs and client packs, the server image has a list of client-only mods of its own, so it can leave out a few more. In the **Mods** tab, a mod that's left out is either missing or shown as turned off.
 
 **If a client-only mod slips through**, the server usually crashes while starting:
 1. Open **Edit → Logs → Crash Report** and look for suspected mods. If it names none, or there is no report, look for the error in the **Console**.
@@ -350,15 +350,33 @@ On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFO
 **Create a server.**
 1. Click **Add Instance** and open the **CurseForge** tab.
 2. Search for a pack and click it. The newest release is selected for you, or pick another version from the list.
-3. Check the **RAM** field. Isopod fills in a suggestion from the pack: the RAM the pack recommends, or an amount based on how many mods it has. It never suggests more than Docker has; if the pack wants more, a yellow note says so. Big packs like All the Mods want 8G, so on Docker Desktop raise its memory under **Settings → Resources**.
-4. Name the server and continue, then start it. The first start downloads the pack and all of its mods, so it can take several minutes. Follow it in the **Logs** tab.
+3. Read the note under the version. It says whether Isopod installs the pack's server pack, or the client pack and why. Pick another version or pack if you don't want that.
+4. Check the **RAM** field. Isopod fills in a suggestion from the pack: the RAM the pack recommends, or an amount based on how many mods it has. It never suggests more than Docker has; if the pack wants more, a yellow note says so. Big packs like All the Mods want 8G, so on Docker Desktop raise its memory under **Settings → Resources**.
+5. Name the server and continue, then start it. The first start downloads the pack and all of its mods, so it can take several minutes. Follow it in the **Logs** tab. While a server pack downloads, the server's status shows how far it is.
 
-The Minecraft version, loader, and Java version all come from the pack. Isopod skips well-known client-only mods (shaders, menu mods, and similar) so they don't crash the server. [What a Modpack Installs](#-what-a-modpack-installs) has the details.
+The Minecraft version, loader, and Java version all come from the pack. [What a Modpack Installs](#-what-a-modpack-installs) has the details.
 
 **Good to know**
 - If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.
-- Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed.
+- Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed. If only the server pack is blocked, Isopod uses the client pack.
 - Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. Settings never shows it again after you save it, and it isn't written to the instance's `docker-compose.yml`.
+
+### 🧳 Server Packs
+Many authors publish a server pack next to the pack players install, the client pack. It has no client-only mods, and its settings are made for a server. Isopod uses it when there is one.
+
+Isopod uses the client pack instead, without the client-only mods it knows, when
+- the pack has no server pack,
+- the author only allows downloading it with the CurseForge app,
+- the server pack has only a script that downloads the mods, or just some of them,
+- or it can't be downloaded or read.
+
+The note under the version says so before you create the server. The **Mods** tab shows which of the two a server was installed from, and why if it's the client pack.
+
+**What's taken from a server pack**: its mods, configs and other files, but not its start scripts, installers, and player lists, because Isopod has its own. From its `server.properties` it takes the game settings, and leaves the ports, passwords, and whitelist settings alone. If the server already has a `server.properties`, an icon, or a world, that stays.
+
+**Changing the pack's version**: open the version's page under **Files** on the pack's CurseForge page, and copy the number at the end of its address. Set `CF_FILE_ID` to it in **Edit → Configuration → Advanced: environment variables**, save, and start the server. Isopod takes a [snapshot](#-pre-update-snapshots) before that, unless you turned those off. The old version's files are replaced with the new one's. Mods you added stay, and so does what you turned off or on. If the new version has no server pack, the server changes to the client pack. Servers on the client pack stay on it.
+
+Servers created before Isopod used server packs also stay on the client pack. Create a new server to use the server pack.
 
 ## 🔥 CurseForge Mods
 With the API key from [CurseForge Modpacks](#-curseforge-modpacks) set up, you can also add single CurseForge mods to any mod or plugin server.
