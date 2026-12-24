@@ -27,7 +27,7 @@ def jar(mod_id, version):
 
 
 def sha1(data):
-    return hashlib.sha1(data).hexdigest()
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()
 
 
 class Modrinth:
