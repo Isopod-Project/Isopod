@@ -146,7 +146,7 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
          />
          <p id={`${id}-hint`} className="text-[11px] text-faint pl-1">Select text, then pick a color or style. Minecraft shows two lines, and wraps a line that's too long.</p>
          {hexInText && !context.hex && (
-            <p role="status" className="text-[11px] text-warn pl-1">This server doesn't know custom colors. Only Paper, Purpur and Folia from 1.16 on do. Players see the colors in the preview.</p>
+            <p role="status" className="text-[11px] text-warn pl-1">This server doesn't know custom colors. Only Paper, Purpur, Spigot and Folia from 1.16 on do. Players see the colors in the preview.</p>
          )}
          <div className="flex phone:flex-col items-start gap-3">
             <div className="w-full max-w-lg min-w-0"><ListPreview text={text || context.defaultText || ""} context={context} /></div>

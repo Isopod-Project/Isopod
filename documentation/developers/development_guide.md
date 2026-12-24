@@ -239,11 +239,20 @@ The live cases depend on external providers and run separately from normal test 
 
 ---
 
+## 🔧 Spigot
+
+`backend/spigot.py` sets up Spigot servers. Spigot can't be downloaded from its makers, so `BUILD_FROM_SOURCE=true` has the server image build it with BuildTools at the first start, and again for each other version.
+- The build needs a Java compiler, so these servers use the image's `-jdk` variants. There are only ones for Java 8, 21 and 25, and BuildTools only takes a Java it lists for the Minecraft version. That rules out 1.17 to 1.19.4.
+- It takes about 3 GB however much RAM the server has, so the container's memory limit is at least `SPIGOT_BUILD_MEMORY`. The server itself still keeps to its own RAM setting.
+- `GET /api/meta/loaders/spigot` gives an empty list for a Minecraft version that can't be built or that Spigot doesn't have.
+
+---
+
 ## 💬 MOTD
 
 `frontend/src/lib/motd.ts` reads and writes Minecraft's formatting codes, and `components/MotdEditor.tsx` has the buttons and the preview.
 - The `MOTD` variable holds one line. A typed-out `\n` starts the second line; the server image turns it into a line break. The buttons change codes only in the selection and where it ends. Other codes stay as they are written, also ones the game ignores.
-- `§x§R§R§G§G§B§B` is a hex colour on Paper and its forks. Vanilla and the mod loaders send it to players as it is, and the game then reads six colour codes and shows the last. The preview does the same (`hasHexColours`).
+- `§x§R§R§G§G§B§B` is a hex colour on Paper, its forks and Spigot. Vanilla and the mod loaders send it to players as it is, and the game then reads six colour codes and shows the last. The preview does the same (`hasHexColours`).
 - Icons that aren't square are cropped in the browser (`lib/iconCrop.ts`) and made 64×64 by the backend. `DELETE /api/instances/{id}/icon` removes them.
 
 ---

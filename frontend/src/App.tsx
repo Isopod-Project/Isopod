@@ -143,7 +143,7 @@ const LOADER_VERSION_ENV: Record<string, string> = {
 };
 
 // Server types that run plugins (in plugins/) instead of mods
-const PLUGIN_SERVER_TYPES = ["PAPER", "PURPUR", "FOLIA"];
+const PLUGIN_SERVER_TYPES = ["PAPER", "PURPUR", "SPIGOT", "FOLIA"];
 
 // Edit window tabs that only apply to Java servers. Bedrock servers show the "mods" tab as Add-ons,
 // and their "resource-pack" tab installs .mcpack files instead of bundling Modrinth packs.
@@ -152,6 +152,16 @@ const BEDROCK_HIDDEN_TABS = ["loader"];
 const AUTO_PAUSE_DEFAULT_MINUTES = 10;
 
 const FOLIA_WARNING = "Folia runs each region of the world on its own thread and is meant for large servers on machines with many CPU cores. Most Paper plugins don't work on it: only install plugins marked as Folia-compatible. All Folia builds are experimental.";
+
+/** missing: Spigot doesn't have this Minecraft version. */
+function SpigotNote({ version, missing }: { version: string; missing: boolean }) {
+   return (
+      <>
+         <p>Spigot can't be downloaded, so the server builds it at its first start and after each version change. That takes a few minutes, longer on a slow computer, and about 3 GB of free memory. Paper runs the same plugins, is faster, and starts right away.</p>
+         {missing && <p className="text-warn font-medium">Isopod can't build Spigot for {version === "latest" ? "the newest Minecraft version yet" : `Minecraft ${version}`}. Pick another version. Those from 1.17 to 1.19.4 and snapshots don't work.</p>}
+      </>
+   );
+}
 
 // The fields of a mod search result that adding a mod uses
 interface ModSearchHit {
@@ -4810,7 +4820,7 @@ export default function App() {
                                              Mod Loader
                                           </h4>
                                           <div className="flex bg-panel rounded p-1 border border-line overflow-x-auto max-w-full">
-                                             {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'FOLIA', 'BEDROCK'].map(l => (
+                                             {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'BEDROCK'].map(l => (
                                                 <button
                                                    key={l}
                                                    onClick={() => selectAddLoader(l)}
@@ -4839,6 +4849,10 @@ export default function App() {
                                                    <Box className="w-6 h-6" />
                                                 </div>
                                                 <p>Vanilla does not require a mod loader.</p>
+                                             </div>
+                                          ) : selectedAddLoader === "SPIGOT" ? (
+                                             <div role="note" className="flex flex-col items-center justify-center h-full text-muted text-xs gap-3 p-4 md:p-8 text-center overflow-auto">
+                                                <SpigotNote version={selectedAddVersion} missing={!isLoaderLoading && loaderVersions.length === 0} />
                                              </div>
                                           ) : isBedrockType(selectedAddLoader) ? (
                                              <div role="note" className="flex flex-col items-center justify-center h-full text-muted text-xs gap-3 p-4 md:p-8 text-center">
@@ -6507,6 +6521,7 @@ export default function App() {
                                        { id: "NEOFORGE", name: "NeoForge", icon: Layers, desc: "Modern community fork" },
                                        { id: "PAPER", name: "Paper", icon: FileText, desc: "Fast server for Spigot/Bukkit plugins" },
                                        { id: "PURPUR", name: "Purpur", icon: Box, desc: "Paper fork with extra gameplay options" },
+                                       { id: "SPIGOT", name: "Spigot", icon: Settings, desc: "The original plugin server, built at its first start" },
                                        { id: "FOLIA", name: "Folia", icon: Cpu, desc: "Multithreaded Paper fork for big servers" }
                                     ].map((l) => (
                                        <div
@@ -6550,6 +6565,11 @@ export default function App() {
                                           </div>
                                        )}
 
+                                       {config.environment["TYPE"] === "SPIGOT" ? (
+                                          <div role="note" className="bg-surface border border-line p-4 rounded-lg text-xs text-muted space-y-2">
+                                             <SpigotNote version={config.environment["VERSION"] || "latest"} missing={!isLoaderLoading && loaderVersions.length === 0} />
+                                          </div>
+                                       ) : (
                                        <div className="bg-surface border border-line rounded-lg overflow-hidden h-60 flex flex-col">
                                           <div className="grid grid-cols-2 px-4 py-2.5 border-b border-line bg-raised text-[11px] font-bold text-muted uppercase tracking-widest">
                                              <div>Loader Version</div>
@@ -6597,6 +6617,7 @@ export default function App() {
                                              )}
                                           </div>
                                        </div>
+                                       )}
                                     </>
                                  )}
                               </div>

@@ -54,6 +54,8 @@ SERVER_GID = 1000
 SERVER_USER = f"{SERVER_UID}:{SERVER_GID}"
 
 PIDS_LIMIT = 4096
+# Building Spigot runs a few Java processes at once, however much RAM the server gets (#45)
+SPIGOT_BUILD_MEMORY = 4 * 1024 ** 3
 
 # Docker keeps this much of each server's log and drops the oldest part. The driver is named
 # because the host's default may be one that refuses these options.
@@ -184,6 +186,8 @@ def apply(service: dict, bedrock_server: bool) -> bool:
 
     if not bedrock_server:
         limit = container_limit(_env_get(env, "MAX_MEMORY") or _env_get(env, "MEMORY") or "1G")
+        if limit is not None and str(_env_get(env, "TYPE") or "").upper() == "SPIGOT":
+            limit = max(limit, SPIGOT_BUILD_MEMORY)
         if limit is None:
             service.pop("mem_limit", None)
             service.pop("memswap_limit", None)

@@ -1,6 +1,6 @@
 const NAMES: Record<string, string> = {
    VANILLA: "Vanilla", FABRIC: "Fabric", FORGE: "Forge", QUILT: "Quilt", NEOFORGE: "NeoForge",
-   PAPER: "Paper", PURPUR: "Purpur", FOLIA: "Folia",
+   PAPER: "Paper", PURPUR: "Purpur", SPIGOT: "Spigot", FOLIA: "Folia",
    BEDROCK: "Bedrock", MODRINTH: "Modrinth pack", AUTO_CURSEFORGE: "CurseForge pack",
 };
 

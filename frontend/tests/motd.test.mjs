@@ -67,7 +67,7 @@ test("the second line is a typed-out \\n in the variable, and a third becomes a 
 });
 
 test("only Paper and its forks from 1.16 on know hex colours", () => {
-   for (const [type, version, expected] of [["PAPER", "latest", true], ["purpur", "1.16.5", true], ["FOLIA", "26.3", true],
+   for (const [type, version, expected] of [["PAPER", "latest", true], ["purpur", "1.16.5", true], ["FOLIA", "26.3", true], ["SPIGOT", "1.21.11", true],
       ["PAPER", "1.15.2", false], ["PAPER", "1.8", false], ["VANILLA", "latest", false], ["FABRIC", "1.21", false], [undefined, undefined, false]])
       assert.equal(hasHexColours(type, version), expected, `${type} ${version}`);
 });
