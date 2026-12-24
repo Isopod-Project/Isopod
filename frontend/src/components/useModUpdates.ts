@@ -110,7 +110,12 @@ export function useModUpdates(instanceId: string | null, onDone: (id: string, jo
       }
       // How an update went that this page doesn't know is old news. Without a job, Isopod was restarted and forgot it.
       const over = unfinished.current.delete(id) ? job : null;
-      change(id, { check, job: over && (over.error || over.failed.length > 0) ? over : null });
+      const failed = over && (over.error || over.failed.length > 0) ? over : null;
+      // One that failed while the Edit window was closed stays until it's dismissed, also when that window asks again
+      setServers(prev => {
+         const before = prev[id] ?? NOTHING;
+         return { ...prev, [id]: { ...before, check, job: failed ?? (!over && before.job && !before.job.running ? before.job : null) } };
+      });
       if (over) done.current(id, over);
       return false;
    }, [change]);

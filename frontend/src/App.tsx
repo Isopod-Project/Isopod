@@ -9564,7 +9564,8 @@ export default function App() {
                </DialogPanel>
             </div>
          )}
-         {modUpdatesOpen && modUpdates.check && editorOpen && editTab === "mods" && !pluginsShown && (
+         {/* A job that isn't running is one that failed, and stays until it's dismissed */}
+         {(modUpdatesOpen || (modUpdates.job && !modUpdates.job.running)) && modUpdates.check && editorOpen && editTab === "mods" && !pluginsShown && (
             <ModUpdatesDialog
                key={modUpdates.check.id}
                check={modUpdates.check}
@@ -9572,7 +9573,7 @@ export default function App() {
                isRunning={!!selectedStatus?.is_running}
                modText={modText}
                onApply={modUpdates.apply}
-               onBack={modUpdates.dismissResult}
+               onBack={() => { modUpdates.dismissResult(); setModUpdatesOpen(true); }}
                onClose={() => { modUpdates.dismissResult(); setModUpdatesOpen(false); }}
             />
          )}
