@@ -94,7 +94,7 @@ export default function JavaOptions({ environment, onChange }: Props) {
                autoCapitalize="off"
                autoCorrect="off"
                value={customJavaOptions(environment)}
-               placeholder="-XX:+UseZGC -Dsome.setting=true"
+               placeholder="For example: -XX:+UseZGC"
                onChange={(e) => onChange(env => withCustomJavaOptions(env, e.target.value))}
                className="w-full bg-sunken border border-line p-2 rounded text-xs font-mono text-body break-all focus:outline-none focus:border-accent-line"
             />

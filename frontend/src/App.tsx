@@ -3756,11 +3756,15 @@ export default function App() {
          /Starting minecraft server version/,
          // Boot progress, so Simplified isn't blank while a server starts (#210)
          /^\[init\]/, /RCON running on/, /Server started\./,
-         /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/
+         /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/,
+         // Java refusing its launch options (#56)
+         /^Error\b/, /^(Unrecognized|Improperly specified|Conflicting|Invalid|Unexpected|Missing)\b.*\b(option|heap|size|value)/
       ];
+      // Java gives the reason on the next line
+      const JAVA_FAILED = /^Error occurred during initialization/;
       return logLines
-         .filter(({ text, fromCommand }) => {
-            if (fromCommand) return true;
+         .filter(({ text, fromCommand }, i) => {
+            if (fromCommand || (i > 0 && JAVA_FAILED.test(logLines[i - 1].text))) return true;
             if (text.includes('> ')) return true;
             return allowedPatterns.some(p => p.test(text));
          })

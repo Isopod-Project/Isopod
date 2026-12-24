@@ -70,6 +70,18 @@ test.describe("Console tab", () => {
     await expect(logBox(page)).not.toContainText("Preparing spawn area")
   })
 
+  test("Simplified shows why Java refused to start (#56)", async ({ page }) => {
+    const log = ["Loading libraries", "Unrecognized VM option 'Nope'", "Error: Could not create the Java Virtual Machine.",
+      "Error occurred during initialization of VM", "Multiple garbage collectors selected", "Unpacking files"].join("\n")
+    await page.route("**/api/instances/alpha/console/stream", (route) => route.fulfill(consoleStream("run1", "exited", log)))
+    await page.reload()
+    await openEdit(page)
+    for (const line of ["Unrecognized VM option 'Nope'", "Could not create the Java", "Multiple garbage collectors selected"])
+      await expect(logBox(page)).toContainText(line)
+    await expect(logBox(page)).not.toContainText("Loading libraries")
+    await expect(logBox(page)).not.toContainText("Unpacking files")
+  })
+
   test("Copy works over plain HTTP, without navigator.clipboard", async ({ page }) => {
     await expect(logBox(page)).toContainText("Alex joined the game")
     await withoutClipboard(page)
