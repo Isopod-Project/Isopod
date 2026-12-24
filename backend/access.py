@@ -157,7 +157,16 @@ _ONE_SERVER: Dict[Tuple[str, ...], List[Tuple[str, str]]] = {
     ("backups", "console"): [
         ("POST", "/crash-report/rollback"),
     ],
+    # A world is as much as its files
+    ("configure", "files"): [
+        ("POST", "/worlds/export"),
+        ("GET", "/worlds/export/[^/]+"),
+    ],
     ("configure",): [
+        ("GET", "/worlds"),
+        ("POST", "/worlds/(reset|duplicate)"),
+        ("GET", "/datapacks"),
+        ("POST", "/datapacks/(upload|toggle|delete|install)"),
         ("GET", "/config"),
         ("PUT", "/config"),
         ("GET", "/memory"),

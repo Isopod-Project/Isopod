@@ -375,17 +375,18 @@ def unpack_addon(
 # ---------- the world and installed packs ----------
 
 def level_name(data_dir: str, env: Optional[dict] = None) -> str:
-    """The world BDS loads: level-name in server.properties, else LEVEL_NAME, else BDS's default."""
-    name = None
+    """The world BDS loads at its next start: LEVEL_NAME, which the image writes to server.properties, else level-name
+    there, else BDS's default."""
+    name = (env or {}).get("LEVEL_NAME")
     try:
         with safe_files.open_text(os.path.join(data_dir, "server.properties")) as f:
             for line in f:
                 key, sep, value = line.partition("=")
-                if sep and key.strip() == "level-name":
+                if not name and sep and key.strip() == "level-name":
                     name = value.strip()
     except OSError:
         pass
-    name = name or (env or {}).get("LEVEL_NAME") or DEFAULT_LEVEL_NAME
+    name = name or DEFAULT_LEVEL_NAME
     if name in (".", "..") or "/" in name or "\\" in name:
         raise AddonError("The world name in server.properties isn't a valid folder name.")
     return name
