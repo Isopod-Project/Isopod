@@ -17,7 +17,7 @@ from typing import BinaryIO, Callable, Dict, Iterator, List
 import yaml
 from starlette.responses import StreamingResponse
 
-from . import backups, instance_compose, safe_files, server_hardening, state_files
+from . import backups, instance_compose, notifications, safe_files, server_hardening, state_files
 
 # How long a prepared export waits to be downloaded
 DOWNLOAD_WAIT = 300
@@ -42,7 +42,7 @@ class Parts:
     def includes(self, rel_path: str, worlds: List[str]) -> bool:
         parts = rel_path.split(os.sep)
         # Stored backups would bloat the export; they stay with the original instance
-        if parts[0] == backups.BACKUPS_DIR_NAME or parts[-1] == "session.lock" or rel_path in RCON_SECRET_FILES:
+        if parts[0] == backups.BACKUPS_DIR_NAME or parts[-1] == "session.lock" or rel_path in (*RCON_SECRET_FILES, notifications.SERVER_FILE):
             return False
         if len(parts) == 1:
             return self.configs and parts[0] != backups.SAVING_MARKER and not state_files.is_leftover(parts[0])
@@ -122,7 +122,7 @@ def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.E
     name = os.path.basename(path)
     # A link to one of these under another name would bring the RCON password along
     secret_files = {
-        safe_files.file_id(os.path.join(path, f)) for f in (*RCON_SECRET_FILES, os.path.join("data", "server.properties"))}
+        safe_files.file_id(os.path.join(path, f)) for f in (*RCON_SECRET_FILES, notifications.SERVER_FILE, os.path.join("data", "server.properties"))}
     for root, _dirs, files in os.walk(path, onerror=safe_files.walk_error):
         for file in files:
             if cancelled.is_set():

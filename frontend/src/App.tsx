@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock, BellRing } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -35,6 +35,7 @@ import { DeletedServers } from "./components/DeletedServers";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { isCurseForgeKeyError } from "./lib/curseforge";
 import { SchedulesPanel } from "./components/SchedulesPanel";
+import { DiscordSettings } from "./components/DiscordSettings";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
@@ -5647,6 +5648,14 @@ export default function App() {
                               Schedules
                            </button>
                            <button
+                              onClick={() => setEditTab("notifications")}
+                              aria-current={editTab === "notifications" ? "page" : undefined}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "notifications" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
+                           >
+                              <BellRing className="w-4 h-4" />
+                              Notifications
+                           </button>
+                           <button
                               onClick={() => setEditTab("mods")}
                               aria-current={editTab === "mods" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
@@ -6758,6 +6767,14 @@ export default function App() {
                         )}
 
                         {editTab === "schedules" && selectedId && <SchedulesPanel key={selectedId} instanceId={selectedId} showAlert={showAlert} showConfirm={showConfirm} />}
+
+                        {editTab === "notifications" && selectedId && (
+                           <div className="h-full p-10 phone:p-4 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+                              <div className="max-w-2xl mx-auto w-full">
+                                 <DiscordSettings key={selectedId} instanceId={selectedId} covered={isSettingsModalOpen} onOpenShared={() => openSettings("notifications")} />
+                              </div>
+                           </div>
+                        )}
 
                         {editTab === "notes" && selectedId && <NotesPanel key={selectedId} instanceId={selectedId} showAlert={showAlert} />}
 
@@ -8953,6 +8970,7 @@ export default function App() {
                            { id: "defaults", name: "Server Defaults", icon: Database },
                            { id: "updates", name: "Updates", icon: RefreshCw },
                            { id: "curseforge", name: "CurseForge", icon: Flame },
+                           { id: "notifications", name: "Notifications", icon: BellRing },
                            { id: "account", name: "Account", icon: Users },
                            { id: "deleted", name: "Deleted Servers", icon: Trash2 },
                            { id: "diagnostics", name: "Diagnostics", icon: Activity },
@@ -9318,6 +9336,7 @@ export default function App() {
 
                         {settingsTab === "account" && <AccountSettings />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
+                        {settingsTab === "notifications" && <DiscordSettings />}
                         {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "diagnostics" && <DiagnosticsPanel />}

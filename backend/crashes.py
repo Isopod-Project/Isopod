@@ -49,6 +49,8 @@ class CrashWatchdog:
         # Gets a container and when its run began and ended. Whether the server finished starting in it,
         # or None if that isn't clear.
         got_ready: Callable[[str, float, float], Optional[bool]] = lambda container_id, began, ended: None,
+        # Gets the folder, what happened (starting, online, offline or crashed) and the details. Mustn't take long.
+        notify: Callable[[str, str, dict], None] = lambda path, event, details: None,
     ):
         self.resolve_instance = resolve_instance
         self.save_meta = save_meta
@@ -59,6 +61,7 @@ class CrashWatchdog:
         self.container_log = container_log
         self.stopped = stopped
         self.got_ready = got_ready
+        self.notify = notify
         self._starts: Dict[str, float] = {}
         self._healthy: Set[str] = set()
         self._kills: Dict[str, float] = {}
@@ -90,8 +93,12 @@ class CrashWatchdog:
         if action == "start":
             self._starts[container_id] = at
             self._healthy.discard(container_id)
+            self._tell(self.resolve_instance(project), "starting", container_id, at, at)
             return None
         if action == "health_status: healthy":
+            # Only the first time in a run that began while Isopod watched: a busy server can seem unhealthy for a moment
+            if container_id in self._starts and container_id not in self._healthy:
+                self._tell(self.resolve_instance(project), "online", container_id, self._starts[container_id], at)
             self._healthy.add(container_id)
             return None
         if action == "destroy":
@@ -120,6 +127,7 @@ class CrashWatchdog:
         failed_start = not stopped_on_purpose and not was_healthy and self._failed_to_start(container_id, began, stopped_at)
         if stopped_on_purpose or (exit_code == 0 and not out_of_memory and not failed_start):
             self._failed_starts.pop(path, None)
+            self._tell(path, "offline", container_id, began, stopped_at)
             return None
         # Java running out of heap exits with code 1; only the log says why (#284)
         out_of_memory = out_of_memory or heap_exhausted(path) or self._log_says_oom(container_id)
@@ -140,7 +148,12 @@ class CrashWatchdog:
         print(f"[watchdog] {name} {'failed to start' if failed_start else 'crashed'} "
               f"(exit code {exit_code}{', out of memory' if out_of_memory else ''}).")
 
-        if self.get_policy(path) != "never" and count >= CRASH_LOOP_LIMIT:
+        policy = self.get_policy(path)
+        halted = policy != "never" and count >= CRASH_LOOP_LIMIT
+        # on-failure only restarts a server that ended with an error
+        restarts = not halted and (policy == "always" or (policy == "on-failure" and exit_code != 0))
+        self._tell(path, "crashed", container_id, began, stopped_at, crash=crash, halted=halted, restarts=restarts)
+        if halted:
             self._crashes[path] = []
             self._failed_starts.pop(path, None)
             how = "in a row" if len(streak) == count else f"within {CRASH_LOOP_WINDOW} seconds"
@@ -150,6 +163,14 @@ class CrashWatchdog:
         else:
             self.save_meta(path, {"last_crash": crash})
         return crash
+
+    def _tell(self, path: Optional[str], event: str, container_id: str, began: Optional[float], at: float, **details) -> None:
+        if not path:
+            return
+        try:
+            self.notify(path, event, {"container": container_id, "began": began, "at": at, **details})
+        except Exception as e:
+            print(f"[watchdog] Couldn't pass on that {os.path.basename(path)} is {event}: {e}")
 
     def forget_runs(self) -> None:
         """For when events may have been missed: servers can have stopped and started in the meantime."""

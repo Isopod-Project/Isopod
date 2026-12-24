@@ -457,6 +457,19 @@ Good to know:
 - Schedules only work while Isopod is running. One that is more than 5 minutes late is skipped until its next time, so a nightly restart never comes in the middle of the day.
 - Duplicated and imported servers keep their schedules, but turned off.
 
+## 🔔 Discord Notifications
+Isopod can post in a Discord channel when a server starts, comes online, stops or crashes.
+1. In Discord, open **Edit Channel → Integrations → Webhooks**, make a webhook and copy its URL.
+2. In Isopod, paste it under **Settings → Notifications** and click **Send Test Notification**, then **Save**. This counts for all servers.
+3. For a server that needs another channel, or none, open its **Edit** window and choose **Notifications**.
+
+- **Events**: choose which of **Starting**, **Online**, **Offline** and **Crashed** to send. A restart is posted as "is restarting".
+- **Address**: messages show your public IP address and the server's port to everyone in the channel. Turn off **Show the server's address** if you don't want that.
+- **Crashes**: the message says why, whether the server is being restarted, and shows the last log lines. Isopod takes out passwords and public IP addresses, but player names and chat can be in them. Turn off **Show the last log lines after a crash** to leave them out.
+- **The webhook URL is like a password.** Isopod never shows it again, and leaves it out of exports, duplicates and the diagnostics download.
+- If Discord can't be reached, Isopod tries again for a short while. **Notifications** says when the last message wasn't delivered.
+- Messages are only sent while Isopod is running.
+
 ## 🗑️ Deleting a Server
 **Delete** stops a server and removes it from the dashboard. The confirmation says how many backups go with it, and **Export first** opens the export window instead.
 - **Changed your mind?** A deleted server is kept for 7 days with its worlds and backups. Click **Restore** under **Settings → Deleted Servers**. If another server uses its name or port by then, the restored one gets a new one.
