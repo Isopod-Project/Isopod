@@ -67,7 +67,7 @@ from . import server_properties
 from . import jvm_options
 from . import server_versions
 from . import safe_files
-from . import image_mods
+from . import image_mods, mod_updates
 from . import state_files
 from . import uptime
 from . import schedules
@@ -7184,6 +7184,357 @@ async def save_uploaded_mod(instance_id: str, mods_dir: str, file: UploadFile, f
         "name": meta["name"],
         "version": meta["version"]
     }
+
+
+# ==========================================
+# Updating mods (#49)
+# ==========================================
+
+MODS_UPDATE_REASON = "Before updating"
+# What the last check found, by server. Only here: after a restart of Isopod the user checks again.
+_update_plans: Dict[str, dict] = {}
+_update_jobs: Dict[str, dict] = {}
+_update_locks: Dict[str, asyncio.Lock] = {}
+CF_PACK_TYPES = {"AUTO_CURSEFORGE", "CURSEFORGE", "FTBA"}
+
+
+def _split_list(value: Optional[str]) -> List[str]:
+    return [x.strip() for x in (value or "").split(",") if x.strip()]
+
+
+def _update_basis(env: dict) -> list:
+    """The settings that decide which files fit a server. A plan made with others doesn't count anymore."""
+    return [env.get(key) or "" for key in ("TYPE", "VERSION", "ISOPOD_MODPACK_LOADER", "MODRINTH_MODPACK", "MODRINTH_VERSION", "CF_SLUG", "CF_FILE_ID")]
+
+
+def _java_env(instance_id: str) -> Tuple[str, dict]:
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    if bedrock.is_bedrock(env.get("TYPE")):
+        raise HTTPException(status_code=400, detail="Bedrock servers have no mods.")
+    return path, env
+
+
+async def _update_server(path: str, env: dict) -> mod_updates.Server:
+    server_type = instance_mod_loader(env)
+    is_pack = server_type.lower() in MODPACK_SERVER_TYPES
+    # A modpack brings its own version, so "latest" would be a guess
+    unclear = is_pack and (env.get("VERSION") or "latest").lower() in ("latest", "snapshot")
+    mc_version = "" if unclear else await real_mc_version(env.get("VERSION") or "latest", server_type)
+    if not mc_version:
+        raise HTTPException(status_code=409, detail="Isopod can't tell which Minecraft version this server runs, so it can't look for updates. "
+                                                    "Pick a version in the Version tab.")
+    entries = _split_list(env.get("MODRINTH_PROJECTS")) + _split_list(env.get("MODRINTH_DISABLED"))
+    return mod_updates.Server(
+        mc_version=mc_version,
+        loaders=json.loads(modrinth_loader_filter(server_type).get("loaders", "[]")),
+        # As in the server image's start-setupModpack
+        allowed=(env.get("MODRINTH_PROJECTS_DEFAULT_VERSION_TYPE") or env.get("MODRINTH_ALLOWED_VERSION_TYPE") or "release").strip().lower(),
+        listed={rollback.modrinth_entry_id(e).lower() for e in entries},
+        pinned={rollback.modrinth_entry_id(e).lower() for e in entries if rollback.modrinth_entry_id(e) != e},
+        pack_files=await asyncio.to_thread(modpacks.pack_files, path) if env.get("MODRINTH_MODPACK") else set(),
+        all_from_pack=(env.get("TYPE") or "").strip().upper() in CF_PACK_TYPES,
+        is_plugins=is_plugin_server(server_type),
+    )
+
+
+async def _curseforge_update(client: httpx.AsyncClient, server: mod_updates.Server, server_type: str, mod: dict,
+                             is_installed: Callable[[str], bool], listed: Set[str]) -> Tuple[Optional[dict], Optional[str]]:
+    """A CurseForge mod's newer file and the mods it needs, or why there's none to install. (None, None) if it's up to date."""
+    if not cf_api_key():
+        return None, CF_KEY_MISSING
+    try:
+        file = await cf_newest_file(client, mod["id"], server.mc_version, server_type)
+        if not file:
+            return None, "CurseForge has no file for this kind of server."
+        hashes = {h.get("value", "").lower() for h in file.get("hashes") or []}
+        if mod["sha1"] in hashes or file.get("fileName", "").lower() == _enabled_name(mod["filename"]).lower():
+            return None, None
+        if not file.get("downloadUrl"):
+            return None, "There's a newer file, but its author only allows downloads through the CurseForge app."
+        if not mod_updates.usable_name(file.get("fileName") or ""):
+            return None, "The name of its new file can't be used in the server's folder."
+        update = {"latest": file.get("displayName") or file["fileName"], "date": file.get("fileDate"),
+                  "version_type": {1: "release", 2: "beta"}.get(file.get("releaseType"), "alpha"),
+                  "url": f"{mod['url']}/files/{file['id']}" if (mod.get("url") or "").startswith("https://www.curseforge.com/") else mod.get("url"),
+                  "install": {"url": file["downloadUrl"], "filename": file["fileName"], "published": PublishedFile.curseforge(file)},
+                  "needs": [], "new_mods": {}}
+        if not mod["enabled"]:
+            return update, None
+        for project_id in await cf_required_dependencies(client, mod["id"], server.mc_version, server_type):
+            project = mod_metadata_cache.get(project_id) or {}
+            if project_id in listed or is_installed(project.get("slug") or project_id):
+                continue
+            name = project.get("name") or project_id
+            needed = await cf_newest_file(client, project_id, server.mc_version, server_type)
+            if not needed or not needed.get("downloadUrl") or not mod_updates.usable_name(needed.get("fileName") or ""):
+                update["blocked"] = f"It needs {name}, which has no file for this server."
+                break
+            key = f"cf:{project_id}"
+            update["needs"].append(key)
+            update["new_mods"][key] = {
+                "id": project_id, "provider": "curseforge", "entry": project_id, "name": name, "slug": project.get("slug"),
+                "version": needed.get("displayName") or needed["fileName"], "url": project.get("url"), "required": [],
+                "install": {"url": needed["downloadUrl"], "filename": needed["fileName"], "published": PublishedFile.curseforge(needed)},
+            }
+        return update, None
+    except HTTPException as e:
+        return None, str(e.detail)
+    except MismatchError as e:
+        return None, str(e)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return None, "CurseForge didn't answer, or its answer couldn't be read."
+
+
+def _hash_mods(mods_dir: str, mods: List[dict]) -> List[dict]:
+    """The mods, with the sha1 of those that have a file."""
+    hashed = []
+    for mod in mods:
+        if mod["source"] == "file":
+            try:
+                mod = {**mod, "sha1": image_mods.sha1(os.path.join(mods_dir, mod["filename"]))}
+            except OSError as e:
+                # Removed since, or a link
+                print(f"Couldn't read {mod['filename']}: {e}")
+                continue
+        hashed.append(mod)
+    return hashed
+
+
+def _current_plan(path: str, env: dict) -> Optional[dict]:
+    plan = _update_plans.get(path)
+    return plan if plan and plan["basis"] == _update_basis(env) else None
+
+
+@app.get("/api/instances/{instance_id}/mods/updates")
+def get_mod_updates(instance_id: str) -> dict:
+    """What the last check found that's still there to update, and how the last update is going or went."""
+    path, env = _java_env(instance_id)
+    plan = _current_plan(path, env)
+    if plan:
+        mods_dir = get_instance_mods_dir(instance_id, create=False)
+        there = {_enabled_name(name).lower() for name in os.listdir(mods_dir)} if os.path.isdir(mods_dir) else set()
+        plan = mod_updates.public({**plan, "updates": [u for u in plan["updates"] if _enabled_name(u["filename"]).lower() in there]})
+    return {"check": plan, "job": _update_jobs.get(path)}
+
+
+@app.post("/api/instances/{instance_id}/mods/updates/check")
+async def check_mod_updates(instance_id: str) -> dict:
+    """Ask Modrinth and CurseForge for newer versions of all installed mods."""
+    path, env = _java_env(instance_id)
+    async with _update_locks.setdefault(path, asyncio.Lock()):
+        if (_update_jobs.get(path) or {}).get("running"):
+            raise HTTPException(status_code=409, detail="Mods are being updated on this server. Check again when that's done.")
+        server = await _update_server(path, env)
+        mods = await list_instance_mods(instance_id)
+        mods = await asyncio.to_thread(_hash_mods, get_instance_mods_dir(instance_id, create=False), mods)
+        listed_cf = set(_split_list(env.get("CURSEFORGE_FILES")) + _split_list(env.get("CURSEFORGE_DISABLED")))
+
+        def names_match(mod: dict, slug: str) -> bool:
+            jar_id = None if mod["source"] != "file" else _installed_jar_id(instance_id, mod["filename"])
+            return mod["id"].lower() == slug.lower() or _is_from_project(mod["filename"], jar_id, slug)
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            try:
+                plan = await mod_updates.check(client, server, mods, names_match, lambda mod, is_installed: _curseforge_update(
+                    client, server, instance_mod_loader(env), mod, is_installed, listed_cf))
+            except mod_updates.CheckError as e:
+                raise HTTPException(status_code=502, detail=str(e))
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                raise HTTPException(status_code=502, detail="Modrinth's answer couldn't be read. Try again later.") from e
+        _update_plans[path] = {**plan, "basis": _update_basis(env)}
+        _update_jobs.pop(path, None)
+        return mod_updates.public(plan)
+
+
+def _installed_jar_id(instance_id: str, filename: str) -> Optional[str]:
+    try:
+        return parse_mod_jar_metadata(os.path.join(get_instance_mods_dir(instance_id, create=False), filename)).get("id")
+    except (OSError, content_limits.ContentLimitError):
+        return None
+
+
+class UpdateModsRequest(BaseModel):
+    check_id: str
+    # The mods to update, by their files' names in the check
+    filenames: List[str]
+
+
+@app.post("/api/instances/{instance_id}/mods/updates/apply", status_code=202)
+async def apply_mod_updates(instance_id: str, req: UpdateModsRequest) -> dict:
+    """Start updating mods to the versions the last check found. GET .../mods/updates says how it's going."""
+    path, env = _java_env(instance_id)
+    async with _update_locks.setdefault(path, asyncio.Lock()):
+        if (_update_jobs.get(path) or {}).get("running"):
+            raise HTTPException(status_code=409, detail="Mods are already being updated on this server.")
+        plan = _current_plan(path, env)
+        if not plan or plan["id"] != req.check_id:
+            raise HTTPException(status_code=409, detail="The server's settings changed, or someone else checked since. Check for updates again.")
+        wanted = {_enabled_name(name) for name in req.filenames}
+        updates = [u for u in plan["updates"] if _enabled_name(u["filename"]) in wanted and not u["blocked"]]
+        if not updates or len(updates) != len(wanted):
+            raise HTTPException(status_code=409, detail="Not all of these mods can be updated. Check for updates again.")
+        new_ids = list(dict.fromkeys(p for u in updates for p in u["needs"]))
+        job = {"running": True, "step": "download", "done": 0, "total": len(updates) + len(new_ids), "name": None,
+               "updated": [], "added": [], "failed": [], "environment": {}, "error": None}
+        _update_jobs[path] = job
+        task = asyncio.create_task(_run_mod_updates(instance_id, path, plan, updates, new_ids, job))
+        # The loop only keeps a weak reference
+        _update_tasks.add(task)
+        task.add_done_callback(_update_tasks.discard)
+        return job
+
+
+_update_tasks: Set[asyncio.Task] = set()
+
+
+async def _run_mod_updates(instance_id: str, path: str, plan: dict, updates: List[dict], new_ids: List[str], job: dict) -> None:
+    try:
+        with tempfile.TemporaryDirectory() as downloads:
+            sources: Dict[str, str] = {}
+            problems: Dict[str, str] = {}
+            items = [(p, plan["new_mods"][p]) for p in new_ids] + [(u["filename"], u) for u in updates]
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+                for index, (key, item) in enumerate(items):
+                    lost = next((p for p in item.get("needs") or [] if p in problems), None)
+                    job["name"] = item["name"]
+                    if lost:
+                        problems[key] = f"It needs {plan['new_mods'][lost]['name']}, which couldn't be downloaded: {problems[lost]}"
+                    else:
+                        try:
+                            source = os.path.join(downloads, str(index), item["install"]["filename"])
+                            await content_limits.stream_download_to_file(
+                                client, item["install"]["url"], source,
+                                max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                                deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                                follow_redirects=True,
+                                label="The download",
+                                published=item["install"]["published"],
+                            )
+                            sources[key] = source
+                        except (content_limits.ContentLimitError, MismatchError) as e:
+                            problems[key] = str(e)
+                        except httpx.HTTPError:
+                            problems[key] = "The connection failed during the download."
+                    job["done"] += 1
+            job["name"] = None
+            # Not one that only a mod that failed needs
+            ready = [u for u in updates if u["filename"] in sources]
+            needed = [p for p in new_ids if p in sources and any(p in u["needs"] for u in ready)]
+            job["failed"] = [{"name": u["name"], "reason": problems[u["filename"]]} for u in updates if u["filename"] in problems]
+            if ready:
+                kind = "plugins" if is_plugin_server(read_compose_env(path).get("TYPE")) else "mods"
+                job["step"] = "backup"
+                await asyncio.to_thread(take_pre_update_snapshot, path, f"{MODS_UPDATE_REASON} {kind}")
+                job["step"] = "install"
+                await server_operations.in_thread(_put_updates, instance_id, path, plan, ready, [plan["new_mods"][p] for p in needed],
+                                                  {**{u["filename"]: sources[u["filename"]] for u in ready}, **{plan["new_mods"][p]["id"]: sources[p] for p in needed}}, job)
+    except HTTPException as e:
+        job["error"] = str(e.detail)
+    except disk_space.NotEnoughSpace as e:
+        job["error"] = str(e)
+    except Exception as e:
+        print(f"Couldn't update the mods of {os.path.basename(path)}: {type(e).__name__}: {e}")
+        job["error"] = "Something went wrong, so nothing was changed."
+    finally:
+        job.update(running=False, name=None)
+
+
+def _put_updates(instance_id: str, path: str, plan: dict, updates: List[dict], new_mods: List[dict], sources: Dict[str, str], job: dict) -> None:
+    """Swap the downloaded files in: all that still can be, or none if something goes wrong on the way."""
+    # Anything that starts, copies or restores the server waits for this, or this doesn't happen
+    with server_operations.operation(path, "mods"):
+        env = read_compose_env(path)
+        if _update_basis(env) != plan["basis"]:
+            raise HTTPException(status_code=409, detail="The server's settings changed meanwhile, so nothing was updated. Check for updates again.")
+        mods_dir = get_instance_mods_dir(instance_id)
+        data = os.path.join(path, "data")
+        root = data if safe_files.is_inside(data, mods_dir) else path
+        failed: List[dict] = []
+        files: Dict[str, str] = {}
+        old: List[str] = []
+        done: List[Tuple[dict, str]] = []
+        try:
+            with hybrids.mod_folder(root, mods_dir) as folder:
+                for update in updates:
+                    # It can have been turned on or off since the check
+                    base = _enabled_name(update["filename"])
+                    names = [n for n in (base, f"{base}.disabled") if folder.is_plugin(n)]
+                    try:
+                        same = len(names) == 1 and image_mods.sha1(os.path.join(mods_dir, names[0])) == update["sha1"]
+                    except OSError:
+                        same = False
+                    if not same:
+                        failed.append({"name": update["name"], "reason": "Its file changed since the check."})
+                        continue
+                    new = update["install"]["filename"]
+                    if new in files or f"{new}.disabled" in files or any(folder.taken(n) and n not in names for n in (new, f"{new}.disabled")):
+                        failed.append({"name": update["name"], "reason": f"There's already another file named {new}."})
+                        continue
+                    old.append(names[0])
+                    files[new if names[0] == base else f"{new}.disabled"] = sources[update["filename"]]
+                    done.append((update, new))
+                still_needed = {p for u, _ in done for p in u["needs"]}
+                added = []
+                for mod in new_mods:
+                    name = mod["install"]["filename"]
+                    if not any(plan["new_mods"][p] is mod for p in still_needed):
+                        continue
+                    if name in files or any(folder.taken(n) for n in (name, f"{name}.disabled")):
+                        raise HTTPException(status_code=409, detail=f"{mod['name']} can't be added, because there's already a file named {name}. Nothing was updated.")
+                    files[name] = sources[mod["id"]]
+                    added.append(mod)
+                if done:
+                    changes = _update_env(env, [u for u, _ in done], added)
+                    with folder.swap(files, old):
+                        if changes:
+                            set_compose_env(path, changes)
+                        try:
+                            _record_updates(path, done, added, sources)
+                        except Exception:
+                            if changes:
+                                set_compose_env(path, {k: env.get(k, "") for k in changes})
+                            raise
+                    job.update(environment=changes, updated=[{"name": u["name"], "from": u["current"], "to": u["latest"]} for u, _ in done],
+                               added=[m["name"] for m in added])
+                    # The rest can still be updated from the same check, without what's there now
+                    here = {p for p, mod in plan["new_mods"].items() if mod in added}
+                    plan["updates"] = [{**u, "needs": [p for p in u["needs"] if p not in here]} for u in plan["updates"] if all(u is not d for d, _ in done)]
+                    mark_mods_changed(instance_id)
+        except safe_files.UnsafePathError as e:
+            raise HTTPException(status_code=403, detail=f"{e} Delete the link in the Files tab.") from e
+        except OSError as e:
+            print(f"Couldn't put the new mods of {os.path.basename(path)} in place: {e}")
+            raise HTTPException(status_code=500, detail="The new files couldn't be put in the server's folder, so nothing was changed.") from e
+        job["failed"] = job["failed"] + failed
+
+
+def _update_env(env: dict, updates: List[dict], added: List[dict]) -> dict:
+    """The settings to change: mods held at a version are now held at the new one, and new mods join the list."""
+    new_env = rollback.pin_modrinth(env, {u["entry"]: u["version_id"] for u in updates if u["pinned"]})
+    for provider, key in (("modrinth", "MODRINTH_PROJECTS"), ("curseforge", "CURSEFORGE_FILES")):
+        entries = [m["entry"] for m in added if m["provider"] == provider]
+        if entries:
+            new_env[key] = ",".join(_split_list(new_env.get(key)) + entries)
+    return {k: v for k, v in new_env.items() if env.get(k) != v}
+
+
+def _record_updates(path: str, updates: List[Tuple[dict, str]], added: List[dict], sources: Dict[str, str]) -> None:
+    """Say which files came from which project, as for mods that are downloaded one by one."""
+    records: Dict[str, Dict[str, Optional[dict]]] = {"modrinth_files": {}, "curseforge_files": {}}
+    known = cf_installed_files(path)
+    for item, name, source in [(u, name, sources[u["filename"]]) for u, name in updates] + [(m, m["install"]["filename"], sources[m["id"]]) for m in added]:
+        if not item["entry"]:
+            continue
+        jar_id = parse_mod_jar_metadata(source).get("id")
+        if item["provider"] == "curseforge":
+            before = known.get(item["entry"]) or {}
+            records["curseforge_files"][item["entry"]] = {"slug": before.get("slug") or item.get("slug"), "name": before.get("name") or item["name"], "file": name, "mod_id": jar_id}
+        else:
+            records["modrinth_files"][item["entry"].lower()] = {"file": name, "mod_id": jar_id, "project": item.get("project") or item["id"],
+                                                                "sha1": image_mods.sha1(source)}
+    for key, changes in records.items():
+        if changes:
+            record_files(path, changes, key)
 
 
 # ==========================================

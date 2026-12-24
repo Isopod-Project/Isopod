@@ -14,7 +14,7 @@ import os
 import re
 import time
 import zipfile
-from typing import Container, Dict, Iterable, List, Optional
+from typing import Container, Dict, Iterable, List, Optional, Set
 
 import httpx
 
@@ -129,6 +129,14 @@ def saved_filenames(instance_path: str) -> List[str]:
     """Filenames of the mods in the saved modpack list, whatever version it was saved for."""
     saved = load_saved(instance_path, None)
     return [m["filename"] for m in saved.get("mods", [])] if saved else []
+
+
+def pack_files(instance_path: str) -> Set[str]:
+    """Names (lowercase, without .disabled) of all files that are the modpack's, by the saved list and by the server image's."""
+    manifest = _installed_manifest(os.path.join(instance_path, "data"))
+    listed = manifest.get("files") if isinstance(manifest, dict) else None
+    installed = [os.path.basename(f) for f in listed if isinstance(f, str)] if isinstance(listed, list) else []
+    return {name.lower().removesuffix(".disabled") for name in saved_filenames(instance_path) + installed}
 
 
 def _installed_manifest(data_dir: str) -> Optional[dict]:

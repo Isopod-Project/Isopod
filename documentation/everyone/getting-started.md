@@ -227,7 +227,7 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 - **Content Size & Processing Limits**: To keep the dashboard responsive and prevent runaway archives, Isopod enforces configurable transfer, archive expansion, metadata, and image limits (defaults: instance imports up to 10 GB upload / 250,000 files / 20 GB unpacked; resource pack bundles up to 512 MB per download / 2 GB combined unpacked; mod JARs up to 512 MB and 50,000 entries; `.mrpack` archives up to 256 MB; Bedrock add-ons up to 512 MB / 2 GB unpacked; icons up to 5 MB and 4096×4096 pixels; 5-minute download and 10-minute extraction deadlines, all tunable with `ISOPOD_*` environment variables) and runs long extractions in a separate bounded worker pool from fast metadata/icon jobs. Over-budget or timed-out files are rejected with an error and cleaned up automatically without leaving partial files; if an archive hits a limit, raise the corresponding limit or remove unnecessary files (such as old backups or caches) and retry.
 - **Minecraft EULA**: Every new server, import, and modpack asks you to tick **I accept the Minecraft EULA** ([read it](https://aka.ms/MinecraftEULA)) before **Create Instance** works. Bedrock servers also ask you to accept the Microsoft Privacy Policy. Servers you created before this checkbox existed count as accepted.
 - **Modpacks**: Create a server from a **Modrinth** or **CurseForge** modpack. CurseForge needs a free API key, see [CurseForge Modpacks](#-curseforge-modpacks). Modrinth packs can be updated from the dashboard, see [Updating a Modrinth Modpack](#-updating-a-modrinth-modpack).
-- **Mod Management**: Search and install mods from Modrinth or CurseForge. Mods install as soon as you click **Add**, and **Add with Deps** also installs the mods they need. CurseForge needs a free API key, see [CurseForge Mods](#-curseforge-mods).
+- **Mod Management**: Search and install mods from Modrinth or CurseForge. Mods install as soon as you click **Add**, and **Add with Deps** also installs the mods they need. CurseForge needs a free API key, see [CurseForge Mods](#-curseforge-mods). To get newer versions, see [Updating Mods](#-updating-mods).
 - **Desktop-Grade File Explorer**: Right-click context menus, drag-and-drop file moves & direct OS uploads, breadcrumb navigation, inline renaming/creation, multi-select, and conflict resolution.
 - **First start**: The first server of each kind downloads its server image, and the status says **Downloading server image...** until it's here. You can keep using the rest of the dashboard meanwhile. **Stop** or **Force Kill** calls the start off. If Docker gets stuck, Isopod gives up after 5 minutes, or an hour while downloading, and tells you.
 - **Addresses**: The side panel and the Edit window's status bar show where players connect to; click an address to copy it. **LAN** is for players on the server's own network: the address you open the dashboard with, or the one in **Settings → General → LAN Address**. If you open the dashboard as `localhost` or through a public domain, Isopod can't tell the LAN address, and **Set address** takes you to that setting. **Internet** is your public address, for everyone else once the port is forwarded. It says **Unavailable** when the lookup failed, for example offline, and Isopod tries again after 5 minutes. Bedrock servers show one address only, see [Connecting](#-bedrock-edition).
@@ -350,6 +350,24 @@ Isopod downloads the newest file that fits the server's version and loader strai
 - A mod marked **CurseForge app only** can't be installed: its author blocks downloads outside the CurseForge app. Download it yourself and use **Add File** instead.
 - If a mod has no file for the server's Minecraft version and loader, Isopod says it couldn't download it.
 - Changing the server's Minecraft version checks CurseForge mods along with Modrinth ones, and removes the ones with no matching file if you choose to update mods.
+
+## 🔄 Updating Mods
+Isopod can look for newer versions of all mods or plugins on a server and install them in one go.
+
+1. Open the server's Edit window, go to **Mods** (**Plugins** on Paper, Purpur, Spigot, and Folia), and click **Check for Updates**. This also downloads mods from your list that are missing.
+2. The window lists every mod with a newer version for the server's Minecraft version and loader, such as `1.2.0 → 1.3.1`. **What's New** shows what changed. It also says which other mods an update brings along, what's turned off that it needs, and which of your mods it doesn't work with.
+3. Untick what you don't want and click **Update All** or **Update Selected**.
+4. If the server is running, restart it to load the new versions.
+
+Isopod takes a [snapshot](#-pre-update-snapshots) first, unless you turned those off. It downloads and checks the new files before it touches the old ones. If a download fails, that mod stays as it is and the others are still updated.
+
+**Good to know**
+- After a check, the list shows the newer version under the installed one until you update.
+- Mods you added with **Add File** are found too, if they're on Modrinth. CurseForge mods are only checked if you installed them through Isopod, and that needs the API key.
+- **Not checked** lists the mods Isopod can't look up, and why. Mods that belong to a modpack are left alone: update the pack instead.
+- Mods you added through **Download Mods** also update themselves each time the server starts. Checking lets you see what changes first. Mods you added as a file, mods that are turned off, and mods held at a version by a crash rollback only change when you update them here.
+- A mod you added as a file is only updated to a beta if it's a beta now.
+- On hybrid servers this covers the mods. To update a plugin, install it again under **Plugins**.
 
 ## 📱 Bedrock Edition
 Isopod can host players on Minecraft for Windows, phones, tablets, and consoles in two ways.

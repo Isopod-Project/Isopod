@@ -6,9 +6,9 @@ only installs mods for these types. So Isopod puts the plugins' files in data/pl
 import os
 import secrets
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 import httpx
 
@@ -111,7 +111,7 @@ class PluginFolder:
             return False
 
     def rename(self, name: str, to: str) -> None:
-        os.rename(self._entry(name), self._entry(to), src_dir_fd=self.at, dst_dir_fd=self.at)
+        os.replace(self._entry(name), self._entry(to), src_dir_fd=self.at, dst_dir_fd=self.at)
 
     def remove(self, name: str) -> None:
         os.remove(self._entry(name), dir_fd=self.at)
@@ -119,6 +119,45 @@ class PluginFolder:
     def add(self, files: Dict[str, str]) -> None:
         """Put files (name: where it is now) in the folder, replacing those with the same names. All are copied before
         the first one gets its name, so a full disk leaves the folder as it was."""
+        with self._copied(files) as copies:
+            for name in files:
+                self.rename(copies[name], name)
+                del copies[name]
+
+    @contextmanager
+    def swap(self, files: Dict[str, str], old: Iterable[str]) -> Iterator[None]:
+        """Like add, but the old files go. They're only deleted after what's done with this: if that fails, everything
+        is put back as it was."""
+        aside: Dict[str, str] = {}
+        placed: List[str] = []
+        with self._copied(files) as copies:
+            try:
+                for name in old:
+                    # Not a name a server loads
+                    hidden = f".{secrets.token_hex(8)}.old"
+                    self.rename(name, hidden)
+                    aside[name] = hidden
+                for name in files:
+                    if self.taken(name):
+                        raise FileExistsError(name)
+                    self.rename(copies[name], name)
+                    del copies[name]
+                    placed.append(name)
+                yield
+            except BaseException:
+                for name in placed:
+                    with suppress(OSError):
+                        self.remove(name)
+                for name, hidden in aside.items():
+                    self.rename(hidden, name)
+                raise
+        for hidden in aside.values():
+            with suppress(OSError):
+                self.remove(hidden)
+
+    @contextmanager
+    def _copied(self, files: Dict[str, str]) -> Iterator[Dict[str, str]]:
+        """Copies files (name: where it is now) into the folder under hidden names, which it gives. Those left at the end are deleted."""
         copies: Dict[str, str] = {}
         try:
             for name, source in files.items():
@@ -136,9 +175,7 @@ class PluginFolder:
                         except OSError:
                             pass
                         os.fchmod(out.fileno(), 0o644)
-            for name in files:
-                os.replace(self._entry(copies[name]), self._entry(name), src_dir_fd=self.at, dst_dir_fd=self.at)
-                del copies[name]
+            yield copies
         finally:
             for copy in copies.values():
                 try:
@@ -151,6 +188,12 @@ class PluginFolder:
 def plugin_folder(instance_path: str) -> Iterator[PluginFolder]:
     """The server's plugins folder, made if it isn't there. An UnsafePathError if it leads outside the server's data."""
     data = os.path.join(instance_path, "data")
-    path = os.path.join(data, "plugins")
-    with safe_files.open_folder(data, path, create=True) as at:
+    with mod_folder(data, os.path.join(data, "plugins")) as folder:
+        yield folder
+
+
+@contextmanager
+def mod_folder(root: str, path: str) -> Iterator[PluginFolder]:
+    """The same for any folder with mods or plugins inside root."""
+    with safe_files.open_folder(root, path, create=True) as at:
         yield PluginFolder(path, at)

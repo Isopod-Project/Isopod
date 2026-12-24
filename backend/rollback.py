@@ -514,7 +514,7 @@ def suggest(
             })
         if any(m["modrinth"] for m in members):
             notes.append("Mods added from Modrinth are pinned to the restored version so the server doesn't download "
-                         "the newest one again. Remove and re-add the mod to get updates again.")
+                         "the newest one again. To update them later, use Check for Updates in the Mods tab.")
         suggestions.append({
             **base,
             "status": "previous_version",

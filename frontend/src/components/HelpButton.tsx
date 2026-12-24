@@ -29,6 +29,7 @@ const HELP_TOPICS = {
    schedules: "schedules",
    notifications: "notifications",
    mods: "mod-management",
+   "mod-updates": "mod-management/mod-updates",
    modpack: "dashboard-guide/modpack-updates",
    "resource-pack": "mod-management/resource-packs",
    "mod-search": "mod-management/curseforge-mods",
