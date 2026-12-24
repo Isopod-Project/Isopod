@@ -266,4 +266,16 @@ test("after logging in again, the dashboard says which notes aren't saved", asyn
   await page.getByRole("main").getByText("Alpha Server").click()
   await openNotes(page)
   await expect(box(page)).toHaveValue("draft")
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible()
+  expect(server.text).toBe("draft")
+})
+
+test("a wide table scrolls by itself on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await mockNotes(page, "| Date | Changed by whom | Modification | Description | Reference |\n|-|-|-|-|-|\n| 2026-12-20 | Administrator | Lithium | Performance | Changelog |")
+  await start(page)
+  const table = page.getByRole("group", { name: "Table" })
+  await expect(table).toBeVisible()
+  expect(await table.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true)
+  expect(await page.getByTestId("notes-preview").evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
 })

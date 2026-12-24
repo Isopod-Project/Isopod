@@ -119,7 +119,10 @@ const loading = new Map<string, Promise<NotesSaver>>();
 
 export async function openNotes(id: string): Promise<NotesSaver> {
    const saver = kept.get(id);
-   if (saver?.unsaved) return saver;
+   if (saver?.unsaved) {
+      void saver.save(); // What was wrong can be over
+      return saver;
+   }
    const load = loading.get(id) ?? request(notesUrl(id)).then(({ text, revision }) => {
       const opened = new NotesSaver(id, text, revision);
       if (loading.get(id) === load) kept.set(id, opened);

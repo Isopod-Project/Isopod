@@ -45,10 +45,10 @@ function element(token: Token, key: number, inLink: boolean): ReactNode {
          const { header, rows } = token as Tokens.Table;
          const className = (cell: Tokens.TableCell) => `border border-line px-2 py-1 ${ALIGN[cell.align ?? "left"]}`;
          return (
-            <table key={key} className="border-collapse">
+            <div key={key} role="group" aria-label="Table" tabIndex={0} className="overflow-x-auto [overflow-wrap:normal]"><table className="border-collapse">
                <thead><tr>{header.map((cell, i) => <th key={i} className={`${className(cell)} text-strong`}>{render(cell.tokens)}</th>)}</tr></thead>
                <tbody>{rows.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i} className={className(cell)}>{render(cell.tokens)}</td>)}</tr>)}</tbody>
-            </table>
+            </table></div>
          );
       }
       case "text":
