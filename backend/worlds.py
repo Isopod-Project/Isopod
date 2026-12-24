@@ -232,21 +232,22 @@ def check_new_name(data_dir: str, name: str, is_bedrock: bool) -> str:
     name = name.strip()
     if not WORLD_NAME_RE.fullmatch(name) or name.endswith("."):
         raise WorldError("Use up to 63 letters, numbers, spaces, dots, dashes and underscores for the name, and start with a letter or number.")
-    if is_bedrock:
-        taken = [os.path.join(data_dir, "worlds", name)]
-    else:
+    base = os.path.normpath(os.path.join(data_dir, "worlds") if is_bedrock else data_dir)
+    path = os.path.normpath(os.path.join(base, name))
+    if not path.startswith(base + os.sep):
+        raise WorldError("The name can't be a path.")
+    taken = [path]
+    if not is_bedrock:
         if name.lower() in RESERVED_NAMES:
             raise WorldError(f"The server uses the folder {name} for something else. Choose another name.")
         for *_, ending in DIMENSIONS.values():
             if name.lower().endswith(ending):
                 raise WorldError(f"Some servers keep a dimension in a folder that ends with {ending}. Choose another name.")
-        taken = [os.path.join(data_dir, name + ending) for ending in ("", *(d[2] for d in DIMENSIONS.values()))]
-    for path in taken:
-        if not os.path.normpath(path).startswith(os.path.normpath(data_dir) + os.sep):
-            raise WorldError("The name can't be a path.")
-        if os.path.lexists(path):
-            raise WorldError(f"There's already a folder named {os.path.basename(path)}. Choose another name.")
-    return os.path.basename(taken[0])
+        taken += [path + ending for *_, ending in DIMENSIONS.values()]
+    for folder in taken:
+        if os.path.lexists(folder):
+            raise WorldError(f"There's already a folder named {os.path.basename(folder)}. Choose another name.")
+    return os.path.basename(path)
 
 
 def duplicate(instance_path: str, env: dict, world: str, name: str, cancelled: threading.Event, is_idle: Callable[[str], bool]) -> str:

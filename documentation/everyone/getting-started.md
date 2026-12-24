@@ -547,7 +547,7 @@ Good to know:
 The **World** tab in a server's **Edit** window lists the worlds in its folder, with their size, Minecraft version and when they were last saved. **In use** marks the one the server plays.
 - **Export** downloads a world as a `.zip` you can open in Minecraft or import in Isopod (a `.mcworld` on Bedrock). It works while the server runs.
 - **Duplicate** copies a world under a new name in the same server, for example to try something out.
-- **Switch worlds, or start a new one**: enter its name in **World Name** under World Settings, save, and restart the server. If there's no world with that name, the server makes one with the seed and level type set there. The other worlds stay.
+- **Switch worlds, or start a new one**: enter its name in **World Name** under World Settings, save, and restart the server. If there's no world with that name, the server makes one with the seed and level type set there. The other worlds stay. An empty **World Name** keeps the current world.
 - **Reset** next to The Nether or The End deletes that dimension, and the server makes it anew with the same seed at its next start. Stop the server first. Everything built or stored there is gone, and resetting The End brings the dragon back. Isopod takes a snapshot first, so **Restore previous state** undoes it, unless snapshots are turned off for the server. Ask players to leave the dimension before: someone who logged out there comes back at the same spot, which can be inside a wall. Bedrock keeps all dimensions together, so they can't be reset one by one.
 
 **Datapacks** belong to a world. They need a Java server with Minecraft 1.13 or newer.

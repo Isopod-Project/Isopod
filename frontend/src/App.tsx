@@ -4550,7 +4550,7 @@ export default function App() {
                                  <History className="w-4 h-4 shrink-0 mt-px" />
                                  <span className="flex-1">
                                     A snapshot was taken {selectedStatus.pending_snapshot.reason.replace(/^Before/, "before")}.
-                                    {" "}If the update causes problems, you can roll back.
+                                    {" "}If the change causes problems, you can roll back.
                                  </span>
                                  <HelpButton topic="snapshot" iconClassName="w-3.5 h-3.5" />
                               </div>
@@ -6960,10 +6960,10 @@ export default function App() {
                                              if (!environment[worldEnv.name]) delete environment[worldEnv.name];
                                              return { ...prev, environment };
                                           })}
-                                          placeholder={editingBedrock ? "Bedrock level" : "world"}
+                                          placeholder="Same world as now"
                                           className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all hover:border-line-strong"
                                        />
-                                       <p className="text-[11px] text-faint pl-1 italic">The world the server uses from its next start. If there's none with this name, the server makes a new one. The others stay.</p>
+                                       <p className="text-[11px] text-faint pl-1 italic">The world the server uses from its next start. If there's none with this name, the server makes a new one. The others stay. Leave it empty to keep the current world.</p>
                                     </div>
                                     <div className="space-y-3">
                                        <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">World Seed</label>
