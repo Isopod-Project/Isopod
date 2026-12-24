@@ -402,7 +402,7 @@ def project_for_file(filename: str, jar_mod_id: Optional[str], records: Dict[str
 
 def _managed_by(mid: str, mod: dict, env: Dict[str, str], cf_records: Dict[str, dict], modrinth_records: Dict[str, dict]) -> Optional[str]:
     """"modpack", "curseforge", or "modrinth" when the server downloads this mod itself, else None."""
-    if env.get("MODRINTH_MODPACK") or (env.get("TYPE") or "").upper() in ("AUTO_CURSEFORGE", "CURSEFORGE", "FTBA"):
+    if env.get("MODRINTH_MODPACK") or env.get("ISOPOD_TECHNIC") or (env.get("TYPE") or "").upper() in ("AUTO_CURSEFORGE", "CURSEFORGE", "FTBA"):
         return "modpack"
     stem = _filename_stem(mod["file"]).lower()
 

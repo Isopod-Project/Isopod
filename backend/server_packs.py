@@ -65,6 +65,7 @@ _SKIPPED_FOLDERS = {"libraries", "versions", "logs", "crash-reports", "__macosx"
 # Settings in the pack's server.properties that belong to the server or to Isopod
 _OWN_PROPERTIES = re.compile(r"(server-ip|server-port|query\.port|enable-query|enable-rcon|rcon\..*|management-server.*|level-name|online-mode|white-list"
                              r"|enforce-whitelist|motd|resource-pack.*)")
+MOD_TYPES = (".jar", ".zip", ".litemod")
 _MODS = re.compile(r"((?:[^/]+/){0,2})mods/.+\.(?i:jar)")
 
 
@@ -170,7 +171,7 @@ async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int,
         client_id = int(file.get("parentProjectFileId") or 0) if server_id == file_id else file_id
         if server_id not in _layouts:
             _layouts[server_id] = await content_limits.run_bounded(
-                memory_advice._read_archive, url, layout, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
+                memory_advice.read_archive, url, layout, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
         found = _layouts[server_id]
         forced = set()
         for start in range(0, len(found.listed), FILES_PER_REQUEST):
@@ -244,32 +245,41 @@ def is_due(env: dict, data_dir: str) -> bool:
     kind = kind_of(env)
     if kind == LIST:
         return env[FLAG] != f"{LIST}:{version}"
-    return kind == FILES and (_state(data_dir).get("pack") != version or not _has_mods(data_dir))
+    return kind == FILES and is_missing(version, data_dir)
+
+
+def is_missing(pack: str, data_dir: str) -> bool:
+    """Whether another pack version than this one was unpacked last, or its mods are gone."""
+    return _state(data_dir).get("pack") != pack or not _has_mods(data_dir)
 
 
 def _has_mods(data_dir: str) -> bool:
-    """Whether there are any. An export without them still has the state file."""
-    try:
-        return any(name.endswith((".jar", ".jar.disabled")) or os.path.isdir(os.path.join(data_dir, "mods", name))
-                   for name in os.listdir(os.path.join(data_dir, "mods")))
-    except OSError:
-        return False
+    """Whether there are any, in subfolders too. An export without them still has the state file. Old packs have zips too."""
+    return any(name.lower().removesuffix(".disabled").endswith(MOD_TYPES)
+               for _, _, names in os.walk(os.path.join(data_dir, "mods")) for name in names)
 
 
 def _wanted(rel: str) -> bool:
     top, _, rest = rel.partition("/")
     if rest:
         return top.lower() not in _SKIPPED_FOLDERS
-    return top.lower() not in _SKIPPED_FILES and not top.lower().endswith(_SKIPPED_TYPES) and not top.startswith(".")
+    return wanted_file(top)
+
+
+def wanted_file(name: str, allow_jars: bool = False) -> bool:
+    """Whether a server needs this file from the pack's top folder."""
+    name = name.lower()
+    return name not in _SKIPPED_FILES and not (name.endswith(_SKIPPED_TYPES) and not (allow_jars and name.endswith(".jar"))) and not name.startswith(".")
 
 
 def _server_properties(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not _OWN_PROPERTIES.fullmatch(line.partition("=")[0].strip())) + "\n"
 
 
-def unpack(archive: str, folder: str, check: Callable[[], None]) -> List[str]:
+def unpack(archive: str, folder: str, check: Callable[[], None], base: Optional[str] = None, wanted: Callable[[str], bool] = _wanted) -> List[str]:
     """Unpack what a server needs into an empty folder. Returns the files' paths in it."""
-    base = layout(archive).base
+    if base is None:
+        base = layout(archive).base
     budget = content_limits.ArchiveBudget(
         max_members=content_limits.IMPORT_MAX_MEMBERS, max_member_bytes=content_limits.IMPORT_MAX_MEMBER_BYTES,
         max_total_bytes=content_limits.IMPORT_MAX_EXPANDED_BYTES, deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE, label="Server pack")
@@ -287,7 +297,7 @@ def unpack(archive: str, folder: str, check: Callable[[], None]) -> List[str]:
                 continue
             rel = "/".join(part for part in name[len(base):].split("/") if part not in ("", "."))
             target = content_limits.safe_extract_target(folder, rel)
-            if target is None or not _wanted(rel):
+            if target is None or not wanted(rel):
                 continue
             content_limits.extract_zip_member(z, info, target, budget, go_on)
             files[rel] = None
@@ -386,8 +396,9 @@ class _Moves:
                 print(f"Couldn't put {rel} back: {e!r}")
 
 
-def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Callable[[], None]) -> None:
+def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Callable[[], None], done: bool = True) -> None:
     """Move unpacked files into the server's folder, and take away those of the version before.
+    Without `done`, a new version only counts as installed after mark_done().
     An error puts everything back. If Isopod itself is cut off, the next start does it again."""
     os.makedirs(data_dir, exist_ok=True)
     state = _state(data_dir)
@@ -421,11 +432,16 @@ def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Call
         for rel in files:
             check()
             moves.put(os.path.join(unpacked, *rel.split("/")), names.get(rel, rel))
-        safe_files.write_json(state_path, {"pack": pack, "files": sorted({*old, *replaceable} if is_repair else replaceable)})
+        safe_files.write_json(state_path, {"pack": pack if done or is_repair else None, "files": sorted({*old, *replaceable} if is_repair else replaceable)})
     except BaseException:
         moves.undo()
         safe_files.write_json(state_path, state)
         raise
+
+
+def mark_done(data_dir: str, pack: str) -> None:
+    """The server's settings are for the pack version that place() put there."""
+    safe_files.write_json(os.path.join(data_dir, STATE_FILE), {**_state(data_dir), "pack": pack})
 
 
 def remove(data_dir: str) -> None:
@@ -455,7 +471,7 @@ async def download(client: httpx.AsyncClient, file: dict, folder: str, progress:
                     progress(total)
                 await content_limits.stream_download_to_file(
                     client, file["downloadUrl"], archive, max_bytes=content_limits.MAX_IMPORT_ARCHIVE_BYTES, deadline_seconds=DOWNLOAD_SECONDS,
-                    label="Server pack", published=PublishedFile.curseforge(file), on_progress=on_bytes)
+                    label="Server pack", published=file.get("published") or PublishedFile.curseforge(file), on_progress=on_bytes)
             return archive
         except (httpx.HTTPError, content_limits.ContentLimitError, MismatchError) as e:
             print(f"Downloading server pack {file.get('id')} failed: {e!r}")
