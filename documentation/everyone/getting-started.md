@@ -466,7 +466,7 @@ Isopod can post in a Discord channel when a server starts, comes online, stops o
 - **Events**: choose which of **Starting**, **Online**, **Offline** and **Crashed** to send. A restart is posted as "is restarting".
 - **Address**: messages show your public IP address and the server's port to everyone in the channel. Turn off **Show the server's address** if you don't want that.
 - **Crashes**: the message says why, whether the server is being restarted, and shows the last log lines. Isopod takes out passwords and public IP addresses, but player names and chat can be in them. Turn off **Show the last log lines after a crash** to leave them out.
-- **The webhook URL is like a password.** Isopod never shows it again, and leaves it out of exports, duplicates and the diagnostics download.
+- **The webhook URL is like a password.** **Notifications** never shows it again, and exports, duplicates and the diagnostics download leave it out. It's stored in `discord.json` in the server's folder, or `.isopod_discord.json` next to the servers, so don't share those files.
 - If Discord can't be reached, Isopod tries again for a short while. **Notifications** says when the last message wasn't delivered.
 - Messages are only sent while Isopod is running.
 

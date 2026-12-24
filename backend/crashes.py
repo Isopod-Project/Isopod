@@ -93,12 +93,12 @@ class CrashWatchdog:
         if action == "start":
             self._starts[container_id] = at
             self._healthy.discard(container_id)
-            self._tell(self.resolve_instance(project), "starting", container_id, at, at)
+            self._tell(self.resolve_instance(project), "starting", attrs, container_id, at, at)
             return None
         if action == "health_status: healthy":
             # Only the first time in a run that began while Isopod watched: a busy server can seem unhealthy for a moment
             if container_id in self._starts and container_id not in self._healthy:
-                self._tell(self.resolve_instance(project), "online", container_id, self._starts[container_id], at)
+                self._tell(self.resolve_instance(project), "online", attrs, container_id, self._starts[container_id], at)
             self._healthy.add(container_id)
             return None
         if action == "destroy":
@@ -127,7 +127,7 @@ class CrashWatchdog:
         failed_start = not stopped_on_purpose and not was_healthy and self._failed_to_start(container_id, began, stopped_at)
         if stopped_on_purpose or (exit_code == 0 and not out_of_memory and not failed_start):
             self._failed_starts.pop(path, None)
-            self._tell(path, "offline", container_id, began, stopped_at)
+            self._tell(path, "offline", attrs, container_id, began, stopped_at)
             return None
         # Java running out of heap exits with code 1; only the log says why (#284)
         out_of_memory = out_of_memory or heap_exhausted(path) or self._log_says_oom(container_id)
@@ -152,7 +152,7 @@ class CrashWatchdog:
         halted = policy != "never" and count >= CRASH_LOOP_LIMIT
         # on-failure only restarts a server that ended with an error
         restarts = not halted and (policy == "always" or (policy == "on-failure" and exit_code != 0))
-        self._tell(path, "crashed", container_id, began, stopped_at, crash=crash, halted=halted, restarts=restarts)
+        self._tell(path, "crashed", attrs, container_id, began, stopped_at, crash=crash, halted=halted, restarts=restarts)
         if halted:
             self._crashes[path] = []
             self._failed_starts.pop(path, None)
@@ -164,8 +164,9 @@ class CrashWatchdog:
             self.save_meta(path, {"last_crash": crash})
         return crash
 
-    def _tell(self, path: Optional[str], event: str, container_id: str, began: Optional[float], at: float, **details) -> None:
-        if not path:
+    def _tell(self, path: Optional[str], event: str, attrs: dict, container_id: str, began: Optional[float], at: float, **details) -> None:
+        # Another program's project can have the same name as a server
+        if not path or attrs.get("com.docker.compose.project.working_dir", path) != path:
             return
         try:
             self.notify(path, event, {"container": container_id, "began": began, "at": at, **details})

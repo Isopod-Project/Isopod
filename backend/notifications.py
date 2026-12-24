@@ -69,13 +69,21 @@ def validate(data: dict, previous: Optional[dict] = None) -> dict:
 
 
 def load(path: str) -> dict:
-    """What's saved in this file, with `mode`, and no `url` if there are no usable settings."""
-    saved = state_files.read(path) or {}
-    mode = saved.get("mode") if saved.get("mode") in MODES else "inherit"
+    """What's saved in this file, with `mode`, and no `url` if there are no usable settings. A damaged file counts
+    as off: following the settings for all servers could post about a server where it was never meant to."""
+    saved = state_files.read(path)
+    if saved is None:
+        return {**DEFAULTS, "mode": "off" if os.path.lexists(path) else "inherit"}
+    mode = saved.get("mode", "inherit")
+    mode = mode if mode in MODES else "off"
     try:
         return {**validate(saved), "mode": mode}
     except ValueError:
-        return {**DEFAULTS, "mode": "inherit" if mode == "own" else mode}
+        return {**DEFAULTS, "mode": mode}
+
+
+# Held from reading the settings until they're saved, or an older webhook could come back
+saving = threading.Lock()
 
 
 def save(path: str, settings: dict) -> None:

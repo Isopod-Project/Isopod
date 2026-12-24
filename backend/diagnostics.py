@@ -244,7 +244,7 @@ _RULES = [
     # Paper logs the commands of plugins that ask players for a password
     (re.compile(r"(?i)((?<![\w/.])/(?:[\w-]{1,40}:)?(?:login|log|l|register|reg|unregister|unreg|changepassword|changepass|changepw|cp|authme|nlogin|2fa|totp) )[^\r\n]+"), rf"\1{HIDDEN}"),
     (re.compile(r"(?i)\b(bearer|basic) [\w.+/=~-]{8,}"), rf"\1 {HIDDEN}"),
-    (re.compile(r"(?i)(discord(?:app)?\.com/api/webhooks/)\S+"), rf"\1{HIDDEN}"),
+    (re.compile(r"(?i)(discord(?:app)?\.com/api/(?:v\d{1,3}/)?webhooks/)\S+"), rf"\1{HIDDEN}"),
     # Logins in addresses
     (re.compile(r"(://)[^\s/@:]{1,200}:[^\s/@]{1,200}@"), rf"\1{HIDDEN}@"),
 ]

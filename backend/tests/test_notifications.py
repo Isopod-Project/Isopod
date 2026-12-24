@@ -145,7 +145,7 @@ class ServerTests(ExportCase):
         self.enterContext(mock.patch.object(main.discord_sender, "add", main._send_discord))
         self.enterContext(mock.patch.object(main, "_wait_until_ready"))
         self.enterContext(mock.patch.object(main, "_last_log_lines", return_value=["Boom"]))
-        self.enterContext(mock.patch.dict(main._told_online, clear=True))
+        self.enterContext(mock.patch.dict(main._starting_runs, clear=True))
         self.name = main.server_name(self.path)
 
     def tell(self, event="offline", **details):
@@ -169,20 +169,70 @@ class ServerTests(ExportCase):
         self.save(mode="inherit")
         self.tell()
         self.assertEqual([url for url, _ in self.posted], [URL, OTHER, URL])
-        self.assertNotIn("url", json.load(open(os.path.join(self.path, "discord.json"))))
+        self.assertNotIn("url", main.state_files.read(os.path.join(self.path, "discord.json")))
 
     def test_only_the_chosen_events(self):
         self.save(events=["online"])
-        self.tell()
+        self.tell("starting")
         self.tell("online")
+        self.tell()
         self.assertEqual([title for _, title in self.posted], [f"{self.name} is online"])
 
-    def test_online_is_told_once_per_run(self):
+    def events(self):
+        return [title.rsplit(" ", 1)[1] for _, title in self.posted]
+
+    def test_online_is_told_once_per_run_and_never_after_its_end(self):
         self.save()
-        self.tell("online")
-        self.tell("online")
-        self.tell("online", began=300.0)
-        self.assertEqual(len(self.posted), 2)
+        for event, began in (("starting", 100.0), ("online", 100.0), ("online", 100.0), ("offline", 100.0), ("online", 100.0),
+                             ("starting", 300.0), ("online", 100.0), ("crashed", 300.0), ("online", 300.0), ("starting", 400.0), ("online", 400.0)):
+            self.tell(event, began=began)
+        self.assertEqual(self.events(), ["starting", "online", "offline", "starting", "crashed", "starting", "online"])
+
+    def test_a_damaged_file_does_not_send_to_the_shared_channel(self):
+        self.save(None)
+        for text in ('{"mode": "off"', '{"mode": "own", "url": "x"}', '{"mode": 5}', "[]"):
+            with self.subTest(text):
+                self.write("discord.json", text)
+                self.tell()
+                self.assertEqual(self.posted, [])
+        self.save(mode="inherit")
+        self.tell()
+        self.assertEqual(len(self.posted), 1)
+
+    def test_a_waiting_message_never_goes_somewhere_else(self):
+        self.save(None)
+        waiting = []
+        for change in (lambda: os.rename(self.path, self.path + "2"), lambda: self.save(url=URL), lambda: self.save(mode="inherit")):
+            self.save(url=OTHER)
+            with mock.patch.object(main.discord_sender, "add", lambda *item: waiting.append(item)):
+                self.tell()
+            change()
+            main._send_discord(*waiting.pop())
+            if not os.path.isdir(self.path):
+                os.rename(self.path + "2", self.path)
+        self.assertEqual(self.posted, [])
+
+    def test_a_removed_webhook_does_not_come_back(self):
+        self.save(None)
+        checked, go_on = threading.Event(), threading.Event()
+        real = notifications.validate
+
+        def slow(*args):
+            result = real(*args)
+            checked.set()
+            go_on.wait(5)
+            return result
+        with mock.patch.object(notifications, "validate", slow):
+            saving = threading.Thread(target=lambda: self.save(None, url="", name="Bot"))
+            saving.start()
+            checked.wait(5)
+            removing = threading.Thread(target=main.remove_shared_discord)
+            removing.start()
+            removing.join(0.1)
+            go_on.set()
+            saving.join()
+            removing.join()
+        self.assertIsNone(main.get_shared_discord()["webhook"])
 
     def test_a_restart_says_so(self):
         self.save()
@@ -198,13 +248,16 @@ class ServerTests(ExportCase):
         # Saving other settings keeps it
         self.save(url="", name="Bot")
         self.assertEqual(notifications.load(file)["url"], URL)
+        self.write("data/plugins/Example/discord.json", "{}")
         main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))
-        with_settings = [folder for folder, _, files in os.walk(self.servers) if "discord.json" in files]
-        self.assertEqual((len(main.list_instances()), with_settings), (2, [self.path]))
+        found = [folder for folder, _, files in os.walk(self.servers) if "discord.json" in files]
+        # The original's, and the plugin's in both
+        self.assertEqual((len(found), len([f for f in found if not f.endswith("Example")])), (3, 1))
         os.link(file, os.path.join(self.path, "data", "other.json"))
         export = asyncio.run(main.prepare_export(mock.Mock(is_disconnected=mock.AsyncMock(return_value=False)), self.path, exports.Parts()))
         with zipfile.ZipFile(io.BytesIO(export.read())) as archive:
-            self.assertFalse([name for name in archive.namelist() if name.endswith(("discord.json", "other.json"))])
+            # Only the plugin's own
+            self.assertEqual([name for name in archive.namelist() if name.endswith(("discord.json", "other.json"))], ["data/plugins/Example/discord.json"])
 
     def test_requests(self):
         for call in (lambda: self.save(url=""), lambda: self.save(None, url="x"), lambda: self.save(mode="x"), lambda: main.test_discord("one", main.DiscordRequest())):
@@ -267,6 +320,12 @@ class WatchdogTests(unittest.TestCase):
         self.send("die", 900, exitCode="1")
         self.assertFalse(self.told[-1][1]["restarts"])
 
+    def test_another_project_with_the_same_name_is_not_the_server(self):
+        self.send("start", 100, **{"com.docker.compose.project.working_dir": "/home/me/one"})
+        self.assertEqual(self.told, [])
+        self.send("start", 100, **{"com.docker.compose.project.working_dir": "/servers/one"})
+        self.assertEqual(len(self.told), 1)
+
     def test_a_message_that_fails_does_not_stop_the_watchdog(self):
         self.watchdog.notify = mock.Mock(side_effect=RuntimeError("no"))
         self.assertIsNone(self.send("start", 100))
@@ -287,11 +346,11 @@ class LogTests(unittest.TestCase):
         self.assertEqual(self.follow(b"loading\nfailed\n"), [])
 
     def test_log_lines_hide_addresses(self):
-        done = mock.Mock(returncode=0, stdout=b"\x1b[31mAlex[/93.184.216.34:5000] logged in\n\nrcon.password=hunter22\n")
+        done = mock.Mock(returncode=0, stdout=b"\x1b[31mAlex[/93.184.216.34:5000] logged in\n\nrcon.password=hunter22\nhttps://discord.com/api/v10/webhooks/123456/secrettoken\n")
         with mock.patch.object(main.subprocess, "run", return_value=done), mock.patch.object(main, "_server_secrets", return_value=[]):
             lines = main._last_log_lines("/servers/one", "c1", time.time())
-        self.assertEqual(len(lines), 2)
-        self.assertNotRegex(" ".join(lines), "93.184|hunter22|\x1b")
+        self.assertEqual(len(lines), 3)
+        self.assertNotRegex(" ".join(lines), "93.184|hunter22|secrettoken|\x1b")
 
 
 if __name__ == "__main__":

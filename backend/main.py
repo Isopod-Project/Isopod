@@ -4301,13 +4301,15 @@ def _copy_instance(old_path: str, copy_path: str) -> None:
     try:
         with server_operations.copying(old_path, cancelled):
             markers = [name for name in os.listdir(old_path) if name.startswith(trash.MARKER_PREFIX)]
-            # A copy doesn't post to the original's Discord channel
-            skip = (backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, notifications.SERVER_FILE, *markers)
+            skip = (backups.BACKUPS_DIR_NAME, backups.SAVING_MARKER, *markers)
             disk_space.require(SERVERS_DIR, safe_files.tree_size(old_path, old_path, skip, check), "the copy")
             with backups.saving_paused(old_path, cancelled) as is_saved, \
                     disk_space.guard(SERVERS_DIR, "the copy") as check_space:
                 backups.require_saved(old_path, is_saved, is_instance_idle)
                 safe_files.copy_tree(old_path, copy_path, skip=skip, check=lambda: (check(), check_space()))
+                # A copy doesn't post to the original's Discord channel. Not in skip: plugins have files with that name too.
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(copy_path, notifications.SERVER_FILE))
     except (HTTPException, disk_space.NotEnoughSpace):
         raise
     except backups.CopyCancelled:
@@ -5353,32 +5355,29 @@ def _discord_for(path: str) -> Tuple[str, Optional[dict]]:
 
 def notify_discord(path: str, event: str, details: dict) -> None:
     """Send a message about a server in the background, if someone wants it."""
-    settings = _discord_for(path)[1]
-    if not settings:
-        return
-    if event == "starting" and "online" in settings["events"]:
+    file, settings = _discord_for(path)
+    run = (details["container"], details["began"])
+    # Under the lock, so that a run's messages are in order: the log and the health check both tell when it's online,
+    # and reading the log can lag behind
+    with _runs_lock:
+        if event == "starting":
+            _starting_runs[path] = run
+        elif _starting_runs.get(path) == run or event != "online":
+            _starting_runs.pop(path, None)
+        else:
+            return
+        if settings and event in settings["events"]:
+            discord_sender.add(path, {**details, "event": event, "restarting": server_operations.is_restarting(path),
+                                      "name": server_name(path), "to": (file, settings["url"])})
+    if event == "starting" and settings and "online" in settings["events"]:
         # The images check their health only now and then, but the log says right away that it's ready
         threading.Thread(target=_wait_until_ready, args=(path, details), daemon=True, name="discord-ready").start()
-    if event == "online" and not _first_time_online(details):
-        return
-    if event in settings["events"]:
-        discord_sender.add(path, {**details, "event": event, "restarting": server_operations.is_restarting(path)})
 
-# The runs already reported as online, by container and start. The log and the health check both tell.
-_told_online: Dict[str, float] = {}
-_told_lock = threading.Lock()
+# The run of each server that hasn't been online yet, as container and start
+_starting_runs: Dict[str, Tuple[str, float]] = {}
+_runs_lock = threading.Lock()
 # A big modpack can take long, but not this long
 READY_WITHIN = 60 * 60
-
-def _first_time_online(details: dict) -> bool:
-    with _told_lock:
-        if _told_online.get(details["container"]) == details["began"]:
-            return False
-        while len(_told_online) >= 200:
-            del _told_online[next(iter(_told_online))]
-        _told_online.pop(details["container"], None)
-        _told_online[details["container"]] = details["began"]
-        return True
 
 def _wait_until_ready(path: str, details: dict) -> None:
     """Follow the log of a server that just started until it's ready. Ends when its container stops."""
@@ -5428,12 +5427,13 @@ def _discord_facts(path: str) -> dict:
             public = asyncio.run_coroutine_threadsafe(public_address.get(), _main_loop).result(20)
             host = (bedrock_address_setting() or public.ipv4) if bedrock_only else public.best
             address = f"[{host}]:{port}" if host and ":" in host else f"{host}:{port}" if host else None
-    return {"name": server_name(path), "version": re.sub("(?i)^latest$", "latest", str(env.get("VERSION") or "latest")), "address": address}
+    return {"version": re.sub("(?i)^latest$", "latest", str(env.get("VERSION") or "latest")), "address": address}
 
 def _send_discord(path: str, item: dict) -> None:
     file, settings = _discord_for(path)
-    # They can have changed while it waited
-    if not settings or item["event"] not in settings["events"]:
+    # While it waited, the settings can have changed, or the server can have been renamed or deleted. Better no
+    # message than one in a channel it wasn't meant for.
+    if not settings or item["event"] not in settings["events"] or item["to"] != (file, settings["url"]) or not os.path.isdir(path):
         return
     server = {**item, **_discord_facts(path)}
     if item.get("began"):
@@ -5486,13 +5486,14 @@ def get_shared_discord():
 @app.put("/api/settings/discord")
 def save_shared_discord(req: DiscordRequest):
     file = shared_discord_file()
-    notifications.save(file, _checked_discord(file, req))
+    with notifications.saving:
+        notifications.save(file, _checked_discord(file, req))
     discord_deliveries.forget(file)
     return _shown_discord(file)
 
 @app.delete("/api/settings/discord")
 def remove_shared_discord():
-    with contextlib.suppress(FileNotFoundError):
+    with notifications.saving, contextlib.suppress(FileNotFoundError):
         os.remove(shared_discord_file())
     discord_deliveries.forget(shared_discord_file())
     return _shown_discord(shared_discord_file())
@@ -5512,7 +5513,8 @@ def save_discord(instance_id: str, req: DiscordRequest):
     if req.mode not in notifications.MODES:
         raise HTTPException(status_code=400, detail="Choose which settings this server uses.")
     # Without settings of its own, there's no reason to keep a webhook
-    notifications.save(file, {**(_checked_discord(file, req) if req.mode == "own" else {}), "mode": req.mode})
+    with notifications.saving:
+        notifications.save(file, {**(_checked_discord(file, req) if req.mode == "own" else {}), "mode": req.mode})
     discord_deliveries.forget(file)
     return get_discord(instance_id)
 
