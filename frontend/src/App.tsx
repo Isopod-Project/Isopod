@@ -53,7 +53,7 @@ import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./lib/playerLookup";
-import { formatBytes, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
+import { formatBytes, formatDuration, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
 
@@ -112,6 +112,8 @@ interface InstanceStatus {
    public_ip?: string | null;
    // When it last ran, null if never
    last_online?: number | null;
+   // How long it has been running (null if it isn't) and in all, and the most players seen at once
+   uptime?: { session_seconds: number | null; total_seconds: number; peak_players: number };
    containers: { state?: string }[];
    startup_status?: string;
    startup_percent?: number;
@@ -773,7 +775,7 @@ export default function App() {
    const markConnectionLost = () => {
       setConnectionLost(true);
       setStatuses(prev => Object.fromEntries(Object.entries(prev).map(([id, s]) => (
-         [id, { ...s, is_running: false, is_ready: false, startup_status: "Unknown", startup_percent: 0 }]
+         [id, { ...s, is_running: false, is_ready: false, startup_status: "Unknown", startup_percent: 0, uptime: undefined }]
       ))));
    };
 
@@ -4203,7 +4205,7 @@ export default function App() {
             )}
          </div>
 
-         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 phone:absolute phone:inset-0 phone:w-full phone:z-40 phone:overflow-y-auto ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
+         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 overflow-y-auto phone:absolute phone:inset-0 phone:w-full phone:z-40 ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
             {panelCovers && <CoveringLayer of={panelRef} onEscape={() => selectServer(null)} />}
             {selectedInstance ? (
                <>
@@ -4400,7 +4402,7 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-4 flex flex-col gap-1.5 flex-1 overflow-auto phone:shrink-0 phone:overflow-visible">
+                  <div className="p-4 flex flex-col gap-1.5 flex-1 shrink-0">
                      {selectedStatus?.is_running ? (
                         <div data-tour="server-power" className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">
@@ -4499,6 +4501,19 @@ export default function App() {
                            {!selectedStatus || connectionLost ? "Unknown" : selectedStatus.containers?.some(c => c.state === "running") ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
                         </span>
                      </div>
+                     {selectedStatus?.uptime && (() => {
+                        const { session_seconds, total_seconds, peak_players } = selectedStatus.uptime;
+                        return [
+                           ["Running For", session_seconds !== null && formatDuration(session_seconds), "Since the server's last start"],
+                           ["Total Uptime", total_seconds > 0 && formatDuration(total_seconds), "All the time this server has run, as far as Isopod has counted it"],
+                           ["Most Players", peak_players > 0 && peak_players.toLocaleString(), "The most players seen online at once"],
+                        ].map(([name, value, title]) => value && (
+                           <div key={name as string} title={title as string} className="flex items-center justify-between text-[11px]">
+                              <span className="text-faint uppercase font-bold tracking-wider">{name}</span>
+                              <span className="text-muted">{value}</span>
+                           </div>
+                        ));
+                     })()}
                   </div>
                </>
             ) : (

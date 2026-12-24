@@ -39,7 +39,7 @@ class LastActiveTests(ServerCase):
 
     def die(self, at, **attributes):
         watchdog = crashes.CrashWatchdog(main._instance_path_for_project, main.try_save_instance_meta, lambda _: "never",
-                                         mock.Mock(), stopped=main.record_active)
+                                         mock.Mock(), stopped=main.record_stop)
         event = {"Type": "container", "Actor": {"ID": "c1", "Attributes": {"com.docker.compose.project": "one", "exitCode": "0", **attributes}}}
         watchdog.handle_event({**event, "Action": "kill"}, now=at)
         watchdog.handle_event({**event, "Action": "die", "timeNano": at * 10**9}, now=at + 5)

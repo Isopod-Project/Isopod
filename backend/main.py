@@ -67,6 +67,7 @@ from . import server_versions
 from . import safe_files
 from . import image_mods
 from . import state_files
+from . import uptime
 from . import server_operations
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -429,8 +430,52 @@ def record_active(path: str, at: float) -> None:
     except OSError as e:
         print(f"Couldn't save when {os.path.basename(path)} last ran: {e}")
 
+def record_run(path: str, began: Optional[float], ended: float, online: int = 0) -> None:
+    """Add to how long a server has run, and to its most players."""
+    def change(meta: dict) -> Optional[dict]:
+        return {**(uptime.add_run(meta, began, ended) or {}), **(uptime.add_players(meta, online) or {})} or None
+    try:
+        change_instance_meta(path, change)
+    except OSError as e:
+        print(f"Couldn't save how long {os.path.basename(path)} has run: {e}")
+
+def record_stop(path: str, at: float, began: Optional[float] = None) -> None:
+    record_active(path, at)
+    record_run(path, began, at)
+
+def record_missed_runs(path: str, containers: list) -> None:
+    """Count the last run of a stopped server's containers, in case Isopod missed the stop."""
+    meta = get_instance_meta(path)
+    for container in containers:
+        state = container.attrs.get("State") or {}
+        # Docker says 255 for a container it lost, such as after a power cut. It ended some time before FinishedAt.
+        if state.get("ExitCode") == 255:
+            continue
+        began, ended = _docker_time(state.get("StartedAt")), _docker_time(state.get("FinishedAt"))
+        if uptime.add_run(meta, began, ended):
+            record_run(path, began, ended)
+
+def record_running_servers() -> None:
+    """Count the servers that are running now."""
+    client = get_docker_client()
+    if not client or not os.path.isdir(SERVERS_DIR):
+        return
+    # From before Docker looks, so a server that stops meanwhile doesn't get time it didn't run
+    now = time.time()
+    containers = client.containers.list(filters={"label": "com.docker.compose.project", "status": "running"})
+    if not containers:
+        return
+    with os.scandir(SERVERS_DIR) as entries:
+        paths = {project: entry.path for entry in entries for project in instance_compose.project_names(entry.name)
+                 if os.path.exists(os.path.join(entry.path, "docker-compose.yml"))}
+    for container in containers:
+        path = paths.get(container.labels.get("com.docker.compose.project"))
+        if path and container.status == "running":
+            record_run(path, _container_started_at(container), now, uptime.players_online(container.attrs.get("State") or {}))
+
 def last_active(path: str, containers: list) -> Optional[float]:
     """When a server that's stopped last ran, or None if it never did."""
+    record_missed_runs(path, containers)
     # Docker knows about the stops that Isopod missed, as long as the container is there
     finished = max((autopause.parse_started_at((c.attrs.get("State") or {}).get("FinishedAt")) or 0 for c in containers), default=0)
     recorded = recorded_active(get_instance_meta(path))
@@ -831,6 +876,7 @@ def read_instance_status(instance_id: str) -> dict:
     modpack_loader = None
     last_online = None
     modpack_update = None
+    ran = {"session_seconds": None, "total_seconds": 0, "peak_players": 0}
     try:
         path = get_instance_path(instance_id)
         # Try to pull version from docker-compose.yml
@@ -864,6 +910,11 @@ def read_instance_status(instance_id: str) -> dict:
                    modpack_update = modpacks.cached_update(os.path.join(path, "data"), env.get("MODRINTH_MODPACK"), env.get("MODRINTH_VERSION") or None)
 
         last_online = time.time() if is_running else last_active(path, containers)
+        now = time.time()
+        began = max((_container_started_at(c) for c in containers if c.status == "running"), default=0)
+        meta = get_instance_meta(path)
+        ran = {"session_seconds": max(0, int(now - began)) if began else None,
+               "total_seconds": uptime.total(meta, began, now), "peak_players": uptime.peak(meta)}
     except Exception as e:
         print(f"Error parsing compose for status: {e}")
 
@@ -944,6 +995,8 @@ def read_instance_status(instance_id: str) -> dict:
         "bedrock_port": bedrock_port,
         # When it last ran: now if it's running, None if it never did
         "last_online": last_online,
+        # How long it has been running, None if it isn't, and how long in all; the most players seen at once
+        "uptime": ran,
         "containers": container_info,
         "startup_status": startup_status,
         "startup_percent": startup_percent,
@@ -4144,7 +4197,7 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
 
         instance_compose.write_yaml(compose_path, config)
 
-    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0})
+    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0, **uptime.NEW})
     # Backups stay with the original, and so does how they went
     meta = get_instance_meta(path)
     if meta.get(backups.STATUS_KEY) or meta.get(backups.START_STATUS_KEY):
@@ -4401,7 +4454,8 @@ async def import_instance(
                     service["environment"] = [f"{k}={v}" for k, v in env.items()]
                     # Nobody else can take the name between here and the Compose file, which lists the server
                     save_instance_meta(target_path, {
-                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0})
+                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0,
+                        **uptime.NEW})
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)
@@ -5140,7 +5194,7 @@ crash_watchdog = crashes.CrashWatchdog(
     get_policy=_instance_restart_policy,
     halt=_halt_crash_loop,
     container_log=_container_log_tail,
-    stopped=record_active,
+    stopped=record_stop,
     got_ready=_got_ready,
 )
 
@@ -7570,6 +7624,14 @@ async def isopod_runs_loop():
         await asyncio.sleep(60)
         await asyncio.to_thread(isopod_runs.alive)
 
+async def uptime_loop():
+    while True:
+        try:
+            await asyncio.to_thread(record_running_servers)
+        except Exception as e:
+            print(f"Couldn't count how long the servers have run: {e}")
+        await asyncio.sleep(uptime.INTERVAL)
+
 @app.on_event("shutdown")
 def shutdown_event():
     isopod_runs.stopping()
@@ -7601,6 +7663,7 @@ async def startup_event():
     asyncio.create_task(update_check_loop())
     asyncio.create_task(backup_schedule_loop())
     asyncio.create_task(modpack_update_loop())
+    asyncio.create_task(uptime_loop())
     threading.Thread(target=crash_watchdog.run, args=(get_docker_client,), daemon=True, name="crash-watchdog").start()
 
 @app.get("/api/system/check-updates", response_model=UpdateInfo)
