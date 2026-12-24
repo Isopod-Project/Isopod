@@ -248,6 +248,19 @@ The live cases depend on external providers and run separately from normal test 
 
 ---
 
+## 🧬 Hybrid Servers
+`backend/hybrids.py` has the servers that run mods and plugins together: `MOHIST`, `YOUER` and `KETTING` (the server image's `TYPE` values). To the rest of the backend they're mod servers. `MODRINTH_MOD_LOADERS` and `CF_MOD_LOADER_TYPES` say whose mods they run, which is the one loader the image installs them for.
+
+- They have no builds for Minecraft's newest version, and the image takes `latest` for that. So `VERSION` is never `latest` for them: creating and saving write `default_version` instead. The `corrected` field in the answer to `PUT /config` says so.
+- `GET /api/meta/loaders/{type}` gives an empty list for a version without builds, and creating or saving such a server is refused. If MohistMC doesn't answer, it's allowed.
+- `MOHIST_BUILD` belongs to one type and version, so it's dropped when either changes and it doesn't.
+- The image looks for mods only when it installs `MODRINTH_PROJECTS` on a hybrid. A plugin in there would stop the server from starting. So plugins are files in `data/plugins`, with `plugin_files` in the instance's metadata saying which Modrinth project each came from. Changing between a plugin server and a hybrid empties `MODRINTH_PROJECTS` and `CURSEFORGE_FILES` for the same reason. `part_mods_and_plugins` keeps what's known about the files, and the hybrid's lists in `parked_mods` for when it changes back. It also deletes the image's own lists of files, or the image would delete those files:
+  - `GET /api/instances/{id}/plugins` lists them like the mods list.
+  - `POST …/plugins/install` with `project_id` also installs what the plugin requires, or nothing if any of them can't be. It never replaces a file of another plugin.
+  - `POST …/plugins/toggle`, `…/plugins/delete` and `…/plugins/upload` change files. All changes go through `hybrids.plugin_folder`, which holds the folder open so a running server can't swap it for a link.
+  - `GET /api/mods/search/modrinth?class_type=plugin&loader=MOHIST` searches plugins for one.
+- `frontend/src/components/Hybrids.tsx` has the warning, the switch between the two lists, and the list of plugins. `frontend/src/lib/hybrids.ts` has to match `HYBRIDS`.
+
 ## 💬 MOTD
 
 `frontend/src/lib/motd.ts` reads and writes Minecraft's formatting codes, and `components/MotdEditor.tsx` has the buttons and the preview.

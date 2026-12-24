@@ -43,6 +43,7 @@ from . import memory_advice
 from . import curseforge_key
 from . import diagnostics
 from . import curseforge_installs
+from . import hybrids
 from . import spigot
 from . import crashes
 from . import disk_space
@@ -1558,6 +1559,9 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     services = config.get("services", {})
     snapshot = None
     warning = None
+    # Settings that got another value than was sent, or None if they were removed
+    corrected: Dict[str, Optional[str]] = {}
+    other_kind = None
     if services:
         old_env = env_as_dict(list(services.values())[0].get("environment"))
         # The server downloads CURSEFORGE_FILES itself. Compose fills the key in, so the file never holds the secret.
@@ -1570,6 +1574,30 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             spigot.is_spigot(old_env.get("TYPE")) and old_env.get(spigot.BUILD_ENV) != "true")
         if builds_spigot and spigot.java_tag(new_config.environment.get("VERSION")) is None:
             raise HTTPException(status_code=400, detail=spigot.cannot_build(new_config.environment["VERSION"]))
+        hybrid = hybrids.get(new_config.environment.get("TYPE"))
+        sent = dict(new_config.environment)
+        # Which Java it needs, and which builds there are, depend on these
+        new_software = [k for k in ("TYPE", "VERSION") if (old_env.get(k) or "") != (new_config.environment.get(k) or "")]
+        if hybrid:
+            env = new_config.environment
+            env["VERSION"] = hybrids.real_version(env["TYPE"], env.get("VERSION"))
+            if new_software:
+                problem = await hybrids.missing(env["TYPE"], env["VERSION"])
+                if problem:
+                    raise HTTPException(status_code=400, detail=problem)
+                if env.get("MOHIST_BUILD") == old_env.get("MOHIST_BUILD"):
+                    # Each version has its own builds
+                    env.pop("MOHIST_BUILD", None)
+        # From a server for plugins to one for both, or back: the lists are of the other kind now. The image would look
+        # for a mod with a plugin's name, or a plugin with a mod's, and not start without one. The files stay.
+        was_hybrid = hybrids.get(old_env.get("TYPE"))
+        other_kind = (is_plugin_server(old_env.get("TYPE")) and hybrid) or (was_hybrid and is_plugin_server(new_config.environment.get("TYPE")))
+        if other_kind:
+            for key in MOD_LISTS:
+                new_config.environment.pop(key, None)
+            if hybrid:
+                new_config.environment.update(parked_mods(path, new_config.environment))
+        corrected = {k: new_config.environment.get(k) for k in {**sent, **new_config.environment} if new_config.environment.get(k) != sent.get(k)}
         reason = describe_update(old_env, new_config.environment)
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
@@ -1630,9 +1658,16 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             elif not spigot.is_spigot(env.get("TYPE")) and env.pop(spigot.BUILD_ENV, None) and server_hardening.is_java_image(service.get("image")):
                 # No longer Spigot: only that build needed this Java
                 service["image"] = default_java_image(env)
+            elif hybrid and server_hardening.is_java_image(service.get("image")):
+                service["image"] = image_for_mc_version(service.get("image") or server_hardening.JAVA_REPO, env["VERSION"])
+            elif hybrids.get(old_env.get("TYPE")) and server_hardening.is_java_image(service.get("image")):
+                # An old Java that only the hybrid's old Minecraft needed
+                service["image"] = default_java_image(env)
         config['services'][first_service_name]['environment'] = env
 
     instance_compose.write_yaml(compose_path, config)
+    if other_kind:
+        await asyncio.to_thread(part_mods_and_plugins, path, old_env)
 
     # Synchronize configured mods directly to data/mods/ immediately upon saving
     sync_result = {}
@@ -1647,7 +1682,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     if warning:
         sync_result["warning"] = warning
     image = next(iter(services.values())).get("image") if services else None
-    return {"message": "Config updated", "snapshot": snapshot, "image": image, **sync_result}
+    return {"message": "Config updated", "snapshot": snapshot, "image": image, "corrected": corrected, **sync_result}
 
 class WhitelistUser(BaseModel):
     name: str
@@ -2945,6 +2980,8 @@ async def real_mc_version(version, server_type: Optional[str] = None) -> str:
         return ""
     if version.lower() != "latest":
         return version
+    if hybrids.get(server_type):
+        return hybrids.real_version(server_type, version)
     newest = await server_versions.newest(server_type)
     if newest:
         return newest
@@ -3116,6 +3153,14 @@ async def get_loader_versions(loader: str, mc_version: Optional[str] = None, gam
                     print(f"Couldn't check whether there's a Spigot {target_ver}: {type(e).__name__}")
                 return [{"id": "latest", "stable": True}]
 
+            elif hybrids.get(loader):
+                try:
+                    return await hybrids.builds(client, loader, mc_version)
+                except httpx.HTTPError as e:
+                    # An empty list would mean that this version has none
+                    print(f"Couldn't look up the builds of {loader}: {type(e).__name__}")
+                    return [{"id": "latest", "stable": True}]
+
     except Exception as e:
         print(f"DEBUG: Error fetching {loader} versions: {e}")
         return []
@@ -3254,6 +3299,8 @@ LOADER_VERSION_ENV = {
     "PAPER": "PAPER_BUILD",
     "PURPUR": "PURPUR_BUILD",
     "FOLIA": "FOLIABUILD",
+    "MOHIST": "MOHIST_BUILD",
+    "YOUER": "MOHIST_BUILD",
 }
 
 def is_plugin_server(server_type: Optional[str]) -> bool:
@@ -3269,6 +3316,7 @@ MRPACK_LOADER_DEPENDENCIES = {
 
 @app.get("/api/mods/search/modrinth")
 async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod", only_server_side: bool = True):
+    """class_type "plugin" is for the plugins of a hybrid server. Plugin servers get plugins as their "mod"s."""
     # Handle "undefined" literals from frontend
     q = None if q == "undefined" or not q else q
     mc_version = await real_mc_version(mc_version, loader)
@@ -3282,6 +3330,8 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
         
     # Plugin servers run plugins, not mods
     plugin_loaders = PLUGIN_SERVER_LOADERS.get(loader.upper()) if loader and class_type == "mod" else None
+    if class_type == "plugin" and hybrids.get(loader):
+        plugin_loaders = list(hybrids.get(loader).plugin_loaders)
     if plugin_loaders:
         class_type = "plugin"
 
@@ -3295,7 +3345,8 @@ async def search_modrinth(q: Optional[str] = None, mc_version: Optional[str] = N
     if plugin_loaders:
         facets.append([f"categories:{c}" for c in plugin_loaders])
     elif loader:
-        facets.append([f"categories:{loader.lower()}"])
+        hybrid = hybrids.get(loader)
+        facets.append([f"categories:{(hybrid.mod_loader if hybrid else loader).lower()}"])
         
     url = "https://api.modrinth.com/v2/search"
     params = {
@@ -3346,6 +3397,9 @@ CF_MOD_LOADER_TYPES = {
     "FABRIC": [4],
     "QUILT": [5, 4],
     "NEOFORGE": [6, 1],
+    "MOHIST": [1],
+    "KETTING": [1],
+    "YOUER": [6],
 }
 CF_CLASS_IDS = {"mod": 6, "modpack": 4471, "resourcepack": 12, "plugin": 5}
 CF_RELATION_REQUIRED = 3
@@ -3548,6 +3602,11 @@ async def _create_instance(req):
         raise HTTPException(status_code=400, detail=str(e))
     if spigot.is_spigot(req.template) and not req.modrinth_id and not req.cf_id and spigot.java_tag(req.version) is None:
         raise HTTPException(status_code=400, detail=spigot.cannot_build(req.version))
+    if hybrids.get(req.template) and not req.modrinth_id and not req.cf_id:
+        req.version = hybrids.real_version(req.template, req.version)
+        problem = await hybrids.missing(req.template, req.version)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
     cf_file_id = (cf_numeric_id(req.modpack_version, "file")
                   if req.cf_id is not None and req.modpack_version is not None else None)
@@ -3629,7 +3688,7 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
     if req.loader_version and req.loader_version != "latest":
         env.append(f"{LOADER_VERSION_ENV.get(template, 'LOADER_VERSION')}={req.loader_version}")
 
-    mc_version = None
+    mc_version = req.version if hybrids.get(template) else None
 
     if req.modrinth_id:
         # Resolve Modrinth version metadata for Java version & Minecraft version
@@ -4864,6 +4923,7 @@ UPDATE_ENV_KEYS = {
     "PAPER_BUILD": "Paper build",
     "PURPUR_BUILD": "Purpur build",
     "FOLIABUILD": "Folia build",
+    "MOHIST_BUILD": "Mohist or Youer build",
     "LOADER_VERSION": "loader version",
     "MODRINTH_MODPACK": "modpack",
     "MODRINTH_VERSION": "modpack version",
@@ -6711,12 +6771,15 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
     filename = safe_file_name(file.filename)
     if not filename.lower().endswith((".jar", ".zip", ".disabled")):
         raise HTTPException(status_code=400, detail="Only .jar or .zip files are allowed")
+    return await save_uploaded_mod(instance_id, get_instance_mods_dir(instance_id), file, filename, before_changing_mods(instance_id))
 
-    mods_dir = get_instance_mods_dir(instance_id)
+
+async def save_uploaded_mod(instance_id: str, mods_dir: str, file: UploadFile, filename: str, reason: str) -> dict:
+    """Put an uploaded mod or plugin in its folder. reason is the one of the snapshot taken first."""
     dest_path = mod_file_path(mods_dir, filename)
     if not dest_path or os.path.isdir(dest_path):
         raise HTTPException(status_code=400, detail="Invalid file name")
-    await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), before_changing_mods(instance_id))
+    await asyncio.to_thread(take_pre_update_snapshot, get_instance_path(instance_id), reason)
 
     # Stream into a bounded temp file first so oversized or failed uploads never leave partial jars (#222)
     tmp_path = content_limits._part_path(dest_path)
@@ -6756,6 +6819,271 @@ async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
         "name": meta["name"],
         "version": meta["version"]
     }
+
+
+# ==========================================
+# Plugins of servers that run mods too (#87)
+# ==========================================
+
+PLUGINS_REASON = "Before changing plugins"
+# The most plugins one install can add, so a broken dependency chain can't run forever
+MAX_PLUGIN_DEPENDENCIES = 20
+_plugin_locks: Dict[str, asyncio.Lock] = {}
+
+
+def hybrid_plugins(instance_id: str) -> Tuple[str, dict]:
+    """(instance path, compose env) of a hybrid server. A 400 for others: the Mods tab's one list has their mods or
+    plugins."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    if not hybrids.get(env.get("TYPE")):
+        raise HTTPException(status_code=400, detail="Only servers that run both mods and plugins have a separate list of plugins.")
+    return path, env
+
+
+@contextlib.contextmanager
+def open_plugins(instance_path: str) -> Iterator[hybrids.PluginFolder]:
+    try:
+        with hybrids.plugin_folder(instance_path) as folder:
+            yield folder
+    except safe_files.UnsafePathError as e:
+        raise HTTPException(status_code=403, detail=f"{e} Delete the link in the Files tab.") from e
+
+
+MOD_LISTS = ("MODRINTH_PROJECTS", "MODRINTH_DISABLED", "CURSEFORGE_FILES", "CURSEFORGE_DISABLED")
+
+
+def parked_mods(instance_path: str, env: dict) -> Dict[str, str]:
+    """The lists of mods a hybrid had before it became a plugin server, if it's to run the same loader and Minecraft
+    version again. With others its mods may not have a file, and the server wouldn't start."""
+    parked = get_instance_meta(instance_path).get("parked_mods") or {}
+    if [parked.get("loader"), parked.get("version")] != [hybrids.get(env.get("TYPE")).mod_loader, env.get("VERSION")]:
+        return {}
+    return dict(parked.get("lists") or {})
+
+
+def part_mods_and_plugins(instance_path: str, old_env: dict) -> None:
+    """After a plugin server became a hybrid, or a hybrid a plugin server: keep what's known about its files."""
+    # The image deletes files it listed here once it doesn't install them anymore. They stay, so they're no longer its own.
+    for name in (image_mods.MANIFEST, image_mods.CURSEFORGE_MANIFEST):
+        try:
+            os.remove(os.path.join(instance_path, "data", name))
+        except FileNotFoundError:
+            pass
+    old_type = old_env.get("TYPE")
+    if hybrids.get(old_type):
+        lists = {key: old_env[key] for key in MOD_LISTS if old_env.get(key)}
+        save_instance_meta(instance_path, {"parked_mods": {"loader": hybrids.get(old_type).mod_loader, "version": old_env.get("VERSION"), "lists": lists}})
+        return
+    listed = {rollback.modrinth_entry_id(x).lower() for key in MOD_LISTS[:2] for x in (old_env.get(key) or "").split(",") if x.strip()}
+    plugins = {slug: rec for slug, rec in modrinth_installed_files(instance_path).items() if slug in listed}
+    record_files(instance_path, {slug: {k: rec.get(k) for k in ("file", "mod_id", "project")} for slug, rec in plugins.items()}, "plugin_files")
+    record_files(instance_path, {slug: None for slug in plugins}, "modrinth_files")
+    save_instance_meta(instance_path, {"parked_mods": None})
+
+
+def installed_plugins(instance_path: str) -> Dict[str, dict]:
+    """Plugins Isopod downloaded for a hybrid server: the Modrinth slug -> {file, mod_id, project}."""
+    return dict(get_instance_meta(instance_path).get("plugin_files") or {})
+
+
+@app.get("/api/instances/{instance_id}/plugins")
+async def list_hybrid_plugins(instance_id: str) -> List[dict]:
+    """The plugins in a hybrid server's folder, like the mods list."""
+    path, _ = hybrid_plugins(instance_id)
+    plugins_dir = os.path.join(path, "data", "plugins")
+    check_mods_dir(path, plugins_dir)
+    records = installed_plugins(path)
+    try:
+        plugins, _, _ = await content_limits.run_bounded(
+            lambda: _scan_mod_files_on_disk(plugins_dir, {}, content_limits.ArchiveBudget(
+                max_members=content_limits.JAR_MAX_MEMBERS,
+                max_member_bytes=content_limits.JAR_MAX_METADATA_BYTES,
+                max_total_bytes=content_limits.JAR_MAX_TOTAL_READ_BYTES,
+                deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE,
+                label="Plugin list scan",
+            ), list(records), {}, records),
+            timeout=content_limits.DEFAULT_METADATA_DEADLINE,
+        )
+    except content_limits.ContentLimitError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    for plugin in plugins:
+        plugin["url"] = plugin["url"] and plugin["url"].replace("https://modrinth.com/mod/", "https://modrinth.com/plugin/")
+    return sorted(plugins, key=lambda p: p["name"].lower())
+
+
+async def _find_plugins(client: httpx.AsyncClient, project_id: str, server_type: str, mc_version: str) -> List[Tuple[dict, dict]]:
+    """(project, file) for a Modrinth plugin and all it requires. A 409 if one has no file for the server."""
+    hybrid = hybrids.get(server_type)
+    params = {"loaders": json.dumps(list(hybrid.plugin_loaders)), "game_versions": json.dumps([mc_version])}
+    found: List[Tuple[dict, dict]] = []
+    seen = set()
+    queue = [project_id]
+    while queue:
+        wanted = queue.pop(0)
+        res = await client.get(f"https://api.modrinth.com/v2/project/{url_segment(wanted, 'plugin ID')}")
+        if res.status_code == 404:
+            raise HTTPException(status_code=404, detail=f"Modrinth doesn't have the plugin {wanted}.")
+        res.raise_for_status()
+        project = res.json()
+        if project["id"] in seen:
+            continue
+        seen.add(project["id"])
+        if len(seen) > MAX_PLUGIN_DEPENDENCIES:
+            raise HTTPException(status_code=409, detail=f"This plugin needs more than {MAX_PLUGIN_DEPENDENCIES} others.")
+        res = await client.get(f"https://api.modrinth.com/v2/project/{project['id']}/version", params=params)
+        res.raise_for_status()
+        versions = [v for v in res.json() if v.get("files")]
+        if not versions:
+            raise HTTPException(status_code=409, detail=f"{project['title']} has no plugin file for {hybrid.name} {mc_version}. Nothing was installed.")
+        files = versions[0]["files"]
+        found.append((project, next((f for f in files if f.get("primary")), files[0])))
+        queue += [d["project_id"] for d in versions[0].get("dependencies") or []
+                  if d.get("dependency_type") == "required" and d.get("project_id")]
+    return found
+
+
+class InstallPluginRequest(BaseModel):
+    project_id: str
+
+
+def _put_plugins(path: str, plugins: List[Tuple[dict, str, str]]) -> Tuple[List[str], Optional[dict]]:
+    """Put downloaded plugins (project, file name, where it is now) in the server's folder: all, or none if one can't be.
+    The first is the one that was asked for, and the others are what it requires. Those stay as they are if they're
+    there, but are turned on. Returns the names of the new ones, and the snapshot taken first."""
+    records = installed_plugins(path)
+    with open_plugins(path) as folder:
+        add: Dict[str, str] = {}
+        enable, replaced, names = [], [], []
+        changes: Dict[str, Optional[dict]] = {}
+        for index, (project, name, source) in enumerate(plugins):
+            slug = (project.get("slug") or project["id"]).lower()
+            key = next((k for k, rec in records.items() if rec.get("project") == project["id"]), slug if slug in records else None)
+            file = records[key]["file"] if key else ""
+            old = [n for n in (file, f"{file}.disabled") if key and folder.is_plugin(n)]
+            if old and index:
+                if file not in old:
+                    enable.append(file)
+                continue
+            if name in add or any(folder.taken(n) and n not in old for n in (name, f"{name}.disabled")):
+                raise HTTPException(status_code=409, detail=f"There's already another plugin file named {name}, which {project['title']} would replace. "
+                                                            "Remove that one first. Nothing was installed.")
+            add[name] = source
+            replaced += [n for n in old if n != name]
+            names.append(project["title"])
+            if key:
+                changes[key] = None
+            changes[slug] = {"file": name, "mod_id": parse_mod_jar_metadata(source).get("id"), "project": project["id"]}
+        snapshot = take_pre_update_snapshot(path, PLUGINS_REASON)
+        folder.add(add)
+        for name in replaced:
+            folder.remove(name)
+        for name in enable:
+            folder.rename(f"{name}.disabled", name)
+    record_files(path, changes, "plugin_files")
+    return names, snapshot
+
+
+@app.post("/api/instances/{instance_id}/plugins/install")
+async def install_hybrid_plugin(instance_id: str, req: InstallPluginRequest):
+    """Download a plugin from Modrinth, with the plugins it requires. Installing one again gets its newest version."""
+    path, env = hybrid_plugins(instance_id)
+    async with _plugin_locks.setdefault(path, asyncio.Lock()):
+        # Nothing goes in the server's folder until everything is here
+        with tempfile.TemporaryDirectory() as downloads:
+            try:
+                async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+                    mc_version = await real_mc_version(env.get("VERSION") or "latest", env["TYPE"])
+                    plugins = []
+                    for index, (project, file) in enumerate(await _find_plugins(client, req.project_id, env["TYPE"], mc_version)):
+                        name = file.get("filename") or f"{project['id']}.jar"
+                        # It comes from Modrinth, so it must be a name and not a path (#221)
+                        if not name.lower().endswith(".jar") or re.search(r"[/\\\0]", name):
+                            raise HTTPException(status_code=409, detail=f"The file name of {project['title']} can't be used in the server's folder. Nothing was installed.")
+                        source = os.path.join(downloads, f"{index}.jar")
+                        await content_limits.stream_download_to_file(
+                            client, file["url"], source,
+                            max_bytes=content_limits.MAX_MOD_JAR_BYTES,
+                            deadline_seconds=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
+                            follow_redirects=True,
+                            label=f"The download of {project['title']}",
+                            published=PublishedFile.modrinth(file),
+                        )
+                        plugins.append((project, name, source))
+                installed, snapshot = await asyncio.to_thread(_put_plugins, path, plugins)
+            except (content_limits.ContentLimitError, MismatchError) as e:
+                raise HTTPException(status_code=502, detail=f"{e} Nothing was installed.")
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+                raise HTTPException(status_code=502, detail="Modrinth didn't answer, or its answer couldn't be read. Nothing was installed.") from e
+        for project, _, _ in plugins:
+            slug = (project.get("slug") or project["id"]).lower()
+            mod_metadata_cache.setdefault(slug, {"id": slug, "name": project["title"], "summary": project.get("description"), "provider": "modrinth",
+                                                 "icon_url": project.get("icon_url"), "url": f"https://modrinth.com/plugin/{slug}"})
+        await asyncio.to_thread(mark_mods_changed, instance_id)
+    return {"installed": installed, "snapshot": snapshot}
+
+
+PLUGIN_GONE = "The plugin isn't there anymore."
+
+
+class TogglePluginRequest(BaseModel):
+    filename: str
+    enabled: bool
+
+
+@app.post("/api/instances/{instance_id}/plugins/toggle")
+def toggle_hybrid_plugin(instance_id: str, req: TogglePluginRequest):
+    """Turn a plugin on (.jar) or off (.jar.disabled)."""
+    path, _ = hybrid_plugins(instance_id)
+    name = _enabled_name(req.filename) + ("" if req.enabled else ".disabled")
+    with open_plugins(path) as folder:
+        if not folder.is_plugin(req.filename):
+            raise HTTPException(status_code=404, detail=PLUGIN_GONE)
+        if name != req.filename:
+            if folder.taken(name):
+                raise HTTPException(status_code=409, detail=f"There's already a file named {name}. Remove one of them first.")
+            take_pre_update_snapshot(path, PLUGINS_REASON)
+            folder.rename(req.filename, name)
+            mark_mods_changed(instance_id)
+    return {"filename": name, "enabled": req.enabled}
+
+
+class DeletePluginRequest(BaseModel):
+    filename: str
+
+
+@app.post("/api/instances/{instance_id}/plugins/delete")
+def delete_hybrid_plugin(instance_id: str, req: DeletePluginRequest):
+    """Delete a plugin's file. The folder with its settings and data stays."""
+    path, _ = hybrid_plugins(instance_id)
+    with open_plugins(path) as folder:
+        if not folder.is_plugin(req.filename):
+            raise HTTPException(status_code=404, detail=PLUGIN_GONE)
+        take_pre_update_snapshot(path, PLUGINS_REASON)
+        folder.remove(req.filename)
+    gone = _enabled_name(req.filename)
+    record_files(path, {key: None for key, rec in installed_plugins(path).items() if rec.get("file") == gone}, "plugin_files")
+    mark_mods_changed(instance_id)
+    return {"deleted": True}
+
+
+@app.post("/api/instances/{instance_id}/plugins/upload")
+async def upload_hybrid_plugin(instance_id: str, file: UploadFile = File(...)):
+    """Upload a plugin jar to a hybrid server. It replaces one with the same name, like an uploaded mod."""
+    filename = safe_file_name(file.filename)
+    if not filename.lower().endswith(".jar"):
+        raise HTTPException(status_code=400, detail="Only .jar files are allowed")
+    path, _ = hybrid_plugins(instance_id)
+
+    def put(source: str) -> None:
+        with open_plugins(path) as folder:
+            folder.add({filename: source})
+            if folder.is_plugin(f"{filename}.disabled"):
+                folder.remove(f"{filename}.disabled")
+    with tempfile.TemporaryDirectory() as uploads:
+        saved = await save_uploaded_mod(instance_id, uploads, file, filename, PLUGINS_REASON)
+        await asyncio.to_thread(put, os.path.join(uploads, filename))
+    return saved
 
 
 def bedrock_addon_context(instance_id: str) -> Tuple[str, str, dict]:
@@ -6863,6 +7191,8 @@ MODRINTH_MOD_LOADERS = {
     "QUILT": ["quilt", "fabric"],
     "NEOFORGE": ["neoforge", "forge"],
     "FORGE": ["forge"],
+    # The server image installs their mods for this one loader, and won't start if there's no file for it
+    **{server_type: [hybrid.mod_loader.lower()] for server_type, hybrid in hybrids.HYBRIDS.items()},
 }
 
 
