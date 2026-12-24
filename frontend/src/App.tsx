@@ -6771,7 +6771,7 @@ export default function App() {
                         {editTab === "notifications" && selectedId && (
                            <div className="h-full p-10 phone:p-4 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
                               <div className="max-w-2xl mx-auto w-full">
-                                 <DiscordSettings key={selectedId} instanceId={selectedId} covered={isSettingsModalOpen} onOpenShared={() => openSettings("notifications")} />
+                                 <DiscordSettings key={selectedId} confirm={showConfirm} instanceId={selectedId} covered={isSettingsModalOpen} onOpenShared={() => openSettings("notifications")} />
                               </div>
                            </div>
                         )}
@@ -9336,7 +9336,7 @@ export default function App() {
 
                         {settingsTab === "account" && <AccountSettings />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
-                        {settingsTab === "notifications" && <DiscordSettings />}
+                        {settingsTab === "notifications" && <DiscordSettings confirm={showConfirm} />}
                         {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "diagnostics" && <DiagnosticsPanel />}

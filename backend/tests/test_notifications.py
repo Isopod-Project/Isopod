@@ -346,7 +346,8 @@ class LogTests(unittest.TestCase):
         self.assertEqual(self.follow(b"loading\nfailed\n"), [])
 
     def test_log_lines_hide_addresses(self):
-        done = mock.Mock(returncode=0, stdout=b"\x1b[31mAlex[/93.184.216.34:5000] logged in\n\nrcon.password=hunter22\nhttps://discord.com/api/v10/webhooks/123456/secrettoken\n")
+        done = mock.Mock(returncode=0, stdout=b"\x1b[31mAlex[/93.184.216.34:5000] logged in\n\nrcon.password=hunter22\nhttps://discord.com/api/v10/webhooks/123456/secrettoken\n"
+                         b"2026-12-24T16:22:23Z\tWARN\tmc-server-runner\tMinecraft server failed.\n")
         with mock.patch.object(main.subprocess, "run", return_value=done), mock.patch.object(main, "_server_secrets", return_value=[]):
             lines = main._last_log_lines("/servers/one", "c1", time.time())
         self.assertEqual(len(lines), 3)

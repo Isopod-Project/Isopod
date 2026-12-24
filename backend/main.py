@@ -5412,7 +5412,8 @@ def _last_log_lines(path: str, container: str, until: float) -> List[str]:
     if result.returncode != 0:
         return []
     text = diagnostics.redact(result.stdout[-diagnostics.TAIL_BYTES:].decode("utf-8", errors="replace"), _server_secrets(path))
-    return [line.rstrip()[:200] for line in text.splitlines() if line.strip()]
+    # The image's own program that runs the server also writes there, in tab-separated columns
+    return [line.rstrip()[:200] for line in text.splitlines() if line.strip() and "\tmc-server-runner\t" not in line]
 
 def _discord_facts(path: str) -> dict:
     """What messages say about a server. The address only if the public one can be looked up."""

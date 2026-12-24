@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AlertTriangle, BellRing, RefreshCw, Send, Trash2 } from "lucide-react";
+import type { ShowConfirm } from "../lib/dialogs";
 import { request } from "../lib/request";
 
 // Discord messages about servers (#55). The webhook's URL is like a password: the backend never sends it back,
@@ -39,7 +40,7 @@ const button = "flex items-center gap-2 px-4 py-1.5 rounded-lg font-bold text-sm
 const errorText = (e: unknown) => e instanceof Error ? e.message : "Something went wrong. Try again.";
 
 /** With an instanceId, the settings of that server. Without, those for all servers. */
-export function DiscordSettings({ instanceId, onOpenShared, covered }: { instanceId?: string; onOpenShared?: () => void; /** Whether the Settings window is open on top */ covered?: boolean }) {
+export function DiscordSettings({ instanceId, confirm, onOpenShared, covered }: { instanceId?: string; confirm: ShowConfirm; onOpenShared?: () => void; /** Whether the Settings window is open on top */ covered?: boolean }) {
    const url = instanceId ? `/api/instances/${instanceId}/discord` : "/api/settings/discord";
    const [settings, setSettings] = useState<Settings | null>(null);
    const [webhook, setWebhook] = useState("");
@@ -84,6 +85,10 @@ export function DiscordSettings({ instanceId, onOpenShared, covered }: { instanc
       ? <div role="alert" className="flex items-center gap-4 text-sm text-danger">{message.text}
          <button type="button" onClick={() => void load()} className={`${button} border border-line text-soft hover:bg-hover`}><RefreshCw className="w-4 h-4" /> Retry</button></div>
       : <div className="text-sm text-faint italic">Loading...</div>;
+
+   const remove = async () => {
+      if (await confirm("Remove this webhook? Isopod can't show its URL again, so to use it later you'd have to copy it from Discord.", "Remove Webhook", { confirmLabel: "Remove", destructive: true })) await run("remove");
+   };
 
    const hasForm = !instanceId || settings.mode === "own";
    const spin = <RefreshCw className="w-4 h-4 animate-spin" />;
@@ -168,9 +173,9 @@ export function DiscordSettings({ instanceId, onOpenShared, covered }: { instanc
          )}
          {message && <p role="alert" className={`text-sm ${message.ok ? "text-ok" : "text-danger"}`}>{message.text}</p>}
          <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={busy !== null} className={`${button} bg-accent hover:bg-accent-hover text-on-solid`}>{busy === "save" && spin} Save</button>
+            <button type="submit" disabled={busy !== null} className={`${button} bg-accent hover:bg-accent-hover text-on-solid`}>{busy === "save" && spin} Save Notifications</button>
             {hasForm && <button type="button" disabled={busy !== null || !(webhook.trim() || settings.webhook)} onClick={() => void run("test")} className={`${button} border border-line hover:bg-hover`}>{busy === "test" ? spin : <Send className="w-4 h-4" />} Send Test Notification</button>}
-            {!instanceId && settings.webhook && <button type="button" disabled={busy !== null} onClick={() => void run("remove")} className={`${button} border border-line hover:bg-hover`}>{busy === "remove" ? spin : <Trash2 className="w-4 h-4" />} Remove Webhook</button>}
+            {!instanceId && settings.webhook && <button type="button" disabled={busy !== null} onClick={() => void remove()} className={`${button} border border-line hover:bg-hover`}>{busy === "remove" ? spin : <Trash2 className="w-4 h-4" />} Remove Webhook</button>}
          </div>
       </form>
    );

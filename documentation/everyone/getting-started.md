@@ -460,7 +460,7 @@ Good to know:
 ## 🔔 Discord Notifications
 Isopod can post in a Discord channel when a server starts, comes online, stops or crashes.
 1. In Discord, open **Edit Channel → Integrations → Webhooks**, make a webhook and copy its URL.
-2. In Isopod, paste it under **Settings → Notifications** and click **Send Test Notification**, then **Save**. This counts for all servers.
+2. In Isopod, paste it under **Settings → Notifications** and click **Send Test Notification**, then **Save Notifications**. This counts for all servers.
 3. For a server that needs another channel, or none, open its **Edit** window and choose **Notifications**.
 
 - **Events**: choose which of **Starting**, **Online**, **Offline** and **Crashed** to send. A restart is posted as "is restarting".
