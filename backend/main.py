@@ -542,7 +542,8 @@ def list_instances():
                     path=entry.path,
                     has_compose=has_compose,
                     status="Valid",
-                    group=meta.get("group", "No group"),
+                    # An imported server's could be anything, and mustn't keep the others from being listed
+                    group=group if isinstance(group := meta.get("group"), str) else "No group",
                     icon_url=f"/api/instances/{entry.name}/icon" if os.path.exists(icon_path) else None
                 ))
 
@@ -1140,9 +1141,9 @@ async def start_instance(instance_id: str):
         raise HTTPException(status_code=409, detail="This server is already restarting.")
     return await start_server(instance_id)
 
-async def start_server(instance_id: str, expected_stops: Optional[int] = None):
+async def start_server(instance_id: str, expected_stops: Optional[int] = None, polite: bool = False):
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "start", expected_stops=expected_stops) as operation:
+    with server_operations.operation(path, "start", expected_stops=expected_stops, polite=polite) as operation:
         return await server_operations.interruptible(operation, _start_instance(instance_id, path, operation))
 
 def hand_over_mods(path: str, config: dict) -> None:
@@ -1385,9 +1386,22 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
 def stop_instance(instance_id: str):
     return stop_server(instance_id)
 
-def stop_server(instance_id: str, expected_stops: Optional[int] = None):
+@contextlib.contextmanager
+def no_backup_meanwhile(path: str):
+    """Keep backups from starting, or raise a 409 if one is being made. Not across threads."""
+    lock = backups.archive_lock(path)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A backup of this server is being made or restored.")
+    try:
+        yield
+    finally:
+        lock.release()
+
+def stop_server(instance_id: str, expected_stops: Optional[int] = None, polite: bool = False):
+    """A `polite` stop is refused while anything else is going on, instead of calling it off."""
     path = get_instance_path(instance_id)
-    with server_operations.operation(path, "stop", interrupts=("start", "copy"), expected_stops=expected_stops) as operation:
+    with no_backup_meanwhile(path) if polite else contextlib.nullcontext(), \
+            server_operations.operation(path, "stop", interrupts=("start", "copy"), expected_stops=expected_stops, polite=polite) as operation:
         # A paused server ignores the shutdown signal until Docker kills it, which looks like a crash
         autopause.wake(path)
         repair_compose_service(path)
@@ -1409,16 +1423,27 @@ async def restart_instance(instance_id: str):
     task.add_done_callback(_restarts.discard)
     return await asyncio.shield(task)
 
-async def restart_server(instance_id: str):
+async def _start_politely(instance_id: str, expected_stops: int) -> dict:
+    """The second half of a scheduled restart. An export can begin right after the stop, and the server mustn't stay off for that."""
+    deadline = time.monotonic() + SCHEDULE_PATIENCE
+    while True:
+        try:
+            return await start_server(instance_id, expected_stops=expected_stops, polite=True)
+        except HTTPException as e:
+            if e.status_code != 409 or server_operations.INTERRUPTED_HEADER in (e.headers or {}) or time.monotonic() >= deadline:
+                raise
+        await asyncio.sleep(SCHEDULE_RETRY)
+
+async def restart_server(instance_id: str, polite: bool = False):
     path = get_instance_path(instance_id)
-    with server_operations.restarting(path):
+    with server_operations.restarting(path, polite):
         stops = server_operations.stop_requests(path)
         if stops is None:
             raise HTTPException(status_code=409, detail="This server is being stopped. Try again in a moment.")
         # Someone who stops the server meanwhile wants it to stay stopped
-        await asyncio.to_thread(stop_server, instance_id, expected_stops=stops)
+        await asyncio.to_thread(stop_server, instance_id, expected_stops=stops, polite=polite)
         try:
-            return await start_server(instance_id, expected_stops=stops + 1)
+            return await (_start_politely if polite else start_server)(instance_id, expected_stops=stops + 1)
         except HTTPException as e:
             if server_operations.INTERRUPTED_HEADER in (e.headers or {}):
                 raise
@@ -5348,7 +5373,7 @@ async def backup_schedule_loop():
         try:
             await asyncio.to_thread(backups.run_due_backups, SERVERS_DIR, get_instance_meta,
                                     try_save_instance_meta, is_instance_idle, is_instance_stopped,
-                                    lambda path: server_operations.current(path) is not None)
+                                    server_operations.is_busy)
         except Exception as e:
             print(f"Backup scheduler error: {e}")
         try:
@@ -5372,7 +5397,10 @@ def change_schedules(path: Optional[str], change: Callable[[Optional[dict]], Opt
     return state_files.update(schedules_path(), change) if path is None else change_instance_meta(path, change)
 
 def _scheduled_servers() -> List[Tuple[str, str]]:
-    return [(i.path, i.name) for i in sorted(list_instances(), key=lambda i: i.name.lower())]
+    with os.scandir(SERVERS_DIR) as entries:
+        found = [(e.path, server_name(e.path)) for e in entries
+                 if e.is_dir() and os.path.exists(os.path.join(e.path, "docker-compose.yml"))]
+    return sorted(found, key=lambda server: server[1].lower())
 
 def _schedule_skips(path: str, action: str) -> Optional[str]:
     """Why a scheduled action has nothing to do on this server, if so."""
@@ -5385,31 +5413,40 @@ def _schedule_skips(path: str, action: str) -> Optional[str]:
         return "It was asleep, because nobody was playing."
     return None
 
-async def run_schedule(path: str, schedule: dict) -> Tuple[str, str]:
+def _scheduled_command(instance_id: str, path: str, command: str) -> dict:
+    # A command such as save-on would spoil a backup that's being made
+    with no_backup_meanwhile(path):
+        return execute_command(instance_id, CommandRequest(command=command))
+
+async def run_schedule(path: str, schedule: dict, is_wanted: Callable[[], bool]) -> Tuple[str, str]:
     """Do what a schedule says to one server. Unlike the buttons, it never calls off what someone else is doing."""
     instance_id, action = os.path.basename(path), schedule["action"]
     deadline = time.monotonic() + SCHEDULE_PATIENCE
     while True:
         try:
-            if server_operations.is_busy(path):
-                raise HTTPException(status_code=409, detail="The server was busy with something else, such as an export or a restore.")
+            if not await asyncio.to_thread(is_wanted):
+                return schedules.SKIPPED, "It was changed or turned off before its turn."
+            if server_operations.is_busy(path) or await asyncio.to_thread(backups.is_archiving, path):
+                raise HTTPException(status_code=409, detail="The server was busy with something else, such as a backup or an export.")
             if skipped := await asyncio.to_thread(_schedule_skips, path, action):
                 return schedules.SKIPPED, skipped
             if action == "command":
-                answer = await asyncio.to_thread(execute_command, instance_id, CommandRequest(command=schedule["command"]))
+                answer = await asyncio.to_thread(_scheduled_command, instance_id, path, schedule["command"])
                 if not answer["success"] and "connect to RCON" in answer["output"]:
                     return schedules.FAILED, "The server didn't answer. It may still have been starting."
                 said = " ".join(players.FORMATTING.sub("", answer["output"]).split())[:300]
                 return (schedules.DONE, f"The server answered: {said}" if said else "") if answer["success"] else \
                     (schedules.FAILED, f"The server didn't take the command. {said}".strip())
             if action == "stop":
-                await asyncio.to_thread(stop_server, instance_id)
+                await asyncio.to_thread(stop_server, instance_id, polite=True)
                 return schedules.DONE, ""
-            result = await (restart_server if action == "restart" else start_server)(instance_id)
+            result = await (restart_server if action == "restart" else start_server)(instance_id, polite=True)
             return schedules.DONE, result.get("warning") or ""
         except HTTPException as e:
             if server_operations.INTERRUPTED_HEADER in (e.headers or {}):
                 return schedules.SKIPPED, "Someone called it off."
+            if e.status_code == 404:
+                return schedules.SKIPPED, "The server was deleted."
             if e.status_code != 409 or time.monotonic() >= deadline:
                 return schedules.FAILED, str(e.detail)
         except DockerStatusError as e:

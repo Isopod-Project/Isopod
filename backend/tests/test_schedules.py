@@ -2,6 +2,7 @@
 import asyncio
 import io
 import os
+import shutil
 import tempfile
 import unittest
 from datetime import datetime
@@ -132,16 +133,16 @@ class ScheduleCase(unittest.IsolatedAsyncioTestCase):
         self.enterContext(mock.patch.object(main, "is_instance_idle", lambda path: os.path.basename(path) in self.asleep))
         self.answer = {"output": "", "success": True}
 
-        def stop(instance_id, expected_stops=None):
+        def stop(instance_id, expected_stops=None, polite=False):
             self.did.append(("stop", instance_id))
             self.up.discard(instance_id)
 
-        async def start(instance_id, expected_stops=None):
+        async def start(instance_id, expected_stops=None, polite=False):
             self.did.append(("start", instance_id))
             self.up.add(instance_id)
             return {"message": "Started"}
 
-        async def restart(instance_id):
+        async def restart(instance_id, polite=False):
             self.did.append(("restart", instance_id))
             return {"message": "Started"}
 
@@ -283,6 +284,76 @@ class RunTests(ScheduleCase):
             await self.after(60)
         self.assertEqual((self.did, self.last()[0]), ([], "failed"))
 
+    async def test_it_waits_for_a_backup(self):
+        self.add(action="command", command="save-on")
+        lock, made, go_on = main.backups.archive_lock(self.path), main.threading.Event(), main.threading.Event()
+
+        def back_up():
+            with lock:
+                made.set()
+                go_on.wait(5)
+        backup = main.threading.Thread(target=back_up)
+        backup.start()
+        made.wait(5)
+        self.now += 3600
+        await self.scheduler.run_due()
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.did, [])
+        with self.assertRaises(HTTPException):
+            main._scheduled_command("one", self.path, "save-on")
+        go_on.set()
+        await self.scheduler.finished()
+        backup.join()
+        self.assertEqual(self.did, [("save-on", "one")])
+
+    async def test_one_turned_off_or_changed_while_it_waits_does_not_run(self):
+        for change in ({"enabled": False}, {"action": "start"}):
+            with self.subTest(change):
+                added = self.add()
+                with server_operations.operation(self.path, "restore"):
+                    self.now += 3600
+                    await self.scheduler.run_due()
+                    await asyncio.sleep(0.03)
+                    main.update_schedule("one", added["id"], main.ScheduleRequest(**{"action": "restart", "every": 1, "unit": "hours", **change}))
+                await self.scheduler.finished()
+                self.assertEqual((self.did, self.last()[0]), ([], "skipped"))
+                main.delete_schedule("one", added["id"])
+
+    async def test_a_new_server_in_the_same_folder_is_left_alone(self):
+        self.add(action="start")
+        self.up = set()
+        with server_operations.operation(self.path, "delete"):
+            self.now += 3600
+            await self.scheduler.run_due()
+            await asyncio.sleep(0.03)
+            shutil.rmtree(self.path)
+            self.add_server("one")
+        await self.scheduler.finished()
+        self.assertEqual(self.did, [])
+
+    async def test_servers_that_wait_too_long_in_line_are_skipped(self):
+        for name in ("two", "three"):
+            self.add_server(name)
+        self.up = {"one", "two", "three"}
+        self.add(None)
+
+        async def restart(instance_id, polite=False):
+            self.did.append(instance_id)
+            self.now += 31 * 60
+            return {}
+        with mock.patch.object(main, "restart_server", restart):
+            await self.after(60)
+        self.assertEqual(self.did, ["one", "three"])
+        self.assertIn("Two: Its turn came too late", self.last(shared=True)[1])
+
+    async def test_an_odd_server_does_not_hold_up_the_others(self):
+        two = self.add_server("two")
+        main.save_instance_meta(two, {"group": None, "name": 5})
+        self.add()
+        await self.after(60)
+        self.assertEqual(self.did, [("restart", "one")])
+        self.assertEqual({i.group for i in main.list_instances()}, {"No group"})
+
     async def test_a_slow_one_does_not_pile_up(self):
         self.add(every=1, unit="minutes", action="command", command="list")
         with server_operations.operation(self.path, "restore"):
@@ -307,7 +378,7 @@ class RunTests(ScheduleCase):
     async def test_one_deleted_while_it_runs_stays_deleted(self):
         added = self.add()
 
-        async def restart(_):
+        async def restart(_, polite=False):
             main.delete_schedule("one", added["id"])
             return {}
         with mock.patch.object(main, "restart_server", restart):
@@ -340,6 +411,49 @@ class RunTests(ScheduleCase):
         self.add()
         await self.after(60)
         self.assertEqual(self.did, [("restart", "one")])
+
+
+class PoliteTests(ScheduleCase):
+    """An export or a start that begins after the check whether the server is busy isn't called off either."""
+    def setUp(self):
+        self.real = main.stop_server, main.restart_server, main.start_server
+        super().setUp()
+
+    async def test_stop_restart_and_start_are_refused_without_a_trace(self):
+        stop, restart, start = self.real
+        stops = server_operations.stop_requests(self.path)
+        with server_operations.copying(self.path, cancelled := main.threading.Event()):
+            for call in (lambda: asyncio.to_thread(stop, "one", polite=True), lambda: restart("one", polite=True), lambda: start("one", polite=True)):
+                with self.assertRaises(HTTPException) as caught:
+                    await call()
+                self.assertEqual(caught.exception.status_code, 409)
+        self.assertFalse(cancelled.is_set())
+        with server_operations.restarting(self.path), self.assertRaises(HTTPException):
+            stop("one", polite=True)
+        with server_operations.operation(self.path, "start") as starting, self.assertRaises(HTTPException):
+            stop("one", polite=True)
+        self.assertFalse(starting.cancelled)
+        # A refused stop doesn't count, or it would call off a restart that's going on
+        self.assertEqual(server_operations.stop_requests(self.path), stops)
+
+    async def test_an_export_right_after_the_stop_does_not_leave_the_server_off(self):
+        started = []
+
+        def stop(*_, **__):
+            self.export = server_operations.copying(self.path, main.threading.Event())
+            self.export.__enter__()
+
+        async def start(instance_id, polite, **_):
+            with server_operations.operation(self.path, "start", expected_stops=0, polite=polite):
+                started.append(instance_id)
+            return {}
+        with mock.patch.object(main, "stop_server", stop), mock.patch.object(main, "start_server", start):
+            restart = asyncio.create_task(self.real[1]("one", polite=True))
+            await asyncio.sleep(0.1)
+            self.assertEqual(started, [])
+            self.export.__exit__(None, None, None)
+            await restart
+        self.assertEqual(started, ["one"])
 
 
 class RequestTests(ScheduleCase):

@@ -22,6 +22,8 @@ MAX_CRON = 200
 MAX_INTERVAL = 366 * 86400
 # How late a schedule may still run, for example after an update of Isopod. A nightly restart mustn't come at noon.
 GRACE = 5 * 60
+# All servers are restarted one after another, so the last ones may be later than that
+GRACE_IN_LINE = 60 * 60
 # February 29 can be 8 years away
 MAX_DAYS_AHEAD = 366 * 8 + 1
 
@@ -249,6 +251,12 @@ def take_due(saved: Optional[dict], now: float) -> Tuple[Optional[dict], List[di
     return ({META_KEY: schedules} if changed else None), to_run
 
 
+def is_wanted(saved: Optional[dict], schedule: dict) -> bool:
+    """Whether a schedule that's waiting for its turn is still there, turned on, and says the same. A new server
+    in the folder of a deleted one doesn't have it."""
+    return any(s["enabled"] and all(s[key] == schedule[key] for key in ("id", "action", "command")) for s in load(saved))
+
+
 def with_result(saved: Optional[dict], schedule_id: str, result: dict) -> Optional[dict]:
     schedules = load(saved)
     for schedule in schedules:
@@ -275,8 +283,9 @@ Update = Callable[[Optional[str], Callable[[Optional[dict]], Optional[dict]]], o
 
 class Scheduler:
     def __init__(self, servers: Callable[[], List[Tuple[str, str]]], read: Callable[[Optional[str]], Optional[dict]],
-                 update: Update, run_on: Callable[[str, dict], Awaitable[Tuple[str, str]]]):
-        """`servers` lists (folder, name). `run_on` does what a schedule says to one server and tells how it went."""
+                 update: Update, run_on: Callable[[str, dict, Callable[[], bool]], Awaitable[Tuple[str, str]]]):
+        """`servers` lists (folder, name). `run_on` does what a schedule says to one server and tells how it went.
+        Right before that, it asks its last argument whether the schedule is still wanted."""
         self._servers, self._read, self._update, self._run_on = servers, read, update, run_on
         self._tasks: Set[asyncio.Task] = set()
         # Those that haven't ended yet, so that a slow one isn't started again on top
@@ -326,10 +335,12 @@ class Scheduler:
         while self._tasks:
             await asyncio.wait(set(self._tasks))
 
-    async def _on_server(self, path: str, schedule: dict) -> Tuple[str, str]:
+    async def _on_server(self, scope: Optional[str], path: str, schedule: dict) -> Tuple[str, str]:
         async with self._turns.setdefault(path, asyncio.Lock()):
+            if time.time() - schedule["next_at"] > (GRACE_IN_LINE if scope is None else GRACE):
+                return SKIPPED, "Its turn came too late, because what was before it took too long."
             try:
-                return await self._run_on(path, schedule)
+                return await self._run_on(path, schedule, lambda: is_wanted(self._read(scope), schedule))
             except Exception as e:
                 print(f"A schedule failed on {path}: {e!r}")
                 return FAILED, "Something went wrong. Isopod's log says more."
@@ -339,14 +350,14 @@ class Scheduler:
         if before:
             await asyncio.wait(before)
         if scope is not None:
-            result, text = await self._on_server(scope, schedule)
+            result, text = await self._on_server(scope, scope, schedule)
         else:
             servers = await asyncio.to_thread(self._servers)
             if schedule["action"] == "command":
-                answers = await asyncio.gather(*(self._on_server(path, schedule) for path, _ in servers))
+                answers = await asyncio.gather(*(self._on_server(None, path, schedule) for path, _ in servers))
             else:
                 # Servers that all start at once can be too much for the computer
-                answers = [await self._on_server(path, schedule) for path, _ in servers]
+                answers = [await self._on_server(None, path, schedule) for path, _ in servers]
             result, text = summary([(name, *answer) for (_, name), answer in zip(servers, answers)])
         print(f"Schedule “{schedule['name'] or schedule['action']}” ({scope or 'all servers'}): {result}. {text}")
         outcome = {"time": began, "result": result, "text": text[:1000]}

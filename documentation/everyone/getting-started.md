@@ -446,14 +446,14 @@ Turn on **Back up on start** in a server's **Backups** tab to save its world eac
 ## ⏰ Schedules
 Open a server's **Edit** window and choose **Schedules** to restart, stop or start it, or run a console command, at set times. Click **New Schedule**, then choose:
 - **Action**: restart, stop, start, or **Run a console command**, such as `say Server restarting in 5 minutes` or `save-all`.
-- **For**: this server, or **All servers**. Restarts, stops and starts of all servers go one after another.
+- **For**: this server, or **All servers**. Restarts, stops and starts of all servers go one after another; a server whose turn doesn't come within an hour is skipped.
 - **When**: at a time of day on the days you pick, every so many minutes, hours or days, or a [cron expression](https://en.wikipedia.org/wiki/Cron) such as `0 */6 * * *`. The form shows the next times it would run. Times are in your browser's time zone unless you choose another.
 
 Good to know:
 - Each schedule shows when it runs next and how it went last time. For a command, that includes the server's answer.
 - To warn players before a restart, add a second schedule with a `say` command a few minutes earlier.
 - A restart, stop or command is skipped if the server isn't running, and a start if it already is. Commands are also skipped while auto-pause has put the server to sleep.
-- If the server is busy, for example with an export, a schedule waits up to 5 minutes for it.
+- If the server is busy, for example with an export, a schedule waits up to 5 minutes for it. It never interrupts a backup, an export or a start.
 - Schedules only work while Isopod is running. One that is more than 5 minutes late is skipped until its next time, so a nightly restart never comes in the middle of the day.
 - Duplicated and imported servers keep their schedules, but turned off.
 

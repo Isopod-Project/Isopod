@@ -22,8 +22,8 @@ type Saved = Record<string, unknown> & { id: string }
 
 /** Like the backend, for the server and for all servers. */
 async function mockSchedules(page: Page, lists: { server: Saved[]; all: Saved[] } = { server: [], all: [] }) {
-  const server = { ...lists, refuse: "", sent: [] as { method: string; path: string; body: Record<string, unknown> | null }[] }
-  await page.route(/\/api\/(instances\/alpha\/)?schedules(\/[a-z0-9]+)?$/, (route) => {
+  const server = { ...lists, refuse: "", hold: undefined as Promise<void> | undefined, sent: [] as { method: string; path: string; body: Record<string, unknown> | null }[] }
+  await page.route(/\/api\/(instances\/alpha\/)?schedules(\/[a-z0-9]+)?$/, async (route) => {
     const { pathname } = new URL(route.request().url())
     const method = route.request().method()
     if (pathname.endsWith("/preview")) {
@@ -33,6 +33,7 @@ async function mockSchedules(page: Page, lists: { server: Saved[]; all: Saved[] 
     if (method === "GET") return route.fulfill({ json: { server: server.server, all: server.all } })
     const body = route.request().postDataJSON()
     server.sent.push({ method, path: pathname, body })
+    await server.hold
     if (server.refuse) return route.fulfill({ status: 400, json: { detail: server.refuse } })
     const scope = pathname.includes("/instances/") ? "server" : "all"
     const id = pathname.split("schedules/")[1]
@@ -139,4 +140,17 @@ test("a failed change is reported and the list stays as it was", async ({ page }
   await expect(page.getByRole("alertdialog")).toContainText("The disk is full.")
   await page.getByRole("alertdialog").getByRole("button").first().click()
   await expect(page.getByRole("switch", { name: "Nightly: on" })).toBeChecked()
+})
+
+test("another form can't open until the first is saved", async ({ page }) => {
+  const server = await mockSchedules(page, { server: [NIGHTLY], all: [SAVE_ALL] })
+  let answer = () => {}
+  server.hold = new Promise((resolve) => { answer = resolve })
+  await page.getByRole("button", { name: "Edit Nightly" }).click()
+  await page.getByRole("button", { name: "Save Schedule" }).click()
+  await expect(page.getByRole("button", { name: "Edit save-all" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeDisabled()
+  answer()
+  await expect(page.getByRole("form")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Edit save-all" })).toBeEnabled()
 })

@@ -154,7 +154,7 @@ function ScheduleForm({ editing, scope: startScope, onSave, onCancel }: Schedule
 
          {problem && <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{problem}</p>}
          <div className="flex justify-end gap-2">
-            <button type="button" onClick={onCancel} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold">Cancel</button>
+            <button type="button" onClick={onCancel} disabled={saving} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold disabled:opacity-50">Cancel</button>
             <button type="submit" disabled={saving} className="px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid text-sm font-bold disabled:opacity-50">{saving ? "Saving..." : editing ? "Save Schedule" : "Add Schedule"}</button>
          </div>
       </form>
@@ -180,6 +180,8 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
    const [loadError, setLoadError] = useState("");
    const [form, setForm] = useState<{ scope: Scope; schedule?: Schedule } | null>(null);
    const [busy, setBusy] = useState<string | null>(null);
+   // Another form mustn't open until this one is saved, or it would close with it
+   const [saving, setSaving] = useState(false);
    // Goes up with every change, so that a list asked for before it isn't shown after it
    const changes = useRef(0);
 
@@ -235,8 +237,13 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
    };
 
    const save = useCallback(async (scope: Scope, body: object) => {
-      await change(scope, form?.schedule ? "PUT" : "POST", form?.schedule?.id, body);
-      setForm(null);
+      setSaving(true);
+      try {
+         await change(scope, form?.schedule ? "PUT" : "POST", form?.schedule?.id, body);
+         setForm(null);
+      } finally {
+         setSaving(false);
+      }
    }, [change, form]);
 
    const renderForm = () => form && (
@@ -267,7 +274,7 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
                         <LastRun last={s.last} />
                      </div>
                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button type="button" title="Edit schedule" aria-label={`Edit ${titleOf(s)}`} disabled={busy === s.id} onClick={() => setForm({ scope, schedule: s })}
+                        <button type="button" title="Edit schedule" aria-label={`Edit ${titleOf(s)}`} disabled={busy === s.id || saving} onClick={() => setForm({ scope, schedule: s })}
                            className="p-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all disabled:opacity-50"><Pencil className="w-3.5 h-3.5" /></button>
                         <button type="button" title="Delete schedule" aria-label={`Delete ${titleOf(s)}`} disabled={busy === s.id} onClick={() => void remove(scope, s)}
                            className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"><Trash2 className="w-3.5 h-3.5" /></button>
