@@ -19,7 +19,7 @@ from backend import hybrids, instance_compose, main, server_hardening
 def jar(name):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as z:
-        z.writestr("plugin.yml", f"name: {name}\nversion: 1.0\nmain: x.Y\n")
+        z.writestr(zipfile.ZipInfo("plugin.yml"), f"name: {name}\nversion: 1.0\nmain: x.Y\n")
     return data.getvalue()
 
 
