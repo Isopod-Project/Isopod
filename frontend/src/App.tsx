@@ -20,7 +20,7 @@ import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { remember, remembered } from "./lib/storage";
 import { rememberTheme, savedTheme, setTheme } from "./lib/theme";
-import { isTechnicPack, serverTypeName } from "./lib/serverTypes";
+import { hasOwnVersion, isTechnicPack, serverTypeName } from "./lib/serverTypes";
 import { hybridOf } from "./lib/hybrids";
 import { HybridListSwitch, HybridNote, HybridPlugins, type HybridList } from "./components/Hybrids";
 import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt, ShowToast } from "./lib/dialogs";
@@ -4743,7 +4743,7 @@ export default function App() {
                            {selectedStatus?.version || "Unknown"}
                         </span>
                      </div>
-                     {can(selectedInstance.id, "configure") && isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && (
+                     {can(selectedInstance.id, "configure") && isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && !hasOwnVersion(selectedStatus?.type) && (
                         <button
                            onClick={openVersionUpdate}
                            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-ok/10 text-ok border border-ok/20 hover:bg-ok/20 transition-colors"
