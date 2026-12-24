@@ -1088,6 +1088,8 @@ def read_instance_status(instance_id: str) -> dict:
 
 # With these the version comes from a pack or an unknown jar, or something else picks the Java
 _OWN_JAVA_TYPES = {"MODRINTH", "AUTO_CURSEFORGE", "CURSEFORGE", "FTBA", "CUSTOM", "SPIGOT", "BUKKIT"}
+# Not weekly snapshots such as 25w46a
+NUMBERED_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]")
 
 
 def picks_java(env: dict) -> bool:
@@ -1097,7 +1099,7 @@ def picks_java(env: dict) -> bool:
 
 def java_image_for(image: str, version: Optional[str]) -> str:
     """The image for a Minecraft version, or image itself if its Java fits. "latest" and weekly snapshots get the newest Java."""
-    if re.match(r"\d+\.\d", version or ""):
+    if NUMBERED_VERSION.match(version or ""):
         return image_for_mc_version(image, str(version))
     return image if server_hardening.java_variant(image) in ("", None) else server_hardening.java_image("latest")
 
@@ -4150,7 +4152,7 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
 
     # A pack brings its own
     is_pack = req.modrinth_id or req.cf_id or req.technic_id
-    mc_version = req.version if not is_pack and re.match(r"\d+\.\d", req.version or "") else None
+    mc_version = req.version if not is_pack and NUMBERED_VERSION.match(req.version or "") else None
 
     if req.modrinth_id:
         # Resolve Modrinth version metadata for Java version & Minecraft version
