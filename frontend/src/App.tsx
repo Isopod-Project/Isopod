@@ -21,6 +21,8 @@ import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { remember, remembered } from "./lib/storage";
 import { rememberTheme, savedTheme, setTheme } from "./lib/theme";
 import { serverTypeName } from "./lib/serverTypes";
+import { hybridOf } from "./lib/hybrids";
+import { HybridListSwitch, HybridNote, HybridPlugins, type HybridList } from "./components/Hybrids";
 import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt, ShowToast } from "./lib/dialogs";
 import { Toast, useToast } from "./components/Toast";
 import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
@@ -140,6 +142,8 @@ const LOADER_VERSION_ENV: Record<string, string> = {
    PAPER: "PAPER_BUILD",
    PURPUR: "PURPUR_BUILD",
    FOLIA: "FOLIABUILD",
+   MOHIST: "MOHIST_BUILD",
+   YOUER: "MOHIST_BUILD",
 };
 
 // Server types that run plugins (in plugins/) instead of mods
@@ -496,6 +500,7 @@ export default function App() {
       source?: string;
    }
    const [modListView, setModListView] = useState<"list" | "search">("list");
+   const [hybridList, setHybridList] = useState<HybridList>("mods");
    const [installedModsMeta, setInstalledModsMeta] = useState<any[]>([]);
    // Modrinth's project IDs -> the shorter names withKnownIds put in the settings instead
    const shortNames = useRef<Record<string, string>>({});
@@ -1919,7 +1924,11 @@ export default function App() {
          const saved = await res.json().catch(() => ({}));
          if (configForRef.current === selectedId) {
             // The server type and version can decide the image
-            const now = { ...updatedConfig, image: saved.image || updatedConfig.image };
+            const now = { ...updatedConfig, image: saved.image || updatedConfig.image, environment: { ...updatedConfig.environment } };
+            for (const [key, value] of Object.entries<string | null>(saved.corrected || {})) {
+               if (value === null) delete now.environment[key];
+               else now.environment[key] = value;
+            }
             setOriginalConfig(JSON.stringify(now));
             setConfig(now); // Also update live state
          }
@@ -2599,6 +2608,8 @@ export default function App() {
    const serverType = (configLoaded ? savedType : selectedId && statuses[selectedId]?.type) || "";
    const isPluginServer = PLUGIN_SERVER_TYPES.includes(serverType.toUpperCase());
    const modText = modTextFor(isPluginServer);
+   // The Mods tab shows the plugins of a server that runs both
+   const pluginsShown = !!hybridOf(serverType) && hybridList === "plugins";
    // Only jars on disk are installed; configured, modpack and in-flight mods download on start
    const installedModCount = instanceMods.filter(m => m.source === "file").length;
    const pendingModCount = instanceMods.length - installedModCount;
@@ -2863,7 +2874,7 @@ export default function App() {
 
    const modListRef = useRef<HTMLDivElement>(null);
    useEffect(() => {
-      if (!editorOpen || editTab !== "mods" || editingBedrock || modListView !== "list" || dialog) return;
+      if (!editorOpen || editTab !== "mods" || editingBedrock || pluginsShown || modListView !== "list" || dialog) return;
       const handleKeyDown = (e: KeyboardEvent) => {
          const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
          if (tag === 'input' || tag === 'textarea' || tag === 'select' || !isOnTop(modListRef.current)) return;
@@ -2879,7 +2890,7 @@ export default function App() {
       };
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
-   }, [editorOpen, editTab, modListView, dialog, filteredInstanceMods, selectedMods]);
+   }, [editorOpen, editTab, pluginsShown, modListView, dialog, filteredInstanceMods, selectedMods]);
 
    const handleResourcePackSearch = async (query: string, provider: string) => {
       const request = ++latestResourcePackSearchRef.current;
@@ -3661,7 +3672,7 @@ export default function App() {
    // Only while the mod search is open: a failed search shows a dialog, wherever the user is.
    // Leaving it or changing what to search for drops a search that's still waiting or running.
    const lastModQueryRef = useRef("");
-   const modSearchOpen = editorOpen && configLoaded && editTab === "mods" && modListView === "search" && !editingBedrock && searchableVersion !== null;
+   const modSearchOpen = editorOpen && configLoaded && editTab === "mods" && modListView === "search" && !editingBedrock && !pluginsShown && searchableVersion !== null;
    useEffect(() => {
       const typed = lastModQueryRef.current !== modSearchQuery;
       lastModQueryRef.current = modSearchQuery;
@@ -3755,6 +3766,29 @@ export default function App() {
 
    const selectedInstance = instances.find(i => i.id === selectedId);
    const selectedStatus = selectedId ? statuses[selectedId] : null;
+   const savedVersion = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.["VERSION"] || "" : "", [originalConfig]) || selectedStatus?.version || "";
+   const modsChangedNotice = selectedId && selectedStatus?.mods_changed && (
+      <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
+         <AlertCircle className="w-4 h-4 flex-shrink-0" />
+         <span className="flex-1 min-w-48">
+            {hybridOf(serverType)
+               ? "Restart to apply your changes. The server is still running with the mods and plugins it started with."
+               : modText`Restart to apply mod changes. The server is still running with the mods it started with.`}
+         </span>
+         <button
+            onClick={() => handleRestart(selectedId)}
+            className="px-2.5 py-1 rounded border border-warn/40 font-bold hover:bg-warn/10 transition-colors"
+         >
+            Restart
+         </button>
+         <button
+            onClick={() => handleDismissModsChanged(selectedId)}
+            className="px-2.5 py-1 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-colors"
+         >
+            Dismiss
+         </button>
+      </div>
+   );
    // Commands go over RCON, so they work from the moment it's up; the status poll is the fallback
    const commandsAccepted = !!selectedStatus?.is_running && (!!selectedStatus?.is_ready || !!(selectedId && commandsReady[selectedId]));
    const serverStopping = selectedStatus?.startup_status === "Stopping...";
@@ -4828,7 +4862,7 @@ export default function App() {
                                              Mod Loader
                                           </h4>
                                           <div className="flex bg-panel rounded p-1 border border-line overflow-x-auto max-w-full">
-                                             {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'BEDROCK'].map(l => (
+                                             {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'MOHIST', 'YOUER', 'KETTING', 'BEDROCK'].map(l => (
                                                 <button
                                                    key={l}
                                                    onClick={() => selectAddLoader(l)}
@@ -4848,6 +4882,14 @@ export default function App() {
                                                 {FOLIA_WARNING}
                                                 {!isLoaderLoading && loaderVersions.length === 0 && ` Folia has no builds for Minecraft ${selectedAddVersion}; pick a version it supports (1.19.4 or newer).`}
                                              </span>
+                                          </div>
+                                       )}
+                                       {hybridOf(selectedAddLoader) && (
+                                          <div role="note" className="mb-3 bg-warn/10 border border-warn/30 p-2.5 rounded flex items-start gap-2 text-[11px] text-warn">
+                                             <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
+                                             <div className="space-y-1">
+                                                <HybridNote type={selectedAddLoader} version={selectedAddVersion} missing={!isLoaderLoading && loaderVersions.length === 0} onVersion={setSelectedAddVersion} />
+                                             </div>
                                           </div>
                                        )}
                                        <div className="flex-1 border border-line bg-sunken rounded overflow-hidden flex flex-col shadow-inner">
@@ -4890,7 +4932,7 @@ export default function App() {
                                                             <div className="font-bold italic">Latest Recommended</div>
                                                             <div className="text-right text-[11px]">AUTO</div>
                                                          </div>
-                                                         {loaderVersions.map((lv) => (
+                                                         {loaderVersions.filter(lv => lv.id !== "latest").map((lv) => (
                                                             <div
                                                                key={lv.id}
                                                                {...choice(selectedAddLoaderVersion === lv.id, () => setSelectedAddLoaderVersion(lv.id))}
@@ -6530,7 +6572,10 @@ export default function App() {
                                        { id: "PAPER", name: "Paper", icon: FileText, desc: "Fast server for Spigot/Bukkit plugins" },
                                        { id: "PURPUR", name: "Purpur", icon: Box, desc: "Paper fork with extra gameplay options" },
                                        { id: "SPIGOT", name: "Spigot", icon: Settings, desc: "The original plugin server, built at its first start" },
-                                       { id: "FOLIA", name: "Folia", icon: Cpu, desc: "Multithreaded Paper fork for big servers" }
+                                       { id: "FOLIA", name: "Folia", icon: Cpu, desc: "Multithreaded Paper fork for big servers" },
+                                       { id: "MOHIST", name: "Mohist", icon: Layers, desc: "Forge mods and plugins together" },
+                                       { id: "YOUER", name: "Youer", icon: Layers, desc: "NeoForge mods and plugins together" },
+                                       { id: "KETTING", name: "Ketting", icon: Layers, desc: "Forge mods and plugins together, for 1.20.1 to 1.20.4" }
                                     ].map((l) => (
                                        <div
                                           key={l.id}
@@ -6573,6 +6618,20 @@ export default function App() {
                                           </div>
                                        )}
 
+                                       {hybridOf(config.environment["TYPE"]) && (
+                                          <div role="note" className="bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn">
+                                             <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                                             <div className="space-y-2">
+                                                <HybridNote
+                                                   type={config.environment["TYPE"]}
+                                                   version={config.environment["VERSION"]}
+                                                   missing={!isLoaderLoading && loaderVersions.length === 0}
+                                                   onVersion={(version) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, VERSION: version } }))}
+                                                />
+                                             </div>
+                                          </div>
+                                       )}
+
                                        {config.environment["TYPE"] === "SPIGOT" ? (
                                           <div role="note" className="bg-surface border border-line p-4 rounded-lg text-xs text-muted space-y-2">
                                              <SpigotNote version={config.environment["VERSION"] || "latest"} missing={!isLoaderLoading && loaderVersions.length === 0} />
@@ -6604,7 +6663,7 @@ export default function App() {
                                                       <div className="font-bold italic">Latest Recommended</div>
                                                       <div className="text-right text-[11px]">AUTO</div>
                                                    </div>
-                                                   {loaderVersions.map((lv) => (
+                                                   {loaderVersions.filter(lv => lv.id !== "latest").map((lv) => (
                                                       <div
                                                          key={lv.id}
                                                          {...choice(config.environment[loaderVersionKey(config.environment["TYPE"])] === lv.id, () => setConfig(prev => ({
@@ -6796,7 +6855,24 @@ export default function App() {
 
                         {shownTab === "mods" && !editingBedrock && (
                            <div className="flex flex-col h-full overflow-hidden bg-panel">
-                              {modListView === "list" ? (
+                              {hybridOf(serverType) && <HybridListSwitch shown={hybridList} onShow={(list) => { clearModSelection(); setHybridList(list); }} />}
+                              <div className="flex-1 min-h-0">
+                              {pluginsShown && selectedId ? (
+                                 <HybridPlugins
+                                    key={selectedId}
+                                    instanceId={selectedId}
+                                    type={serverType}
+                                    version={savedVersion}
+                                    restartNotice={modsChangedNotice}
+                                    onChanged={() => fetchStatus(selectedId)}
+                                    onOpenFolder={() => {
+                                       setEditTab("files");
+                                       fetchFileList(selectedId, "data/plugins");
+                                    }}
+                                    showAlert={showAlert}
+                                    showConfirm={showConfirm}
+                                 />
+                              ) : modListView === "list" ? (
                                  /* PRISM LAUNCHER STYLE MOD CONSOLE VIEW */
                                  <div className="flex flex-col h-full bg-inset text-body select-none">
                                     {/* Hidden file input for "Add File" */}
@@ -6828,24 +6904,7 @@ export default function App() {
                                        )}
                                     </div>
 
-                                    {selectedId && selectedStatus?.mods_changed && (
-                                       <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
-                                          <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                                          <span className="flex-1 min-w-48">{modText`Restart to apply mod changes. The server is still running with the mods it started with.`}</span>
-                                          <button
-                                             onClick={() => handleRestart(selectedId)}
-                                             className="px-2.5 py-1 rounded border border-warn/40 font-bold hover:bg-warn/10 transition-colors"
-                                          >
-                                             Restart
-                                          </button>
-                                          <button
-                                             onClick={() => handleDismissModsChanged(selectedId)}
-                                             className="px-2.5 py-1 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-colors"
-                                          >
-                                             Dismiss
-                                          </button>
-                                       </div>
-                                    )}
+                                    {modsChangedNotice}
 
                                     {/* Main Content: Split Table (Left) + Action Sidebar (Right) */}
                                     <div className="flex-1 flex max-lg:flex-col-reverse overflow-hidden p-3 gap-3">
@@ -7292,6 +7351,7 @@ export default function App() {
                                     </div>
                                  </div>
                               )}
+                              </div>
                            </div>
                         )}
                         {shownTab === "resource-pack" && editingBedrock && selectedId && (
