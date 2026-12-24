@@ -712,7 +712,7 @@ def suggest_instance_memory(instance_id: str):
     mods_dir = get_instance_mods_dir(instance_id, create=False)
     mods = 0
     if os.path.isdir(mods_dir) and not is_plugin_server(read_compose_env(path).get("TYPE")):
-        mods = sum(1 for e in os.scandir(mods_dir) if e.is_file() and e.name.lower().endswith(".jar"))
+        mods = sum(1 for e in os.scandir(mods_dir) if e.is_file() and e.name.lower().endswith(rollback.MOD_TYPES))
     return {**memory_advice.suggest(mods, None, docker_host_memory()),
             "current": get_instance_memory_setting(path)}
 
@@ -7151,7 +7151,10 @@ def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.Arc
                 raw = content_limits.read_zip_member(
                     z, info_map["mcmod.info"], jar_budget, max_bytes=content_limits.JAR_MAX_METADATA_BYTES
                 )
-                data = json.loads(raw.decode('utf-8', errors='ignore'))
+                # Many have line breaks in their texts, and some a list inside an object
+                data = json.loads(raw.decode('utf-8', errors='ignore'), strict=False)
+                if isinstance(data, dict):
+                    data = data.get("modList")
                 if isinstance(data, list) and data:
                     item = data[0]
                     meta["id"] = item.get("modid")
@@ -7197,12 +7200,7 @@ def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.Arc
     except Exception:
         pass
 
-    filename = os.path.basename(jar_path)
-    clean_name = filename
-    if clean_name.endswith(".disabled"):
-        clean_name = clean_name[:-9]
-    if clean_name.endswith(".jar"):
-        clean_name = clean_name[:-4]
+    clean_name = rollback.filename_stem(os.path.basename(jar_path))
 
     import re
     if not meta["name"]:
@@ -7278,7 +7276,7 @@ def _match_reliable_modrinth_slug(
     if from_pack:
         return from_pack
 
-    clean_stem = base_fname[:-4].lower() if base_fname.lower().endswith(".jar") else base_fname.lower()
+    clean_stem = rollback.filename_stem(base_fname).lower()
     mod_id_lower = (mod_id or "").lower()
     mod_id_norm = mod_id_lower.replace("-", "").replace("_", "")
     # The longest first: create-stuff-1.jar isn't from "create" if there's a "create-stuff"
@@ -7304,7 +7302,7 @@ def _is_from_project(fname: str, jar_id: Optional[str], project: str) -> bool:
     """Whether a file surely belongs to a project it was matched with by name, enough to turn that one off or remove it."""
     def plain(name: str) -> str:
         return re.sub(r"[-_]", "", name.lower())
-    stem = re.sub(r"\.jar(\.disabled)?$", "", fname.lower())
+    stem = rollback.filename_stem(fname).lower()
     return plain(jar_id or "") == plain(project) or \
         stem.startswith(project.lower()) and bool(_AFTER_PROJECT.fullmatch(stem[len(project):]))
 
@@ -7344,13 +7342,9 @@ def _scan_mod_files_on_disk(
         if not entry.is_file():
             continue
         fname = entry.name
-        is_enabled = False
-        if fname.lower().endswith(".jar"):
-            is_enabled = True
-        elif fname.lower().endswith(".jar.disabled"):
-            is_enabled = False
-        else:
+        if not rollback.is_mod_file(fname, mods_dir):
             continue
+        is_enabled = not fname.lower().endswith(".disabled")
 
         try:
             st = entry.stat()
@@ -7365,7 +7359,7 @@ def _scan_mod_files_on_disk(
             seen_ids.add(mod_id.lower())
             seen_ids.add(fname.lower())
 
-            clean_stem = fname.replace(".disabled", "").replace(".jar", "").lower()
+            clean_stem = rollback.filename_stem(fname).lower()
             cached = mod_metadata_cache.get(mod_id.lower()) or mod_metadata_cache.get(clean_stem)
             recorded = None if cf_pid else came_from(fname, jar_meta["id"], records)
             if recorded not in configured:
@@ -7794,7 +7788,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
     # If filename didn't match directly, try by mod_id or stem
     if not target_file and os.path.exists(mods_dir):
         for entry in os.scandir(mods_dir):
-            stem = entry.name.replace(".disabled", "").replace(".jar", "")
+            stem = rollback.filename_stem(entry.name)
             if req.filename and stem.lower() in req.filename.lower():
                 target_file = entry.path
                 break
@@ -7888,7 +7882,7 @@ def toggle_instance_mod(instance_id: str, req: ToggleModRequest):
                     else:
                         service["environment"] = env_map
 
-            target_identifier = req.mod_id or (req.filename.replace(".disabled", "").replace(".jar", "") if req.filename else "")
+            target_identifier = req.mod_id or rollback.filename_stem(req.filename or "")
             if target_identifier:
                 move_in_env("MODRINTH_PROJECTS", "MODRINTH_DISABLED", target_identifier)
                 move_in_env("CURSEFORGE_FILES", "CURSEFORGE_DISABLED", target_identifier)
@@ -7926,7 +7920,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
 
     if not target and req.mod_id and os.path.exists(mods_dir):
         for entry in os.scandir(mods_dir):
-            stem = entry.name.replace(".disabled", "").replace(".jar", "")
+            stem = rollback.filename_stem(entry.name)
             if stem.lower() == req.mod_id.lower():
                 target = entry.path
                 removed = entry.name
@@ -7967,7 +7961,7 @@ def delete_instance_mod(instance_id: str, req: DeleteModRequest):
             elif isinstance(env, dict):
                 env_map = env
 
-            target = (req.mod_id or req.filename or "").replace(".disabled", "").replace(".jar", "").lower()
+            target = rollback.filename_stem(req.mod_id or req.filename or "").lower()
 
             for key in ["MODRINTH_PROJECTS", "MODRINTH_DISABLED", "CURSEFORGE_FILES", "CURSEFORGE_DISABLED"]:
                 if key in env_map:
@@ -8003,11 +7997,13 @@ def dismiss_mods_changed(instance_id: str):
 
 @app.post("/api/instances/{instance_id}/mods/upload")
 async def upload_instance_mod(instance_id: str, file: UploadFile = File(...)):
-    """Upload a custom mod jar or zip to the instance mods directory."""
+    """Upload a custom mod (.jar, .zip or .litemod) to the instance mods directory."""
     filename = safe_file_name(file.filename)
-    if not filename.lower().endswith((".jar", ".zip", ".disabled")):
-        raise HTTPException(status_code=400, detail="Only .jar or .zip files are allowed")
-    return await save_uploaded_mod(instance_id, get_instance_mods_dir(instance_id), file, filename, before_changing_mods(instance_id))
+    mods_dir = get_instance_mods_dir(instance_id)
+    if not rollback.is_mod_file(filename, mods_dir):
+        plugins = os.path.basename(mods_dir) == "plugins"
+        raise HTTPException(status_code=400, detail="Only .jar files are allowed" if plugins else "Only .jar, .zip or .litemod files are allowed")
+    return await save_uploaded_mod(instance_id, mods_dir, file, filename, before_changing_mods(instance_id))
 
 
 async def save_uploaded_mod(instance_id: str, mods_dir: str, file: UploadFile, filename: str, reason: str) -> dict:
@@ -8872,8 +8868,8 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
         files = []
         if os.path.exists(mods_dir):
             for entry in os.scandir(mods_dir):
-                if entry.is_file() and (entry.name.lower().endswith(".jar") or entry.name.lower().endswith(".jar.disabled")):
-                    stem = entry.name.lower().replace(".disabled", "").replace(".jar", "")
+                if entry.is_file() and rollback.is_mod_file(entry.name, mods_dir):
+                    stem = rollback.filename_stem(entry.name).lower()
                     stems.add(stem)
                     jar_id = None
                     try:
@@ -8987,7 +8983,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                             label="The download",
                             published=PublishedFile.modrinth(primary),
                         )
-                        existing_stems.add(target_fname.lower().replace(".disabled", "").replace(".jar", ""))
+                        existing_stems.add(rollback.filename_stem(target_fname).lower())
                         existing_ids.add(mid.lower())
                         await record_modrinth(mid, dest_path, chosen.get("project_id"), published=True)
                         downloaded.append(mid)
@@ -9011,7 +9007,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
             label = rec.get("name") or (mod_metadata_cache.get(cid) or {}).get("name") or cid
             if rec.get("mod_id") and rec["mod_id"].lower() in existing_ids:
                 continue
-            if rec.get("file") and rec["file"].lower().replace(".jar", "") in existing_stems:
+            if rec.get("file") and rollback.filename_stem(rec["file"]).lower() in existing_stems:
                 continue
             if not cf_api_key():
                 reasons[label] = CF_KEY_MISSING
@@ -9057,7 +9053,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
                 )).get("id")
                 cf_records[cid] = {"slug": project["slug"], "name": project["name"], "file": file["fileName"], "mod_id": jar_id, "date": file.get("fileDate")}
                 record_cf_file(path, cid, cf_records[cid])
-                existing_stems.add(file["fileName"].lower().replace(".jar", ""))
+                existing_stems.add(rollback.filename_stem(file["fileName"]).lower())
                 if jar_id:
                     existing_ids.add(jar_id.lower())
                 downloaded.append(label)

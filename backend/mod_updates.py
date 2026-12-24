@@ -136,7 +136,7 @@ def pick_file(version: dict, current_name: Optional[str] = None, current_hash: O
     old_main = next((f for f in old_files if f.get("primary")), old_files[0] if old_files else None)
     if not old_main or len(old_files) == 1 or (old_main.get("hashes") or {}).get("sha1") == current_hash:
         return main
-    name = rollback._without_version(rollback._filename_stem(current_name or "") + ".jar")
+    name = rollback._without_version(rollback.filename_stem(current_name or "") + ".jar")
     same = [f for f in files if rollback._without_version(f["filename"]) == name]
     return same[0] if len(same) == 1 else None
 

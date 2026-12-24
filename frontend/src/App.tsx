@@ -7124,7 +7124,7 @@ export default function App() {
                                     <input
                                        type="file"
                                        ref={modFileInputRef}
-                                       accept=".jar,.zip,.disabled"
+                                       accept=".jar,.zip,.litemod,.disabled"
                                        onChange={handleModUpload}
                                        className="hidden"
                                     />
@@ -7195,7 +7195,7 @@ export default function App() {
 
                                                          // Resolving clean name: strictly the mod name, NO trailing version and NO filename underneath
                                                          let displayName = meta?.name || cached?.name || mod.name || mod.id;
-                                                         displayName = displayName.replace(/\.jar(\.disabled)?$/i, '');
+                                                         displayName = displayName.replace(/\.(jar|zip|litemod)(\.disabled)?$/i, '');
                                                          displayName = displayName.replace(/[-_vV]?\d+(\.\d+)+.*$/, '');
                                                          displayName = displayName.replace(/[-_]\d+.*$/, '').trim();
                                                          if (!displayName) displayName = mod.name || mod.id;
@@ -7207,7 +7207,7 @@ export default function App() {
                                                          // Resolving version
                                                          let displayVersion = mod.version || "-";
                                                          if (displayVersion === "-") {
-                                                            const vm = mod.filename.replace(/\.jar(\.disabled)?$/i, '').match(/[-_vV](\d+(\.\d+).*)$/);
+                                                            const vm = mod.filename.replace(/\.(jar|zip|litemod)(\.disabled)?$/i, '').match(/[-_vV](\d+(\.\d+).*)$/);
                                                             if (vm) displayVersion = vm[1];
                                                          }
 

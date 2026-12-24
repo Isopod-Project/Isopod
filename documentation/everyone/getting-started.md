@@ -421,7 +421,7 @@ Isopod can create a server from Technic packs like Tekkit, Hexxit, Attack of the
 - Players need the same pack in the Technic Launcher.
 - A Technic pack is code from its author, like any mod. Technic has no checksums for server packs, so Isopod can only check that they come over an encrypted connection.
 - **Changing the pack's version**: Technic only has the newest version of each pack, and Isopod never changes yours by itself. To update, set `ISOPOD_TECHNIC_VERSION` to the version on the pack's Technic page in **Edit → Configuration → Advanced: environment variables**, save, and start the server. Isopod takes a [snapshot](#-pre-update-snapshots) first, unless you turned those off. Mods and settings from the old version are replaced. Your world, the mods you added, and what you turned off stay.
-- These packs are for old Minecraft versions, and hardly any mod on Modrinth or CurseForge still has files for those. **Add File** in the **Mods** tab always works.
+- These packs are for old Minecraft versions, and hardly any mod on Modrinth or CurseForge still has files for those. **Add File** in the **Mods** tab always works, with `.jar`, `.zip` and `.litemod` files. All three are listed there, and you can turn them off or remove them like any other mod.
 
 ## 🔥 CurseForge Mods
 With the API key from [CurseForge Modpacks](#-curseforge-modpacks) set up, you can also add single CurseForge mods to any mod or plugin server.
