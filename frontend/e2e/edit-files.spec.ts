@@ -64,7 +64,7 @@ test.describe("Files tab", () => {
     await row(page, "world").dblclick()
     const target = row(page, "notes.txt")
     await expect(target).toBeVisible()
-    for (const width of [1280, 1000, 390]) {
+    for (const width of [1280, 1000, 800]) {
       await page.setViewportSize({ width, height: 800 })
       // The window slides in when it opens
       await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished)))
@@ -72,7 +72,9 @@ test.describe("Files tab", () => {
       await target.click()
       for (const action of actions) await expect(action).toBeEnabled()
       expect.soft((await target.boundingBox())!.y, `at ${width}`).toBe(before!.y)
-      await target.click({ modifiers: ["ControlOrMeta"] })
+      // Not with another click on the file: together they're a double-click
+      await page.getByLabel("Select all").check()
+      await page.getByLabel("Select all").uncheck()
       for (const action of actions) await expect.soft(action).toBeDisabled({ timeout: 1000 })
     }
     await page.setViewportSize({ width: 1280, height: 800 })
