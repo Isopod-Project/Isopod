@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, Check, Copy, History, Power, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
+import { useAuth } from "../lib/auth";
 import { COPY_FAILED, copyText } from "../lib/clipboard";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "../lib/crash";
 import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
@@ -248,6 +249,7 @@ const lineClass = (line: string) => {
 };
 
 export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, showToast }: { instanceId: string; onBack: () => void } & Dialogs) {
+   const { can } = useAuth();
    const [data, setData] = useState<CrashReportData | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
@@ -346,7 +348,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
                      )}
                   </div>
 
-                  {data?.rollback && data.rollback.suggestions.length > 0 && (
+                  {data?.rollback && can(instanceId, "backups") && data.rollback.suggestions.length > 0 && (
                      <RollbackSuggestions instanceId={instanceId} info={data.rollback} onDone={load} showAlert={showAlert} showConfirm={showConfirm} showToast={showToast} />
                   )}
 

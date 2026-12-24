@@ -283,7 +283,7 @@ class UploadTests(DiskCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.object(main.auth_store, "username_for", return_value="tester"))
+        self.enterContext(mock.patch.object(main.auth_store, "user_for", return_value=main.access.ISOPOD))
         self.enterContext(mock.patch.object(disk_space, "CHECK_SECONDS", 0))
         self.sent = 0
 

@@ -12,7 +12,8 @@ export interface InstanceUsage {
 export interface ResourceUsage {
    memory_check?: { overcommitted: boolean; message: string };
    instances: Record<string, InstanceUsage>;
-   total: {
+   /** Only for admins: it's about all servers (#64) */
+   total?: {
       cpu_percent: number;
       memory_used: number;
       memory_allocated: number;
@@ -50,7 +51,7 @@ function UsageBar({ percent, color, warn = false }: { percent: number; color: st
 
 /** Compact CPU / RAM totals across every running server, for the top bar. */
 export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; disk?: Disk }) {
-   if (!usage) return null;
+   if (!usage?.total) return null;
    const { total } = usage;
    const running = Object.keys(usage.instances).length;
    const memPct = total.host_memory ? (total.memory_used / total.host_memory) * 100 : 0;

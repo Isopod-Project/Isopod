@@ -34,7 +34,7 @@ interface ServerTileProps {
    onSelect: (e: MouseEvent) => void;
    onContextMenu: (e: MouseEvent) => void;
    /** The same menu from a button, for keyboards and touch */
-   onOpenMenu: (e: MouseEvent) => void;
+   onOpenMenu?: (e: MouseEvent) => void;
    menuOpen: boolean;
 }
 
@@ -106,7 +106,7 @@ export function ServerTile({ name, iconUrl, selected, picked, status, connection
             <Check className="w-3.5 h-3.5" />
          </span>
       )}
-      <button
+      {onOpenMenu && <button
          type="button"
          onClick={onOpenMenu}
          title="Actions"
@@ -116,7 +116,7 @@ export function ServerTile({ name, iconUrl, selected, picked, status, connection
          className="absolute top-1 right-1 p-1 pointer-coarse:p-3 rounded text-faint hover:text-strong hover:bg-hover transition-colors"
       >
          <MoreVertical className="w-4 h-4" />
-      </button>
+      </button>}
       </div>
    );
 }

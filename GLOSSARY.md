@@ -23,3 +23,16 @@ A directory on disk, such as `mods` or the one a server is in. Never a group.
 
 The archive a CurseForge modpack's author publishes for servers, next to the **client pack** that players install.
 _Avoid_: server files, server version
+
+## User
+
+Someone who can log in to the dashboard, set up under **Settings → Users**. The people who play on a server are **players**, also in its User Management tab.
+_Avoid_: member, account (for the person)
+
+**Owner**: the admin who set Isopod up. Nobody else can change or delete that login.
+
+## Role
+
+What kind of user someone is: **Admin** (everything), **Operator** (chosen permissions on chosen servers) or **Viewer** (only looks). A Minecraft operator is something else: a player with `/op` on one server. Write "Minecraft operator" where both could be meant.
+
+**Permission**: one of the things an Operator can be allowed on a server, such as **Start and stop**.

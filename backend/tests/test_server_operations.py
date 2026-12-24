@@ -116,7 +116,7 @@ class ResponsiveTests(ServerCase):
         client_class = httpx.AsyncClient
         with mock.patch.object(server_operations, "run", side_effect=slow_up), \
                 mock.patch.object(httpx, "AsyncClient", side_effect=lambda **kw: client_class(**{"transport": catalog, **kw})), \
-                mock.patch.object(main.auth_store, "username_for", return_value="admin"):
+                mock.patch.object(main.auth_store, "user_for", return_value=main.access.ISOPOD):
             ports = asyncio.run(scenario())
         self.assertEqual(ports.json()["port"], 25566)
         self.assertEqual(server_operations.reserved_ports(), set())

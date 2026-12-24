@@ -1,6 +1,6 @@
 """Dashboard login (#143).
 
-One admin account, created on first run through the dashboard. The password is stored as an
+The first admin account, the owner, is created on first run through the dashboard. The password is stored as an
 argon2 hash and sessions as SHA-256 hashes of random tokens, in .isopod_auth.json under
 SERVERS_DIR. Every /api route and WebSocket needs a session cookie except the few in
 PUBLIC_PATHS. Deleting the file puts Isopod back into first-run setup.
@@ -9,6 +9,10 @@ First-run setup needs a one-time setup code (#228). While there's no admin, Isop
 code in .isopod_setup_code next to the credentials file and prints it in the container log, so
 only someone who can read the host's files or `docker logs` can create the admin. No API route
 returns it. Creating the admin deletes the file.
+
+Admins can add more users (#64). They're under "users" in the same file, each with a password, sessions and
+devices of their own, so an older Isopod that doesn't know them only lets the owner in. A new user gets an
+invite link and chooses the password themselves. What they may do is in backend/access.py.
 
 Scripts can use API tokens instead (#68), sent as `Authorization: Bearer isopod_...`. A token only
 opens the endpoints in TOKEN_ROUTES that its scopes allow, never anything else.
@@ -22,14 +26,14 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import security
+from . import access, security
 
 SESSION_COOKIE = "isopod_session"
 SESSION_TTL = 30 * 24 * 3600
@@ -97,7 +101,15 @@ TOKEN_ROUTES: Dict[str, List[Tuple[str, "re.Pattern[str]"]]] = {
 }
 SCOPE_NAMES = {"read": "Read status", "control": "Start and stop", "command": "Run commands"}
 
-PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
+PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout",
+                "/api/auth/invite", "/api/auth/invite/accept"}
+
+# Users besides the owner (#64)
+OWNER = "owner"
+MAX_USERS = 50
+INVITE_TTL = 7 * 24 * 3600
+USER_KEYS = ("id", "username", "password_hash", "password_version", "role", "access", "created",
+             "sessions", "devices", "session_info", "invite")
 
 _hasher = PasswordHasher()
 
@@ -114,6 +126,10 @@ LOCKED_SHARED = (
 LOCKED_KNOWN = "Too many failed logins from this browser. Try again in a few minutes."
 LOGIN_BUSY = "Too many login attempts are in progress. Try again in a moment."
 CREDENTIALS_TOO_LONG = "Username or password is too long."
+USERNAME_RULE = "Username can use letters, numbers, '.', '_' and '-' (up to 32)."
+NOT_ALLOWED = "You don't have permission to do this. An admin of this Isopod can change that."
+INVITE_GONE = "This link isn't valid anymore. Ask an admin of this Isopod for a new one."
+USER_GONE = "This user doesn't exist anymore."
 WRONG_SETUP_CODE = (
     "Wrong setup code. Run docker logs isopod on the machine running Isopod, "
     "or open .isopod_setup_code in Isopod's servers folder."
@@ -160,6 +176,27 @@ def _valid_api_tokens(tokens) -> dict:
     if not isinstance(tokens, dict):
         return {}
     return {token: {key: entry.get(key) for key in API_TOKEN_KEYS} for token, entry in tokens.items() if valid(entry)}
+
+
+def _valid_users(users) -> dict:
+    """The users besides the owner by their IDs, without damaged ones, who then can't log in."""
+    def expiries(value):
+        return isinstance(value, dict) and all(_is_number(expires) for expires in value.values())
+
+    def valid(user_id, entry):
+        invite = entry.get("invite") if isinstance(entry, dict) else None
+        return (isinstance(entry, dict) and re.fullmatch(r"[0-9a-f]{16}", user_id)
+                and isinstance(entry.get("username"), str) and USERNAME_RE.fullmatch(entry["username"])
+                and (entry.get("password_hash") is None or isinstance(entry["password_hash"], str))
+                and isinstance(entry.get("password_version"), int) and entry.get("role") in access.ROLES
+                and _is_number(entry.get("created")) and expiries(entry.get("sessions")) and expiries(entry.get("devices"))
+                and (invite is None or isinstance(invite, dict) and isinstance(invite.get("hash"), str) and _is_number(invite.get("expires"))))
+    if not isinstance(users, dict):
+        return {}
+    return {user_id: {**{key: entry.get(key) for key in USER_KEYS}, "id": user_id,
+                      "access": access.clean_access(entry.get("access"), strict=False),
+                      "session_info": _valid_session_info(entry.get("session_info"), entry["sessions"])}
+            for user_id, entry in users.items() if valid(user_id, entry)}
 
 
 def scope_for(method: str, path: str) -> Optional[str]:
@@ -224,6 +261,7 @@ class AuthStore:
             # nothing here until they're next used, and older versions ignore it.
             data["session_info"] = _valid_session_info(data.get("session_info"), data["sessions"])
             data["api_tokens"] = _valid_api_tokens(data.get("api_tokens"))
+            data["users"] = _valid_users(data.get("users"))
             return data
         except (OSError, ValueError, AttributeError) as e:
             raise AuthStoreError(f"Can't read {self.path}: {e}") from e
@@ -244,10 +282,10 @@ class AuthStore:
         setup can never replace the first admin.
         """
         if len(username) > MAX_USERNAME_LENGTH:
-            raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
+            raise HTTPException(status_code=400, detail=USERNAME_RULE)
         username = username.strip()
         if not USERNAME_RE.match(username):
-            raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
+            raise HTTPException(status_code=400, detail=USERNAME_RULE)
         _validate_new_password(password)
         with self._setup_lock:
             with self._lock:
@@ -422,7 +460,11 @@ class AuthStore:
                 raise HTTPException(status_code=409, detail="Isopod isn't set up yet.")
             now = time.time()
             self._prune_failed_locked(now)
-            known_device = bool(device) and self._device_valid(data, device)
+            # A name nobody has goes on like the owner's, so that nothing gives away which names there are
+            account_id = self._find_user(data, username)
+            account = self._account(data, account_id or OWNER)
+            # Only on the browser's own account. On another's, a user could guess its password with a counter of their own.
+            known_device = bool(device) and self._device_valid(account, device)
             key = "device:" + _token_hash(device) if known_device else "addr:" + client_key
             tracking_key = self._tracking_key_locked(key, known_device)
             recent = self._failed_list_locked(tracking_key)
@@ -442,17 +484,13 @@ class AuthStore:
                     headers={"Retry-After": "1"},
                 )
             self._in_flight[tracking_key] = in_flight + 1
-            expected_username = data["username"]
-            expected_hash = data["password_hash"]
-            expected_version = int(data.get("password_version", 0))
+            expected_hash = account["password_hash"]
+            expected_version = int(account.get("password_version", 0))
 
         released_in_flight = False
         try:
             for attempt in range(2):
-                ok = secrets.compare_digest(
-                    username.lower().encode("utf-8"),
-                    expected_username.lower().encode("utf-8"),
-                )
+                ok = account_id is not None
                 rehashed: Optional[str] = None
                 try:
                     # Verify even on a wrong username so both cases take the same time
@@ -470,30 +508,32 @@ class AuthStore:
                         raise HTTPException(status_code=409, detail="Isopod isn't set up yet.")
                     # A concurrent password change bumps password_version and revokes all prior
                     # credentials, so an in-flight login must never mint a session after it.
-                    current_version = int(data.get("password_version", 0))
-                    if current_version != expected_version or data["username"] != expected_username:
+                    account = self._account(data, account_id or OWNER)
+                    if (account is None or int(account.get("password_version", 0)) != expected_version
+                            or self._find_user(data, username) != account_id):
                         raise HTTPException(status_code=401, detail="Wrong username or password.")
-                    if ok and data["password_hash"] != expected_hash:
+                    if ok and account["password_hash"] != expected_hash:
                         # A concurrent valid login transparently rehashed the same password.
                         # Safely reverify once against the new hash outside the lock while keeping
                         # the same admission and in-flight bounds (#227).
                         if attempt == 0:
-                            expected_hash = data["password_hash"]
+                            expected_hash = account["password_hash"]
                             continue
                         raise HTTPException(status_code=401, detail="Wrong username or password.")
                     if not ok:
                         self._record_failure_locked(tracking_key, key, known_device, now)
                         raise HTTPException(status_code=401, detail="Wrong username or password.")
                     # Only this counter resets: a correct login mustn't clear an attacker's failures
-                    # on the shared address counter or overflow bucket.
-                    if tracking_key != OVERFLOW_FAILED_KEY:
+                    # on the shared address counter or overflow bucket. Nor may a user who isn't an admin
+                    # clear that one, or they could go on guessing an admin's password by logging in in between.
+                    if tracking_key != OVERFLOW_FAILED_KEY and (known_device or account.get("role", "admin") == "admin"):
                         self._failed.pop(tracking_key, None)
                     if rehashed is not None:
-                        data["password_hash"] = rehashed
-                    token = self._new_session(data, user_agent)
-                    device_still_valid = bool(device) and self._device_valid(data, device)
+                        account["password_hash"] = rehashed
+                    token = self._new_session(account, user_agent)
+                    device_still_valid = bool(device) and self._device_valid(account, device)
                     if not device_still_valid:
-                        device = self._new_device(data)
+                        device = self._new_device(account)
                     self._save(data)
                     self._release_in_flight_locked(tracking_key)
                     released_in_flight = True
@@ -514,18 +554,15 @@ class AuthStore:
             raise HTTPException(status_code=400, detail="Current password is wrong.")
 
         with self._lock:
-            data = self._load()
-            if data is None or not self._session_valid(data, token):
-                raise HTTPException(status_code=401, detail="Not logged in.")
+            _, account_id, account = self._load_for(token)
             if not self._password_change_slots.acquire(blocking=False):
                 raise HTTPException(
                     status_code=429,
                     detail=LOGIN_BUSY,
                     headers={"Retry-After": "1"},
                 )
-            expected_username = data["username"]
-            expected_hash = data["password_hash"]
-            expected_version = int(data.get("password_version", 0))
+            expected_hash = account["password_hash"]
+            expected_version = int(account.get("password_version", 0))
 
         try:
             try:
@@ -537,22 +574,14 @@ class AuthStore:
             self._password_change_slots.release()
 
         with self._lock:
-            data = self._load()
-            if (
-                data is None
-                or not self._session_valid(data, token)
-                or int(data.get("password_version", 0)) != expected_version
-                or data["username"] != expected_username
-            ):
+            data, current_id, account = self._load_for(token)
+            if current_id != account_id or int(account.get("password_version", 0)) != expected_version:
                 raise HTTPException(status_code=401, detail="Not logged in.")
-            data["password_hash"] = new_hash
-            data["password_version"] = expected_version + 1
-            data["sessions"] = {}
-            data["devices"] = {}
-            for key in [k for k in self._failed if k.startswith("device:")]:
-                del self._failed[key]
-            new_token = self._new_session(data, user_agent)
-            device = self._new_device(data)
+            for device in account["devices"]:
+                self._failed.pop("device:" + device, None)
+            self._set_password(account, new_hash)
+            new_token = self._new_session(account, user_agent)
+            device = self._new_device(account)
             self._save(data)
             return new_token, device
 
@@ -561,18 +590,24 @@ class AuthStore:
             return
         with self._lock:
             data = self._load()
-            if data and data["sessions"].pop(_token_hash(token), None) is not None:
-                data["session_info"].pop(_token_hash(token), None)
+            _, account = self._logged_in(data, token, expired=True)
+            if data is not None and account is not None:
+                del account["sessions"][_token_hash(token)]
+                account["session_info"].pop(_token_hash(token), None)
                 self._save(data)
 
-    def username_for(self, token: Optional[str]) -> Optional[str]:
+    def user_for(self, token: Optional[str]) -> Optional[access.User]:
+        """Who is logged in with this session token, with what they may do right now."""
         if not token or len(token) > MAX_TOKEN_LENGTH:
             return None
         with self._lock:
-            data = self._load()
-            if data is None or not self._session_valid(data, token):
+            account_id, account = self._logged_in(self._load(), token)
+            if account is None:
                 return None
-            return data["username"]
+            if account_id == OWNER:
+                return access.User(OWNER, account["username"], "admin")
+            return access.User(account_id, account["username"], account["role"],
+                               {server: tuple(granted) for server, granted in account["access"].items()})
 
     def use_is_due(self, token: str) -> bool:
         """Whether note_use should be called for this valid token. Says yes once per LAST_USED_SECONDS."""
@@ -590,10 +625,11 @@ class AuthStore:
         try:
             with self._lock:
                 data = self._load()
-                if data is None or not self._session_valid(data, token):
+                _, account = self._logged_in(data, token)
+                if data is None or account is None:
                     return
-                info = data["session_info"].get(session) or self._old_session_info(data, session)
-                data["session_info"][session] = {**info, "device": info["device"] or device_name(user_agent), "last_used": time.time()}
+                info = account["session_info"].get(session) or self._old_session_info(account, session)
+                account["session_info"][session] = {**info, "device": info["device"] or device_name(user_agent), "last_used": time.time()}
                 self._save(data)
         except (OSError, AuthStoreError) as e:
             # A full disk mustn't lock anyone out
@@ -608,17 +644,15 @@ class AuthStore:
         """The active logins, the one with this token first, then the latest used. Never their tokens or hashes."""
         current = _token_hash(token)
         with self._lock:
-            data = self._load()
-            if data is None or not self._session_valid(data, token):
-                raise HTTPException(status_code=401, detail="Not logged in.")
-            active = [s for s, expires in data["sessions"].items() if expires > time.time()]
-            missing = [s for s in active if s not in data["session_info"]]
+            data, _, account = self._load_for(token)
+            active = [s for s, expires in account["sessions"].items() if expires > time.time()]
+            missing = [s for s in active if s not in account["session_info"]]
             for session in missing:
-                data["session_info"][session] = self._old_session_info(data, session)
+                account["session_info"][session] = self._old_session_info(account, session)
             if missing:
                 # Saved, or the ids would be others by the time one is signed out
                 self._save(data)
-            listed = [{**data["session_info"][s], "current": s == current} for s in active]
+            listed = [{**account["session_info"][s], "current": s == current} for s in active]
         listed.sort(key=lambda s: (s["current"], s["last_used"] or s["created"]), reverse=True)
         return [{**s, "device": s["device"] or UNKNOWN_DEVICE} for s in listed]
 
@@ -626,16 +660,14 @@ class AuthStore:
         """Sign out the login with this id, or every login but the one with this token. Returns how many there were."""
         current = _token_hash(token)
         with self._lock:
-            data = self._load()
-            if data is None or not self._session_valid(data, token):
-                raise HTTPException(status_code=401, detail="Not logged in.")
+            data, _, account = self._load_for(token)
             if session_id is None:
-                ended = [s for s in data["sessions"] if s != current]
+                ended = [s for s in account["sessions"] if s != current]
             else:
-                ended = [s for s, info in data["session_info"].items() if info["id"] == session_id and s in data["sessions"]]
+                ended = [s for s, info in account["session_info"].items() if info["id"] == session_id and s in account["sessions"]]
             for session in ended:
-                del data["sessions"][session]
-                data["session_info"].pop(session, None)
+                del account["sessions"][session]
+                account["session_info"].pop(session, None)
             if ended:
                 self._save(data)
             return len(ended)
@@ -643,7 +675,7 @@ class AuthStore:
     def list_api_tokens(self, session: str) -> List[dict]:
         """The API tokens, newest first. Never the tokens themselves or their hashes."""
         with self._lock:
-            return sorted(self._load_for(session)["api_tokens"].values(), key=lambda t: t["created"], reverse=True)
+            return sorted(self._load_for_admin(session)[0]["api_tokens"].values(), key=lambda t: t["created"], reverse=True)
 
     def create_api_token(self, session: str, name: str, scopes: List[str]) -> Tuple[str, dict]:
         """Make a token and return it with its entry. This is the only time the token itself is known."""
@@ -653,7 +685,7 @@ class AuthStore:
         if not scopes or any(scope not in TOKEN_ROUTES for scope in scopes):
             raise HTTPException(status_code=400, detail="Choose what the token can do.")
         with self._lock:
-            data = self._load_for(session)
+            data, _ = self._load_for_admin(session)
             tokens = data["api_tokens"]
             if any(t["name"].casefold() == name.casefold() for t in tokens.values()):
                 raise HTTPException(status_code=409, detail="There's already a token with this name.")
@@ -669,7 +701,7 @@ class AuthStore:
     def revoke_api_token(self, session: str, token_id: str) -> bool:
         """Returns whether there was a token with this id."""
         with self._lock:
-            data = self._load_for(session)
+            data, _ = self._load_for_admin(session)
             kept = {h: t for h, t in data["api_tokens"].items() if t["id"] != token_id}
             if len(kept) == len(data["api_tokens"]):
                 return False
@@ -699,12 +731,180 @@ class AuthStore:
             # A full disk mustn't stop anyone's scripts
             print(f"Auth: couldn't save an API token's last use: {e}")
 
-    def _load_for(self, session: str) -> dict:
-        """What's saved, for someone who is logged in. Caller holds the lock."""
+    def _load_for(self, session: str) -> Tuple[dict, str, dict]:
+        """What's saved, and the ID and account of who is logged in. Caller holds the lock."""
         data = self._load()
-        if data is None or not self._session_valid(data, session):
+        account_id, account = self._logged_in(data, session)
+        if data is None or account is None:
             raise HTTPException(status_code=401, detail="Not logged in.")
-        return data
+        return data, account_id, account
+
+    def _load_for_admin(self, session: str) -> Tuple[dict, str]:
+        """What's saved, and the ID of the admin who is logged in. The middleware checks this too."""
+        data, account_id, account = self._load_for(session)
+        if account_id != OWNER and account["role"] != "admin":
+            raise HTTPException(status_code=403, detail=NOT_ALLOWED)
+        return data, account_id
+
+    @staticmethod
+    def _account(data: dict, account_id: str) -> Optional[dict]:
+        """The owner's account is the file's top level, as it was before there were others. They all have the same keys."""
+        return data if account_id == OWNER else data["users"].get(account_id)
+
+    @staticmethod
+    def _find_user(data: dict, username: str) -> Optional[str]:
+        """The ID of who logs in with this name. Not someone who hasn't chosen a password yet."""
+        if username.lower() == data["username"].lower():
+            return OWNER
+        return next((i for i, u in data["users"].items() if u["username"].lower() == username.lower() and u["password_hash"]), None)
+
+    @classmethod
+    def _logged_in(cls, data: Optional[dict], token: str, *, expired: bool = False) -> Tuple[str, Optional[dict]]:
+        """The ID and account a session token is for. With `expired` also if it has expired."""
+        for account_id in (OWNER, *data["users"]) if data else ():
+            account = cls._account(data, account_id)
+            if cls._session_valid(account, token) or expired and _token_hash(token) in account["sessions"]:
+                return account_id, account
+        return "", None
+
+    @staticmethod
+    def _set_password(account: dict, password_hash: Optional[str]) -> None:
+        """Set or remove a password. Either way every session ends, and logins that are being checked fail."""
+        account["password_hash"] = password_hash
+        account["password_version"] = int(account.get("password_version", 0)) + 1
+        account["sessions"], account["devices"], account["session_info"] = {}, {}, {}
+
+    def list_users(self, session: str) -> List[dict]:
+        """Everyone who can log in or was invited, the owner first. Never passwords, sessions or invite codes."""
+        with self._lock:
+            data, own_id = self._load_for_admin(session)
+            return [self._shown_user(self._account(data, i), i, own_id) for i in (OWNER, *sorted(data["users"], key=lambda i: data["users"][i]["created"]))]
+
+    @staticmethod
+    def _shown_user(account: dict, account_id: str, own_id: str) -> dict:
+        invite = None if account_id == OWNER else account["invite"]
+        used = [info["last_used"] for info in account["session_info"].values() if info["last_used"]]
+        owner = account_id == OWNER
+        return {"id": account_id, "username": account["username"], "owner": owner, "you": account_id == own_id,
+                "role": "admin" if owner else account["role"], "access": {} if owner else account["access"],
+                "invited": not account["password_hash"],
+                "invite_expires": invite["expires"] if invite and invite["expires"] > time.time() else None,
+                "last_used": max(used, default=None)}
+
+    def add_user(self, session: str, username: str, role: str, granted: dict) -> Tuple[str, dict]:
+        """Add a user and return the code for their invite link with their entry. This is the only time the code is known."""
+        username = username.strip()
+        if not USERNAME_RE.fullmatch(username):
+            raise HTTPException(status_code=400, detail=USERNAME_RULE)
+        role, granted = _checked_access(role, granted)
+        with self._lock:
+            data, own_id = self._load_for_admin(session)
+            if any(username.lower() == u["username"].lower() for u in (data, *data["users"].values())):
+                raise HTTPException(status_code=409, detail="There's already a user with this name.")
+            if len(data["users"]) >= MAX_USERS:
+                raise HTTPException(status_code=409, detail=f"There can be at most {MAX_USERS} users besides the owner.")
+            user_id = secrets.token_hex(8)
+            user = {"id": user_id, "username": username, "password_hash": None, "password_version": 0, "role": role, "access": granted,
+                    "created": time.time(), "sessions": {}, "devices": {}, "session_info": {}, "invite": None}
+            data["users"][user_id] = user
+            code = self._new_invite(user)
+            self._save(data)
+            return code, self._shown_user(user, user_id, own_id)
+
+    def change_user(self, session: str, user_id: str, role: str, granted: dict) -> dict:
+        """Give a user another role or other permissions. They count from the user's next request on."""
+        role, granted = _checked_access(role, granted)
+        with self._lock:
+            data, own_id, user = self._load_other(session, user_id)
+            user["role"], user["access"] = role, granted
+            self._save(data)
+            return self._shown_user(user, user_id, own_id)
+
+    def reset_user(self, session: str, user_id: str) -> Tuple[str, dict]:
+        """Log a user out everywhere, forget their password and return the code for a new invite link."""
+        with self._lock:
+            data, own_id, user = self._load_other(session, user_id)
+            self._set_password(user, None)
+            code = self._new_invite(user)
+            self._save(data)
+            return code, self._shown_user(user, user_id, own_id)
+
+    def remove_user(self, session: str, user_id: str) -> None:
+        with self._lock:
+            data, _, _ = self._load_other(session, user_id)
+            del data["users"][user_id]
+            self._save(data)
+
+    def _load_other(self, session: str, user_id: str) -> Tuple[dict, str, dict]:
+        """For changing another user: what's saved, the admin's own ID and that user's account. Caller holds the lock."""
+        data, own_id = self._load_for_admin(session)
+        if user_id == OWNER:
+            raise HTTPException(status_code=403, detail="The owner's account can't be changed here.")
+        if user_id == own_id:
+            raise HTTPException(status_code=403, detail="You can't change your own access. Another admin can.")
+        user = data["users"].get(user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail=USER_GONE)
+        return data, own_id, user
+
+    @staticmethod
+    def _new_invite(user: dict) -> str:
+        code = secrets.token_urlsafe(32)
+        user["invite"] = {"hash": _token_hash(code), "expires": time.time() + INVITE_TTL}
+        return code
+
+    @staticmethod
+    def _invited(data: Optional[dict], code: str) -> dict:
+        """The account an invite code is for."""
+        if data and code and len(code) <= MAX_TOKEN_LENGTH:
+            for user in data["users"].values():
+                invite = user["invite"]
+                if invite and invite["hash"] == _token_hash(code) and invite["expires"] > time.time():
+                    return user
+        raise HTTPException(status_code=404, detail=INVITE_GONE)
+
+    def invited_name(self, code: str) -> str:
+        """The username an invite code is for."""
+        with self._lock:
+            return self._invited(self._load(), code)["username"]
+
+    def accept_invite(self, code: str, password: str, user_agent: Optional[str] = None) -> Tuple[str, str]:
+        """Set an invited user's password and return (session token, device token). The code is used up."""
+        _validate_new_password(password)
+        self.invited_name(code)
+        if not self._password_change_slots.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail=LOGIN_BUSY, headers={"Retry-After": "1"})
+        try:
+            password_hash = _hasher.hash(password)
+        finally:
+            self._password_change_slots.release()
+        with self._lock:
+            data = self._load()
+            user = self._invited(data, code)
+            self._set_password(user, password_hash)
+            user["invite"] = None
+            token, device = self._new_session(user, user_agent), self._new_device(user)
+            self._save(data)
+            return token, device
+
+    def forget_server(self, server: str) -> None:
+        """Take away what users may do with a server, once it's gone or before a new one gets its ID."""
+        self._change_access(lambda granted: granted.pop(server, None) is not None)
+
+    def rename_server(self, old: str, new: str) -> None:
+        """Let users keep their access to a server that got another ID."""
+        def rename(granted: dict) -> bool:
+            stale, moved = granted.pop(new, None), granted.pop(old, None)
+            if moved is not None:
+                granted[new] = moved
+            return stale is not None or moved is not None
+        self._change_access(rename)
+
+    def _change_access(self, change: Callable[[dict], bool]) -> None:
+        with self._lock:
+            data = self._load()
+            if data and any([change(user["access"]) for user in data["users"].values()]):
+                self._save(data)
 
     @staticmethod
     def _session_valid(data: dict, token: str) -> bool:
@@ -755,9 +955,10 @@ def _bearer(scope) -> Optional[str]:
 
 
 class AuthMiddleware:
-    """Returns 401 for /api requests and WebSockets without a valid session or API token, and 403 for what the token can't do.
+    """Returns 401 for /api requests and WebSockets without a valid session or API token, and 403 for what the user or token can't do.
 
-    A request's `state.still_allowed()` tells a long answer whether that login or token has ended since."""
+    `access.current_user()` then says who a request is from, and its `state.still_allowed()` tells a long
+    answer whether that login or token has ended since, or may not get it anymore."""
 
     def __init__(self, app, store: AuthStore):
         self.app = app
@@ -766,8 +967,8 @@ class AuthMiddleware:
         # Its own threads, so slow work elsewhere can't hold up every request.
         self._threads = ThreadPoolExecutor(4, thread_name_prefix="auth")
 
-    def _user(self, token: Optional[str], user_agent: str) -> Optional[str]:
-        user = self.store.username_for(token)
+    def _user(self, token: Optional[str], user_agent: str) -> Optional[access.User]:
+        user = self.store.user_for(token)
         if user is not None and token and self.store.use_is_due(token):
             self.store.note_use(token, user_agent)
         return user
@@ -784,6 +985,12 @@ class AuthMiddleware:
             self.store.note_api_token_use(token)
         return None
 
+    def _still_allowed(self, token: Optional[str], cookie: Optional[str], method: str, path: str) -> bool:
+        if token is not None:
+            return self.store.api_token(token) is not None
+        user = self.store.user_for(cookie)
+        return user is not None and access.allowed(user, method, path)
+
     async def _in_thread(self, check, *args):
         return await asyncio.get_running_loop().run_in_executor(self._threads, check, *args)
 
@@ -794,21 +1001,25 @@ class AuthMiddleware:
             preflight = scope["type"] == "http" and scope.get("method") == "OPTIONS"
             if is_api and path not in PUBLIC_PATHS and not preflight:
                 token, cookie = _bearer(scope), _cookie(scope)
+                # No endpoint is a WebSocket, so only an admin gets that far
+                method = scope["method"] if scope["type"] == "http" else ""
+                user: Optional[access.User] = access.ISOPOD
                 try:
                     if token is not None:
                         # The token alone decides, also in a browser that's logged in
-                        needed = scope_for(scope["method"], path) if scope["type"] == "http" else None
+                        needed = scope_for(method, path) if method else None
                         refused = await self._in_thread(self._refuse_token, token, needed)
                     else:
                         user = await self._in_thread(self._user, cookie, security.header(scope, b"user-agent") or "")
-                        refused = (401, "Not logged in.") if user is None else None
+                        refused = ((401, "Not logged in.") if user is None
+                                   else None if access.allowed(user, method, path) else (403, NOT_ALLOWED))
                 except AuthStoreError:
                     refused = 503, UNREADABLE
-                if refused:
+                if refused or user is None:
                     await security.deny(scope, receive, send, *refused)
                     return
-                scope.setdefault("state", {})["still_allowed"] = lambda: (
-                    self.store.username_for(cookie) if token is None else self.store.api_token(token)) is not None
+                access.set_current_user(user)
+                scope.setdefault("state", {})["still_allowed"] = lambda: self._still_allowed(token, cookie, method, path)
         await self.app(scope, receive, send)
 
 
@@ -829,6 +1040,37 @@ class PasswordChange(BaseModel):
 class NewApiToken(BaseModel):
     name: str
     scopes: List[str]
+
+
+class UserAccess(BaseModel):
+    role: str
+    access: Dict[str, List[str]] = Field(default_factory=dict)
+
+
+class NewUser(UserAccess):
+    username: str
+
+
+class InviteCode(BaseModel):
+    code: str
+
+
+class AcceptInvite(InviteCode):
+    password: str
+
+
+def _checked_access(role: str, granted: dict) -> Tuple[str, dict]:
+    """A role and the access that goes with it, or a 400."""
+    if role not in access.ROLES:
+        raise HTTPException(status_code=400, detail="Choose a role.")
+    if role == "admin":
+        return role, {}
+    clean = access.clean_access(granted, strict=True)
+    if clean is None:
+        raise HTTPException(status_code=400, detail="These servers or permissions aren't valid.")
+    if not clean:
+        raise HTTPException(status_code=400, detail="Choose at least one server.")
+    return role, {server: permissions if role == "operator" else [] for server, permissions in clean.items()}
 
 
 def _validate_new_password(password: str) -> None:
@@ -861,16 +1103,18 @@ def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIR
     def status(request: Request):
         # setup_code() also makes the code again after the credentials file is deleted (recovery)
         setup_done = store.setup_code() is None
-        user = store.username_for(request.cookies.get(SESSION_COOKIE)) if setup_done else None
-        return {"setup_required": not setup_done, "authenticated": user is not None, "username": user}
+        user = store.user_for(request.cookies.get(SESSION_COOKIE)) if setup_done else None
+        # The role and access are for showing only what the user can do. The middleware is what checks them.
+        return {"setup_required": not setup_done, "authenticated": user is not None, "username": user and user.username,
+                **({"role": user.role, "access": user.access} if user else {})}
 
     @router.post("/setup")
     def setup(creds: SetupRequest, request: Request, response: Response):
         if len(creds.username) > MAX_USERNAME_LENGTH:
-            raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
+            raise HTTPException(status_code=400, detail=USERNAME_RULE)
         username = creds.username.strip()
         if not USERNAME_RE.match(username):
-            raise HTTPException(status_code=400, detail="Username can use letters, numbers, '.', '_' and '-' (up to 32).")
+            raise HTTPException(status_code=400, detail=USERNAME_RULE)
         _validate_new_password(creds.password)
         _set_session_cookie(request, response, store.setup(username, creds.password, creds.setup_code, request.headers.get("user-agent")), public_origin)
         return {"username": username}
@@ -881,7 +1125,8 @@ def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIR
         tokens = store.login(creds.username, creds.password, client, request.cookies.get(DEVICE_COOKIE),
                              request.headers.get("user-agent"))
         _set_session_cookie(request, response, tokens, public_origin)
-        return {"username": store.username_for(tokens[0])}
+        user = store.user_for(tokens[0])
+        return {"username": user and user.username}
 
     @router.post("/logout")
     def logout(request: Request, response: Response):
@@ -926,6 +1171,40 @@ def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIR
     def revoke_api_token(token_id: str, request: Request):
         if not store.revoke_api_token(request.cookies.get(SESSION_COOKIE) or "", token_id):
             raise HTTPException(status_code=404, detail="This token has already been revoked.")
+        return {"ok": True}
+
+    @router.get("/users")
+    def users(request: Request):
+        return store.list_users(request.cookies.get(SESSION_COOKIE) or "")
+
+    @router.post("/users")
+    def add_user(new: NewUser, request: Request):
+        code, user = store.add_user(request.cookies.get(SESSION_COOKIE) or "", new.username, new.role, new.access)
+        return {**user, "code": code}
+
+    @router.put("/users/{user_id}")
+    def change_user(user_id: str, change: UserAccess, request: Request):
+        return store.change_user(request.cookies.get(SESSION_COOKIE) or "", user_id, change.role, change.access)
+
+    @router.post("/users/{user_id}/reset")
+    def reset_user(user_id: str, request: Request):
+        code, user = store.reset_user(request.cookies.get(SESSION_COOKIE) or "", user_id)
+        return {**user, "code": code}
+
+    @router.delete("/users/{user_id}")
+    def remove_user(user_id: str, request: Request):
+        store.remove_user(request.cookies.get(SESSION_COOKIE) or "", user_id)
+        return {"ok": True}
+
+    # A POST, so that the code isn't in an address that a proxy writes down
+    @router.post("/invite")
+    def invite(invited: InviteCode):
+        return {"username": store.invited_name(invited.code)}
+
+    @router.post("/invite/accept")
+    def accept_invite(accepted: AcceptInvite, request: Request, response: Response):
+        tokens = store.accept_invite(accepted.code, accepted.password, request.headers.get("user-agent"))
+        _set_session_cookie(request, response, tokens, public_origin)
         return {"ok": True}
 
     return router

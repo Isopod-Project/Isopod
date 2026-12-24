@@ -58,7 +58,7 @@ from .published_files import MismatchError, PublishedFile
 from . import console_stream
 from . import security
 from . import autopause
-from . import auth
+from . import access, auth
 from . import tours
 from .public_address import PublicAddress
 from . import trash
@@ -307,6 +307,13 @@ def instance_dir(slug: str) -> Optional[str]:
         return None
     return path
 
+def forget_server_access(slug: str) -> None:
+    """A new server mustn't be open to whoever had access to an earlier one with its ID (#64)."""
+    try:
+        auth_store.forget_server(slug)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Couldn't save who may use the server: {e.strerror or e}.") from e
+
 def new_instance_dir(name: str) -> Tuple[str, str]:
     """A free slug and folder for a new instance called name, adding -1, -2... on collisions."""
     base_slug = generate_slug(name)
@@ -317,6 +324,7 @@ def new_instance_dir(name: str) -> Tuple[str, str]:
         if path is None:
             raise HTTPException(status_code=400, detail="Instance name needs at least one letter or number")
         if not os.path.exists(path):
+            forget_server_access(slug)
             return slug, path
         slug = f"{base_slug}-{counter}"
         counter += 1
@@ -523,6 +531,12 @@ def one_player_change_at_a_time(handler):
     return wrapper
 
 @app.get("/api/instances", response_model=List[Instance])
+def get_instances():
+    """The servers the user may see."""
+    user = access.current_user()
+    found = [inst for inst in list_instances() if user.sees(inst.id)]
+    return found if user.is_admin else [inst.model_copy(update={"path": ""}) for inst in found]
+
 def list_instances():
     """List all valid instances in the SERVERS_DIR."""
     if not os.path.exists(SERVERS_DIR):
@@ -567,7 +581,12 @@ def get_instance_memory_setting(instance_path: str) -> Optional[str]:
 @app.get("/api/resources")
 async def get_resource_usage():
     """Live CPU and RAM usage per running instance, plus totals across all instances."""
-    return await shared_docker_check(read_resource_usage)
+    usage = await shared_docker_check(read_resource_usage)
+    user = access.current_user()
+    if user.is_admin:
+        return usage
+    # The totals and the memory warning are about every server
+    return {"instances": {server: used for server, used in usage["instances"].items() if user.sees(server)}}
 
 def read_resource_usage() -> dict:
     client = get_docker_client()
@@ -682,8 +701,9 @@ def suggest_instance_memory(instance_id: str):
 @app.get("/api/groups")
 def list_groups():
     groups = set(["No group"])
+    user = access.current_user()
     for entry in os.scandir(SERVERS_DIR):
-        if entry.is_dir():
+        if entry.is_dir() and user.sees(entry.name):
             meta = get_instance_meta(entry.path)
             groups.add(meta.get("group", "No group"))
     return sorted(list(groups))
@@ -3004,7 +3024,14 @@ def lan_address(value: Any) -> str:
                                                     "like minecraft.local, that other devices on your network can use. Leave out the port.")
     return address
 
+# What the dashboard needs of the settings to show servers. The rest is about new servers and Isopod itself.
+MEMBER_SETTINGS = ("language", "theme", "autoRefresh", "showSnapshots", "layout", "bedrockAddress", "lanAddress")
+
 @app.get("/api/settings")
+def shown_settings():
+    settings = get_settings()
+    return settings if access.current_user().is_admin else {key: settings[key] for key in MEMBER_SETTINGS}
+
 def get_settings():
     return {**DEFAULT_SETTINGS, **(state_files.read(get_settings_path()) or {})}
 
@@ -3768,6 +3795,7 @@ async def _create_instance(req):
         with _publishing:
             if os.path.exists(path):
                 raise HTTPException(status_code=400, detail="Instance with similar name already exists")
+            forget_server_access(slug)
             os.makedirs(path)
     await asyncio.to_thread(reserve_name)
     try:
@@ -4073,6 +4101,9 @@ def delete_instance(instance_id: str, permanent: bool = False):
             token = _delete_instance(instance_id, path, operation, permanent)
         finally:
             lock.release()
+    with contextlib.suppress(HTTPException, OSError):
+        # If this fails, it's done before another server gets the ID
+        auth_store.forget_server(os.path.basename(path))
     if permanent:
         try:
             trash.remove(SERVERS_DIR, token)
@@ -4266,7 +4297,11 @@ def _move_instance(old_path: str, new_path: str) -> None:
             # Renaming onto an empty folder works, and one can be a server that's being created
             if os.path.exists(new_path):
                 raise HTTPException(status_code=400, detail="Instance with that name already exists")
+            forget_server_access(os.path.basename(new_path))
             os.rename(old_path, new_path)
+        with contextlib.suppress(HTTPException, OSError):
+            # Without it they lose their access, which an admin can give back
+            auth_store.rename_server(os.path.basename(old_path), os.path.basename(new_path))
     except HTTPException:
         raise
     except Exception as e:
@@ -8397,15 +8432,35 @@ def get_global_file_content(path: str):
     """Get text content of a file in SERVERS_DIR."""
     return core_read_file(os.path.abspath(SERVERS_DIR), path)
 
+FILES_OUTSIDE_DATA = "Only admins can open files outside the server's data folder."
+
+def files_in(instance_id: str, *paths: str) -> Tuple[str, List[str]]:
+    """The folder that the user may work in, and these paths in the server's folder as paths in that one.
+    Everyone but admins stays in data, away from the Compose file, the metadata and the backups (#64)."""
+    base_path = get_instance_path(instance_id)
+    if access.current_user().is_admin:
+        return base_path, list(paths)
+    inside = [access.in_data(path) for path in paths]
+    if None in inside:
+        raise HTTPException(status_code=403, detail=FILES_OUTSIDE_DATA)
+    return os.path.join(base_path, access.DATA), inside
+
 @app.get("/api/instances/{instance_id}/files")
 def list_instance_files(instance_id: str, path: str = "."):
     """List files within an instance directory."""
-    return core_list_files(get_instance_path(instance_id), path)
+    base_path = get_instance_path(instance_id)
+    if not access.current_user().is_admin and os.path.normpath(path) == ".":
+        # Only the way into data
+        listed = core_list_files(base_path, ".")
+        return {**listed, "path": path, "items": [item for item in listed["items"] if item["name"] == access.DATA]}
+    folder, (inside,) = files_in(instance_id, path)
+    return {**core_list_files(folder, inside), "path": path}
 
 @app.get("/api/instances/{instance_id}/file/content")
 def get_file_content(instance_id: str, path: str):
     """Get text content of a file."""
-    return core_read_file(get_instance_path(instance_id), path)
+    folder, (inside,) = files_in(instance_id, path)
+    return core_read_file(folder, inside)
 
 class FileWriteRequest(BaseModel):
     path: str
@@ -8453,14 +8508,15 @@ def instance_is_running(instance_id: str) -> bool:
 def save_file_content(instance_id: str, req: FileWriteRequest):
     """Save an edited text file inside an instance (#89)."""
     base_path = os.path.realpath(get_instance_path(instance_id))
-    target = get_safe_target_path(base_path, req.path)
+    folder, (inside,) = files_in(instance_id, req.path)
+    target = get_safe_target_path(folder, inside)
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="That file doesn't exist anymore.")
     check_file_destination(base_path, target)
     if len(req.content.encode("utf-8")) > MAX_EDIT_BYTES:
         raise HTTPException(status_code=413, detail="File too large to save (Max 1MB)")
 
-    safe_files.write_text(target, req.content, root=base_path)
+    safe_files.write_text(target, req.content, root=os.path.realpath(folder))
 
     updates = {}
     if target == os.path.join(base_path, "data", "server.properties"):
@@ -8752,28 +8808,29 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
 # Instance file operations
 @app.post("/api/instances/{instance_id}/files/create")
 def instance_create_file(instance_id: str, req: FileCreateRequest):
-    base_path = get_instance_path(instance_id)
-    return core_create_file_or_dir(base_path, req)
+    folder, (path,) = files_in(instance_id, req.path)
+    return core_create_file_or_dir(folder, req.model_copy(update={"path": path}))
 
 @app.post("/api/instances/{instance_id}/files/rename")
 def instance_rename_file(instance_id: str, req: FileRenameRequest):
-    base_path = get_instance_path(instance_id)
-    return core_rename_file_or_dir(base_path, req)
+    folder, (path,) = files_in(instance_id, req.path)
+    return core_rename_file_or_dir(folder, req.model_copy(update={"path": path}))
 
 @app.post("/api/instances/{instance_id}/files/move")
 def instance_move_files(instance_id: str, req: FileMoveCopyRequest):
-    base_path = get_instance_path(instance_id)
-    return core_move_files(base_path, req)
+    folder, (destination, *sources) = files_in(instance_id, req.destination_dir, *req.source_paths)
+    return core_move_files(folder, req.model_copy(update={"destination_dir": destination, "source_paths": sources}))
 
 @app.post("/api/instances/{instance_id}/files/copy")
 def instance_copy_files(instance_id: str, req: FileMoveCopyRequest):
-    base_path = get_instance_path(instance_id)
-    return core_copy_files(base_path, req)
+    folder, (destination, *sources) = files_in(instance_id, req.destination_dir, *req.source_paths)
+    return core_copy_files(folder, req.model_copy(update={"destination_dir": destination, "source_paths": sources}))
 
 @app.post("/api/instances/{instance_id}/files/delete")
 def instance_delete_files(instance_id: str, req: FileDeleteRequest):
-    base_path = get_instance_path(instance_id)
-    return core_delete_files(base_path, req)
+    folder, paths = files_in(instance_id, *req.paths)
+    deleted = core_delete_files(folder, FileDeleteRequest(paths=paths))["deleted"]
+    return {"success": True, "deleted": [path for path, inside in zip(req.paths, paths) if inside in deleted]}
 
 @app.post("/api/instances/{instance_id}/files/upload")
 def instance_upload_files(
@@ -8782,8 +8839,8 @@ def instance_upload_files(
     path: str = Form("."),
     collision_strategy: str = Form("overwrite")
 ):
-    base_path = get_instance_path(instance_id)
-    return core_upload_files(base_path, files, path, collision_strategy)
+    folder, (path,) = files_in(instance_id, path)
+    return core_upload_files(folder, files, path, collision_strategy)
 
 @app.get("/api/instances/{instance_id}/files/download")
 def instance_download_files(
@@ -8792,8 +8849,12 @@ def instance_download_files(
     path: str = ".",
     paths: Annotated[Optional[List[str]], Query()] = None
 ):
-    base_path = get_instance_path(instance_id)
-    return core_download_files(base_path, background_tasks, path, paths)
+    if paths:
+        folder, paths = files_in(instance_id, *(p for p in paths if p.strip()))
+        # Or, with none left, it would be the whole folder
+        return core_download_files(folder, background_tasks, ".", paths or [""])
+    folder, (path,) = files_in(instance_id, path)
+    return core_download_files(folder, background_tasks, path)
 
 # Global file operations
 @app.post("/api/files/create")

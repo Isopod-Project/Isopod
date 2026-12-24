@@ -196,7 +196,33 @@ To change the password or log out, open **Settings → Account**. Passwords must
 
 After you first log in, a card in the bottom-left corner offers a short walkthrough of the dashboard. It highlights the main controls one at a time. Click **Skip** if you don't want it; you can run it any time from **Settings → General → Replay Walkthrough**. After an update that adds new dashboard controls, the same card offers a short **What's new** tour of them.
 
-**Forgot the password?** Delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected. API tokens stop working, so make new ones.
+**Forgot the password?** If you were invited, ask an admin for a new link. If you set Isopod up yourself, delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected. All other users and API tokens are gone too, so invite and make them again.
+
+## 👥 Users
+Others can get their own login, with only what you allow them.
+1. Open **Settings → Users** and click **Invite User**. Enter a username and choose a role:
+   - **Viewer**: sees servers, but can't change anything. That's whether they run, who's playing, their addresses and how much memory and disk they use.
+   - **Operator**: does what you choose, on the servers you choose.
+   - **Admin**: does everything you can, including inviting and deleting others.
+2. For a Viewer or Operator, choose **All servers** or **Only these servers**. An Operator can have other permissions on each server:
+   - **Start and stop**: start, stop, restart and force kill.
+   - **Console and players**: read the console, run any command, and manage Minecraft operators, the whitelist and bans.
+   - **Files**: view, download, edit, upload and delete everything in the server's `data` folder. Isopod's own files next to it stay out of reach.
+   - **Backups**: make, download, restore and delete them. Restoring one while the server runs also needs **Start and stop**.
+   - **Settings and mods**: the version, loader, settings, mods, icon, notes and notifications.
+
+   Schedules need both **Start and stop** and **Console and players**, because they can do both.
+3. Click **Create Invite Link** and send the link privately. Whoever opens it first chooses the password. It works once, for 7 days, and Isopod shows it only this once. It starts with the address you're using yourself, so replace that part if they reach Isopod at another one, for example over a VPN.
+
+**Only admins** create, import, rename, duplicate, export and delete servers, change groups, use **All Files**, and open the rest of **Settings**.
+
+> Only give **Files** and **Settings and mods** to people you trust. With them, someone can add a mod or plugin and so run their own code inside that server. They can also read what the server knows, such as its RCON password, and get your CurseForge API key, because servers download CurseForge mods with it. It doesn't get them out of the server's container.
+
+**Edit** changes a user's role, servers and permissions, which counts right away. **Reset password** logs them out everywhere and gives you a new link. **Delete** ends their logins. API tokens belong to Isopod and not to a user, so if you delete an admin, also check **Settings → API Tokens**. Nobody can change or delete the login that set Isopod up, or their own access.
+
+A renamed server keeps its users. If you delete one and restore it later, only admins and users with **All servers** can open it until you give the others access again.
+
+If you go back to an older version of Isopod, only the login that set it up works there. The others work again after the next update.
 
 ## 🔑 API Tokens
 Scripts, bots and home automation can use Isopod with an API token instead of your password.

@@ -169,7 +169,7 @@ class ModpackEndpointTests(unittest.TestCase):
         patches = [
             mock.patch.object(main, "SERVERS_DIR", self.tmp.name),
             mock.patch.object(main, "instance_dir", lambda name: os.path.join(self.tmp.name, name)),
-            mock.patch.object(main.auth_store, "username_for", return_value="admin"),
+            mock.patch.object(main.auth_store, "user_for", return_value=main.access.ISOPOD),
             mock.patch.dict(modpacks._projects, {"my-pack": {"fetched": time.time(), "project": PROJECT, "versions": VERSIONS}}, clear=True),
         ]
         for p in patches:

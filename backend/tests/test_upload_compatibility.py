@@ -16,7 +16,7 @@ class UploadCompatibilityTests(unittest.TestCase):
         self.root = tmp.name
         for patch in (
             mock.patch.object(main, "get_instance_path", return_value=self.root),
-            mock.patch.object(main.auth_store, "username_for", return_value="admin"),
+            mock.patch.object(main.auth_store, "user_for", return_value=main.access.ISOPOD),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -47,7 +47,7 @@ class UploadCompatibilityTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.root), [])
 
     def test_unauthenticated_upload_is_rejected_before_writing(self):
-        with mock.patch.object(main.auth_store, "username_for", return_value=None):
+        with mock.patch.object(main.auth_store, "user_for", return_value=None):
             response = self.client.post(self.url, files={"files": ("one.bin", b"one")})
         self.assertEqual(response.status_code, 401, response.text)
         self.assertEqual(os.listdir(self.root), [])
