@@ -31,6 +31,11 @@ test("a failed lookup says so, and never shows an address that can't work", asyn
   await expect(page.getByText("127.0.0.1")).toHaveCount(0)
 })
 
+test("a hostname that works comes first", async ({ page }) => {
+  const addresses = await open(page, { public_ip: "203.0.113.5", hostname: "smp.example.com" })
+  await expect(addresses.getByRole("button", { name: "Copy" }).first()).toHaveAccessibleName("Copy Hostname address smp.example.com")
+})
+
 test("the public address is being checked until the lookup is done", async ({ page }) => {
   const addresses = await open(page, {})
   await expect(addresses.getByText("Checking...")).toBeVisible()

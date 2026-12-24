@@ -53,6 +53,7 @@ from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
 from . import datapacks
+from . import hostname_proxy
 from . import level_dat
 from . import worlds
 from . import user_sync
@@ -772,6 +773,9 @@ async def get_instance_status(instance_id: str):
     public = public_address.known()
     if public:
         status["public_ip"] = public.best
+    # What Java players can enter instead of an address with a port
+    if hostname := await asyncio.to_thread(server_hostname, instance_id):
+        status["hostname"] = hostname
     # The address Bedrock players join on: the Bedrock Address setting, else the public IP
     if status["bedrock_port"]:
         custom = bedrock_address_setting()
@@ -1659,6 +1663,12 @@ pending_game_ports = set()
 
 
 def used_host_ports(exclude=None):
+    """The ports of all servers but exclude, and the one hostname routing listens on."""
+    proxy_port = hostnames.reserved_port()
+    return servers_host_ports(exclude) | ({proxy_port} if proxy_port else set())
+
+
+def servers_host_ports(exclude=None):
     ports = pending_game_ports | server_operations.reserved_ports(exclude)
     if not os.path.isdir(SERVERS_DIR):
         return ports
@@ -1694,6 +1704,8 @@ def validate_game_port(port, bedrock_server, exclude=None):
     if not low <= port <= high:
         reason = "Valid host ports" if instance_compose.uses_host_docker() else "Ports published by the standard dashboard container"
         raise HTTPException(400, f"{reason} range from {low} to {high}.")
+    if port == hostnames.reserved_port() and not bedrock_server:
+        raise HTTPException(409, f"Port {port} is used for hostnames. Choose another one: players who enter a hostname don't need it.")
     if port in used_host_ports(exclude):
         raise HTTPException(409, f"Port {port} is already used by another instance.")
     first, last = standard_port_limits(bedrock_server)
@@ -1837,6 +1849,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         config['services'][first_service_name]['environment'] = env
 
     instance_compose.write_yaml(compose_path, config)
+    hostnames_changed()
     if other_kind:
         await asyncio.to_thread(part_mods_and_plugins, path, old_env)
 
@@ -3073,6 +3086,123 @@ def update_settings(new_settings: Dict[str, Any]):
             state_files.update(get_settings_path(), lambda _: before, indent=4)
             raise HTTPException(status_code=400, detail=f"Couldn't create the backup folder: {e.strerror or e}.")
     return {"message": "Settings updated"}
+
+def _hostname_servers() -> List[hostname_proxy.Server]:
+    """The Java servers, with what players can enter to reach each."""
+    found = []
+    for instance in list_instances():
+        try:
+            config = get_config(instance.id)
+        except (HTTPException, OSError, yaml.YAMLError, AttributeError, TypeError, ValueError):
+            continue
+        if not bedrock.is_bedrock(config["environment"].get("TYPE")):
+            found.append(hostname_proxy.Server(
+                id=instance.id, name=instance.name, port=config.get("port"), **hostname_proxy.read_meta(get_instance_meta(instance.path))))
+    return found
+
+
+hostnames = hostname_proxy.HostnameProxy(lambda: SERVERS_DIR, get_docker_client, _hostname_servers)
+# Set when something changed, so it doesn't wait for the next round
+_hostnames_changed = asyncio.Event()
+
+
+def server_hostname(instance_id: str) -> Optional[str]:
+    return hostnames.address(instance_id, get_instance_meta(get_instance_path(instance_id)))
+
+
+def hostnames_changed() -> None:
+    if _main_loop is not None:
+        _main_loop.call_soon_threadsafe(_hostnames_changed.set)
+
+
+async def hostname_proxy_loop():
+    while True:
+        _hostnames_changed.clear()
+        await asyncio.to_thread(hostnames.sync)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(_hostnames_changed.wait(), hostname_proxy.RETRY_SECONDS if hostnames.problem else hostname_proxy.SYNC_SECONDS)
+
+
+class HostnameProxyRequest(BaseModel):
+    enabled: bool
+    port: int = hostname_proxy.DEFAULT_PORT
+    # The server for players who enter another address, or None to turn them away
+    default_server: Optional[str] = None
+
+
+@app.get("/api/settings/hostnames")
+def get_hostname_proxy() -> dict:
+    servers = sorted(_hostname_servers(), key=lambda s: s.name.lower())
+    routed = hostname_proxy.routed(servers)
+    default = hostname_proxy.default_server(servers)
+    low, high = port_limits(False)
+    return {
+        **hostnames.settings(), "min": low, "max": high, "status": hostnames.status(), "problem": hostnames.problem,
+        "default_server": default.id if default else None,
+        "servers": [{"id": s.id, "name": s.name, "port": s.port, "hostname": s.hostname, "on": s.on,
+                     # Another server has the same hostname, such as after restoring a deleted one
+                     "conflict": s.on and routed.get(s.hostname) != s} for s in servers],
+    }
+
+
+@app.put("/api/settings/hostnames")
+def save_hostname_proxy(req: HostnameProxyRequest) -> dict:
+    low, high = port_limits(False)
+    if not low <= req.port <= high:
+        raise HTTPException(status_code=400, detail=f"Port must be between {low} and {high}.")
+    # No new server can take the port in between
+    with _publishing:
+        servers = _hostname_servers()
+        if req.default_server is not None and not any(s.id == req.default_server for s in servers):
+            raise HTTPException(status_code=404, detail="That server doesn't exist anymore.")
+        if req.enabled and req.port in servers_host_ports():
+            name = next((s.name for s in servers if s.port == req.port), "Another server")
+            raise HTTPException(status_code=409, detail=f"{name} uses port {req.port}. Give it another port in Edit → Configuration first.")
+        hostnames.save(req.enabled, req.port)
+    for server in servers:
+        if server.default != (server.id == req.default_server):
+            _change_hostname(server.id, {"default": server.id == req.default_server})
+    hostnames_changed()
+    return get_hostname_proxy()
+
+
+def _change_hostname(instance_id: str, changes: dict) -> None:
+    change_instance_meta(get_instance_path(instance_id), lambda meta: {
+        hostname_proxy.META_KEY: {**hostname_proxy.read_meta(meta), **changes}})
+
+
+class HostnameRequest(BaseModel):
+    on: bool
+    hostname: str = ""
+
+
+_hostname_lock = threading.Lock()
+
+
+@app.get("/api/instances/{instance_id}/hostname")
+def get_server_hostname(instance_id: str) -> dict:
+    mine = hostname_proxy.read_meta(get_instance_meta(get_instance_path(instance_id)))
+    return {"on": mine["on"], "hostname": mine["hostname"], "status": hostnames.status(), "port": hostnames.settings()["port"]}
+
+
+@app.put("/api/instances/{instance_id}/hostname")
+def save_server_hostname(instance_id: str, req: HostnameRequest) -> dict:
+    path = get_instance_path(instance_id)
+    if bedrock.is_bedrock(read_compose_env(path).get("TYPE")):
+        raise HTTPException(status_code=400, detail="Bedrock players can only connect with an address and port.")
+    try:
+        hostname = hostname_proxy.clean_hostname(req.hostname)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if req.on and not hostname:
+        raise HTTPException(status_code=400, detail="Enter the hostname players use, like smp.example.com.")
+    with _hostname_lock:
+        if hostname and any(s.hostname == hostname and s.id != instance_id for s in _hostname_servers()):
+            raise HTTPException(status_code=409, detail=f"Another server already has the hostname {hostname}.")
+        _change_hostname(instance_id, {"on": req.on, "hostname": hostname})
+    hostnames_changed()
+    return get_server_hostname(instance_id)
+
 
 class CurseForgeKeyRequest(BaseModel):
     key: str
@@ -4532,7 +4662,7 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
 
         instance_compose.write_yaml(compose_path, config)
 
-    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0, **uptime.NEW})
+    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0, **uptime.NEW, **hostname_proxy.NEW})
     # Backups stay with the original, and so does how they went
     meta = get_instance_meta(path)
     if meta.get(backups.STATUS_KEY) or meta.get(backups.START_STATUS_KEY):
@@ -5113,7 +5243,7 @@ async def import_instance(
                     # Nobody else can take the name between here and the Compose file, which lists the server
                     save_instance_meta(target_path, {
                         "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0,
-                        **uptime.NEW})
+                        **uptime.NEW, **hostname_proxy.NEW})
                     change_instance_meta(target_path, schedules.turned_off)
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
@@ -9346,6 +9476,7 @@ async def startup_event():
     asyncio.create_task(scheduler.loop())
     asyncio.create_task(modpack_update_loop())
     asyncio.create_task(uptime_loop())
+    asyncio.create_task(hostname_proxy_loop())
     threading.Thread(target=crash_watchdog.run, args=(get_docker_client,), daemon=True, name="crash-watchdog").start()
 
 @app.get("/api/system/check-updates", response_model=UpdateInfo)

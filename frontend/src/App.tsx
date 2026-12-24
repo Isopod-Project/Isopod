@@ -38,6 +38,7 @@ import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { isCurseForgeKeyError } from "./lib/curseforge";
 import { SchedulesPanel } from "./components/SchedulesPanel";
 import { DiscordSettings } from "./components/DiscordSettings";
+import { HostnameSettings, ServerHostnameField } from "./components/HostnameSettings";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
@@ -131,6 +132,8 @@ interface InstanceStatus {
    // Null if they couldn't be looked up, left out until they are
    bedrock_address?: string | null;
    public_ip?: string | null;
+   // What Java players can enter instead, with the port only if it isn't the standard one
+   hostname?: string;
    // When it last ran, null if never
    last_online?: number | null;
    // How long it has been running (null if it isn't) and in all, and the most players seen at once
@@ -3917,6 +3920,7 @@ export default function App() {
    const addressInfo: ServerAddressInfo | null = selectedStatus && {
       port: selectedStatus.port,
       publicIp: selectedStatus.public_ip,
+      hostname: selectedStatus.hostname,
       bedrockAddress: selectedStatus.bedrock_address,
       bedrockPort: selectedStatus.bedrock_port,
       isBedrock: isBedrockType(selectedStatus.type),
@@ -8695,6 +8699,7 @@ export default function App() {
                                           onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
                                     </label>}
                                     {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
+                                    {!editingBedrock && selectedId && <ServerHostnameField key={selectedId} instanceId={selectedId} covered={isSettingsModalOpen} onOpenSettings={isAdmin ? () => openSettings("hostnames") : undefined} />}
                                     {!editingBedrock && (
                                        <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-start justify-between gap-4">
                                           <div>
@@ -9156,6 +9161,7 @@ export default function App() {
                            { id: "defaults", name: "Server Defaults", icon: Database },
                            { id: "updates", name: "Updates", icon: RefreshCw },
                            { id: "curseforge", name: "CurseForge", icon: Flame },
+                           { id: "hostnames", name: "Hostnames", icon: Globe },
                            { id: "notifications", name: "Notifications", icon: BellRing },
                            { id: "account", name: "Account", icon: CircleUser },
                            { id: "users", name: "Users", icon: Users },
@@ -9527,6 +9533,7 @@ export default function App() {
                         {settingsTab === "api" && <ApiTokens confirm={showConfirm} />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
                         {settingsTab === "notifications" && <DiscordSettings confirm={showConfirm} />}
+                        {settingsTab === "hostnames" && <HostnameSettings />}
                         {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "diagnostics" && <DiagnosticsPanel />}

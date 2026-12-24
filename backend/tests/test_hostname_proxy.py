@@ -1,0 +1,221 @@
+"""Hostnames for servers, on one port (#61)."""
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import docker
+import yaml
+from fastapi import HTTPException
+
+from backend import hostname_proxy, main
+
+
+class FakeContainer:
+    def __init__(self, client, labels, options):
+        self.client, self.labels, self.options, self.status, self.signals = client, labels, options, "created", []
+        self.id = f"c{client.made}"
+
+    def start(self):
+        if self.client.start_error:
+            raise docker.errors.APIError(self.client.start_error)
+        self.status = "running"
+
+    def remove(self, force=False):
+        self.client.container = None
+
+    def kill(self, signal):
+        self.signals.append(signal)
+
+
+class FakeDocker:
+    """Docker's answers for one container and one image."""
+    def __init__(self):
+        self.container, self.made, self.has_image, self.pull_error, self.start_error = None, 0, False, None, None
+        self.containers = self.images = self
+
+    def get(self, name):
+        if name == hostname_proxy.IMAGE:
+            if not self.has_image:
+                raise docker.errors.ImageNotFound("no")
+        elif self.container is None:
+            raise docker.errors.NotFound("no")
+        return self.container
+
+    def pull(self, name):
+        if self.pull_error:
+            raise docker.errors.APIError(self.pull_error)
+        self.has_image = True
+
+    def create(self, image, labels, **options):
+        self.made += 1
+        self.container = FakeContainer(self, labels, options)
+        return self.container
+
+
+class HostnameProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.docker = FakeDocker()
+        self.enterContext(patch.object(main, "SERVERS_DIR", self.folder))
+        self.enterContext(patch.object(main, "get_docker_client", return_value=self.docker))
+        self.enterContext(patch.object(main.instance_compose, "uses_host_docker", return_value=False))
+        self.proxy = hostname_proxy.HostnameProxy(lambda: self.folder, lambda: self.docker, main._hostname_servers)
+        self.enterContext(patch.object(main, "hostnames", self.proxy))
+        self.server("smp", 25566)
+        self.server("creative", 25567)
+        self.server("rock", 19132, "BEDROCK")
+
+    def server(self, slug, port, kind="PAPER"):
+        path = os.path.join(self.folder, slug)
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, "docker-compose.yml"), "w") as f:
+            yaml.safe_dump({"services": {"mc": {"image": "itzg/minecraft-server", "ports": [f"{port}:25565"], "environment": [f"TYPE={kind}"]}}}, f)
+        main.save_instance_meta(path, {"name": slug.upper()})
+
+    def turn_on(self, port=25565, default=None, enabled=True):
+        return main.save_hostname_proxy(main.HostnameProxyRequest(enabled=enabled, port=port, default_server=default))
+
+    def name(self, slug, hostname, on=True):
+        return main.save_server_hostname(slug, main.HostnameRequest(on=on, hostname=hostname))
+
+    def routes(self):
+        with open(os.path.join(self.folder, ".isopod_hostname_proxy", "routes.json")) as f:
+            return json.load(f)
+
+    def refused(self, code, call, *args, **kwargs):
+        with self.assertRaises(HTTPException) as e:
+            call(*args, **kwargs)
+        self.assertEqual(e.exception.status_code, code)
+        return e.exception.detail
+
+    def test_it_is_off_until_it_is_turned_on(self):
+        self.name("smp", "smp.example.com")
+        self.proxy.sync()
+        self.assertEqual((self.docker.made, main.get_hostname_proxy()["status"]), (0, "off"))
+        self.assertIsNone(main.server_hostname("smp"))
+        self.assertNotIn(25565, main.used_host_ports())
+
+    def test_players_reach_servers_by_hostname(self):
+        self.assertEqual(self.turn_on(default="creative")["status"], "starting")
+        self.name("smp", " SMP.Example.com. ")
+        self.name("creative", "off.example.com", on=False)
+        self.proxy.sync()
+        self.assertEqual(self.routes(), {
+            "mappings": {"smp.example.com": "host.docker.internal:25566"}, "default-server": "host.docker.internal:25567"})
+        options = self.docker.container.options
+        self.assertEqual((options["ports"], options["cap_drop"], options["read_only"]), ({"25565/tcp": 25565}, ["ALL"], True))
+        self.assertEqual(main.get_hostname_proxy()["status"], "running")
+        self.assertEqual((main.server_hostname("smp"), main.server_hostname("creative")), ("smp.example.com", None))
+        # A file the container's own user can read
+        self.assertEqual(os.stat(os.path.join(self.folder, ".isopod_hostname_proxy", "routes.json")).st_mode & 0o444, 0o444)
+
+    def test_a_change_keeps_the_container_and_its_players(self):
+        self.turn_on()
+        self.proxy.sync()
+        container = self.docker.container
+        self.proxy.sync()
+        self.assertEqual(container.signals, [])
+        self.name("smp", "smp.example.com")
+        self.proxy.sync()
+        self.proxy.sync()
+        self.assertEqual((container.signals, self.docker.container), (["SIGHUP"], container))
+        # Changed without Isopod's own form
+        self.server("smp", 25570)
+        self.proxy.sync()
+        self.assertEqual(self.routes()["mappings"], {"smp.example.com": "host.docker.internal:25570"})
+        self.name("smp", "", on=False)
+        self.proxy.sync()
+        self.assertEqual((self.routes()["mappings"], len(container.signals)), ({}, 3))
+
+    def test_another_port(self):
+        self.turn_on()
+        self.name("smp", "smp.example.com")
+        self.proxy.sync()
+        self.turn_on(port=25580)
+        self.assertIsNone(main.server_hostname("smp"))
+        self.proxy.sync()
+        self.assertEqual((self.docker.made, self.docker.container.options["ports"]), (2, {"25565/tcp": 25580}))
+        self.assertEqual(main.server_hostname("smp"), "smp.example.com:25580")
+        self.turn_on(port=25580, enabled=False)
+        self.proxy.sync()
+        self.assertIsNone(self.docker.container)
+
+    def test_a_stopped_container_is_started_again(self):
+        self.turn_on()
+        self.proxy.sync()
+        self.docker.container.status = "exited"
+        self.proxy.sync()
+        self.assertEqual((self.docker.made, self.docker.container.status), (2, "running"))
+
+    def test_no_server_shares_its_port(self):
+        self.assertIn("SMP uses port 25566", self.refused(409, self.turn_on, port=25566))
+        self.refused(400, self.turn_on, port=80)
+        self.assertEqual(self.proxy.status(), "off")
+        self.turn_on()
+        self.assertEqual(main.game_ports()["port"], 25568)
+        self.assertIn("used for hostnames", self.refused(409, main.validate_game_port, 25565, False))
+        # Turning it off works, whatever has the port by now
+        self.server("smp", 25565)
+        self.turn_on(enabled=False)
+
+    def test_problems(self):
+        self.turn_on()
+        self.docker.pull_error = "dial tcp"
+        self.proxy.sync()
+        self.assertIn("couldn't download", main.get_hostname_proxy()["problem"])
+        self.docker.pull_error, self.docker.start_error = None, "Bind for 0.0.0.0:25565 failed: port is already allocated"
+        self.proxy.sync()
+        self.assertEqual((self.proxy.status(), self.proxy.problem, self.docker.container), ("problem", "Another program already uses the port.", None))
+        self.docker.start_error = None
+        self.proxy.sync()
+        self.assertEqual((self.proxy.status(), self.proxy.problem), ("running", None))
+
+    def test_a_container_of_someone_else_is_left_alone(self):
+        theirs = self.docker.create("x", {})
+        self.proxy.sync()
+        self.turn_on()
+        self.proxy.sync()
+        self.assertIs(self.docker.container, theirs)
+        self.assertIn("already called", self.proxy.problem)
+
+    def test_one_server_for_each_hostname(self):
+        self.name("smp", "smp.example.com", on=False)
+        self.assertIn("already has", self.refused(409, self.name, "creative", "SMP.example.com"))
+        self.assertIn("Bedrock", self.refused(400, self.name, "rock", "rock.example.com"))
+        self.refused(400, self.name, "smp", "")
+        self.refused(404, self.turn_on, default="gone")
+        # After restoring a deleted server
+        self.name("smp", "smp.example.com")
+        main.save_instance_meta(os.path.join(self.folder, "creative"), {"hostname_proxy": {"hostname": "smp.example.com", "on": True, "default": True}})
+        shown = {s["id"]: s["conflict"] for s in main.get_hostname_proxy()["servers"]}
+        self.assertEqual(shown, {"creative": False, "smp": True})
+
+    def test_the_default_moves(self):
+        self.turn_on(default="smp")
+        self.assertEqual(self.turn_on(default="creative")["default_server"], "creative")
+        self.assertFalse(hostname_proxy.read_meta(main.get_instance_meta(os.path.join(self.folder, "smp")))["default"])
+        # Saving the hostname keeps it
+        self.name("creative", "c.example.com")
+        self.assertEqual(main.get_hostname_proxy()["default_server"], "creative")
+        self.assertIsNone(self.turn_on()["default_server"])
+
+    def test_a_copy_has_no_hostname(self):
+        self.name("smp", "smp.example.com")
+        path = os.path.join(self.folder, "smp")
+        main._set_up_copy(path, "smp", "Copy")
+        self.assertEqual(main.get_server_hostname("smp")["hostname"], "")
+
+    def test_hostnames(self):
+        for typed, clean in (("smp.example.com", "smp.example.com"), ("münchen.example", "xn--mnchen-3ya.example"), ("smp", "smp"), ("a_b.example.com", "a_b.example.com"), ("", "")):
+            self.assertEqual(hostname_proxy.clean_hostname(typed), clean)
+        for typed in ("192.168.1.20", "2001:db8::1", "smp.example.com:25565", "https://smp.example.com", "a b", "-a.com", "a..b", "x" * 64 + ".com", "1.2.3", "a\nb", "ü" * 70):
+            with self.assertRaises(ValueError, msg=typed):
+                hostname_proxy.clean_hostname(typed)
+        for damaged in (None, 5, {"hostname": 5, "on": "yes"}, {"hostname": "a b", "on": True}):
+            self.assertEqual(hostname_proxy.read_meta({"hostname_proxy": damaged})["on"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()
