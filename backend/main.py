@@ -43,6 +43,7 @@ from . import memory_advice
 from . import curseforge_key
 from . import diagnostics
 from . import curseforge_installs
+from . import spigot
 from . import crashes
 from . import disk_space
 from . import rollback
@@ -830,6 +831,10 @@ def read_instance_status(instance_id: str) -> dict:
                     startup_status = f"Preparing spawn area ({pct}%)"
                     startup_percent = int(45 + pct * 0.5)
                     break
+                if "Building Spigot" in line:
+                    startup_status = "Building Spigot (takes a few minutes)..."
+                    startup_percent = 10
+                    break
                 if "Preparing level" in line or "Preparing start region" in line:
                     startup_status = "Preparing level..."
                     startup_percent = 40
@@ -1007,6 +1012,8 @@ def read_instance_status(instance_id: str) -> dict:
 def default_java_image(env: dict) -> str:
     """The itzg image a Java server with this environment gets when it has none."""
     version = env.get("VERSION", "")
+    if spigot.is_spigot(env.get("TYPE")) and spigot.java_tag(version):
+        return server_hardening.java_image(spigot.java_tag(version))
     if version and version.lower() != "latest":
         # The same tag a new server for this version gets
         return server_hardening.java_image(get_java_tag_for_mc_version(version) or "java21")
@@ -1557,6 +1564,12 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         # Added before comparing: the dashboard's copy of the config may not have it, and that isn't a change.
         if cf_api_key() and new_config.environment.get("CURSEFORGE_FILES") and "CF_API_KEY" not in new_config.environment:
             new_config.environment["CF_API_KEY"] = instance_compose.CF_API_KEY_REF
+        # Before anything changes on disk
+        # Someone's own Spigot server from before Isopod had them downloads it instead. It stays that way.
+        builds_spigot = spigot.is_spigot(new_config.environment.get("TYPE")) and not (
+            spigot.is_spigot(old_env.get("TYPE")) and old_env.get(spigot.BUILD_ENV) != "true")
+        if builds_spigot and spigot.java_tag(new_config.environment.get("VERSION")) is None:
+            raise HTTPException(status_code=400, detail=spigot.cannot_build(new_config.environment["VERSION"]))
         reason = describe_update(old_env, new_config.environment)
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
@@ -1611,6 +1624,12 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             autopause.apply_settings(env)
+            # On every save, because the dashboard's copy can still have the image and settings from before the last one
+            if builds_spigot:
+                spigot.set_up(service, env)
+            elif not spigot.is_spigot(env.get("TYPE")) and env.pop(spigot.BUILD_ENV, None) and server_hardening.is_java_image(service.get("image")):
+                # No longer Spigot: only that build needed this Java
+                service["image"] = default_java_image(env)
         config['services'][first_service_name]['environment'] = env
 
     instance_compose.write_yaml(compose_path, config)
@@ -1627,7 +1646,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         
     if warning:
         sync_result["warning"] = warning
-    return {"message": "Config updated", "snapshot": snapshot, **sync_result}
+    image = next(iter(services.values())).get("image") if services else None
+    return {"message": "Config updated", "snapshot": snapshot, "image": image, **sync_result}
 
 class WhitelistUser(BaseModel):
     name: str
@@ -3083,6 +3103,19 @@ async def get_loader_versions(loader: str, mc_version: Optional[str] = None, gam
                     return [{"id": str(b), "stable": True} for b in reversed(builds)]
                 return []
 
+            elif loader == "spigot":
+                # Each version has one Spigot, so there's nothing to pick. An empty list means this version can't be
+                # built, or Spigot doesn't have it: a new one can take some days, and snapshots never come.
+                if spigot.java_tag(mc_version) is None:
+                    return []
+                target_ver = await real_mc_version(mc_version or "latest", loader)
+                try:
+                    if target_ver and (await client.get(spigot.VERSIONS_URL.format(version=target_ver))).status_code == 404:
+                        return []
+                except httpx.HTTPError as e:
+                    print(f"Couldn't check whether there's a Spigot {target_ver}: {type(e).__name__}")
+                return [{"id": "latest", "stable": True}]
+
     except Exception as e:
         print(f"DEBUG: Error fetching {loader} versions: {e}")
         return []
@@ -3208,6 +3241,7 @@ MODPACK_SERVER_TYPES = {"modrinth", "auto_curseforge", "curseforge", "ftba"}
 PLUGIN_SERVER_LOADERS = {
     "PAPER": ["paper", "spigot", "bukkit"],
     "PURPUR": ["purpur", "paper", "spigot", "bukkit"],
+    "SPIGOT": ["spigot", "bukkit"],
     "FOLIA": ["folia"],
 }
 
@@ -3512,6 +3546,8 @@ async def _create_instance(req):
         properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if spigot.is_spigot(req.template) and not req.modrinth_id and not req.cf_id and spigot.java_tag(req.version) is None:
+        raise HTTPException(status_code=400, detail=spigot.cannot_build(req.version))
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
     cf_file_id = (cf_numeric_id(req.modpack_version, "file")
                   if req.cf_id is not None and req.modpack_version is not None else None)
@@ -3751,6 +3787,10 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
                 env[i] = f"VERSION={mc_version}"
                 break
 
+    set_env = env_as_dict(env)
+    if spigot.is_spigot(set_env.get("TYPE")):
+        spigot.set_up(compose_content["services"]["mc"], set_env)
+        env = [f"{key}={value}" for key, value in set_env.items()]
     compose_content["services"]["mc"]["environment"] = apply_env_overrides(env, properties)
     instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), compose_content)
     

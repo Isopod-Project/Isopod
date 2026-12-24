@@ -133,7 +133,7 @@ export const newServerMotd = (name: string) => `${name} Hosted by Isopod`;
 
 /** Whether a server turns §x codes into hex colours. Vanilla and the mod loaders send them on as they are. */
 export const hasHexColours = (type: string | undefined, version: string | undefined) => {
-   if (!["PAPER", "PURPUR", "FOLIA"].includes((type || "").toUpperCase())) return false;
+   if (!["PAPER", "PURPUR", "SPIGOT", "FOLIA"].includes((type || "").toUpperCase())) return false;
    const old = /^1\.(\d+)/.exec(version || "");
    return !old || Number(old[1]) >= 16;
 };

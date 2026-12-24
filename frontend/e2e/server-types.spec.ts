@@ -36,6 +36,51 @@ test.describe("Purpur and Folia in Add Instance", () => {
     expect(created[0]).toMatchObject({ template: "purpur", loader_version: "2415" })
   })
 
+  test("Spigot has no builds to pick, and says which versions can't be built (#45)", async ({ page }) => {
+    let builds: { id: string; stable: boolean }[] = [{ id: "latest", stable: true }]
+    await page.route(/\/api\/meta\/loaders\/spigot/i, (route) => route.fulfill({ json: builds }))
+    await page.getByRole("button", { name: "SPIGOT", exact: true }).click()
+    const note = page.getByRole("note")
+    await expect(note).toContainText("builds it at its first start")
+    await expect(note).not.toContainText("can't build")
+    await expect(page.getByRole("radiogroup", { name: "Loader version" })).toHaveCount(0)
+    await page.getByPlaceholder("e.g. My Modded World").fill("New Server")
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect.poll(() => created.length).toBe(1)
+    expect(created[0]).toMatchObject({ template: "spigot" })
+
+    builds = []
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.getByRole("button", { name: "SPIGOT", exact: true }).click()
+    await expect(note).toContainText("Isopod can't build Spigot for")
+  })
+
+  test("a slow answer for another version doesn't hide that this one can't be built (#45)", async ({ page }) => {
+    let answerFirst = () => {}
+    const waiting = new Promise<void>((go) => { answerFirst = go })
+    const answered: string[] = []
+    await page.route("**/api/meta/versions", (route) => route.fulfill({ json: { versions: [{ id: "1.21.1", type: "release" }, { id: "1.18.2", type: "release" }] } }))
+    await page.reload()
+    await page.getByRole("button", { name: /Add Instance/ }).click()
+    await page.route(/\/api\/meta\/loaders\/spigot/i, async (route) => {
+      const first = answered.push(route.request().url()) === 1
+      if (first) await waiting
+      await route.fulfill({ json: first ? [{ id: "latest", stable: true }] : [] })
+    })
+    await page.getByRole("button", { name: "SPIGOT", exact: true }).click()
+    await expect.poll(() => answered.length).toBe(1)
+    await page.getByRole("radiogroup", { name: "Minecraft version" }).getByText("1.18.2").click()
+    const note = page.getByRole("note")
+    await expect(note).toContainText("Isopod can't build Spigot for Minecraft 1.18.2")
+    const late = page.waitForResponse((response) => response.url() === answered[0])
+    answerFirst()
+    await (await late).finished()
+    await page.waitForTimeout(200)
+    await expect(note).toContainText("Isopod can't build Spigot for")
+  })
+
   test("Folia warns about plugins and says when the version has no builds", async ({ page }) => {
     await expect(page.getByRole("note")).toHaveCount(0)
     await page.getByRole("button", { name: "FOLIA", exact: true }).click()
@@ -53,7 +98,7 @@ test.describe("Plugin server types in the Edit window", () => {
     await page.route("**/api/instances/*/config", (route) => {
       if (route.request().method() === "PUT") {
         puts.push(route.request().postDataJSON())
-        return route.fulfill({ json: { message: "Config updated" } })
+        return route.fulfill({ json: { message: "Config updated", image: "itzg/minecraft-server:java21-jdk" } })
       }
       return route.fulfill({ json: { image: "itzg/minecraft-server", environment: { VERSION: "1.21.4", TYPE: type } } })
     })
@@ -74,6 +119,26 @@ test.describe("Plugin server types in the Edit window", () => {
     await expect.poll(() => puts.length).toBe(1)
     expect(puts[0].environment).toMatchObject({ TYPE: "PURPUR", PURPUR_BUILD: "2416" })
     expect(puts[0].environment).not.toHaveProperty("LOADER_VERSION")
+  })
+
+  test("Spigot has a note in place of the build list in the Edit window (#45)", async ({ page }) => {
+    await page.route(/\/api\/meta\/loaders\/spigot/i, (route) => route.fulfill({ json: [] }))
+    await openEdit(page, "PAPER", "Loaders")
+    await page.getByText("Spigot", { exact: true }).click()
+    await expect(page.getByRole("note").filter({ hasText: "Isopod can't build Spigot for Minecraft 1.21.4" })).toBeVisible()
+    await expect(page.getByText("Latest Recommended")).toHaveCount(0)
+    await page.getByRole("button", { name: "Save Changes" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(() => puts.length).toBe(1)
+    expect(puts[0].environment).toMatchObject({ TYPE: "SPIGOT" })
+
+    // The backend picked another image, and the next save has it
+    await page.getByRole("button", { name: "Versions", exact: true }).click()
+    await page.getByPlaceholder("latest").fill("1.21.11")
+    await page.getByRole("button", { name: "Save Changes" }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
+    await expect.poll(() => puts.length).toBe(2)
+    expect(puts[1]).toMatchObject({ image: "itzg/minecraft-server:java21-jdk" })
   })
 
   for (const [type, one, other, folder] of [["PURPUR", "Plugin", "Mod", "data/plugins"], ["FABRIC", "Mod", "Plugin", "data/mods"]]) {
