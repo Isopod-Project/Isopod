@@ -122,7 +122,7 @@ export function HostnameSettings() {
          {saved.status !== "off" && (
             <p role="status" className={`flex items-center gap-2 text-sm ${saved.status === "problem" ? "text-danger" : saved.status === "running" ? "text-ok" : "text-soft"}`}>
                {saved.status === "problem" ? <AlertTriangle className="w-4 h-4 shrink-0" /> : saved.status === "running" ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />}
-               {saved.status === "problem" ? `${saved.problem} Isopod keeps trying.` : saved.status === "running" ? "Hostnames work." : "Starting. The first time, Docker downloads about 10 MB."}
+               {saved.status === "problem" ? `${saved.problem} Isopod tries to start hostnames again every few seconds.` : saved.status === "running" ? "Hostnames work." : "Starting. The first time, Docker downloads about 10 MB."}
             </p>
          )}
 
@@ -131,6 +131,7 @@ export function HostnameSettings() {
 
          <div>
             <h4 className="font-bold text-sm mb-2">Servers</h4>
+            {!saved.enabled && withHostname.length > 0 && <p className="text-xs text-faint mb-2">These work once hostnames are turned on.</p>}
             {withHostname.length ? (
                <ul className="border border-line rounded-lg divide-y divide-line">
                   {withHostname.map(s => (
@@ -192,7 +193,7 @@ export function ServerHostnameField({ instanceId, covered, onOpenSettings }: { i
          <div className="flex items-center justify-between gap-4">
             <div>
                <div className="flex items-center gap-1 text-sm font-bold text-strong">Hostname <HelpButton topic="hostnames" className="text-faint" iconClassName="w-3.5 h-3.5" /></div>
-               <p className="text-xs text-faint">Players join with this name instead of an address with a port. It works right away, without a restart. Your domain needs a DNS record for it that points to this computer's public address.</p>
+               <p className="text-xs text-faint">Players join with this name instead of an address with a port. It works right away, without a restart. At your domain's DNS provider, it needs an A record with your public IP address.</p>
             </div>
             <Switch label="Use a hostname" checked={draft.on} disabled={busy} onChange={on => set({ on })} />
          </div>

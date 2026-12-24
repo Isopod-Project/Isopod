@@ -301,10 +301,10 @@ def _explain(e: Exception) -> str:
 
 
 def _write(folder: str, text: str) -> None:
-    """The routes file, replaced in one step. Its container runs as another user, so everyone can read it."""
+    """The routes file, replaced in one step. It belongs to the user that the proxy runs as."""
     path = os.path.join(folder, ROUTES_FILE)
-    os.makedirs(folder, exist_ok=True)
-    os.chmod(folder, 0o755)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chown(folder, server_hardening.SERVER_UID, server_hardening.SERVER_GID)
     try:
         with open(path, encoding="utf-8") as f:
             if f.read() == text:
@@ -315,7 +315,7 @@ def _write(folder: str, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        os.chmod(temporary, 0o644)
+        os.chown(temporary, server_hardening.SERVER_UID, server_hardening.SERVER_GID)
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)

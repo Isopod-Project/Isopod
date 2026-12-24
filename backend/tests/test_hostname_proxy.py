@@ -130,8 +130,8 @@ class HostnameProxyTests(unittest.TestCase):
         self.assertEqual((self.proxy.address("smp"), self.proxy.address("creative")), ("smp.example.com", None))
         # The container's own user can get to the file and read it
         self.assertEqual(options["user"], "1000:1000")
-        self.assertEqual(os.stat(os.path.join(self.folder, ".isopod_hostname_proxy")).st_mode & 0o777, 0o755)
-        self.assertEqual(os.stat(os.path.join(self.folder, ".isopod_hostname_proxy", "routes.json")).st_mode & 0o444, 0o444)
+        folder = os.path.join(self.folder, ".isopod_hostname_proxy")
+        self.assertEqual([(os.stat(p).st_uid, os.stat(p).st_mode & 0o777) for p in (folder, os.path.join(folder, "routes.json"))], [(1000, 0o700), (1000, 0o600)])
 
     def test_a_change_keeps_the_container_and_its_players(self):
         self.turn_on()

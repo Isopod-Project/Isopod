@@ -40,13 +40,14 @@ test("hostnames are turned on, and the page follows until they work", async ({ p
   await expect(dialog.getByRole("listitem").filter({ hasText: "Alpha Server" })).toContainText("smp.example.com")
   await expect(dialog.getByRole("listitem").filter({ hasText: "Beta Server" })).toContainText("another server has it")
   await expect(dialog.getByRole("listitem").filter({ hasText: "Gamma Server" })).toHaveCount(0)
+  await expect(dialog.getByText("These work once hostnames are turned on.")).toBeVisible()
   await dialog.getByRole("switch", { name: "Use hostnames" }).click()
   await dialog.getByLabel("Server for any other address").selectOption("Gamma Server")
   await dialog.getByRole("button", { name: "Save Hostname Settings" }).click()
   await expect(dialog.getByText("Docker downloads about 10 MB")).toBeVisible()
   expect(sent).toEqual({ enabled: true, port: 25565, default_server: "gamma" })
   state = { ...OFF, enabled: true, status: "problem", problem: "Another program already uses the port." }
-  await expect(dialog.getByText("Another program already uses the port. Isopod keeps trying.")).toBeVisible()
+  await expect(dialog.getByText("Another program already uses the port. Isopod tries to start hostnames again every few seconds.")).toBeVisible()
   state = { ...OFF, enabled: true, status: "running" }
   await expect(dialog.getByText("Hostnames work.")).toBeVisible()
   expect(errors.problems).toEqual([])
