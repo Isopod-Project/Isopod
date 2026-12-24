@@ -4575,7 +4575,7 @@ export default function App() {
                            {selectedStatus?.version || "Unknown"}
                         </span>
                      </div>
-                     {isOutdatedRelease(selectedStatus?.version) && latestRelease && (
+                     {isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && (
                         <button
                            onClick={openVersionUpdate}
                            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-ok/10 text-ok border border-ok/20 hover:bg-ok/20 transition-colors"
@@ -4855,13 +4855,13 @@ export default function App() {
                                     )}
 
                                     {/* Bottom Half: Mod Loader selection */}
-                                    <div className="flex-1 min-h-60 flex flex-col p-4 bg-sunken overflow-hidden">
+                                    <div className={`flex-1 ${hybridOf(selectedAddLoader) || selectedAddLoader === "FOLIA" ? "min-h-100" : "min-h-60"} flex flex-col p-4 bg-sunken overflow-hidden`}>
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Cpu className="w-4 h-4 text-accent-text" />
                                              Mod Loader
                                           </h4>
-                                          <div className="flex bg-panel rounded p-1 border border-line overflow-x-auto max-w-full">
+                                          <div className="flex flex-wrap bg-panel rounded p-1 border border-line max-w-full">
                                              {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'MOHIST', 'YOUER', 'KETTING', 'BEDROCK'].map(l => (
                                                 <button
                                                    key={l}

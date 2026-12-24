@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -160,24 +161,57 @@ class SettingsTests(ServerCase):
         self.save(TYPE="YOUER", VERSION="latest")
         self.assertNotIn("MOHIST_BUILD", self.service()[1])
 
-    def test_changing_between_a_plugin_server_and_a_hybrid_keeps_files_but_not_the_other_kinds_list(self):
+    def test_a_plugin_server_keeps_its_plugins_as_a_hybrid_but_not_in_the_lists_of_mods(self):
         self.create("paper", "1.20.1")
         path = os.path.join(self.folder, "srv")
-        lists = {"MODRINTH_PROJECTS": "vault,shops", "MODRINTH_DISABLED": "chat", "CURSEFORGE_FILES": "123"}
+        lists = {"MODRINTH_PROJECTS": "vault:aBcD1234,shops", "MODRINTH_DISABLED": "chat", "CURSEFORGE_FILES": "123"}
         self.save(**lists)
-        main.record_files(path, {"vault": {"file": "Vault.jar", "mod_id": "vault", "project": "id-vault", "sha1": "x"}}, "modrinth_files")
+        record = {"file": "Vault.jar", "mod_id": "vault", "project": "id-vault"}
+        main.record_files(path, {"vault": {**record, "sha1": "x"}, "other": record}, "modrinth_files")
         answer = self.save(TYPE="MOHIST")
         self.assertFalse(lists.keys() & self.service()[1].keys())
         self.assertEqual(answer["corrected"], dict.fromkeys(lists))
-        self.assertEqual(main.installed_plugins(path), {"vault": {"file": "Vault.jar", "mod_id": "vault", "project": "id-vault"}})
-        self.assertEqual(main.modrinth_installed_files(path), {})
-        self.save(MODRINTH_PROJECTS="ferrite-core")
+        self.assertEqual(main.installed_plugins(path), {"vault": record})
+        self.assertEqual(main.modrinth_installed_files(path), {"other": record})
+
+    def test_a_hybrids_mods_come_back_after_a_time_as_a_plugin_server(self):
+        self.create("mohist")
+        path = os.path.join(self.folder, "srv")
+        self.save(MODRINTH_PROJECTS="ferrite-core", MODRINTH_DISABLED="spark")
+        record = {"file": "ferritecore.jar", "mod_id": "ferritecore", "project": "x", "sha1": "y"}
+        main.record_files(path, {"ferrite-core": record}, "modrinth_files")
+        os.makedirs(os.path.join(path, "data"), exist_ok=True)
+
+        def written_by_the_image():
+            for name in (main.image_mods.MANIFEST, main.image_mods.CURSEFORGE_MANIFEST):
+                with open(os.path.join(path, "data", name), "w") as f:
+                    f.write('{"files": ["mods/ferritecore.jar"]}')
+        written_by_the_image()
         self.save(MOTD="Hi")
-        self.assertEqual(self.service()[1]["MODRINTH_PROJECTS"], "ferrite-core")
+        self.assertEqual(len(os.listdir(os.path.join(path, "data"))), 2)
         self.save(TYPE="KETTING")
         self.assertEqual(self.service()[1]["MODRINTH_PROJECTS"], "ferrite-core")
         self.save(TYPE="PURPUR")
         self.assertNotIn("MODRINTH_PROJECTS", self.service()[1])
+        # The image would delete the files listed there
+        self.assertEqual(os.listdir(os.path.join(path, "data")), [])
+        self.save(MODRINTH_PROJECTS="vault")
+        written_by_the_image()
+        answer = self.save(TYPE="MOHIST")
+        self.assertEqual((self.service()[1]["MODRINTH_PROJECTS"], self.service()[1]["MODRINTH_DISABLED"]), ("ferrite-core", "spark"))
+        self.assertEqual(answer["corrected"], {"MODRINTH_PROJECTS": "ferrite-core", "MODRINTH_DISABLED": "spark"})
+        self.assertEqual(main.modrinth_installed_files(path), {"ferrite-core": record})
+        self.assertEqual(os.listdir(os.path.join(path, "data")), [])
+
+    def test_mods_do_not_come_back_for_another_version_or_loader(self):
+        for back in ({"TYPE": "MOHIST", "VERSION": "1.12.2"}, {"TYPE": "YOUER", "VERSION": "1.21.1"}):
+            with self.subTest(back):
+                self.create("mohist")
+                self.save(MODRINTH_PROJECTS="ferrite-core")
+                self.save(TYPE="PAPER")
+                self.save(**back)
+                self.assertNotIn("MODRINTH_PROJECTS", self.service()[1])
+                shutil.rmtree(os.path.join(self.folder, "srv"))
 
     def test_a_version_without_builds_is_refused_and_changes_nothing(self):
         self.create("mohist")

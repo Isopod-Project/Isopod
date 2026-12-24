@@ -1561,6 +1561,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     warning = None
     # Settings that got another value than was sent, or None if they were removed
     corrected: Dict[str, Optional[str]] = {}
+    other_kind = None
     if services:
         old_env = env_as_dict(list(services.values())[0].get("environment"))
         # The server downloads CURSEFORGE_FILES itself. Compose fills the key in, so the file never holds the secret.
@@ -1589,12 +1590,14 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
                     env.pop("MOHIST_BUILD", None)
         # From a server for plugins to one for both, or back: the lists are of the other kind now. The image would look
         # for a mod with a plugin's name, or a plugin with a mod's, and not start without one. The files stay.
-        was_plugins, plugins_now = (is_plugin_server(e.get("TYPE")) for e in (old_env, new_config.environment))
-        plugins_move = was_plugins and hybrid is not None
-        if plugins_move or (plugins_now and hybrids.get(old_env.get("TYPE"))):
-            for key in ("MODRINTH_PROJECTS", "MODRINTH_DISABLED", "CURSEFORGE_FILES", "CURSEFORGE_DISABLED"):
+        was_hybrid = hybrids.get(old_env.get("TYPE"))
+        other_kind = (is_plugin_server(old_env.get("TYPE")) and hybrid) or (was_hybrid and is_plugin_server(new_config.environment.get("TYPE")))
+        if other_kind:
+            for key in MOD_LISTS:
                 new_config.environment.pop(key, None)
-        corrected = {k: new_config.environment.get(k) for k, value in sent.items() if new_config.environment.get(k) != value}
+            if hybrid:
+                new_config.environment.update(parked_mods(path, new_config.environment))
+        corrected = {k: new_config.environment.get(k) for k in {**sent, **new_config.environment} if new_config.environment.get(k) != sent.get(k)}
         reason = describe_update(old_env, new_config.environment)
         if reason:
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
@@ -1663,8 +1666,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         config['services'][first_service_name]['environment'] = env
 
     instance_compose.write_yaml(compose_path, config)
-    if services and plugins_move:
-        await asyncio.to_thread(adopt_plugins, path)
+    if other_kind:
+        await asyncio.to_thread(part_mods_and_plugins, path, old_env)
 
     # Synchronize configured mods directly to data/mods/ immediately upon saving
     sync_result = {}
@@ -6847,11 +6850,36 @@ def open_plugins(instance_path: str) -> Iterator[hybrids.PluginFolder]:
         raise HTTPException(status_code=403, detail=f"{e} Delete the link in the Files tab.") from e
 
 
-def adopt_plugins(instance_path: str) -> None:
-    """A plugin server became a hybrid. Its plugins from Modrinth are known as the hybrid's now."""
-    plugins = {slug: {k: rec.get(k) for k in ("file", "mod_id", "project")} for slug, rec in modrinth_installed_files(instance_path).items()}
-    record_files(instance_path, plugins, "plugin_files")
+MOD_LISTS = ("MODRINTH_PROJECTS", "MODRINTH_DISABLED", "CURSEFORGE_FILES", "CURSEFORGE_DISABLED")
+
+
+def parked_mods(instance_path: str, env: dict) -> Dict[str, str]:
+    """The lists of mods a hybrid had before it became a plugin server, if it's to run the same loader and Minecraft
+    version again. With others its mods may not have a file, and the server wouldn't start."""
+    parked = get_instance_meta(instance_path).get("parked_mods") or {}
+    if [parked.get("loader"), parked.get("version")] != [hybrids.get(env.get("TYPE")).mod_loader, env.get("VERSION")]:
+        return {}
+    return dict(parked.get("lists") or {})
+
+
+def part_mods_and_plugins(instance_path: str, old_env: dict) -> None:
+    """After a plugin server became a hybrid, or a hybrid a plugin server: keep what's known about its files."""
+    # The image deletes files it listed here once it doesn't install them anymore. They stay, so they're no longer its own.
+    for name in (image_mods.MANIFEST, image_mods.CURSEFORGE_MANIFEST):
+        try:
+            os.remove(os.path.join(instance_path, "data", name))
+        except FileNotFoundError:
+            pass
+    old_type = old_env.get("TYPE")
+    if hybrids.get(old_type):
+        lists = {key: old_env[key] for key in MOD_LISTS if old_env.get(key)}
+        save_instance_meta(instance_path, {"parked_mods": {"loader": hybrids.get(old_type).mod_loader, "version": old_env.get("VERSION"), "lists": lists}})
+        return
+    listed = {rollback.modrinth_entry_id(x).lower() for key in MOD_LISTS[:2] for x in (old_env.get(key) or "").split(",") if x.strip()}
+    plugins = {slug: rec for slug, rec in modrinth_installed_files(instance_path).items() if slug in listed}
+    record_files(instance_path, {slug: {k: rec.get(k) for k in ("file", "mod_id", "project")} for slug, rec in plugins.items()}, "plugin_files")
     record_files(instance_path, {slug: None for slug in plugins}, "modrinth_files")
+    save_instance_meta(instance_path, {"parked_mods": None})
 
 
 def installed_plugins(instance_path: str) -> Dict[str, dict]:
@@ -6879,6 +6907,8 @@ async def list_hybrid_plugins(instance_id: str) -> List[dict]:
         )
     except content_limits.ContentLimitError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
+    for plugin in plugins:
+        plugin["url"] = plugin["url"] and plugin["url"].replace("https://modrinth.com/mod/", "https://modrinth.com/plugin/")
     return sorted(plugins, key=lambda p: p["name"].lower())
 
 

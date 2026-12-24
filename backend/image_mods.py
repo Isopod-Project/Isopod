@@ -16,6 +16,8 @@ from typing import Callable, Dict, Iterable, Optional
 from . import rollback, safe_files
 
 MANIFEST = ".modrinth-manifest.json"
+# The same for CURSEFORGE_FILES, which only the image writes
+CURSEFORGE_MANIFEST = ".curseforge-files-manifest.json"
 MAX_MANIFEST_BYTES = 1024 * 1024  # The server can write anything there; 1,000 mods take about 60 KB
 
 

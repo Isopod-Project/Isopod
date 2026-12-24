@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures"
+import { test, expect, MOCK_INSTANCES } from "./fixtures"
 import type { Page } from "@playwright/test"
 
 test.describe("Mohist, Youer and Ketting in Add Instance (#87)", () => {
@@ -145,6 +145,18 @@ test.describe("A server that runs mods and plugins (#87)", () => {
     await late
     await page.waitForTimeout(200)
     await expect(page.getByRole("heading", { name: "Plugins (1 installed)" })).toBeVisible()
+  })
+
+  test("isn't offered Minecraft's newest version, which it has no builds for", async ({ page }) => {
+    await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
+    await page.route("**/api/meta/versions", (route) => route.fulfill({ json: { versions: [{ id: "1.21.1", type: "release" }, { id: "1.20.1", type: "release" }] } }))
+    for (const [type, offers] of [["FORGE", 1], ["MOHIST", 0]] as const) {
+      await page.route("**/api/instances/*/status", (route) => route.fulfill({ json: { instance_id: "alpha", is_running: false, is_ready: false, containers: [], type, version: "1.20.1" } }))
+      await page.goto("/")
+      await page.getByText("Alpha Server").first().click()
+      await expect(page.getByRole("complementary").getByText("1.20.1", { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Update to 1.21.1" })).toHaveCount(offers)
+    }
   })
 
   test("other servers have one list", async ({ page }) => {
