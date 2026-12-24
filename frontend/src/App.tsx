@@ -20,7 +20,7 @@ import { ServerAddresses } from "./components/ServerAddresses";
 import { lanAddressFrom, type ServerAddressInfo } from "./lib/addresses";
 import { remember, remembered } from "./lib/storage";
 import { rememberTheme, savedTheme, setTheme } from "./lib/theme";
-import { serverTypeName } from "./lib/serverTypes";
+import { isTechnicPack, serverTypeName } from "./lib/serverTypes";
 import { hybridOf } from "./lib/hybrids";
 import { HybridListSwitch, HybridNote, HybridPlugins, type HybridList } from "./components/Hybrids";
 import type { AlertKind, DialogButtons, ShowAlert, ShowConfirm, ShowPrompt, ShowToast } from "./lib/dialogs";
@@ -199,6 +199,9 @@ interface ModSearchHit {
 }
 
 type ModProvider = "modrinth" | "curseforge";
+type PackProvider = ModProvider | "technic";
+const PACK_PROVIDERS: Record<PackProvider, string> = { modrinth: "Modrinth", curseforge: "CurseForge", technic: "Technic" };
+const isPackProvider = (tab: string): tab is PackProvider => tab in PACK_PROVIDERS;
 
 // The compose variables that list each provider's enabled mods and the ones Isopod keeps disabled
 const MOD_ENV_KEYS: Record<ModProvider, { enabled: string; disabled: string }> = {
@@ -395,7 +398,9 @@ export default function App() {
 
    // Prism-like Add Modal States
    const [addStep, setAddStep] = useState<number>(1);
-   const [addTab, setAddTab] = useState<"custom" | "import" | "modrinth" | "curseforge" | "world">("custom");
+   const [addTab, setAddTab] = useState<"custom" | "import" | PackProvider | "world">("custom");
+   // The tab whose modpacks are listed, or null on the others
+   const packTab = isPackProvider(addTab) ? addTab : null;
    const [selectedAddVersion, setSelectedAddVersion] = useState("latest");
    const [selectedAddLoader, setSelectedAddLoader] = useState("VANILLA");
    const [searchModpacks, setSearchModpacks] = useState("");
@@ -407,6 +412,7 @@ export default function App() {
    const [modpackVersions, setModpackVersions] = useState<any[]>([]);
    const modpackVersionsRequest = useRef(0);
    const [selectedModpackVersion, setSelectedModpackVersion] = useState<string>("");
+   const [modpackVersionsError, setModpackVersionsError] = useState("");
    const [isModpackVersionsLoading, setIsModpackVersionsLoading] = useState(false);
    const [importFile, setImportFile] = useState<File | null>(null);
    const [versionSearch, setVersionSearch] = useState("");
@@ -1034,7 +1040,7 @@ export default function App() {
 
    // Suggest RAM from the selected modpack version's mods (#284)
    useEffect(() => {
-      const source = addTab === "modrinth" || addTab === "curseforge" ? addTab : null;
+      const source = packTab;
       if (!source || !selectedModpack || !selectedModpackVersion) {
          setMemoryAdvice(null);
          setMemoryAdviceLoading(false);
@@ -1059,15 +1065,29 @@ export default function App() {
    const isCurseForgePack = isAddModalOpen && addTab === "curseforge" && selectedModpack && !isModpackVersionsLoading;
    const serverPack = useServerPack(isCurseForgePack ? String(selectedModpack.id) : null, isCurseForgePack ? String(selectedModpackVersion || "") : null);
 
+   // Technic packs are always installed from it
+   const technicVersion = isAddModalOpen && addTab === "technic" && modpackVersions.find((v: any) => v.id === selectedModpackVersion);
+   const shownServerPack = technicVersion ? { source: "server" as const, reason: null, size: technicVersion.size ?? null } : serverPack;
+
+   const clearSelectedModpack = () => {
+      modpackVersionsRequest.current++;
+      setSelectedModpack(null);
+      setModpackVersions([]);
+      setSelectedModpackVersion("");
+      setModpackVersionsError("");
+      setIsModpackVersionsLoading(false);
+   };
+
    const fetchModpackVersions = async (packId: string, provider: string) => {
       const request = ++modpackVersionsRequest.current;
       setIsModpackVersionsLoading(true);
       // Another pack's version must never go along with this one
       setModpackVersions([]);
       setSelectedModpackVersion("");
+      setModpackVersionsError("");
       try {
          const res = await fetch(`/api/mods/${provider}/${packId}/versions`);
-         if (!res.ok) throw new Error("Failed to fetch modpack versions");
+         if (!res.ok) throw await responseError(res, "Failed to load this pack's versions");
          const data = await res.json();
          if (request !== modpackVersionsRequest.current) return;
          setModpackVersions(data);
@@ -1082,6 +1102,7 @@ export default function App() {
          if (request !== modpackVersionsRequest.current) return;
          setModpackVersions([]);
          setSelectedModpackVersion("");
+         setModpackVersionsError(errorMessage(e));
       } finally {
          if (request === modpackVersionsRequest.current) setIsModpackVersionsLoading(false);
       }
@@ -1239,8 +1260,9 @@ export default function App() {
             loader_version: selectedAddLoaderVersion,
             modrinth_id: addTab === 'modrinth' && selectedModpack ? selectedModpack.id : null,
             cf_id: addTab === 'curseforge' && selectedModpack ? selectedModpack.id : null,
-            modpack_version: (addTab === 'modrinth' || addTab === 'curseforge') && selectedModpack ? selectedModpackVersion : null,
-            icon_url: (addTab === 'modrinth' || addTab === 'curseforge') && selectedModpack ? selectedModpack.icon_url : null,
+            technic_id: addTab === 'technic' && selectedModpack ? selectedModpack.id : null,
+            modpack_version: packTab && selectedModpack ? selectedModpackVersion : null,
+            icon_url: packTab && selectedModpack ? selectedModpack.icon_url : null,
             seed: newSeed,
             level_type: newLevelType,
             difficulty: newDifficulty,
@@ -2524,7 +2546,7 @@ export default function App() {
 
    // Modpack instances run as TYPE=MODRINTH; mod searches need the pack's underlying loader instead
    const getInstanceModLoader = (env: Record<string, string>) =>
-      env["TYPE"] === "MODRINTH" ? (env["ISOPOD_MODPACK_LOADER"] || "") : (env["TYPE"] || "");
+      env["TYPE"] === "MODRINTH" || isTechnicPack(env) ? (env["ISOPOD_MODPACK_LOADER"] || "") : (env["TYPE"] || "");
 
    // The Minecraft version to search for, or null while it's looked up
    const searchableVersionRef = useRef<string | null>("");
@@ -4850,7 +4872,8 @@ export default function App() {
                               { id: "custom", name: "Custom", icon: Gamepad2 },
                               { id: "import", name: "Import", icon: Database },
                               { id: "modrinth", name: "Modrinth", icon: RefreshCw },
-                              { id: "curseforge", name: "CurseForge", icon: Flame }
+                              { id: "curseforge", name: "CurseForge", icon: Flame },
+                              { id: "technic", name: "Technic", icon: Package }
                            ].map((tab) => (
                               <button
                                  key={tab.id}
@@ -4859,7 +4882,12 @@ export default function App() {
                                     setAddTab(tab.id as any);
                                     // The import would be called what the modpack is called
                                     if (tab.id === "import" && newName === selectedModpack?.name) setNewName("");
-                                    if (tab.id === 'modrinth' || tab.id === 'curseforge') {
+                                    if (isPackProvider(tab.id)) {
+                                       if (selectedModpack && selectedModpack.provider !== tab.id) {
+                                          // Another service's pack can't be installed from this one
+                                          if (newName === selectedModpack.name) setNewName("");
+                                          clearSelectedModpack();
+                                       }
                                        handleModpackSearch("", tab.id);
                                     }
                                  }}
@@ -5141,7 +5169,7 @@ export default function App() {
                                  </div>
                               )}
 
-                              {(addTab === "modrinth" || addTab === "curseforge") && (
+                              {packTab && (
                                  <div className="flex flex-col h-full bg-panel/50">
                                     <div className="p-4 bg-surface border-b border-line flex flex-col gap-3">
                                        <div className="flex gap-3 w-full">
@@ -5149,7 +5177,7 @@ export default function App() {
                                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint" />
                                              <input aria-label="Search modpacks"
                                                 type="text"
-                                                placeholder={`Search ${addTab} modpacks...`}
+                                                placeholder={`Search ${PACK_PROVIDERS[packTab]} modpacks...`}
                                                 value={searchModpacks}
                                                 onChange={(e) => setSearchModpacks(e.target.value)}
                                                 onKeyDown={(e) => e.key === 'Enter' && handleModpackSearch(searchModpacks, addTab)}
@@ -5163,6 +5191,9 @@ export default function App() {
                                              Search
                                           </button>
                                        </div>
+                                       {addTab === "technic" && (
+                                          <p className="text-xs text-muted">Only packs with a server pack are listed. Technic has just the newest version of each.</p>
+                                       )}
                                        {addTab === "modrinth" && (
                                           <label className="flex items-center gap-2 cursor-pointer self-start">
                                              <input
@@ -5236,6 +5267,10 @@ export default function App() {
                                                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                                                                <span>Loading versions...</span>
                                                             </div>
+                                                         ) : modpackVersionsError ? (
+                                                            <p role="alert" className="flex items-start gap-1.5 text-xs text-danger">
+                                                               <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" /> {modpackVersionsError}
+                                                            </p>
                                                          ) : (
                                                             <div className="flex flex-col gap-1.5">
                                                                <select aria-label="Modpack version"
@@ -5269,7 +5304,7 @@ export default function App() {
                                                                      </div>
                                                                   );
                                                                })()}
-                                                               <ServerPackNotice pack={serverPack} />
+                                                               <ServerPackNotice pack={shownServerPack} />
                                                             </div>
                                                          )}
                                                       </div>
@@ -5527,7 +5562,7 @@ export default function App() {
 
                   {addStep === 2 && (
                      <div className="px-6 py-3 bg-raised border-t border-line space-y-2">
-                        <ServerPackNotice pack={serverPack} />
+                        <ServerPackNotice pack={shownServerPack} />
                         <label className="flex items-start gap-2 cursor-pointer">
                            <input
                               type="checkbox"

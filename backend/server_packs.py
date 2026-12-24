@@ -168,7 +168,7 @@ async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int,
         client_id = int(file.get("parentProjectFileId") or 0) if server_id == file_id else file_id
         if server_id not in _layouts:
             _layouts[server_id] = await content_limits.run_bounded(
-                memory_advice._read_archive, url, layout, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
+                memory_advice.read_archive, url, layout, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
         found = _layouts[server_id]
         forced = set()
         for start in range(0, len(found.listed), FILES_PER_REQUEST):
@@ -242,7 +242,12 @@ def is_due(env: dict, data_dir: str) -> bool:
     kind = kind_of(env)
     if kind == LIST:
         return env[FLAG] != f"{LIST}:{version}"
-    return kind == FILES and (_state(data_dir).get("pack") != version or not _has_mods(data_dir))
+    return kind == FILES and is_missing(version, data_dir)
+
+
+def is_missing(pack: str, data_dir: str) -> bool:
+    """Whether another pack version than this one was unpacked last, or its mods are gone."""
+    return _state(data_dir).get("pack") != pack or not _has_mods(data_dir)
 
 
 def _has_mods(data_dir: str) -> bool:
@@ -258,16 +263,23 @@ def _wanted(rel: str) -> bool:
     top, _, rest = rel.partition("/")
     if rest:
         return top.lower() not in _SKIPPED_FOLDERS
-    return top.lower() not in _SKIPPED_FILES and not top.lower().endswith(_SKIPPED_TYPES) and not top.startswith(".")
+    return wanted_file(top)
+
+
+def wanted_file(name: str, allow_jars: bool = False) -> bool:
+    """Whether a server needs this file from the pack's top folder."""
+    name = name.lower()
+    return name not in _SKIPPED_FILES and not (name.endswith(_SKIPPED_TYPES) and not (allow_jars and name.endswith(".jar"))) and not name.startswith(".")
 
 
 def _server_properties(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not _OWN_PROPERTIES.fullmatch(line.partition("=")[0].strip())) + "\n"
 
 
-def unpack(archive: str, folder: str, check: Callable[[], None]) -> List[str]:
+def unpack(archive: str, folder: str, check: Callable[[], None], base: Optional[str] = None, wanted: Callable[[str], bool] = _wanted) -> List[str]:
     """Unpack what a server needs into an empty folder. Returns the files' paths in it."""
-    base = layout(archive).base
+    if base is None:
+        base = layout(archive).base
     budget = content_limits.ArchiveBudget(
         max_members=content_limits.IMPORT_MAX_MEMBERS, max_member_bytes=content_limits.IMPORT_MAX_MEMBER_BYTES,
         max_total_bytes=content_limits.IMPORT_MAX_EXPANDED_BYTES, deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE, label="Server pack")
@@ -285,7 +297,7 @@ def unpack(archive: str, folder: str, check: Callable[[], None]) -> List[str]:
                 continue
             rel = "/".join(part for part in name[len(base):].split("/") if part not in ("", "."))
             target = content_limits.safe_extract_target(folder, rel)
-            if target is None or not _wanted(rel):
+            if target is None or not wanted(rel):
                 continue
             content_limits.extract_zip_member(z, info, target, budget, go_on)
             files[rel] = None
@@ -453,7 +465,7 @@ async def download(client: httpx.AsyncClient, file: dict, folder: str, progress:
                     progress(total)
                 await content_limits.stream_download_to_file(
                     client, file["downloadUrl"], archive, max_bytes=content_limits.MAX_IMPORT_ARCHIVE_BYTES, deadline_seconds=DOWNLOAD_SECONDS,
-                    label="Server pack", published=PublishedFile.curseforge(file), on_progress=on_bytes)
+                    label="Server pack", published=file.get("published") or PublishedFile.curseforge(file), on_progress=on_bytes)
             return archive
         except (httpx.HTTPError, content_limits.ContentLimitError, MismatchError) as e:
             print(f"Downloading server pack {file.get('id')} failed: {e!r}")

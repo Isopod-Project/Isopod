@@ -25,7 +25,7 @@ ADMIN_ONLY = {
     ("GET", "/api/tours"), ("PUT", "/api/tours"),
     ("GET", "/api/system/disk"), ("GET", "/api/system/check-updates"), ("POST", "/api/system/update"),
     ("GET", "/api/system/diagnostics"), ("GET", "/api/system/diagnostics/download"),
-    ("GET", "/api/modpacks/memory"), ("GET", "/api/modpacks/server-pack"), ("GET", "/api/game-ports"), ("GET", "/api/server-properties/fields"),
+    ("GET", "/api/modpacks/memory"), ("GET", "/api/modpacks/server-pack"), ("GET", "/api/mods/search/technic"), ("GET", "/api/mods/technic/{slug}/versions"), ("GET", "/api/game-ports"), ("GET", "/api/server-properties/fields"),
     ("POST", "/api/instances"), ("POST", "/api/instances/import"), ("DELETE", "/api/instances/{instance_id}"),
     ("POST", "/api/instances/{instance_id}/group"), ("POST", "/api/instances/{instance_id}/rename"),
     ("POST", "/api/instances/{instance_id}/duplicate"), ("POST", "/api/instances/{instance_id}/export"),

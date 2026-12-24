@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 import docker
 import yaml
-from typing import Annotated, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Set, Union, Tuple
+from typing import Annotated, Awaitable, BinaryIO, Callable, Iterable, Iterator, List, Literal, Optional, Dict, Any, Set, Union, Tuple
 from datetime import datetime, timezone
 import httpx
 import io
@@ -44,6 +44,7 @@ from . import memory_advice
 from . import curseforge_key
 from . import diagnostics
 from . import curseforge_installs, server_packs
+from . import public_http, technic
 from . import hybrids
 from . import spigot
 from . import crashes
@@ -258,6 +259,7 @@ class CreateInstanceRequest(BaseModel):
     loader_version: Optional[str] = "latest"
     modrinth_id: Optional[str] = None
     cf_id: Optional[str] = None
+    technic_id: Optional[str] = None
     modpack_version: Optional[str] = None
     group: Optional[str] = "No group"
     icon_url: Optional[str] = None
@@ -660,8 +662,10 @@ async def suggest_modpack_memory(source: str, project: str, version: str):
                 counts = await memory_advice.curseforge_pack(
                     client, CF_API_BASE, cf_api_headers(),
                     cf_numeric_id(project, "project"), cf_numeric_id(version, "file"))
+            elif source == "technic":
+                counts = ((await technic.newest(project))[2].mods, None)
             else:
-                raise HTTPException(status_code=400, detail="Source must be modrinth or curseforge.")
+                raise HTTPException(status_code=400, detail="Source must be modrinth, curseforge or technic.")
     except HTTPException:
         raise
     except Exception as e:
@@ -973,7 +977,7 @@ def read_instance_status(instance_id: str) -> dict:
                    env = env_dict
                version = env.get("VERSION", "Unknown") if isinstance(env, dict) else "Unknown"
                server_type = (env.get("TYPE") or "VANILLA").upper() if isinstance(env, dict) else "VANILLA"
-               if server_type == "MODRINTH":
+               if server_type == "MODRINTH" or (isinstance(env, dict) and technic.is_pack(env)):
                    modpack_loader = env.get("ISOPOD_MODPACK_LOADER") or None
                
                # Extract port
@@ -1336,7 +1340,9 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
     set_compose_env(path, server_packs.settings(found, read_compose_env(path)))
 
 async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, version: str, operation: server_operations.Operation,
-                              raise_if_changed: Callable[[], None]) -> None:
+                              raise_if_changed: Callable[[], None], unpack_files: Optional[Callable[..., List[str]]] = None,
+                              add_files: Optional[Callable[[str, List[str]], Awaitable[None]]] = None) -> None:
+    """add_files can put more into the folder of unpacked files, and their names into the list."""
     size = int(file.get("fileLength") or 0)
 
     def on_progress(total: int) -> None:
@@ -1344,10 +1350,12 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
         # Short, for the side panel
         operation.detail = f"Server pack: {min(100, total * 100 // size)}%" if size else "Server pack..."
 
-    def unpack(archive: str, folder: str) -> None:
+    def unpack(archive: str, folder: str) -> List[str]:
         operation.detail = "Unpacking server pack..."
         os.mkdir(folder)
-        files = server_packs.unpack(archive, folder, operation.raise_if_cancelled)
+        return (unpack_files or server_packs.unpack)(archive, folder, operation.raise_if_cancelled)
+
+    def place(folder: str, files: List[str]) -> None:
         raise_if_changed()
         reason[0] = server_packs.NOT_INSTALLED
         server_packs.place(folder, files, os.path.join(path, "data"), version, operation.raise_if_cancelled)
@@ -1357,14 +1365,61 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
     try:
         archive = await server_packs.download(client, file, work.name, on_progress)
         try:
-            await server_operations.run_start(operation, unpack, archive, os.path.join(work.name, "files"))
+            folder = os.path.join(work.name, "files")
+            files = await server_operations.run_start(operation, unpack, archive, folder)
+            if add_files:
+                await add_files(folder, files)
+            await server_operations.run_start(operation, place, folder, files)
         except (HTTPException, disk_space.NotEnoughSpace):
             raise
-        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError) as e:
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError, httpx.HTTPError) as e:
             print(f"Couldn't install server pack {file.get('id')} for {os.path.basename(path)}: {e!r}")
             raise server_packs.Unusable(reason[0]) from e
     finally:
         await server_operations.in_thread(work.cleanup)
+
+async def _install_technic_pack(path: str, operation: server_operations.Operation) -> None:
+    """Unpack the server pack of a Technic modpack server that doesn't have that version's files yet (#44)."""
+    data_dir = os.path.join(path, "data")
+    env = read_compose_env(path)
+    if not technic.is_pack(env) or not await server_operations.in_thread(server_packs.is_missing, technic.key_of(env), data_dir):
+        return
+    slug, version = env[technic.PACK], env.get(technic.VERSION) or ""
+
+    def raise_if_changed() -> None:
+        now = read_compose_env(path)
+        if any(now.get(key) != env.get(key) for key in ("TYPE", technic.PACK, technic.VERSION)):
+            raise HTTPException(status_code=409, detail="The server's modpack was changed while it was starting. Start it again.")
+    operation.detail = "Finding server pack..."
+    try:
+        # The address its version was at, or what Technic has now if that's the version it's set to
+        source = get_instance_meta(path).get(technic.SOURCE)
+        if not isinstance(source, dict) or source.get("version") != version or not source.get("url"):
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                source = technic.source_of(await technic.pack(client, slug))
+            if source["version"] != version:
+                raise HTTPException(status_code=409, detail=f"Technic only has version {source['version']} of this modpack, not {version}. To install that one, set "
+                                                            f"{technic.VERSION} to {source['version']} in Edit → Configuration.")
+        found = await technic.look(str(source["url"]), str(source.get("minecraft") or ""))
+        async with httpx.AsyncClient(timeout=30.0, headers=technic.HEADERS, transport=public_http.AsyncPublicTransport()) as client:
+            await _unpack_server_pack(client, {"id": f"{slug} {version}", "downloadUrl": source["url"], "fileLength": found.size,
+                                               "published": PublishedFile("Technic", found.size, {})}, path, technic.key_of(env),
+                                      operation, raise_if_changed, technic.unpack,
+                                      lambda folder, files: technic.add_libraries(folder, found.mc_version, files, operation.raise_if_cancelled))
+    except technic.TechnicError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    except server_packs.Unusable as e:
+        # Its texts are about falling back to CurseForge's client pack, and there's none here
+        raise HTTPException(status_code=502, detail="The modpack's server pack couldn't be downloaded or unpacked. Try to start the server again.") from e
+    except disk_space.NotEnoughSpace as e:
+        raise HTTPException(status_code=507, detail=str(e)) from e
+    finally:
+        operation.detail = None
+    operation.raise_if_cancelled()
+    raise_if_changed()
+    save_instance_meta(path, {technic.SOURCE: source})
+    # Another version can have another jar
+    set_compose_env(path, {**technic.settings(slug, version, found)})
 
 async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
@@ -1374,6 +1429,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     backup_problem = await server_operations.run_start(operation, _back_up_before_start, path, operation)
     await _install_server_pack(path, operation)
+    await _install_technic_pack(path, operation)
     repair_compose_service(path)
 
     try:
@@ -3597,7 +3653,7 @@ async def get_curseforge_project_versions(project_id: str):
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"CurseForge API error: {str(e)}")
 
-MODPACK_SERVER_TYPES = {"modrinth", "auto_curseforge", "curseforge", "ftba"}
+MODPACK_SERVER_TYPES = {"modrinth", "auto_curseforge", "curseforge", "ftba", "custom"}
 
 # Plugin server TYPEs -> the Modrinth loader categories whose plugins they can run.
 # Purpur is a Paper fork and runs Paper/Spigot/Bukkit plugins; Folia only runs plugins built for it.
@@ -3728,9 +3784,9 @@ CF_RELATION_REQUIRED = 3
 CF_MAX_DEPENDENCIES = 50
 
 def instance_mod_loader(env: dict) -> str:
-    """The server TYPE whose mods an instance runs. Modrinth modpacks record their loader separately."""
+    """The server TYPE whose mods an instance runs. Modrinth and Technic modpacks record their loader separately."""
     server_type = (env.get("TYPE") or "VANILLA").strip().upper()
-    if server_type == "MODRINTH":
+    if server_type == "MODRINTH" or technic.is_pack(env):
         return (env.get("ISOPOD_MODPACK_LOADER") or server_type).strip().upper()
     return server_type
 
@@ -3821,6 +3877,26 @@ async def cf_required_dependencies(client: httpx.AsyncClient, project_id: str, m
                 cf_project_meta(item)
     return found
 
+@app.get("/api/mods/search/technic")
+async def search_technic(q: Optional[str] = None, class_type: str = "modpack"):
+    """Modpacks on Technic that have a server pack (#44). It only has modpacks."""
+    if class_type != "modpack":
+        raise HTTPException(status_code=400, detail="Technic only has modpacks.")
+    try:
+        return await technic.search((q or "").strip()[:100])
+    except technic.TechnicError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+
+@app.get("/api/mods/technic/{slug}/versions")
+async def get_technic_versions(slug: str):
+    """The one version Technic has of a modpack, in the shape of the other version lists. 422 says why Isopod can't install it."""
+    try:
+        found, version, server_pack = await technic.newest(slug)
+    except technic.TechnicError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    return [{"id": version, "version_number": version, "name": f"{found.get('displayName') or slug} {version}", "game_versions": [server_pack.mc_version],
+             "loaders": [server_pack.loader.lower()] if server_pack.loader else [], "version_type": "release", "size": server_pack.size}]
+
 @app.get("/api/mods/search/curseforge")
 async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] = None, loader: Optional[str] = None, class_type: str = "mod"):
     # Handle "undefined" literals from frontend
@@ -3887,7 +3963,7 @@ def generate_slug(text: str) -> str:
     slug = re.sub(r'[^a-z0-9]+', '-', slug)
     return slug.strip('-')
 
-ICON_URL_RE = re.compile(r"https://(?:cdn\.modrinth\.com|media\.forgecdn\.net)/[A-Za-z0-9._~%/+-]+")
+ICON_URL_RE = re.compile(r"https://(?:cdn\.modrinth\.com|media\.forgecdn\.net|cdn\.technicpack\.net)/[A-Za-z0-9._~%/+-]+")
 
 @app.post("/api/instances")
 async def create_instance(req: CreateInstanceRequest):
@@ -4172,6 +4248,17 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
         env = [item for item in env if item.split("=", 1)[0] not in server_pack_env]
         env += [f"{key}={value}" for key, value in server_pack_env.items() if value is not None]
 
+    technic_java_options: Tuple[str, ...] = ()
+    if req.technic_id:
+        try:
+            found, pack_version, server_pack = await technic.newest(req.technic_id)
+        except technic.TechnicError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        mc_version, technic_java_options = server_pack.mc_version, server_pack.java_options
+        values = technic.settings(req.technic_id, pack_version, server_pack)
+        env = [item for item in env if item.split("=", 1)[0] not in values] + [f"{key}={value}" for key, value in values.items()]
+        save_instance_meta(path, {technic.SOURCE: technic.source_of(found)})
+
     # Set correct java version and Minecraft version based on resolved version
     if mc_version:
         java_tag = get_java_tag_for_mc_version(mc_version)
@@ -4185,6 +4272,9 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
                 break
 
     set_env = env_as_dict(env)
+    if technic_java_options:
+        set_env["JVM_OPTS"] = " ".join([*set_env.get("JVM_OPTS", "").split(), *technic_java_options])
+        env = [f"{key}={value}" for key, value in set_env.items()]
     if spigot.is_spigot(set_env.get("TYPE")):
         spigot.set_up(compose_content["services"]["mc"], set_env)
         env = [f"{key}={value}" for key, value in set_env.items()]
@@ -4210,7 +4300,8 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
 
     # Download Icon if provided. Only from the mod sites' image CDNs, so a request can't
     # point the server at an internal address.
-    icon_url = req.icon_url or ""
+    # Technic's have a number at the end, against old copies in caches.
+    icon_url = re.sub(r"\?\d+$", "", req.icon_url or "")
     if ICON_URL_RE.fullmatch(icon_url):
         try:
             print(f"DEBUG: Attempting to download icon from {icon_url}")
@@ -5671,6 +5762,7 @@ UPDATE_ENV_KEYS = {
     "MODRINTH_DISABLED": "mods",
     "CURSEFORGE_FILES": "mods",
     "CURSEFORGE_DISABLED": "mods",
+    technic.VERSION: "modpack version",
     "ISOPOD_CROSSPLAY": "Bedrock cross-play",
 }
 UPDATE_ENV_PREFIXES = ("CF_",)
@@ -7952,7 +8044,7 @@ async def _update_server(path: str, env: dict) -> mod_updates.Server:
         listed={rollback.modrinth_entry_id(e).lower() for e in entries},
         pinned={rollback.modrinth_entry_id(e).lower() for e in entries if rollback.modrinth_entry_id(e) != e},
         pack_files=await asyncio.to_thread(modpacks.pack_files, path) if env.get("MODRINTH_MODPACK") else set(),
-        all_from_pack=(env.get("TYPE") or "").strip().upper() in CF_PACK_TYPES,
+        all_from_pack=(env.get("TYPE") or "").strip().upper() in CF_PACK_TYPES or technic.is_pack(env),
         is_plugins=is_plugin_server(server_type),
     )
 
