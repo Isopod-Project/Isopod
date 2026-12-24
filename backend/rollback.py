@@ -41,14 +41,24 @@ def modrinth_entry_id(entry: str) -> str:
 
 # --- Reading jars --------------------------------------------------------------------
 
-def _filename_stem(filename: str) -> str:
-    name = filename[:-len(".disabled")] if filename.endswith(".disabled") else filename
-    return name[:-len(".jar")] if name.lower().endswith(".jar") else name
+# Mods for old Minecraft versions are often .zip files, and LiteLoader's are .litemod (#419)
+MOD_TYPES = (".jar", ".zip", ".litemod")
+
+
+def is_mod_file(name: str, mods_dir: str = "mods") -> bool:
+    """Whether a file of this name in mods_dir is a mod, turned on or off. A plugins folder only has jars."""
+    types = (".jar",) if os.path.basename(mods_dir.rstrip("/\\")) == "plugins" else MOD_TYPES
+    return name.lower().removesuffix(".disabled").endswith(types)
+
+
+def filename_stem(filename: str) -> str:
+    """A mod's file name without its ending, and without .disabled."""
+    return re.sub(r"(\.(jar|zip|litemod))?(\.disabled)?$", "", filename, count=1, flags=re.I)
 
 
 def _id_from_filename(filename: str) -> Tuple[str, str]:
     """("some-mod", "1.2.3") for "Some-Mod-1.2.3.jar", for jars without readable metadata."""
-    stem = _filename_stem(filename)
+    stem = filename_stem(filename)
     split = VERSION_SPLIT_RE.search(stem[1:])
     if split:
         return stem[:split.start() + 1].lower(), stem[split.start() + 2:]
@@ -163,6 +173,8 @@ def read_jar(
             elif "mcmod.info" in info_map:
                 raw = content_limits.read_zip_member(z, info_map["mcmod.info"], budget, max_bytes=meta_limit)
                 meta = json.loads(raw.decode("utf-8", errors="ignore"), strict=False)
+                if isinstance(meta, dict):
+                    meta = meta.get("modList")
                 item = meta[0] if isinstance(meta, list) and meta else {}
                 info.update(id=item.get("modid"), name=item.get("name"), version=str(item.get("version") or ""))
             if _depth == 0:
@@ -212,17 +224,13 @@ def _read_file(path: str) -> bytes:
         return f.read()
 
 
-def _is_jar(name: str) -> bool:
-    return name.lower().endswith((".jar", ".jar.disabled"))
-
-
 def read_mods_dir(mods_dir: str) -> Dict[str, dict]:
     """Installed jars by mod ID."""
     mods: Dict[str, dict] = {}
     if not os.path.isdir(mods_dir):
         return mods
     for e in sorted(os.scandir(mods_dir), key=lambda e: e.name):
-        if e.is_file() and _is_jar(e.name):
+        if e.is_file() and is_mod_file(e.name, mods_dir):
             st = e.stat()
             try:
                 entry = _entry(("file", e.path, st.st_size, st.st_mtime_ns), lambda p=e.path: _read_file(p), e.name)
@@ -241,7 +249,7 @@ def read_snapshot(zip_path: str, folder: str) -> Tuple[Dict[str, dict], Dict[str
         for info in sorted(z.infolist(), key=lambda i: i.filename):
             member = info.filename
             rest = member[len(prefix):]
-            if member.startswith(prefix) and rest and "/" not in rest and _is_jar(rest):
+            if member.startswith(prefix) and rest and "/" not in rest and is_mod_file(rest, folder):
                 entry = _entry(("zip", member, info.CRC, info.file_size), lambda m=member: z.read(m), rest)
                 entry["member"] = member
                 mods.setdefault(entry["id"], entry)
@@ -363,7 +371,7 @@ def _environment_notes(env_now: Dict[str, str], env_then: Dict[str, str]) -> Tup
 
 
 def _stem(file: Optional[str]) -> str:
-    return re.sub(r"\.jar$", "", (file or "").lower())
+    return re.sub(r"\.(jar|zip|litemod)$", "", (file or "").lower())
 
 
 def _plain(name: str) -> str:
@@ -404,7 +412,7 @@ def _managed_by(mid: str, mod: dict, env: Dict[str, str], cf_records: Dict[str, 
     """"modpack", "curseforge", or "modrinth" when the server downloads this mod itself, else None."""
     if env.get("MODRINTH_MODPACK") or env.get("ISOPOD_TECHNIC") or (env.get("TYPE") or "").upper() in ("AUTO_CURSEFORGE", "CURSEFORGE", "FTBA"):
         return "modpack"
-    stem = _filename_stem(mod["file"]).lower()
+    stem = filename_stem(mod["file"]).lower()
 
     if project_for_file(mod["file"], mid, cf_records):
         return "curseforge"

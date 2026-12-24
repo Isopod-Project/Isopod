@@ -65,7 +65,7 @@ _SKIPPED_FOLDERS = {"libraries", "versions", "logs", "crash-reports", "__macosx"
 # Settings in the pack's server.properties that belong to the server or to Isopod
 _OWN_PROPERTIES = re.compile(r"(server-ip|server-port|query\.port|enable-query|enable-rcon|rcon\..*|management-server.*|level-name|online-mode|white-list"
                              r"|enforce-whitelist|motd|resource-pack.*)")
-MOD_TYPES = (".jar", ".zip", ".litemod")
+MOD_TYPES = rollback.MOD_TYPES
 _MODS = re.compile(r"((?:[^/]+/){0,2})mods/.+\.(?i:jar)")
 
 

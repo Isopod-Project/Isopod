@@ -12,6 +12,20 @@ const mod = (name: string, enabled = true) => ({
   source: "local",
 })
 
+test("old mods that are zip files have clean names and versions", async ({ page }) => {
+  const zip = (filename: string, name: string) => ({ ...mod(name), filename, version: "-", name, id: filename })
+  await page.route("**/api/instances/*/mods", (route) => route.fulfill({
+    json: [zip("RedPowerCore-2.0pr6.zip", "RedPowerCore.zip"), zip("Lite_1.2.litemod.disabled", "Lite.litemod.disabled"), zip("[1.4.7]Core.zip", "[1.4.7]Core")],
+  }))
+  await page.goto("/")
+  await page.getByText("Alpha Server").first().click()
+  await page.getByRole("button", { name: "Edit" }).first().click()
+  await page.getByRole("button", { name: "Mods", exact: true }).click()
+  await expect(page.getByRole("row", { name: /RedPowerCore\b(?!\.zip).*2\.0pr6(?!\.zip)/ })).toBeVisible()
+  await expect(page.getByRole("row", { name: /Lite\b(?!\.litemod).*1\.2(?!\.litemod)/ })).toBeVisible()
+  await expect(page.getByRole("row", { name: "[1.4.7]Core" })).toBeVisible()
+})
+
 test.describe("Mods tab multi-selection", () => {
   let toggled: { filename: string; enabled: boolean }[]
   let deleted: string[]

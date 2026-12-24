@@ -250,7 +250,7 @@ def take(folder: str, data: str) -> Taken:
         shutil.move(path, os.path.join(data, _world_name(data, name) if moved else MAIN_WORLD))
         moved.append(name)
     installed = os.path.join(data, "mods")
-    count = sum(name.lower().endswith(".jar") for _root, _dirs, files in os.walk(installed) for name in files)
+    count = sum(name.lower().endswith(rollback.MOD_TYPES) for _root, _dirs, files in os.walk(installed) for name in files)
     return Taken(count, turned_off, moved)
 
 
