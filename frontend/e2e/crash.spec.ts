@@ -200,6 +200,21 @@ test.describe("Crash detection", () => {
     expect(posts).toEqual([{ mod_id: "create", snapshot: SNAPSHOT.name }])
   })
 
+  test("a server that failed to start says so, also when it reported no error", async ({ page }) => {
+    let crash: Record<string, unknown> = { state: "crashed", exit_code: 0, failed_start: true, time: 1792756800 }
+    await mockStatus(page, { is_running: false, is_ready: false, get crash() { return crash } })
+    await page.goto("/")
+    await expect(page.getByRole("main").getByText("Failed to start")).toBeVisible()
+    await page.getByRole("main").getByText("Alpha Server").click()
+    const banner = page.getByRole("region", { name: "Crash" })
+    await expect(banner).toContainText("The server failed to start (exit code 0) at")
+    crash = { state: "halted", exit_code: 0, failed_start: true, failed_starts: true, count: 3, time: 1792756800 }
+    // The tests run without auto-refresh
+    await page.reload()
+    await page.getByRole("main").getByText("Alpha Server").click()
+    await expect(banner).toContainText("The server failed to start 3 times in a row, so Isopod stopped restarting it.")
+  })
+
   test("a halted crash loop explains itself, and Dismiss clears it", async ({ page }) => {
     let crash: Record<string, unknown> | null = { state: "halted", exit_code: 1, count: 3, time: 1792756800 }
     await page.route("**/api/instances", (route) =>

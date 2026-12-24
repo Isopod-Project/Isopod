@@ -888,7 +888,8 @@ def read_instance_status(instance_id: str) -> dict:
     except HTTPException:
         pass
     if crash and crash["state"] == "crashed":
-        startup_status = "Out of memory" if crash.get("oom_killed") else f"Crashed (Code: {crash.get('exit_code')})"
+        startup_status = "Out of memory" if crash.get("oom_killed") else \
+            "Failed to start" if crash.get("failed_start") and not crash.get("exit_code") else f"Crashed (Code: {crash.get('exit_code')})"
     elif crash and crash["state"] == "halted":
         startup_status = "Crash loop stopped"
     elif crash and crash["state"] == "restarting":
@@ -4832,7 +4833,7 @@ def current_crash_state(path: str, containers, is_running: bool, dismissed: bool
     if is_running:
         return {"state": "recovered", **last} if last else None
     if halted:
-        return {"state": "halted", **(last or {}), "count": halted.get("count")}
+        return {"state": "halted", **(last or {}), "count": halted.get("count"), "failed_starts": bool(halted.get("failed_starts"))}
     for c in containers:
         state = c.attrs.get("State") or {}
         if state.get("Restarting") and last:
@@ -4847,6 +4848,9 @@ def current_crash_state(path: str, containers, is_running: bool, dismissed: bool
             if not crashed and diagnostics.runs_own_docker() and isopod_runs.was_down(finished) \
                     and not (state.get("ExitCode") and (crashes.heap_exhausted(path) or crashes.HEAP_OOM in _safe_logs(c))):
                 return {"state": "isopod", "time": finished}
+            # Its exit code can say all is well
+            if last and last.get("failed_start") and last["time"] >= finished - diagnostics.GAP_SLACK:
+                return {"state": "crashed", **last}
             # Covers crashes the watchdog missed, e.g. while Isopod was down
             if state.get("ExitCode") or state.get("OOMKilled"):
                 return {
@@ -5057,6 +5061,29 @@ def _container_log_tail(container_id: str) -> str:
         return ""
     return client.containers.get(container_id).logs(tail=200).decode("utf-8", errors="replace")
 
+MAX_START_LOG = 50_000_000
+
+def _got_ready(container_id: str, began: float, ended: float) -> Optional[bool]:
+    """Whether a server finished starting in this run of its container. None if its log can't be read, or is too long."""
+    client = get_docker_client()
+    if not client:
+        return None
+    # Stops reading at the line, which is near the start of a long log
+    read, rest = 0, ""
+    output = client.containers.get(container_id).logs(stream=True, follow=False, since=began, until=ended)
+    try:
+        for chunk in output:
+            text = rest + chunk.decode("utf-8", errors="replace")
+            if JAVA_READY.search(text) or bedrock.READY_MARKER in text:
+                return True
+            rest, read = text[-100:], read + len(chunk)
+            if read > MAX_START_LOG:
+                return None
+    finally:
+        output.close()
+    # Without any output, Docker isn't keeping the log
+    return False if read else None
+
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
     save_meta=try_save_instance_meta,
@@ -5064,6 +5091,7 @@ crash_watchdog = crashes.CrashWatchdog(
     halt=_halt_crash_loop,
     container_log=_container_log_tail,
     stopped=record_active,
+    got_ready=_got_ready,
 )
 
 def _containers_up(path: str) -> Optional[list]:

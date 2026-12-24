@@ -229,6 +229,14 @@ The live cases depend on external providers and run separately from normal test 
 
 ---
 
+## 💥 Failed Starts
+
+`backend/crashes.py` follows Docker's container events. A container that ends without a stop from Isopod has crashed if its exit code isn't 0, it ran out of memory, or the server hadn't finished starting (#67). Forge exits with 0 when a mod is missing, so the exit code alone isn't enough.
+
+- For the last one, the watchdog notes each `start` event and, when that run ends, `main._got_ready` looks for the ready line (`JAVA_READY`, or `bedrock.READY_MARKER`) in the container's output of just that run. A healthy health check counts as ready too.
+- When it can't tell (no log, or Isopod didn't see the start), the exit code decides, as before.
+- Failed starts are saved with `failed_start` in `last_crash`. `CRASH_LOOP_LIMIT` of them in a row stop the server, however long each took, and `crash_loop_halted` then has `failed_starts`. A run that got ready, a stop from Isopod, or more than `CRASH_LOOP_WINDOW` between two runs starts the count again.
+
 ## 🩹 Crash Rollback Suggestions
 
 A server only loads its mods when it starts. Every endpoint that changes files in the mods folder calls `mark_mods_changed`, and the status then has `mods_changed: true` while the container that was running at that time still is. `DELETE /api/instances/{id}/mods/changed` dismisses it.
