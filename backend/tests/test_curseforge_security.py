@@ -55,12 +55,14 @@ class CurseForgeSecurityTests(unittest.TestCase):
         self.assertEqual([str(r.url) for r in self.requests], [
             "https://api.curseforge.com/v1/mods/123",
             "https://api.curseforge.com/v1/mods/123/files/456",
+            # For its server pack
+            "https://api.curseforge.com/v1/mods/123/files/456",
         ])
         self.assertTrue(all(r.headers["x-api-key"] == "test-secret" for r in self.requests))
 
     def test_latest_file_keeps_normal_install_working(self):
         self.create(file=None, latest=[{"id": 789, "gameVersions": ["1.20.1"]}])
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), 3)
         self.assertTrue(all(r.url.host == "api.curseforge.com" for r in self.requests))
 
     def test_latest_file_is_also_validated(self):

@@ -64,7 +64,7 @@ def _fabric_depends(depends) -> List[str]:
     return []
 
 
-def _manifest_version(
+def manifest_version(
     info_map: Dict[str, zipfile.ZipInfo],
     z: zipfile.ZipFile,
     budget: content_limits.ArchiveBudget,
@@ -94,7 +94,7 @@ def _forge_info(
     mod_id = first.get("modId") or (re.search(r'modId\s*=\s*["\']([^"\']+)', text) or [None, None])[1]
     version = str(first.get("version") or "")
     if not version or version.startswith("${"):
-        version = _manifest_version(info_map, z, budget)
+        version = manifest_version(info_map, z, budget)
     depends = []
     for dep_list in (data.get("dependencies") or {}).values():
         for dep in dep_list if isinstance(dep_list, list) else []:

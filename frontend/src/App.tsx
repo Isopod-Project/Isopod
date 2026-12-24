@@ -50,6 +50,8 @@ import JavaOptions from "./components/JavaOptions";
 import { IconCropper } from "./components/IconCropper";
 import { loadPicture, needsNoCrop } from "./lib/iconCrop";
 import { hasHexColours, newServerMotd } from "./lib/motd";
+import { InstalledPackSource, ServerPackNotice } from "./components/ServerPack";
+import { useServerPack } from "./components/useServerPack";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
@@ -1018,6 +1020,9 @@ export default function App() {
          .finally(() => { if (!cancelled) setMemoryAdviceLoading(false); });
       return () => { cancelled = true; };
    }, [addTab, selectedModpack?.id, selectedModpackVersion]);
+
+   const isCurseForgePack = isAddModalOpen && addTab === "curseforge" && selectedModpack && !isModpackVersionsLoading;
+   const serverPack = useServerPack(isCurseForgePack ? String(selectedModpack.id) : null, isCurseForgePack ? String(selectedModpackVersion || "") : null);
 
    const fetchModpackVersions = async (packId: string, provider: string) => {
       setIsModpackVersionsLoading(true);
@@ -5160,6 +5165,7 @@ export default function App() {
                                                                      </div>
                                                                   );
                                                                })()}
+                                                               <ServerPackNotice pack={serverPack} />
                                                             </div>
                                                          )}
                                                       </div>
@@ -5416,7 +5422,8 @@ export default function App() {
                   </div>
 
                   {addStep === 2 && (
-                     <div className="px-6 py-3 bg-raised border-t border-line">
+                     <div className="px-6 py-3 bg-raised border-t border-line space-y-2">
+                        <ServerPackNotice pack={serverPack} />
                         <label className="flex items-start gap-2 cursor-pointer">
                            <input
                               type="checkbox"
@@ -5490,9 +5497,9 @@ export default function App() {
                         ) : (
                            <button
                               onClick={handleAddInstance}
-                              disabled={isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid}
+                              disabled={isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid || serverPack === "loading"}
                               title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
-                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-ok-solid hover:bg-ok-solid-hover text-on-solid shadow-ok/10'
+                              className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid || serverPack === "loading" ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-ok-solid hover:bg-ok-solid-hover text-on-solid shadow-ok/10'
                                  }`}
                            >
                               {isCreating ? "Creating..." : "Create Instance"}
@@ -6966,6 +6973,7 @@ export default function App() {
                                           </div>
                                        )}
                                     </div>
+                                    {selectedId && <InstalledPackSource instanceId={selectedId} refresh={selectedStatus?.is_running} />}
 
                                     {modsChangedNotice}
 

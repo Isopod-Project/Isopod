@@ -616,9 +616,11 @@ async def stream_download_to_file(
     headers: Optional[dict] = None,
     label: str = "Download",
     published: Optional[PublishedFile] = None,
+    on_progress: Callable[[int], None] = lambda total: None,
 ) -> int:
     """Download an HTTP response to dest_path atomically, deleting partial files on any error.
-    With `published`, a download that isn't that file raises MismatchError and dest_path stays as it was."""
+    With `published`, a download that isn't that file raises MismatchError and dest_path stays as it was.
+    `on_progress` gets the bytes so far all the time, and can raise an error to stop."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
     if os.path.islink(dest_path):
         raise ContentLimitError(f"Refusing to overwrite symlinked path for {label.lower()}.", status_code=400)
@@ -655,6 +657,7 @@ async def stream_download_to_file(
                         )
                     if checker:
                         checker.update(chunk)
+                    on_progress(total)
                     out.write(chunk)
         if checker:
             checker.finish()

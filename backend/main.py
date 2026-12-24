@@ -5,6 +5,7 @@ import shutil
 import re
 import secrets
 import zipfile
+import zlib
 import tempfile
 import asyncio
 import contextlib
@@ -42,7 +43,7 @@ from . import notes
 from . import memory_advice
 from . import curseforge_key
 from . import diagnostics
-from . import curseforge_installs
+from . import curseforge_installs, server_packs
 from . import hybrids
 from . import spigot
 from . import crashes
@@ -636,6 +637,36 @@ async def suggest_modpack_memory(source: str, project: str, version: str):
         raise HTTPException(status_code=502, detail=f"Couldn't read the modpack to suggest RAM: {e}")
     return memory_advice.suggest(counts[0], counts[1], host_memory)
 
+@app.get("/api/modpacks/server-pack")
+async def check_server_pack(project: str, version: str) -> dict:
+    """What a new server from this CurseForge modpack version would be installed from (#240)."""
+    project_id, file_id = cf_numeric_id(project, "project"), cf_numeric_id(version, "file")
+    if not cf_api_key():
+        raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+    try:
+        async with httpx.AsyncClient() as client:
+            found = await server_packs.find(client, CF_API_BASE, cf_api_headers(), project_id, file_id)
+    except server_packs.Unusable as e:
+        return {"source": "client", "reason": str(e), "size": None}
+    return {"source": "server", "reason": None, "size": found["file"].get("fileLength")}
+
+@app.get("/api/instances/{instance_id}/modpack-source")
+def get_modpack_source(instance_id: str) -> dict:
+    """Whether a CurseForge modpack server was installed from the server pack, and if not, why. Nulls for other servers."""
+    path = get_instance_path(instance_id)
+    env = read_compose_env(path)
+    if (env.get("TYPE") or "").strip().upper() != "AUTO_CURSEFORGE":
+        return {"source": None, "reason": None}
+    if server_packs.kind_of(env):
+        return {"source": "server", "reason": None}
+    saved = get_instance_meta(path).get(SERVER_PACK_PROBLEM)
+    # A reason is about one version of the pack
+    is_current = isinstance(saved, dict) and saved.get("version") == str(env.get("CF_FILE_ID") or "")
+    return {"source": "client", "reason": saved.get("reason") if is_current else None}
+
+# In the metadata: why the client pack was used, and for which CF_FILE_ID
+SERVER_PACK_PROBLEM = "server_pack_problem"
+
 @app.get("/api/instances/{instance_id}/memory")
 def suggest_instance_memory(instance_id: str):
     """The server's RAM setting, and RAM to suggest from the mods it has installed (#284)."""
@@ -1218,6 +1249,78 @@ def _back_up_before_start(path: str, operation: server_operations.Operation) -> 
     finally:
         operation.detail = None
 
+async def _install_server_pack(path: str, operation: server_operations.Operation) -> None:
+    """Unpack the server pack of a CurseForge modpack server that doesn't have that version's files yet (#240).
+    If that isn't possible, the server gets the client pack."""
+    data_dir = os.path.join(path, "data")
+    server_packs.clear_leftovers(path)
+    env = read_compose_env(path)
+    if not server_packs.is_due(env, data_dir):
+        return
+    if not cf_api_key():
+        raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
+    version = str(env.get("CF_FILE_ID") or "")
+    kind = server_packs.kind_of(env)
+    found: Optional[dict] = None
+    problem = None
+    operation.detail = "Looking for the server pack..."
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            try:
+                project = await server_packs.project_id(client, CF_API_BASE, cf_api_headers(), str(env.get("CF_SLUG") or ""))
+                found = await server_packs.find(client, CF_API_BASE, cf_api_headers(), project, cf_numeric_id(version, "file"))
+                if found["kind"] == server_packs.FILES:
+                    if kind == server_packs.LIST:
+                        # The image would delete the mods it installed before, and ours with the same names
+                        raise server_packs.Unusable(server_packs.OTHER_KIND)
+                    await _unpack_server_pack(client, found["file"], path, version, operation)
+            except server_packs.Unavailable as e:
+                raise HTTPException(status_code=502, detail="CurseForge didn't answer, or refused the API key, so the modpack can't be "
+                                                            "installed. Try again later, or check the key in Settings → CurseForge.") from e
+            except server_packs.Unusable as e:
+                found, problem = None, str(e)
+    except disk_space.NotEnoughSpace as e:
+        raise HTTPException(status_code=507, detail=str(e)) from e
+    finally:
+        operation.detail = None
+    operation.raise_if_cancelled()
+    now = read_compose_env(path)
+    if any(now.get(key) != env.get(key) for key in ("TYPE", "CF_SLUG", "CF_FILE_ID", server_packs.FLAG)):
+        raise HTTPException(status_code=409, detail="The server's modpack was changed while it was starting. Start it again.")
+    if kind == server_packs.FILES and not (found and found["kind"] == server_packs.FILES):
+        await server_operations.in_thread(server_packs.remove, data_dir)
+    if problem:
+        print(f"Using the client pack for {os.path.basename(path)}: {problem}")
+        save_instance_meta(path, {SERVER_PACK_PROBLEM: {"version": version, "reason": problem}})
+    set_compose_env(path, server_packs.settings(found, now))
+
+async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, version: str, operation: server_operations.Operation) -> None:
+    size = int(file.get("fileLength") or 0)
+
+    def on_progress(total: int) -> None:
+        operation.raise_if_cancelled()
+        done = f" {min(100, total * 100 // size)}% of {disk_space.readable(size)}" if size else ""
+        operation.detail = f"Downloading the server pack...{done}"
+
+    def unpack(archive: str, folder: str) -> None:
+        operation.detail = "Unpacking the server pack..."
+        os.mkdir(folder)
+        files = server_packs.unpack(archive, folder, operation.raise_if_cancelled)
+        server_packs.place(folder, files, os.path.join(path, "data"), version, operation.raise_if_cancelled)
+
+    work = await server_operations.in_thread(server_packs.work_folder, path)
+    try:
+        archive = await server_packs.download(client, file, work.name, on_progress)
+        try:
+            await server_operations.run_start(operation, unpack, archive, os.path.join(work.name, "files"))
+        except (HTTPException, disk_space.NotEnoughSpace):
+            raise
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError) as e:
+            print(f"Couldn't unpack server pack {file.get('id')} for {os.path.basename(path)}: {e!r}")
+            raise server_packs.Unusable(server_packs.UNREADABLE) from e
+    finally:
+        await server_operations.in_thread(work.cleanup)
+
 async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
     # Everything that waits comes before the Compose file is read. From there to the last repair
@@ -1225,6 +1328,7 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     advertise_address = await bedrock_advertise_address()
     await server_operations.in_thread(curseforge_installs.clear_broken_cache, os.path.join(path, "data"))
     backup_problem = await server_operations.run_start(operation, _back_up_before_start, path, operation)
+    await _install_server_pack(path, operation)
     repair_compose_service(path)
 
     try:
@@ -3816,6 +3920,7 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
 
     if req.cf_id:
         file_id = None
+        server_pack_env: Dict[str, Optional[str]] = {}
         cf_slug = str(cf_project_id)
         # If curseforge, req.modpack_version is the file ID
         try:
@@ -3848,6 +3953,14 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
                              if ver and ver[0].isdigit():
                                  mc_version = ver
                                  break
+
+                # The author's server pack, unless there's none Isopod can use (#240)
+                if file_id:
+                    try:
+                        found = await server_packs.find(client, CF_API_BASE, cf_api_headers(), cf_project_id, file_id)
+                        server_pack_env = server_packs.settings(found, {})
+                    except server_packs.Unusable as e:
+                        save_instance_meta(path, {SERVER_PACK_PROBLEM: {"version": str(file_id), "reason": str(e)}})
         except HTTPException:
             raise
         except Exception as e:
@@ -3865,6 +3978,8 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
         
         # Exclude common client-only mods by project ID; a slug the installer can't find stops it (#182)
         env.append(f"CF_EXCLUDE_MODS={curseforge_installs.exclude_mods_value()}")
+        env = [item for item in env if item.split("=", 1)[0] not in server_pack_env]
+        env += [f"{key}={value}" for key, value in server_pack_env.items() if value is not None]
 
     # Set correct java version and Minecraft version based on resolved version
     if mc_version:
@@ -6053,7 +6168,7 @@ def apply_env_overrides(env: list, values: dict) -> list:
     return kept + [f"{k}={v}" for k, v in values.items()]
 
 def set_compose_env(instance_path: str, values: dict) -> None:
-    """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form."""
+    """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form. None removes one."""
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     with open(compose_path, "r") as f:
         cdata = instance_compose.read_yaml(f) or {}
@@ -6062,11 +6177,12 @@ def set_compose_env(instance_path: str, values: dict) -> None:
         return
     service = services.get("mc") or list(services.values())[0]
     env = service.get("environment") or []
+    kept = {k: v for k, v in values.items() if v is not None}
     if isinstance(env, dict):
-        env.update(values)
+        env = {**{k: v for k, v in env.items() if k not in values}, **kept}
     else:
         env = [item for item in env if str(item).split("=", 1)[0] not in values]
-        env += [f"{k}={v}" for k, v in values.items()]
+        env += [f"{k}={v}" for k, v in kept.items()]
     service["environment"] = env
     instance_compose.write_yaml(compose_path, cdata)
 
@@ -6299,6 +6415,10 @@ def parse_mod_jar_metadata(jar_path: str, *, budget: Optional[content_limits.Arc
                     meta["url"], meta["url_rejected"] = _pick_jar_url(item.get("url"))
                     if item.get("logoFile"):
                         icon_file = item.get("logoFile")
+
+            if "${" in (meta["version"] or ""):
+                # ${file.jarVersion}: the mod loader takes it from the jar's own manifest
+                meta["version"] = rollback.manifest_version(info_map, z, jar_budget)
 
             if not icon_file:
                 for candidate in ["icon.png", "logo.png", "pack.png"]:
