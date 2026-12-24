@@ -62,6 +62,7 @@ from . import trash
 from . import banner
 from . import self_update
 from . import server_properties
+from . import jvm_options
 from . import server_versions
 from . import safe_files
 from . import image_mods
@@ -1542,6 +1543,10 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         if not is_bedrock_server:
+            try:
+                jvm_options.apply_settings(env, old_env)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
             if env.get("MODRINTH_ALLOWED_VERSION_TYPE") == "release,beta,alpha" or "MODRINTH_ALLOWED_VERSION_TYPE" not in env:
                 env["MODRINTH_ALLOWED_VERSION_TYPE"] = "alpha"
             try:
@@ -3413,12 +3418,22 @@ async def create_instance(req: CreateInstanceRequest):
         pending_game_ports.discard(req.port)
 
 
+def creation_memory(value: str) -> str:
+    """The RAM from a create or import form, in the form Java takes."""
+    try:
+        if MEMORY_RE.fullmatch(value.strip()):
+            return jvm_options.java_size(value)
+    except ValueError:
+        pass
+    raise HTTPException(status_code=400, detail=MEMORY_INVALID)
+
+
 async def _create_instance(req):
     # Validate before creating files or making any outbound request.
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
-    if req.memory and not MEMORY_RE.fullmatch(req.memory.strip()):
-        raise HTTPException(status_code=400, detail=MEMORY_INVALID)
+    if req.memory:
+        req.memory = creation_memory(req.memory)
     try:
         properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
     except ValueError as e:
@@ -3474,7 +3489,7 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
                     "EULA=TRUE",
                     f"TYPE={req.template.upper()}",
                     f"VERSION={req.version or 'latest'}",
-                    f"MEMORY={(req.memory or '1G').strip()}",
+                    f"MEMORY={req.memory or '1G'}",
                     f"MOTD={req.name}{MOTD_SUFFIX}",
                     "ENABLE_RCON=true",
                     f"SEED={req.seed or ''}",
@@ -4253,8 +4268,8 @@ async def import_instance(
     except ValueError:
         raise HTTPException(status_code=400, detail="Server settings must be a JSON object.")
     memory = memory.strip() if isinstance(memory, str) else ""
-    if memory and not MEMORY_RE.fullmatch(memory):
-        raise HTTPException(status_code=400, detail=MEMORY_INVALID)
+    if memory:
+        memory = creation_memory(memory)
     if not file.filename.endswith('.zip'):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
         

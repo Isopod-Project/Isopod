@@ -407,6 +407,17 @@ Live usage updates every few seconds while **Automatic Refresh** is on in Settin
 - **RAM** is shown as `2.2 GB used · 2.0 GB heap`. The heap is the memory set aside for Minecraft's world data: the **RAM** chosen when the server was created, changed later under **Edit → Configuration → RAM**. Isopod limits each Java container to its maximum heap plus 25%, with at least 512 MiB of extra room. A 4G heap gives the container a 5 GiB limit. Existing servers get the limit on their next start. Native Bedrock has no heap setting or automatic limit.
 - The RAM field warns before you save if the proposed limit plus other running servers’ limits would leave less than 1 GiB for the OS and Isopod. You can still save. The dashboard also warns when the running servers exceed this budget.
 
+## ☕ Java Launch Options
+**Java launch options** in the Edit window's **Configuration** tab change how Java runs a server. They take effect the next time the server starts. Bedrock servers don't have them.
+- **Preset**:
+  - **Default**: Java's own settings. Fine for most servers.
+  - **Aikar's Flags (high performance)**: [well-known settings](https://docs.papermc.io/paper/aikars-flags) for fewer and shorter lag spikes on busy or modded servers. The server takes all of its initial RAM as soon as it starts.
+  - **Low RAM**: starts with 512M unless you chose an **Initial RAM**, uses Java's simplest memory cleanup, and can give some memory back later. Lag spikes can get longer, so it suits small servers.
+- **Initial RAM**: what the server starts with. It grows up to the **RAM** above it when needed. Leave it empty to start with all of it.
+- **Custom Java arguments**: added after the preset's, separated by spaces, such as `-XX:+UseZGC`. Quotes don't work, so an argument can't contain a space. A wrong argument can keep the server from starting; the **Console** tab then says which one.
+
+Isopod doesn't save arguments that are sure to stop the server from starting, such as a second garbage collector next to a preset's (the Default preset has none). It also refuses `-Xmx` and `-Xms`: set **RAM** and **Initial RAM** instead, because Docker's limit for the server follows those.
+
 ## ⏪ Pre-update Snapshots
 Before you change a server's Minecraft version, server type, loader version, modpack, or mods (adding, removing, enabling, or disabling them), Isopod takes a snapshot of its worlds, `mods`, `config`, and `plugins` folders, `server.properties`, and its Docker settings. Several changes within 10 minutes share one snapshot, taken before the first change.
 - **Roll back**: After an update, the server's side panel shows **Restore previous state**. It stops the server if it's running and puts everything back as it was before the update. Anything that changed since, including world progress, is lost. **Dismiss** hides the offer; the snapshot stays in the **Backups** tab.

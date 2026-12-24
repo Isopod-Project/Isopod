@@ -187,6 +187,16 @@ On host Docker, each server publishes its TCP and UDP ports directly. With Docke
 
 ---
 
+## ☕ Java Launch Options
+
+`itzg/minecraft-server` starts Java as `java $JVM_XX_OPTS <Aikar's flags> -Xmx -Xms $JVM_OPTS`, unquoted. `frontend/src/lib/javaOptions.ts` maps the form to these variables, and `backend/jvm_options.py` checks them on `PUT /api/instances/{id}/config`. Java servers only.
+- **Aikar's Flags** is `USE_AIKAR_FLAGS`. The image picks other values from 12G up. **Low RAM** is `LOW_RAM_FLAGS` inside `JVM_XX_OPTS`, next to Isopod's own `-XX:+ExitOnOutOfMemoryError`. No variable stores the preset's name; the form reads it from these.
+- **Initial RAM** is `INIT_MEMORY`. The maximum stays `MEMORY`, or `MAX_MEMORY` on servers that have it.
+- **Custom Java arguments** is `JVM_OPTS` without the `--add-opens` option Isopod gives modded servers (`ADD_OPENS`), which the form hides and keeps.
+- Only changed values are checked, so a server with an unusual setup can still have its other settings changed. Sizes such as `1.5G`, which Java can't read, are saved as `1536M`.
+
+---
+
 ## 📦 Modrinth Modpack Updates
 `backend/modpacks.py` checks Modrinth for newer versions of a pack; the endpoints are in `backend/main.py`.
 

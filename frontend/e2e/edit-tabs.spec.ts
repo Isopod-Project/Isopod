@@ -409,6 +409,19 @@ test.describe("Server Settings tab", () => {
     expect(env).toMatchObject({ MAX_PLAYERS: "8", DIFFICULTY: "peaceful", MODE: "adventure" })
   })
 
+  test("a dollar sign is saved as typed", async ({ page }) => {
+    await page.route("**/api/instances/*/server-properties", (route) => route.fulfill({ json: { bedrock: false, current: {}, fields: [
+      { key: "motd", env: "MOTD", label: "Message of the day", type: "text", default: "", help: "", options: null, min: null, max: null, max_length: 512 },
+    ] } }))
+    await openEdit(page, { ...ENV, MOTD: "Costs $5" })
+    await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+    const motd = page.getByLabel("Message of the day")
+    await expect(motd).toHaveValue("Costs $5")
+    await motd.fill("Costs $6")
+    // The backend escapes it for Compose
+    expect(await saveAndConfirm(page)).toMatchObject({ MOTD: "Costs $6" })
+  })
+
   test("out-of-range values are marked and block saving until fixed (#296)", async ({ page }) => {
     await routeServerProperties(page)
     await openEdit(page)
