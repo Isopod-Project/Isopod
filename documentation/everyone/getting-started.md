@@ -240,6 +240,7 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 - **Layout**: **Settings → General → Layout** picks how servers open. **Instance view** (the default) works like Prism Launcher: open a server's console and settings from **Edit**. **Console view** works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with **Mods**, **Files**, **Server Settings** and **Backups** as tabs.
 - **Theme**: Dark, light, or the same as your device, under **Settings → Appearance**. The last one follows your device when it switches during the day.
 - **Keyboard**: Everything works without a mouse. `Tab` moves to the next button or field and an outline shows where you are; `Enter` or `Space` presses it. The arrow keys move through menus, version lists and files. `Esc` closes the window or menu on top and takes you back to the button that opened it. The **⋮** button on a server has everything the right-click menu has.
+- **Notes**: Keep a checklist, a changelog or anything else worth remembering with each server, see [Notes](#-notes).
 - **Resource Usage**: See live CPU and RAM use for each running server and for all of them combined.
 
 ## 📂 File Explorer Shortcuts & Actions
@@ -374,8 +375,17 @@ Host Docker can publish any free port for Bedrock. With Docker-in-Docker, keep B
 ## 💾 Saving in the Edit Window
 - **Mods tab** (**Plugins** on Paper, Purpur, and Folia, **Add-ons** on Bedrock): Every change applies right away. **Add** downloads the mod (it shows **Installing...** until it's done), and enabling, disabling, or removing a mod changes its file immediately. There is nothing to save. A running server keeps the mods it started with, so the tab then says **Restart to apply mod changes**, with a **Restart** button. **Dismiss** hides that until the next change.
 - **User Management**: Player changes and the **Whitelist** switch are saved with **Save User Configuration**, and **Discard Changes** undoes them. While a server is running, Isopod reports whether permission changes were applied live or only saved to disk. If live synchronization fails or times out (for example, while RCON or the Bedrock console is busy), your saved configuration is preserved and User Management shows a warning with **Retry Live Sync**; restarting the server also reconciles on-disk operator and whitelist/allowlist files from your saved list so removed operators stay removed.
+- **Notes** save by themselves while you type.
 - **Everything else** (version, loader, configuration) waits for **Save Changes**. On a running server that restarts it; on a stopped one the changes apply on the next launch. The sidebar shows **Unsaved Changes** while something is waiting.
 - Closing the Edit window with anything unsaved asks **Discard N unsaved changes?** Choose **Keep editing** to go back and save.
+
+## 📝 Notes
+The **Notes** tab in a server's Edit window is for whoever looks after the server: what's planned, how it's set up, what changed. Players can't see it.
+
+- Type under **Write**. Notes save by themselves about a second after you stop typing, and when you close the window. `Ctrl + S` (`Cmd + S` on a Mac) saves right away. Empty notes offer a setup checklist, a mod changelog and rules to start with.
+- **Preview** shows [Markdown](https://www.markdownguide.org/cheat-sheet/) formatted: headings, lists, checkboxes (`- [ ]`), tables, code and links. HTML is shown as text, and pictures as links.
+- If the same notes were changed in another window, Isopod asks which ones to keep. If saving fails, the tab says why, and your text stays there until you close the page.
+- Notes are the file `notes.md` in the server's folder, up to 100,000 characters. Duplicates of the server have a copy. So do exports, unless you turn off **Configurations & Settings**: check your notes before you share one.
 
 ## 🧩 Selecting Multiple Mods
 In a server's **Mods** tab you can select several mods and enable, disable, or remove them together.
