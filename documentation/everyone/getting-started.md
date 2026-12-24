@@ -382,7 +382,7 @@ On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFO
 
 The Minecraft version, loader, and Java version all come from the pack. [What a Modpack Installs](#-what-a-modpack-installs) has the details.
 
-**Feed The Beast (FTB) packs** are on CurseForge too, published by FTB itself: StoneBlock 4, OceanBlock 2, FTB Evolution, FTB Skies 2, the Direwolf20 packs and older ones like Infinity Evolved. Type `FTB` in the search to list them. Isopod doesn't download from FTB's own service, because FTB has asked other launchers not to. The few packs that are only in the FTB App can't be installed.
+**Feed The Beast (FTB) packs** are on CurseForge too, published by FTB itself: StoneBlock 4, OceanBlock 2, FTB Evolution, FTB Skies 2, the Direwolf20 packs and older ones like Infinity Evolved. Type `FTB` in the search to list them. Isopod doesn't download from FTB's own service, because FTB asked another launcher to stop doing that. The few packs that are only in the FTB App can't be installed.
 
 **Good to know**
 - If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.

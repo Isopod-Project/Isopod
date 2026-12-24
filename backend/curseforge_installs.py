@@ -67,8 +67,8 @@ CLIENT_ONLY_MOD_IDS: Dict[int, str] = {
     532127: "legendary-tooltips",
 }
 
-# Konkrete, which Isopod excluded before #50
-NO_LONGER_EXCLUDED = {"410295"}
+# Isopod's own list had Konkrete right after FancyMenu before #50
+FANCYMENU, KONKRETE = "367706", "410295"
 
 # The slugs older Isopod versions wrote, and the project each one meant. None marks a slug with no
 # CurseForge project, which is dropped.
@@ -105,8 +105,8 @@ def exclude_mods_value() -> str:
 def migrate_exclude_mods(value: str) -> str:
     """CF_EXCLUDE_MODS with the slugs older Isopod versions wrote swapped for project IDs.
 
-    Entries a user added themselves are kept as they are. What Isopod no longer excludes is dropped from
-    a list that has all of Isopod's own entries, as those are the lists it wrote.
+    Entries a user added themselves are kept as they are. Konkrete is dropped only where Isopod itself
+    put it, in a list that still has all of Isopod's entries. Added by somebody, it's at another place.
     """
     result: List[str] = []
     for entry in (part.strip() for part in value.split(",")):
@@ -120,7 +120,9 @@ def migrate_exclude_mods(value: str) -> str:
         if entry not in result:
             result.append(entry)
     if {str(mod_id) for mod_id in CLIENT_ONLY_MOD_IDS} <= set(result):
-        result = [entry for entry in result if entry not in NO_LONGER_EXCLUDED]
+        after_fancymenu = result.index(FANCYMENU) + 1
+        if result[after_fancymenu:after_fancymenu + 1] == [KONKRETE]:
+            del result[after_fancymenu]
     return ",".join(result)
 
 

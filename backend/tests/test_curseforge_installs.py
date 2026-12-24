@@ -52,13 +52,17 @@ class CurseForgeInstallTests(unittest.TestCase):
     def test_konkrete_is_installed(self):
         # FTB StoneBlock 4 has a mod that runs on servers and can't start without this library (#50)
         self.assertNotIn("410295", cf.exclude_mods_value().split(","))
-        for written in (cf.exclude_mods_value() + ",410295", "410295," + cf.exclude_mods_value() + ",my-own-mod"):
+        before = cf.exclude_mods_value().replace("367706,", "367706,410295,")
+        for written in (before, before + ",my-own-mod"):
             with self.subTest(written=written):
                 env = {"TYPE": "AUTO_CURSEFORGE", "CF_EXCLUDE_MODS": written}
                 self.assertEqual(cf.repair_env(env, None), ["CF_EXCLUDE_MODS"])
                 self.assertEqual(env["CF_EXCLUDE_MODS"],
                                  ",".join(e for e in written.split(",") if e != "410295"))
-        # Not Isopod's list, so somebody chose it
+                self.assertEqual(cf.repair_env(env, None), [])
+        # Somebody chose these
+        chosen = cf.exclude_mods_value() + ",410295"
+        self.assertEqual(cf.migrate_exclude_mods(chosen), chosen)
         self.assertEqual(cf.migrate_exclude_mods("394468,410295"), "394468,410295")
         self.assertEqual(cf.migrate_exclude_mods("sodium,konkrete"), "394468,410295")
 
