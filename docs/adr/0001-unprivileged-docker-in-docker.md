@@ -6,9 +6,19 @@ Plain Linux installs now use host Docker by default through `compose.yml`. The d
 
 Isopod runs each server in its own Compose project on the host. Project labels associate containers with their instance directories after dashboard restarts. The host publishes each server's ports separately. Stopping or recreating the dashboard leaves those projects running. Mount the servers directory at the same absolute path on the host and in the dashboard because Compose resolves relative binds in the dashboard and Docker mounts them on the host.
 
-CasaOS and the macOS overlay continue to use `isopod-compose.yml` with an inner daemon. Existing Linux installs can retain that setup or use the [migration guide](../../documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) to transfer images and recreate containers from their existing data and Compose definitions.
+CasaOS continues to use `isopod-compose.yml` with an inner daemon. Existing Linux installs can retain that setup or use the [migration guide](../../documentation/everyone/getting-started.md#migrate-from-docker-in-docker-on-linux) to transfer images and recreate containers from their existing data and Compose definitions.
 
-## Docker-in-Docker on CasaOS and macOS
+## Host Docker on macOS
+
+Since #248, new macOS installs use `compose.yml` with Docker Desktop too. `ISOPOD_SERVERS_DIR` in `.env` points to `data/servers` in the clone, because the default path doesn't exist on a Mac.
+
+- **Socket.** Docker Desktop lets a container mount `/var/run/docker.sock`, and gives it the socket of the daemon in its virtual machine. Access to it is as good as root in that machine, and gives access to every folder shared with it, so by default to the user's home folder. The inner daemon was no real barrier either, see below. Docker Desktop's Enhanced Container Isolation can refuse the mount; those installs need Docker-in-Docker.
+- **File sharing.** The servers folder has to be in a folder shared in Docker Desktop, which `/Users` is by default. Docker Desktop resolves a bind's path on the Mac, so mounting the folder at the same absolute path in the dashboard works as on Linux.
+- **Stopping.** Stopping the dashboard leaves the servers running. Quitting Docker Desktop stops its virtual machine, and so all of them.
+
+`docker/isopod-compose.macos.yml` stays for existing installs. Both setups keep everything that matters in the servers folder, so [switching](../../documentation/everyone/getting-started.md#older-mac-installs), either way, only changes `.env`.
+
+## Docker-in-Docker on CasaOS and older macOS installs
 
 Isopod starts its own Docker daemon inside its container (Docker-in-Docker) so server containers stay out of the host's Docker, which keeps them off the CasaOS home screen as "Legacy app" entries. That used to need `privileged: true`. Since #145, `isopod-compose.yml` grants only what the inner daemon needs:
 

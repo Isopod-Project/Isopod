@@ -13,7 +13,7 @@ This document outlines the directory structure and organization standards for th
 | `documentation/everyone/` | General information, user guides, and FAQs for non-developers. |
 | `documentation/developers/` | Technical specs, API docs, and architecture diagrams. |
 | `docs/` | Contributor and agent docs: the security audit, agent workflow rules, and README images (`docs/images/`). |
-| `docker/` | Entrypoints, the dev image and compose file, and the macOS compose override. |
+| `docker/` | Entrypoints, the dev image and compose file, and the compose override of older macOS installs. |
 | `scripts/` | Helper scripts, such as the Windows launcher. |
 | `servers/` | Managed Minecraft server instances (Docker volumes/mappings). |
 | `build/` | Temporary build artifacts, exports, and deployment packages. |

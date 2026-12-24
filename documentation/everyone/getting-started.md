@@ -43,7 +43,7 @@ The installer offers to install missing Docker components from Docker’s offici
    cd Isopod
    docker compose up -d --build
    ```
-   These steps use the host Docker daemon on Linux. On CasaOS, follow the [CasaOS guide](../CASAOS_INSTALL.md). On macOS, follow [Running on macOS](#-running-on-macos).
+   These steps use the host Docker daemon on Linux. On CasaOS, follow the [CasaOS guide](../CASAOS_INSTALL.md). On macOS, do the one-time setup in [Running on macOS](#-running-on-macos) first.
 3. **Open the Dashboard:**
    Navigate to [http://localhost:8000](http://localhost:8000) in your web browser. To use another port, see [Change the port or address](#change-the-port-or-address).
 
@@ -106,7 +106,7 @@ Then run `sudo tailscale serve --bg 8000`. Don't use `tailscale funnel`, which o
    docker compose -f compose.yml -f docker/isopod-compose.https.yml up -d --build
    ```
 
-   With Docker-in-Docker, use `-f isopod-compose.yml` as the first file, and on a Mac add `-f docker/isopod-compose.macos.yml` after it. To leave out the `-f` options, put all of these files in `COMPOSE_FILE` in `.env`, as in [Running on macOS](#-running-on-macos). Don't do that if you used the Linux installer; it updates Isopod by itself and leaves Caddy running.
+   With Docker-in-Docker, use `-f isopod-compose.yml` as the first file, and on an [older Mac install](#older-mac-installs) add `-f docker/isopod-compose.macos.yml` after it. To leave out the `-f` options, put all of these files in `COMPOSE_FILE` in `.env`, with a `:` between them. Don't do that if you used the Linux installer; it updates Isopod by itself and leaves Caddy running.
 
 3. Caddy makes its own certificate, so your devices have to trust it once. Get its root certificate, and add it to the trusted authorities of each device:
 
@@ -169,25 +169,70 @@ Existing installs can keep using `docker compose -f isopod-compose.yml`. To swit
 To switch back, stop the servers from the new dashboard first, run `docker compose -f compose.yml down`, and bring up `isopod-compose.yml` again. Use ports published by the legacy dashboard and start the servers from that dashboard.
 
 ## 🍎 Running on macOS
-`isopod-compose.yml` stores data under `/DATA/AppData/isopod`, a CasaOS path that doesn't exist on a Mac. Docker Desktop can only mount folders it shares with containers (your home folder by default). The macOS overlay `docker/isopod-compose.macos.yml` swaps in Mac-friendly locations.
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it. Docker Desktop can only use folders it shares with containers, which is your home folder by default, so put the clone there. Isopod's own default folder, `/DATA/AppData/isopod/servers`, doesn't exist on a Mac.
 
-**One-time setup:** create a file named `.env` in the root of your clone so Docker Compose always loads the overlay:
+**One-time setup:** in the cloned folder, make a folder for the servers and save where it is:
 
 ```bash
-echo "COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml" > .env
+mkdir -p data/servers
+echo "ISOPOD_SERVERS_DIR=$PWD/data/servers" >> .env
 ```
 
-From then on, run plain `docker compose` commands without any `-f` flags:
+From then on, use plain `docker compose` commands in that folder:
 
 ```bash
 docker compose up -d --build   # start or update
-docker compose down            # stop
+docker compose down            # stop the dashboard
 docker compose logs -f         # watch logs
 ```
 
-> Don't add `-f isopod-compose.yml`: any `-f` flag makes Docker Compose ignore the `.env` setting and skip the overlay, and the start fails with `mounts denied`. To skip the `.env` file, pass both files on every command: `docker compose -f isopod-compose.yml -f docker/isopod-compose.macos.yml up -d --build`.
+Your servers run next to the dashboard in Docker Desktop, each in a container of its own that you also see in its **Containers** list and in `docker ps`:
 
-Server folders and worlds are stored in `data/servers` inside your clone. Docker images that Isopod downloads, like `itzg/minecraft-server`, go in a Docker volume named `isopod_isopod-docker`. Keep the clone under your home folder, or add its location in Docker Desktop under **Settings → Resources → File sharing**.
+- **Stopping, updating or recreating the dashboard** leaves them running. Players stay connected.
+- **Quitting Docker Desktop**, or shutting down or restarting the Mac, stops everything, because the containers run in Docker Desktop's virtual machine. Stop your servers in the dashboard first, so Minecraft saves the worlds. To have servers come back by themselves, turn on **Start Docker Desktop when you sign in to your computer** in Docker Desktop's settings, and leave **Restart automatically** of a server on **Always**. Stopped servers stay stopped.
+- A Mac that sleeps pauses its servers.
+
+Each server can use any free port of your Mac.
+
+**If it doesn't start:**
+
+- `mounts denied`: the folder in `ISOPOD_SERVERS_DIR` isn't shared, or the line is missing from `.env`. Add its location in Docker Desktop under **Settings → Resources → File sharing**.
+- `Host Docker is unavailable`: Isopod couldn't use Docker's socket, `/var/run/docker.sock`. Docker Desktop allows that by default. On a Mac managed by a company, **Enhanced Container Isolation** can block it. Then use the older setup below.
+- If you move the clone, stop the servers first, and change `ISOPOD_SERVERS_DIR` to the new place.
+
+Like on Linux, the dashboard controls all of Docker through that socket, so keep it private.
+
+### Older Mac installs
+Before this setup, Isopod ran a second Docker inside its own container, and stopping the dashboard stopped the servers too. If your `.env` has `COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml`, you have that one. It keeps working and still gets updates; you don't have to change anything. Don't add `-f isopod-compose.yml` to its commands: any `-f` makes Docker Compose ignore the `.env` setting, and the start fails with `mounts denied`.
+
+**To switch to the new setup:**
+
+1. Note which servers are running, and stop them all in the dashboard so Minecraft saves the worlds.
+2. In the cloned folder, stop Isopod and copy your servers:
+
+   ```bash
+   docker compose down
+   cp -a data/servers ~/isopod-servers-backup
+   ```
+
+3. Open `.env` in a text editor. Replace the `COMPOSE_FILE=...` line with this one, with the real path of your clone, and keep the other lines:
+
+   ```
+   ISOPOD_SERVERS_DIR=/Users/you/Isopod/data/servers
+   ```
+
+   If `COMPOSE_FILE` also lists `docker/isopod-compose.https.yml`, keep it as `COMPOSE_FILE=compose.yml:docker/isopod-compose.https.yml`.
+4. Start Isopod and then your servers:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+Your login, worlds and settings are the same, because it's the same folder. The first start of each server downloads its image again. If a port is taken by another program, give the server a free one.
+
+**To go back:** stop all servers in the dashboard, run `docker compose down`, put the old `COMPOSE_FILE` line back in place of `ISOPOD_SERVERS_DIR`, and run `docker compose up -d --build`. Servers need a port from 25565 to 25585 again, so change other ones before you go back.
+
+Once the new setup works for you, `docker volume rm isopod_isopod-docker` frees the space of the old one's images. It has no worlds in it.
 
 ## 🔐 Logging In
 The first time you open the dashboard, Isopod asks for a one-time setup code and then for the admin account. Isopod prints the code when it starts and saves it in a file named `.isopod_setup_code` in your servers folder (`/DATA/AppData/isopod/servers` on CasaOS and Linux, `data/servers` on macOS). To see it, run `docker logs isopod 2>&1 | grep "setup code"` on the machine running Isopod, or open that file. Only someone who can read the code on that machine can create the account, and the code stops working once the account exists. After that, every visit and every API call needs a login. Sessions last 30 days.
@@ -270,7 +315,7 @@ docker compose up -d --build
 
 These commands also apply changes to the Compose file, such as the log size limit on Isopod's own container. **Update Now** doesn't. Servers made by older versions get their log limit the next time you start them.
 
-Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep the `COMPOSE_FILE` setting in `.env`. If you use the [Caddy setup](#https), use the same `-f` files as when you started it, including `-f docker/isopod-compose.https.yml`, or Caddy can lose its connection to Isopod. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
+Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep your `.env` file. If you use the [Caddy setup](#https), use the same `-f` files as when you started it, including `-f docker/isopod-compose.https.yml`, or Caddy can lose its connection to Isopod. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.
 
 ## 🦀 Features at a Glance
 - **Instance Creation**: Quickly spin up new Minecraft servers. Pick a **Group** in the Add Instance window (or **+ New Group...**) to file the new server under it; use **⋮ → Change Group...** on a server to change it later. Click a group's name on the dashboard to collapse it. It then says how many of its servers are running or crashed, and this browser remembers it. Custom server icons accept valid PNG, JPEG, WebP, GIF, BMP, or ICO images up to 5 MB (up to 4096×4096 pixels) and are converted to a 64×64 PNG for both the dashboard and Minecraft; invalid uploads are rejected while keeping the previous icon.
@@ -371,7 +416,7 @@ You can set the key as an environment variable instead, for example for a script
 ```env
 CURSEFORGE_API_KEY='your-key-here'
 ```
-On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables**. If you paste it into the compose YAML, write every `$` as `$$`. A key saved in Settings is used instead of this variable, and removing it there goes back to the variable.
+On macOS, add it to the `.env` file from the [setup](#-running-on-macos). On CasaOS, add `CURSEFORGE_API_KEY` under **Environment Variables**. If you paste it into the compose YAML, write every `$` as `$$`. A key saved in Settings is used instead of this variable, and removing it there goes back to the variable.
 
 **Create a server.**
 1. Click **Add Instance** and open the **CurseForge** tab.
