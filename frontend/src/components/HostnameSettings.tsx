@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, CheckCircle2, Globe, RefreshCw } from "lucide-react";
 import { request } from "../lib/request";
 import { HelpButton } from "./HelpButton";
@@ -40,6 +40,17 @@ function LoadError({ text, retry }: { text: string; retry: () => void }) {
    );
 }
 
+/** Keeps what's saved up to date: Docker downloads the proxy the first time, and it can stop later. What's typed stays. */
+function useStatus<T extends { status: Status }>(url: string, saved: T | null, update: (data: T) => void, paused: boolean) {
+   const every = !saved || paused ? 0 : saved.status === "starting" || saved.status === "problem" ? 2000 : 15000;
+   useEffect(() => {
+      if (!every) return;
+      let current = true;
+      const timer = setInterval(() => { request(url).then((data: T) => { if (current) update(data); }, () => {}); }, every);
+      return () => { current = false; clearInterval(timer); };
+   }, [url, every, update]);
+}
+
 /** The settings for all servers. */
 export function HostnameSettings() {
    const [saved, setSaved] = useState<ProxySettings | null>(null);
@@ -55,15 +66,7 @@ export function HostnameSettings() {
       (data: ProxySettings) => { show(data); setMessage(null); }, (e) => setMessage({ ok: false, text: errorText(e) })), [show]);
    useEffect(() => { void load(); }, [load]);
 
-   // Docker downloads the proxy the first time. What's typed meanwhile stays.
-   const waiting = saved?.status === "starting" || saved?.status === "problem";
-   useEffect(() => {
-      if (!waiting) return;
-      const timer = setInterval(() => {
-         request("/api/settings/hostnames").then((data: ProxySettings) => setSaved(data), () => {});
-      }, 2000);
-      return () => clearInterval(timer);
-   }, [waiting]);
+   useStatus("/api/settings/hostnames", saved, setSaved, busy);
 
    if (!saved) return message ? <LoadError text={message.text} retry={() => void load()} /> : <div className="text-sm text-faint italic">Loading...</div>;
 
@@ -151,13 +154,23 @@ export function ServerHostnameField({ instanceId, covered, onOpenSettings }: { i
    const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
    const [busy, setBusy] = useState(false);
 
-   const show = useCallback((data: ServerHostname) => { setSaved(data); setDraft({ on: data.on, hostname: data.hostname }); }, []);
-   const load = useCallback(() => request(url).then((data: ServerHostname) => { show(data); setMessage(null); }, (e) => setMessage({ ok: false, text: errorText(e) })), [url, show]);
-   useEffect(() => { void load(); }, [load]);
-   // It may have just been turned on for all servers. What was typed here stays.
-   useEffect(() => { if (!covered) request(url).then(setSaved, () => {}); }, [covered, url]);
+   const show = (data: ServerHostname) => { setSaved(data); setDraft({ on: data.on, hostname: data.hostname }); };
+   const [attempt, setAttempt] = useState(0);
+   const loaded = useRef(false);
+   // Again when the settings for all servers close, which may have turned it on. What was typed here stays.
+   useEffect(() => {
+      let current = true;
+      request(url).then((data: ServerHostname) => {
+         if (!current) return;
+         setSaved(data);
+         if (!loaded.current) { setDraft({ on: data.on, hostname: data.hostname }); setMessage(null); }
+         loaded.current = true;
+      }, (e) => { if (current && !loaded.current) setMessage({ ok: false, text: errorText(e) }); });
+      return () => { current = false; };
+   }, [covered, url, attempt]);
+   useStatus(url, saved, setSaved, busy || covered);
 
-   if (!saved) return message ? <LoadError text={message.text} retry={() => void load()} /> : null;
+   if (!saved) return message ? <LoadError text={message.text} retry={() => setAttempt(n => n + 1)} /> : null;
 
    const save = async () => {
       setBusy(true);

@@ -82,6 +82,17 @@ test("a server gets its hostname in Configuration", async ({ page, errors }) => 
   expect(errors.problems).toEqual([])
 })
 
+test("what's typed stays while the state changes", async ({ page }) => {
+  let status = "starting"
+  await page.route("**/api/instances/alpha/hostname", (route) => route.fulfill({ json: { on: true, hostname: "old.example.com", status, port: 25565 } }))
+  const form = await openConfig(page)
+  await form.getByRole("textbox", { name: "Hostname" }).fill("new.example.com")
+  await expect(form.getByText("Hostnames are starting.")).toBeVisible()
+  status = "running"
+  await expect(form.getByText("Hostnames are starting.")).toHaveCount(0)
+  await expect(form.getByRole("textbox", { name: "Hostname" })).toHaveValue("new.example.com")
+})
+
 test("the settings for all servers open from there, and what's typed stays", async ({ page }) => {
   const form = await openConfig(page)
   await form.getByRole("switch", { name: "Use a hostname" }).click()

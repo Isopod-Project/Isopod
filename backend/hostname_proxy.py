@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from typing import Callable, Dict, List, NamedTuple, Optional
 
 import docker
@@ -37,6 +38,7 @@ HOST = "host.docker.internal"
 # Connections a second. Each server in a player's list is one, and they refresh all at once.
 RATE_LIMIT = 50
 SYNC_SECONDS = 15
+START_SECONDS = 1
 # In a server's metadata
 META_KEY = "hostname_proxy"
 # For a copied or imported server: a hostname belongs to one server
@@ -91,8 +93,19 @@ def read_meta(meta: dict) -> dict:
     return {"hostname": hostname, "on": saved.get("on") is True and bool(hostname), "default": saved.get("default") is True}
 
 
+def taken_away(meta: dict, servers: List[Server]) -> Optional[dict]:
+    """The change to the metadata of a server that comes back, if others got its hostname or its role meanwhile."""
+    mine = read_meta(meta)
+    changed = dict(mine)
+    if any(s.hostname == mine["hostname"] for s in servers):
+        changed.update(hostname="", on=False)
+    if any(s.default for s in servers):
+        changed["default"] = False
+    return {META_KEY: changed} if changed != mine else None
+
+
 def routed(servers: List[Server]) -> Dict[str, Server]:
-    """The server for each hostname. If two have the same one, such as after restoring a deleted server, the first by ID."""
+    """The server for each hostname. Two only have the same one if a file was edited. Then it's the first by ID."""
     found: Dict[str, Server] = {}
     for server in sorted(servers, key=lambda s: s.id):
         if server.on and server.port:
@@ -119,6 +132,8 @@ class HostnameProxy:
         self._syncing = threading.Lock()
         # The container and routes that it has loaded
         self._loaded: Optional[tuple] = None
+        # The hostname of each server that players can reach by it
+        self._reachable: Dict[str, str] = {}
         self.running = False
         self.problem: Optional[str] = None
 
@@ -143,41 +158,52 @@ class HostnameProxy:
 
     def status(self) -> str:
         if not self.settings()["enabled"]:
-            return "off"
+            return "problem" if self.problem else "off"
         return "problem" if self.problem else "running" if self.running else "starting"
 
-    def address(self, server_id: str, meta: dict) -> Optional[str]:
+    def address(self, server_id: str) -> Optional[str]:
         """What players enter to reach a server by its hostname, or None if that doesn't work now."""
-        mine = read_meta(meta)
-        settings = self.settings()
-        if not (mine["on"] and settings["enabled"] and self.running):
+        hostname, settings = self._reachable.get(server_id), self.settings()
+        if not (hostname and settings["enabled"] and self.running):
             return None
-        return mine["hostname"] if settings["port"] == DEFAULT_PORT else f"{mine['hostname']}:{settings['port']}"
+        return hostname if settings["port"] == DEFAULT_PORT else f"{hostname}:{settings['port']}"
 
     def sync(self) -> None:
         """Make the container match the settings. Slow the first time, when Docker downloads the image."""
         with self._syncing:
             try:
+                settings = self.settings()
                 client = self._client()
                 if client is None:
-                    raise ProxyError("Docker isn't running.")
-                settings = self.settings()
-                if settings["enabled"]:
-                    ports = running_ports(client, self._servers_dir())
-                    servers = [s._replace(port=ports.get(s.id, s.port)) for s in self._servers()]
-                    if busy := next((s.name for s in servers if s.port == settings["port"]), None):
-                        self._remove(client)
-                        raise ProxyError(f"{busy} still runs on port {settings['port']}. Restart it, so it changes to its new port.")
+                    if settings["enabled"]:
+                        raise ProxyError("Docker isn't running.")
+                elif settings["enabled"]:
+                    servers = self._with_real_ports(client, settings["port"])
                     self._run(client, settings["port"], routes(servers))
+                    self._reachable = {server.id: hostname for hostname, server in routed(servers).items()}
                 else:
                     self._remove(client)
                 # Turned on, off or to another port meanwhile: the next round is about that
                 if settings == self.settings():
                     self.running, self.problem = settings["enabled"], None
-            except (ProxyError, docker.errors.DockerException, OSError) as e:
+            # Anything, because the next round has to come. A server's files can have the oddest things in them.
+            except Exception as e:
                 before, self.running, self.problem = self.problem, False, _explain(e)
                 if self.problem != before:
                     print(f"Hostname proxy: {e}")
+
+    def _with_real_ports(self, client: docker.DockerClient, own_port: int) -> List[Server]:
+        """The servers with the ports they can be reached on. A server without one gets no players."""
+        running = running_ports(client, self._servers_dir())
+        owners = {port: server_id for server_id, port in running.items()}
+        servers = self._servers()
+        if owners.get(own_port):
+            self._remove(client)
+            name = next((s.name for s in servers if s.id == owners[own_port]), "A server")
+            raise ProxyError(f"{name} still runs on port {own_port}. Restart it, so it changes to its new port.")
+        # One that's stopped can have been given a port that another one keeps until it restarts
+        return [s._replace(port=port if port != own_port and owners.get(port, s.id) == s.id else None)
+                for s in servers for port in (running.get(s.id, s.port),)]
 
     def _existing(self, client: docker.DockerClient):
         try:
@@ -205,7 +231,7 @@ class HostnameProxy:
         options = self._options(folder, port)
         fingerprint = hashlib.sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()[:16]
         container = self._existing(client)
-        if container and (container.labels.get(LABEL) != fingerprint or container.status not in ("running", "restarting")):
+        if container and (container.labels.get(LABEL) != fingerprint or container.status != "running"):
             container.remove(force=True)
             container = None
         if container is None:
@@ -219,7 +245,12 @@ class HostnameProxy:
             container = client.containers.create(IMAGE, labels={LABEL: fingerprint, OWNER_LABEL: self._servers_dir()}, **options)
             try:
                 container.start()
-            except docker.errors.DockerException:
+                # It stops at once if it doesn't like something
+                time.sleep(START_SECONDS)
+                container.reload()
+                if container.status != "running":
+                    raise ProxyError("The proxy stopped right after it started.")
+            except (ProxyError, docker.errors.DockerException):
                 container.remove(force=True)
                 raise
         elif self._loaded != (container.id, text):

@@ -775,7 +775,7 @@ async def get_instance_status(instance_id: str):
     if public:
         status["public_ip"] = public.best
     # What Java players can enter instead of an address with a port
-    if hostname := await asyncio.to_thread(server_hostname, instance_id):
+    if hostname := await asyncio.to_thread(hostnames.address, instance_id):
         status["hostname"] = hostname
     # The address Bedrock players join on: the Bedrock Address setting, else the public IP
     if status["bedrock_port"]:
@@ -1788,6 +1788,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         first_service_name = list(services.keys())[0]
         service = services[first_service_name]
         mappings = service.get("ports") or []
+        old_port = bedrock.host_port(mappings[0]) if mappings else None
         if new_config.port is not None and mappings and new_config.port != bedrock.host_port(mappings[0]):
             warning = validate_game_port(new_config.port, bedrock.is_bedrock(new_config.environment.get("TYPE")), instance_id)
             if any(bedrock.host_port(mapping) == new_config.port for mapping in mappings[1:]):
@@ -1849,7 +1850,15 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
                 service["image"] = default_java_image(env)
         config['services'][first_service_name]['environment'] = env
 
-    instance_compose.write_yaml(compose_path, config)
+    def publish() -> None:
+        # Checked again, because others may have been given the port since
+        with _publishing:
+            if services:
+                port = bedrock.host_port((service.get("ports") or [None])[0])
+                if port is not None and port != old_port and port in used_host_ports(instance_id):
+                    raise HTTPException(409, f"Port {port} is already in use. Choose another one.")
+            instance_compose.write_yaml(compose_path, config)
+    await server_operations.in_thread(publish)
     hostnames_changed()
     if other_kind:
         await asyncio.to_thread(part_mods_and_plugins, path, old_env)
@@ -3094,9 +3103,11 @@ def _hostname_servers() -> List[hostname_proxy.Server]:
     for instance in list_instances():
         try:
             config = get_config(instance.id)
-        except (HTTPException, OSError, yaml.YAMLError, AttributeError, TypeError, ValueError):
+            is_bedrock_server = bedrock.is_bedrock(env_as_dict(config["environment"]).get("TYPE"))
+        except (HTTPException, OSError, UnicodeDecodeError, yaml.YAMLError, AttributeError, TypeError, ValueError, LookupError):
+            # Someone edited its Compose file. The other servers still need their players.
             continue
-        if not bedrock.is_bedrock(config["environment"].get("TYPE")):
+        if not is_bedrock_server:
             found.append(hostname_proxy.Server(
                 id=instance.id, name=instance.name, port=config.get("port"), **hostname_proxy.read_meta(get_instance_meta(instance.path))))
     return found
@@ -3105,10 +3116,6 @@ def _hostname_servers() -> List[hostname_proxy.Server]:
 hostnames = hostname_proxy.HostnameProxy(lambda: SERVERS_DIR, get_docker_client, _hostname_servers)
 # Set when something changed, so it doesn't wait for the next round
 _hostnames_changed = asyncio.Event()
-
-
-def server_hostname(instance_id: str) -> Optional[str]:
-    return hostnames.address(instance_id, get_instance_meta(get_instance_path(instance_id)))
 
 
 def hostnames_changed() -> None:
@@ -3160,9 +3167,9 @@ def save_hostname_proxy(req: HostnameProxyRequest) -> dict:
             name = next((s.name for s in servers if s.port == req.port), "Another server")
             raise HTTPException(status_code=409, detail=f"{name} uses port {req.port}. Give it another port in Edit → Configuration first.")
         hostnames.save(req.enabled, req.port)
-    for server in servers:
-        if server.default != (server.id == req.default_server):
-            _change_hostname(server.id, {"default": server.id == req.default_server})
+        for server in servers:
+            if server.default != (server.id == req.default_server):
+                _change_hostname(server.id, {"default": server.id == req.default_server})
     hostnames_changed()
     return get_hostname_proxy()
 
@@ -3175,9 +3182,6 @@ def _change_hostname(instance_id: str, changes: dict) -> None:
 class HostnameRequest(BaseModel):
     on: bool
     hostname: str = ""
-
-
-_hostname_lock = threading.Lock()
 
 
 @app.get("/api/instances/{instance_id}/hostname")
@@ -3197,8 +3201,10 @@ def save_server_hostname(instance_id: str, req: HostnameRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if req.on and not hostname:
         raise HTTPException(status_code=400, detail="Enter the hostname players use, like smp.example.com.")
-    with _hostname_lock:
-        if hostname and any(s.hostname == hostname and s.id != instance_id for s in _hostname_servers()):
+    # Nor can a deleted server come back with it in between
+    with _publishing:
+        unchanged = hostname == hostname_proxy.read_meta(get_instance_meta(path))["hostname"]
+        if hostname and not (unchanged and not req.on) and any(s.hostname == hostname and s.id != instance_id for s in _hostname_servers()):
             raise HTTPException(status_code=409, detail=f"Another server already has the hostname {hostname}.")
         _change_hostname(instance_id, {"on": req.on, "hostname": hostname})
     hostnames_changed()
@@ -4330,6 +4336,7 @@ def restore_deleted_server(token: str):
                 moved_ports.extend(_fit_in_again(folder, slug))
             except ValueError as e:
                 raise trash.TrashError(f"{e} Delete a server or change its port, then restore this one.") from e
+            change_instance_meta(folder, lambda meta: hostname_proxy.taken_away(meta, _hostname_servers()))
             # Before it's back, so that nobody renames it in between
             name = get_instance_meta(folder).get("name")
             new_name = numbered_name(clean_server_name(name), old_id, slug) if name else name
@@ -5630,8 +5637,20 @@ async def restore_backup(instance_id: str, name: str):
             raise HTTPException(status_code=404, detail="Backup not found")
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
+        # A snapshot has the Compose file, with the port from back then
+        moved_ports = await server_operations.in_thread(_keep_ports_apart, path) if name.startswith("snapshot-") else []
     clear_pending_snapshot(path, name)
-    return {"restored": worlds}
+    return {"restored": worlds, "moved_ports": moved_ports}
+
+
+def _keep_ports_apart(path: str) -> list:
+    with _publishing:
+        try:
+            return _fit_in_again(path, os.path.basename(path))
+        except (ValueError, OSError) as e:
+            # Its files are back. Starting it says that the port is taken.
+            print(f"Couldn't check the ports of {os.path.basename(path)}: {e}")
+            return []
 
 # Compose settings that change what the server runs. Changing any of them takes a snapshot first.
 UPDATE_ENV_KEYS = {

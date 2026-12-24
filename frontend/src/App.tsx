@@ -38,6 +38,7 @@ import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { isCurseForgeKeyError } from "./lib/curseforge";
 import { SchedulesPanel } from "./components/SchedulesPanel";
 import { DiscordSettings } from "./components/DiscordSettings";
+import { movedPorts } from "./lib/ports";
 import { HostnameSettings, ServerHostnameField } from "./components/HostnameSettings";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
@@ -2029,7 +2030,7 @@ export default function App() {
          }
          const res = await fetch(`/api/instances/${id}/backups/${encodeURIComponent(snapshot.name)}/restore`, { method: "POST" });
          if (!res.ok) throw await responseError(res, "Restore failed");
-         toastFor(id)("Restored the previous state. Start the server when you're ready.");
+         toastFor(id)(`Restored the previous state.${movedPorts((await res.json()).moved_ports)} Start the server when you're ready.`);
       } catch (e) {
          console.error("Snapshot restore failed", e);
          await showAlert(errorMessage(e), "Restore Failed");
