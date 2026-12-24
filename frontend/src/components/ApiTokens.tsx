@@ -30,6 +30,15 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
    const [made, setMade] = useState<{ id: string; name: string; token: string } | null>(null);
    const [copied, setCopied] = useState("");
    const madeField = useRef<HTMLInputElement>(null);
+   const nameField = useRef<HTMLInputElement>(null);
+   const listTitle = useRef<HTMLHeadingElement>(null);
+   // What had the focus is gone or was disabled meanwhile, and the keyboard would start at the top of the window again
+   const focusNext = useRef<"name" | "list" | null>(null);
+   useEffect(() => {
+      if (!focusNext.current || busy) return;
+      (focusNext.current === "name" ? nameField : listTitle).current?.focus();
+      focusNext.current = null;
+   });
 
    const loads = useRef(0);
    const load = useCallback(() => {
@@ -52,12 +61,13 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
          setMade({ id: entry.id, name: entry.name, token });
          setCopied("");
          // Also when loading the new list fails
-         setTokens(list => [entry, ...(list || [])]);
+         setTokens(list => [entry, ...(list || []).filter(t => t.id !== entry.id)]);
          void load();
          setName("");
          setScopes(["read"]);
       } catch (e) {
          setError(errorText(e));
+         focusNext.current = "name";
       } finally {
          setBusy(false);
       }
@@ -78,6 +88,7 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
       }
       setTokens(list => list && list.filter(t => t.id !== token.id));
       setMade(m => m?.id === token.id ? null : m);
+      focusNext.current = "list";
       void load();
       setBusy(false);
    };
@@ -92,11 +103,11 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
          {/* No form meanwhile: another new token would replace this one, which may not be copied yet */}
          {made ? (
             <section aria-label="New token" className="space-y-3 p-4 bg-surface rounded-lg border border-accent-line">
-               <p className="text-sm"><strong>Copy the token for {made.name} now.</strong> Isopod never shows it again. Keep it as safe as a password.</p>
+               <p className="text-sm break-words"><strong>Copy the token for {made.name} now.</strong> Isopod never shows it again. Keep it as safe as a password.</p>
                <div className="flex flex-wrap gap-2">
                   <input ref={madeField} readOnly aria-label="Token" className={`${inputClass} font-mono flex-1 basis-60 min-w-0`} value={made.token} onFocus={e => e.target.select()} />
                   <button type="button" onClick={() => copyText(made.token).then(() => setCopied("Copied."), () => setCopied(COPY_FAILED))} className={`${button} border border-line hover:bg-hover`}><Copy className="w-4 h-4" /> Copy</button>
-                  <button type="button" onClick={() => setMade(null)} className={`${button} border border-line hover:bg-hover`}>Done</button>
+                  <button type="button" onClick={() => { focusNext.current = "name"; setMade(null); }} className={`${button} border border-line hover:bg-hover`}>Done</button>
                </div>
                <p role="status" className="text-xs text-faint">{copied || <>Send it with each request as <code>Authorization: Bearer &lt;token&gt;</code>.</>}</p>
             </section>
@@ -106,7 +117,7 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
                   <legend className="sr-only">New token</legend>
                   <div>
                      <label htmlFor="api-token-name" className="block font-bold text-sm mb-1.5">Name</label>
-                     <input id="api-token-name" className={inputClass} required maxLength={50} autoComplete="off" placeholder="Home Assistant" value={name} onChange={e => { setName(e.target.value); setError(""); }} />
+                     <input ref={nameField} id="api-token-name" className={inputClass} required maxLength={50} autoComplete="off" placeholder="Home Assistant" value={name} onChange={e => { setName(e.target.value); setError(""); }} />
                   </div>
                   <div role="group" aria-label="What the token can do" className="space-y-3">
                      {SCOPES.map(({ id, label, hint }) => (
@@ -125,7 +136,7 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
 
          <section aria-labelledby="api-token-list" className="space-y-3 p-4 bg-surface rounded-lg border border-line">
             <div>
-               <h4 id="api-token-list" className="font-bold text-sm">Your tokens</h4>
+               <h4 ref={listTitle} tabIndex={-1} id="api-token-list" className="font-bold text-sm focus:outline-none">Your tokens</h4>
                <p className="text-xs text-faint">Revoke the ones you don't use anymore. Changing your password doesn't revoke them.</p>
             </div>
             {listError && (

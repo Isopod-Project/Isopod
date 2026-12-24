@@ -51,6 +51,7 @@ test("a new token is shown once, with only the chosen permissions", async ({ pag
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("isopod_aaaaaaaaaa")
   await shown.getByRole("button", { name: "Done" }).click()
   await expect(shown).toHaveCount(0)
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused()
   const row = page.getByRole("region", { name: "Your tokens" }).getByRole("listitem")
   await expect(row).toContainText("Discord bot")
   await expect(row).toContainText("Start and stop")
@@ -69,23 +70,27 @@ test("a token is only revoked after a confirmation", async ({ page }) => {
   await page.getByRole("button", { name: "Revoke", exact: true }).click()
   await expect(list.getByRole("listitem")).toHaveCount(1)
   await expect(list).toContainText("Home Assistant")
+  await expect(list.getByRole("heading")).toBeFocused()
   expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["DELETE /api/auth/tokens/b2"])
 })
 
 test("a list that arrives late doesn't hide a new token", async ({ page }) => {
   const made = token("new", "Bot")
-  let answerFirst = () => {}, lists = 0
+  let answerFirst = () => {}, isMade = false
   const waiting = new Promise<void>((resolve) => { answerFirst = resolve })
   await page.route("**/api/auth/tokens", async (route) => {
-    if (route.request().method() === "POST") return route.fulfill({ json: { ...made, token: "isopod_aaaaaaaaaa" } })
-    if (++lists > 1) return route.fulfill({ json: [made] })
+    if (route.request().method() === "POST") {
+      isMade = true
+      return route.fulfill({ json: { ...made, token: "isopod_aaaaaaaaaa" } })
+    }
+    if (isMade) return route.fulfill({ json: [made] })
     await waiting
     return route.fulfill({ json: [] })
   })
   await open(page)
   await page.getByLabel("Name", { exact: true }).fill("Bot")
   await page.getByRole("button", { name: "Create Token" }).click()
-  await expect.poll(() => lists).toBe(2)
+  await expect(page.getByRole("button", { name: "Revoke Bot" })).toBeVisible()
   const late = page.waitForResponse(async (r) => r.url().endsWith("/api/auth/tokens") && (await r.text()) === "[]")
   answerFirst()
   await late
@@ -109,4 +114,5 @@ test("a refused name keeps what was typed, and a failed list can be retried", as
   await page.getByRole("button", { name: "Create Token" }).click()
   await expect(page.getByText("There's already a token with this name.")).toBeVisible()
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue("bot")
+  await expect(page.getByLabel("Name", { exact: true })).toBeFocused()
 })
