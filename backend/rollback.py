@@ -14,7 +14,7 @@ import os
 import re
 import tomllib
 import zipfile
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import BinaryIO, Dict, Iterable, List, Optional, Tuple, Union
 
 import yaml
 
@@ -111,7 +111,7 @@ def _forge_info(
 
 
 def read_jar(
-    data: bytes,
+    data: Union[bytes, BinaryIO],
     filename: str,
     _depth: int = 0,
     _budget: Optional[content_limits.ArchiveBudget] = None,
@@ -131,7 +131,7 @@ def read_jar(
     )
     try:
         budget.enter_nested(_depth)
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
+        with zipfile.ZipFile(io.BytesIO(data) if isinstance(data, bytes) else data) as z:
             info_map: Dict[str, zipfile.ZipInfo] = {}
             for member_info in z.infolist():
                 budget.count_member(member_info, check_declared_size=False)

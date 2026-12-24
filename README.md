@@ -56,6 +56,7 @@
 - **Update World**: Offers a one-click Minecraft version upgrade when a newer release is available for an instance.
 - **Self-Updating Dashboard**: Install new releases with **Update Now**, which checks who built them first. Servers save and stop first, and Isopod goes back to the previous version if the new one fails to start.
 - **Desktop-Grade File Explorer**: Built-in file manager with right-click context menu (delete, rename, download, cut, copy, paste), drag-and-drop file moves & direct OS uploads, breadcrumb drop targets, multi-select batch actions, and collision resolution.
+- **Import**: Make a server from an Isopod export, a Prism Launcher or MultiMC instance, or a singleplayer world.
 - **Worlds and datapacks**: See each world's size, export or duplicate it, reset The Nether or The End, and add datapacks from a file or Modrinth.
 - **Notes**: Keep a checklist, changelog or rules with each server, written in Markdown and saved as you type.
 - **Automatic World Backups**: Schedule per-instance world backups with retention limits, or back up on demand; unchanged worlds are skipped and failures show on the dashboard; download, restore, or delete backups from the instance's Backups tab.
