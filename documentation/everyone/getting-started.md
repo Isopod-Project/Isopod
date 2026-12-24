@@ -382,6 +382,8 @@ On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFO
 
 The Minecraft version, loader, and Java version all come from the pack. [What a Modpack Installs](#-what-a-modpack-installs) has the details.
 
+**Feed The Beast (FTB) packs** are on CurseForge too, published by FTB itself: StoneBlock 4, OceanBlock 2, FTB Evolution, FTB Skies 2, the Direwolf20 packs and older ones like Infinity Evolved. Type `FTB` in the search to list them. Isopod doesn't download from FTB's own service, because FTB has asked other launchers not to. The few packs that are only in the FTB App can't be installed.
+
 **Good to know**
 - If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.
 - Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed. If only the server pack is blocked, Isopod uses the client pack.
@@ -401,6 +403,8 @@ The note under the version says so before you create the server. The **Mods** ta
 **What's taken from a server pack**: its mods, configs and other files, but not its start scripts, installers, and player lists, because Isopod has its own. From its `server.properties` it takes the game settings, and leaves the ports, passwords, and whitelist settings alone. If the server already has a `server.properties`, an icon, or a world, that stays.
 
 **Changing the pack's version**: open the version's page under **Files** on the pack's CurseForge page, and copy the number at the end of its address. Set `CF_FILE_ID` to it in **Edit → Configuration → Advanced: environment variables**, save, and start the server. Isopod takes a [snapshot](#-pre-update-snapshots) before that, unless you turned those off. The old version's files are replaced with the new one's. Mods you added stay, and so does what you turned off or on. If the new version has no server pack, the server changes to the client pack. Servers on the client pack stay on it.
+
+**If the server stops because a mod "requires konkrete"**: Isopod used to leave that library out of client packs. New servers get it. On an older server, add **Konkrete** from the **Mods** tab, or create the server again.
 
 Servers created before Isopod used server packs also stay on the client pack. Create a new server to use the server pack.
 
