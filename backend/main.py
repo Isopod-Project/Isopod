@@ -431,7 +431,7 @@ def record_active(path: str, at: float) -> None:
         print(f"Couldn't save when {os.path.basename(path)} last ran: {e}")
 
 def record_run(path: str, began: Optional[float], ended: float, online: int = 0) -> None:
-    """Add to how long a server has run. began is None if it isn't known."""
+    """Add to how long a server has run, and to its most players."""
     def change(meta: dict) -> Optional[dict]:
         return {**(uptime.add_run(meta, began, ended) or {}), **(uptime.add_players(meta, online) or {})} or None
     try:
@@ -452,19 +452,26 @@ def record_missed_runs(path: str, containers: list) -> None:
         if state.get("ExitCode") == 255:
             continue
         began, ended = _docker_time(state.get("StartedAt")), _docker_time(state.get("FinishedAt"))
-        if began and uptime.add_run(meta, began, ended):
+        if uptime.add_run(meta, began, ended):
             record_run(path, began, ended)
 
 def record_running_servers() -> None:
     """Count the servers that are running now."""
     client = get_docker_client()
-    if not client:
+    if not client or not os.path.isdir(SERVERS_DIR):
         return
-    for container in client.containers.list(filters={"label": "com.docker.compose.project", "status": "running"}):
-        path = _instance_path_for_project(container.labels.get("com.docker.compose.project") or "")
-        began = _container_started_at(container)
-        if path and began:
-            record_run(path, began, time.time(), uptime.players_online(container.attrs.get("State") or {}))
+    # From before Docker looks, so a server that stops meanwhile doesn't get time it didn't run
+    now = time.time()
+    containers = client.containers.list(filters={"label": "com.docker.compose.project", "status": "running"})
+    if not containers:
+        return
+    with os.scandir(SERVERS_DIR) as entries:
+        paths = {project: entry.path for entry in entries for project in instance_compose.project_names(entry.name)
+                 if os.path.exists(os.path.join(entry.path, "docker-compose.yml"))}
+    for container in containers:
+        path = paths.get(container.labels.get("com.docker.compose.project"))
+        if path and container.status == "running":
+            record_run(path, _container_started_at(container), now, uptime.players_online(container.attrs.get("State") or {}))
 
 def last_active(path: str, containers: list) -> Optional[float]:
     """When a server that's stopped last ran, or None if it never did."""
@@ -4190,7 +4197,7 @@ def _set_up_copy(path: str, slug: str, display_name: str) -> None:
 
         instance_compose.write_yaml(compose_path, config)
 
-    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0})
+    save_instance_meta(path, {"name": display_name, LAST_ACTIVE: 0, **uptime.NEW})
     # Backups stay with the original, and so does how they went
     meta = get_instance_meta(path)
     if meta.get(backups.STATUS_KEY) or meta.get(backups.START_STATUS_KEY):
@@ -4447,7 +4454,8 @@ async def import_instance(
                     service["environment"] = [f"{k}={v}" for k, v in env.items()]
                     # Nobody else can take the name between here and the Compose file, which lists the server
                     save_instance_meta(target_path, {
-                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0})
+                        "name": unused_name(exported_name) if exported_name and not typed_name else new_name, LAST_ACTIVE: 0,
+                        **uptime.NEW})
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
             await asyncio.to_thread(publish)
             warning = exported_compose.describe(dropped)

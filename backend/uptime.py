@@ -1,16 +1,22 @@
 """How long servers have run, and the most players they had at once (#58).
 
-Kept in a server's metadata: the seconds it has run, and the moment up to which that's counted. A run is
-counted as it goes, so a crash of Isopod or the computer loses a minute at most, and counting the same
-run again, from a stop event or from what Docker remembers, adds only what's missing.
+Kept in a server's metadata: the seconds it has run, and for its latest runs when each began and up to when
+it's counted. A run is counted as it goes, so a crash of Isopod or the computer loses a minute at most.
+Counting the same run again, from a stop event or from what Docker remembers, adds only what's missing.
 """
 import re
-from typing import Iterable, Optional
+import time
+from typing import Iterable, List, Optional
 
 UPTIME = "uptime"
 PEAK_PLAYERS = "peak_players"
+# For a copied or imported server, which hasn't run yet
+NEW = {UPTIME: None, PEAK_PLAYERS: 0}
 # How often running servers are counted
 INTERVAL = 60
+# A server's stop can be reported after its next start, or found again later, but not many runs later
+RUNS_KEPT = 5
+SAME_START = 1
 # The image's health check runs mc-monitor, which prints: version=1.21.4 online=2 max=20 motd='...', on Bedrock without motd
 ONLINE_RE = re.compile(r"\bonline=(\d{1,6}) max=\d+")
 
@@ -20,31 +26,46 @@ def _number(value) -> float:
     return value if type(value) in (int, float) and 0 <= value < 253402300800 else 0
 
 
-def _saved(meta: dict) -> tuple:
+def _runs(saved: dict) -> List[tuple]:
+    """The latest runs as (began, until), oldest first."""
+    runs = saved.get("runs")
+    pairs = [r for r in runs if isinstance(r, list) and len(r) == 2] if isinstance(runs, list) else []
+    # Runs from when the computer's clock was ahead would hide the ones since
+    latest = time.time() + 24 * 3600
+    return sorted((_number(b), _number(u)) for b, u in pairs if 0 < _number(b) <= _number(u) < latest)
+
+
+def _seconds(meta: dict) -> float:
     saved = meta.get(UPTIME)
-    saved = saved if isinstance(saved, dict) else {}
-    return _number(saved.get("seconds")), _number(saved.get("until"))
+    return _number(saved.get("seconds")) if isinstance(saved, dict) else 0
 
 
 def add_run(meta: dict, began: Optional[float], ended: float) -> Optional[dict]:
     """What to change in the metadata for a server that ran from began to ended, or None for nothing.
-    began is None if it isn't known; then only the time since a recent count is added."""
-    seconds, until = _saved(meta)
-    if not began:
-        if not 0 < ended - until <= 2 * INTERVAL:
-            return None
-        began = until
-    if until > ended + 24 * 3600:
-        until = 0  # The computer's clock was wrong when that was saved
-    if ended <= max(began, until):
+    A run whose start isn't known isn't counted: it could be from before or after a stop that was missed."""
+    if not began or ended <= began:
         return None
-    return {UPTIME: {"seconds": seconds + ended - max(began, until), "until": ended}}
+    saved = meta.get(UPTIME)
+    runs = _runs(saved if isinstance(saved, dict) else {})
+    # Docker's event and its container give start times that differ a little
+    same = next((r for r in runs if abs(r[0] - began) < SAME_START), None)
+    if same:
+        added = ended - same[1]
+        runs.remove(same)
+        began = same[0]
+    elif len(runs) == RUNS_KEPT and began < runs[0][0]:
+        return None  # Too old to tell whether it was counted
+    else:
+        added = ended - began
+    if added <= 0:
+        return None
+    runs = sorted([*runs, (began, ended)])[-RUNS_KEPT:]
+    return {UPTIME: {"seconds": _seconds(meta) + added, "runs": [list(r) for r in runs]}}
 
 
 def total(meta: dict, began: Optional[float] = None, now: float = 0) -> int:
     """All the seconds a server has run, including the run that's going on since began."""
-    current = add_run(meta, began, now) if began else None
-    return int(_saved({**meta, **(current or {})})[0])
+    return int(_seconds({**meta, **((began and add_run(meta, began, now)) or {})}))
 
 
 def players_online(state: dict) -> int:

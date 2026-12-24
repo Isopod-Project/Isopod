@@ -775,7 +775,7 @@ export default function App() {
    const markConnectionLost = () => {
       setConnectionLost(true);
       setStatuses(prev => Object.fromEntries(Object.entries(prev).map(([id, s]) => (
-         [id, { ...s, is_running: false, is_ready: false, startup_status: "Unknown", startup_percent: 0 }]
+         [id, { ...s, is_running: false, is_ready: false, startup_status: "Unknown", startup_percent: 0, uptime: undefined }]
       ))));
    };
 
@@ -4501,7 +4501,7 @@ export default function App() {
                            {!selectedStatus || connectionLost ? "Unknown" : selectedStatus.containers?.some(c => c.state === "running") ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
                         </span>
                      </div>
-                     {selectedStatus?.uptime && !connectionLost && (() => {
+                     {selectedStatus?.uptime && (() => {
                         const { session_seconds, total_seconds, peak_players } = selectedStatus.uptime;
                         return [
                            ["Running For", session_seconds !== null && formatDuration(session_seconds), "Since the server's last start"],
