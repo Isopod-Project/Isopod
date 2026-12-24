@@ -68,6 +68,7 @@ const HELP_TOPICS = {
    "settings-updates": "app-settings/updates",
    "settings-curseforge": "app-settings/curseforge",
    "settings-notifications": "notifications",
+   "settings-api": "api-tokens",
    "settings-deleted": "app-settings/deleted-servers",
    "settings-diagnostics": "app-settings/diagnostics",
    "settings-advanced": "app-settings/advanced",

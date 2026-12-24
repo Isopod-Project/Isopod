@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock, BellRing } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock, BellRing, KeyRound } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -55,6 +55,7 @@ import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
 import { useCollapsedGroups } from "./lib/collapsedGroups";
 import { COPY_FAILED, copyText } from "./lib/clipboard";
+import { ApiTokens } from "./components/ApiTokens";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
@@ -9029,6 +9030,7 @@ export default function App() {
                            { id: "curseforge", name: "CurseForge", icon: Flame },
                            { id: "notifications", name: "Notifications", icon: BellRing },
                            { id: "account", name: "Account", icon: Users },
+                           { id: "api", name: "API Tokens", icon: KeyRound },
                            { id: "deleted", name: "Deleted Servers", icon: Trash2 },
                            { id: "diagnostics", name: "Diagnostics", icon: Activity },
                            { id: "advanced", name: "Advanced", icon: Shield }
@@ -9392,6 +9394,7 @@ export default function App() {
                         )}
 
                         {settingsTab === "account" && <AccountSettings />}
+                        {settingsTab === "api" && <ApiTokens confirm={showConfirm} />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
                         {settingsTab === "notifications" && <DiscordSettings confirm={showConfirm} />}
                         {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}

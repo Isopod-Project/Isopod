@@ -9,6 +9,9 @@ First-run setup needs a one-time setup code (#228). While there's no admin, Isop
 code in .isopod_setup_code next to the credentials file and prints it in the container log, so
 only someone who can read the host's files or `docker logs` can create the admin. No API route
 returns it. Creating the admin deletes the file.
+
+Scripts can use API tokens instead (#68), sent as `Authorization: Bearer isopod_...`. A token only
+opens the endpoints in TOKEN_ROUTES that its scopes allow, never anything else.
 """
 import asyncio
 import hashlib
@@ -56,11 +59,43 @@ UNKNOWN_DEVICE = "Unknown device"
 # How often a login's last use is saved, so not every request writes the file
 LAST_USED_SECONDS = 5 * 60
 SESSION_INFO_KEYS = ("id", "device", "created", "last_used")
+API_TOKEN_KEYS = ("id", "name", "scopes", "created", "last_used")
 
 # Setup code: 12 characters without look-alikes (0/O, 1/I/L), about 59 bits, shown as XXXX-XXXX-XXXX
 SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 SETUP_CODE_LENGTH = 12
 SETUP_CODE_FILE = ".isopod_setup_code"
+
+# API tokens (#68). The prefix tells them from bearer tokens that a proxy in front of Isopod adds for itself.
+BEARER_PREFIX = "isopod_"
+MAX_API_TOKENS = 50
+MAX_API_TOKEN_NAME = 50
+_SERVER = r"/api/instances/[^/]+"
+# Everything an API token can reach. An endpoint that isn't here is only for the dashboard, so a new one
+# has to be added on purpose. Nothing here may give away a token's way to more: no settings, files or logins.
+TOKEN_ROUTES: Dict[str, List[Tuple[str, "re.Pattern[str]"]]] = {
+    scope: [(method, re.compile(path)) for method, path in routes] for scope, routes in {
+        "read": [
+            ("GET", "/api/instances"),
+            ("GET", _SERVER + "/status"),
+            ("GET", _SERVER + "/players"),
+            ("GET", _SERVER + "/disk"),
+            ("GET", "/api/resources"),
+            ("GET", "/api/system/disk"),
+            ("GET", "/api/system/info"),
+        ],
+        "control": [
+            ("POST", _SERVER + "/start"),
+            ("POST", _SERVER + "/stop"),
+            ("POST", _SERVER + "/restart"),
+        ],
+        "command": [
+            ("POST", _SERVER + "/command"),
+            ("GET", _SERVER + "/console/stream"),
+        ],
+    }.items()
+}
+SCOPE_NAMES = {"read": "Read status", "control": "Start and stop", "command": "Run commands"}
 
 PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/logout"}
 
@@ -100,17 +135,39 @@ def device_name(user_agent: Optional[str]) -> str:
 
 def _valid_session_info(info, sessions: dict) -> dict:
     """Only what the list of logins can use. It's extra: a damaged entry mustn't break the login it's about."""
-    def number(value):
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e11
-
     def valid(entry):
-        return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] and number(entry.get("created"))
+        return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] and _is_number(entry.get("created"))
                 and (entry.get("device") is None or isinstance(entry["device"], str))
-                and (entry.get("last_used") is None or number(entry["last_used"])))
+                and (entry.get("last_used") is None or _is_number(entry["last_used"])))
     if not isinstance(info, dict):
         return {}
     return {session: {key: entry.get(key) for key in SESSION_INFO_KEYS}
             for session, entry in info.items() if session in sessions and valid(entry)}
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e11
+
+
+def _valid_api_tokens(tokens) -> dict:
+    """The API tokens by their hashes, without damaged ones, which then don't work."""
+    def valid(entry):
+        return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+                and isinstance(entry.get("name"), str) and _is_number(entry.get("created"))
+                and isinstance(entry.get("scopes"), list) and entry["scopes"]
+                and all(isinstance(scope, str) and scope in TOKEN_ROUTES for scope in entry["scopes"])
+                and (entry.get("last_used") is None or _is_number(entry["last_used"])))
+    if not isinstance(tokens, dict):
+        return {}
+    return {token: {key: entry.get(key) for key in API_TOKEN_KEYS} for token, entry in tokens.items() if valid(entry)}
+
+
+def scope_for(method: str, path: str) -> Optional[str]:
+    """The scope an API token needs for a request, or None if no token can make it."""
+    for scope, routes in TOKEN_ROUTES.items():
+        if any(method == allowed and pattern.fullmatch(path) for allowed, pattern in routes):
+            return scope
+    return None
 
 
 def _normalize_code(code: str) -> str:
@@ -166,6 +223,7 @@ class AuthStore:
             # What the list of logins shows, by the same hashes as "sessions". Logins from before #327 have
             # nothing here until they're next used, and older versions ignore it.
             data["session_info"] = _valid_session_info(data.get("session_info"), data["sessions"])
+            data["api_tokens"] = _valid_api_tokens(data.get("api_tokens"))
             return data
         except (OSError, ValueError, AttributeError) as e:
             raise AuthStoreError(f"Can't read {self.path}: {e}") from e
@@ -582,6 +640,72 @@ class AuthStore:
                 self._save(data)
             return len(ended)
 
+    def list_api_tokens(self, session: str) -> List[dict]:
+        """The API tokens, newest first. Never the tokens themselves or their hashes."""
+        with self._lock:
+            return sorted(self._load_for(session)["api_tokens"].values(), key=lambda t: t["created"], reverse=True)
+
+    def create_api_token(self, session: str, name: str, scopes: List[str]) -> Tuple[str, dict]:
+        """Make a token and return it with its entry. This is the only time the token itself is known."""
+        name = " ".join(name.split())
+        if not name or len(name) > MAX_API_TOKEN_NAME or not name.isprintable():
+            raise HTTPException(status_code=400, detail=f"Give the token a name of up to {MAX_API_TOKEN_NAME} characters.")
+        if not scopes or any(scope not in TOKEN_ROUTES for scope in scopes):
+            raise HTTPException(status_code=400, detail="Choose what the token can do.")
+        with self._lock:
+            data = self._load_for(session)
+            tokens = data["api_tokens"]
+            if any(t["name"].casefold() == name.casefold() for t in tokens.values()):
+                raise HTTPException(status_code=409, detail="There's already a token with this name.")
+            if len(tokens) >= MAX_API_TOKENS:
+                raise HTTPException(status_code=409, detail=f"There can be at most {MAX_API_TOKENS} tokens. Revoke one you don't use.")
+            token = BEARER_PREFIX + secrets.token_urlsafe(32)
+            entry = {"id": secrets.token_hex(8), "name": name, "scopes": [s for s in TOKEN_ROUTES if s in scopes],
+                     "created": time.time(), "last_used": None}
+            tokens[_token_hash(token)] = entry
+            self._save(data)
+            return token, entry
+
+    def revoke_api_token(self, session: str, token_id: str) -> bool:
+        """Returns whether there was a token with this id."""
+        with self._lock:
+            data = self._load_for(session)
+            kept = {h: t for h, t in data["api_tokens"].items() if t["id"] != token_id}
+            if len(kept) == len(data["api_tokens"]):
+                return False
+            data["api_tokens"] = kept
+            self._save(data)
+            return True
+
+    def api_token(self, token: str) -> Optional[dict]:
+        """The entry of an API token, or None if there's no such token (anymore)."""
+        if len(token) > MAX_TOKEN_LENGTH:
+            return None
+        with self._lock:
+            data = self._load()
+            return data["api_tokens"].get(_token_hash(token)) if data else None
+
+    def note_api_token_use(self, token: str) -> None:
+        """Save that an API token was used. Writes the file, so not on the event loop."""
+        try:
+            with self._lock:
+                data = self._load()
+                entry = data["api_tokens"].get(_token_hash(token)) if data else None
+                if data is None or entry is None:
+                    return
+                entry["last_used"] = time.time()
+                self._save(data)
+        except (OSError, AuthStoreError) as e:
+            # A full disk mustn't stop anyone's scripts
+            print(f"Auth: couldn't save an API token's last use: {e}")
+
+    def _load_for(self, session: str) -> dict:
+        """What's saved, for someone who is logged in. Caller holds the lock."""
+        data = self._load()
+        if data is None or not self._session_valid(data, session):
+            raise HTTPException(status_code=401, detail="Not logged in.")
+        return data
+
     @staticmethod
     def _session_valid(data: dict, token: str) -> bool:
         expires = data["sessions"].get(_token_hash(token))
@@ -623,8 +747,17 @@ def _cookie(scope) -> Optional[str]:
     return None
 
 
+def _bearer(scope) -> Optional[str]:
+    """The API token a request was sent with. Other Authorization headers are left alone, since a proxy may add its own."""
+    kind, _, token = (security.header(scope, b"authorization") or "").partition(" ")
+    token = token.strip()
+    return token if kind.lower() == "bearer" and token.startswith(BEARER_PREFIX) else None
+
+
 class AuthMiddleware:
-    """Returns 401 for /api requests and WebSockets without a valid session."""
+    """Returns 401 for /api requests and WebSockets without a valid session or API token, and 403 for what the token can't do.
+
+    A request's `state.still_allowed()` tells a long answer whether that login or token has ended since."""
 
     def __init__(self, app, store: AuthStore):
         self.app = app
@@ -639,22 +772,43 @@ class AuthMiddleware:
             self.store.note_use(token, user_agent)
         return user
 
+    def _refuse_token(self, token: str, needed: Optional[str]) -> Optional[Tuple[int, str]]:
+        entry = self.store.api_token(token)
+        if entry is None:
+            return 401, "This API token isn't valid. It may have been revoked."
+        if needed is None:
+            return 403, "API tokens can't be used for this."
+        if needed not in entry["scopes"]:
+            return 403, f'This API token doesn\'t have the "{SCOPE_NAMES[needed]}" permission.'
+        if self.store.use_is_due(token):
+            self.store.note_api_token_use(token)
+        return None
+
+    async def _in_thread(self, check, *args):
+        return await asyncio.get_running_loop().run_in_executor(self._threads, check, *args)
+
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
             path = scope.get("path", "")
             is_api = path == "/api" or path.startswith("/api/")
             preflight = scope["type"] == "http" and scope.get("method") == "OPTIONS"
             if is_api and path not in PUBLIC_PATHS and not preflight:
+                token, cookie = _bearer(scope), _cookie(scope)
                 try:
-                    user = await asyncio.get_running_loop().run_in_executor(
-                        self._threads, self._user, _cookie(scope), security.header(scope, b"user-agent") or "")
+                    if token is not None:
+                        # The token alone decides, also in a browser that's logged in
+                        needed = scope_for(scope["method"], path) if scope["type"] == "http" else None
+                        refused = await self._in_thread(self._refuse_token, token, needed)
+                    else:
+                        user = await self._in_thread(self._user, cookie, security.header(scope, b"user-agent") or "")
+                        refused = (401, "Not logged in.") if user is None else None
                 except AuthStoreError:
-                    await security.deny(scope, receive, send, 503, UNREADABLE)
+                    refused = 503, UNREADABLE
+                if refused:
+                    await security.deny(scope, receive, send, *refused)
                     return
-                if user is None:
-                    await security.deny(scope, receive, send, 401, "Not logged in.")
-                    return
-                scope.setdefault("state", {})["user"] = user
+                scope.setdefault("state", {})["still_allowed"] = lambda: (
+                    self.store.username_for(cookie) if token is None else self.store.api_token(token)) is not None
         await self.app(scope, receive, send)
 
 
@@ -670,6 +824,11 @@ class SetupRequest(Credentials):
 class PasswordChange(BaseModel):
     current_password: str
     new_password: str
+
+
+class NewApiToken(BaseModel):
+    name: str
+    scopes: List[str]
 
 
 def _validate_new_password(password: str) -> None:
@@ -752,6 +911,21 @@ def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIR
     def end_session(session_id: str, request: Request):
         if not store.end_sessions(request.cookies.get(SESSION_COOKIE) or "", session_id):
             raise HTTPException(status_code=404, detail="This login has already ended.")
+        return {"ok": True}
+
+    @router.get("/tokens")
+    def api_tokens(request: Request):
+        return store.list_api_tokens(request.cookies.get(SESSION_COOKIE) or "")
+
+    @router.post("/tokens")
+    def create_api_token(new: NewApiToken, request: Request):
+        token, entry = store.create_api_token(request.cookies.get(SESSION_COOKIE) or "", new.name, new.scopes)
+        return {**entry, "token": token}
+
+    @router.delete("/tokens/{token_id}")
+    def revoke_api_token(token_id: str, request: Request):
+        if not store.revoke_api_token(request.cookies.get(SESSION_COOKIE) or "", token_id):
+            raise HTTPException(status_code=404, detail="This token has already been revoked.")
         return {"ok": True}
 
     return router
