@@ -22,8 +22,6 @@ DEFAULT_RESTART_POLICY = "always"
 
 CRASH_LOOP_LIMIT = 3
 CRASH_LOOP_WINDOW = 120
-# However big the modpack, a server that ran longer than this had finished starting
-LONGEST_START = 3600
 # A container that dies this soon after an API kill was stopped on purpose.
 KILL_GRACE_SECONDS = 60
 
@@ -128,9 +126,9 @@ class CrashWatchdog:
 
         history = [t for t in self._crashes.get(path, []) if now - t < CRASH_LOOP_WINDOW] + [now]
         self._crashes[path] = history
-        streak = self._failed_starts.pop(path, []) if failed_start else []
+        streak = self._failed_starts.pop(path, [])
         # Docker waits a minute at most, so after longer than that someone started it again
-        if streak and began - streak[-1] > CRASH_LOOP_WINDOW:
+        if not failed_start or (streak and began - streak[-1] > CRASH_LOOP_WINDOW):
             streak = []
         if failed_start:
             streak = self._failed_starts[path] = [*streak, now]
@@ -153,9 +151,15 @@ class CrashWatchdog:
             self.save_meta(path, {"last_crash": crash})
         return crash
 
+    def forget_runs(self) -> None:
+        """For when events may have been missed: servers can have stopped and started in the meantime."""
+        self._starts.clear()
+        self._healthy.clear()
+        self._failed_starts.clear()
+
     def _failed_to_start(self, container_id: str, began: Optional[float], ended: float) -> bool:
-        # Without its start there's no telling which run the output is from. After an hour it had surely started.
-        if began is None or ended - began > LONGEST_START:
+        # Without its start there's no telling which run the output is from
+        if began is None:
             return False
         try:
             return self.got_ready(container_id, began, ended) is False
@@ -177,6 +181,7 @@ class CrashWatchdog:
             if client is None:
                 time.sleep(30)
                 continue
+            self.forget_runs()
             try:
                 events = client.events(decode=True, filters={"type": "container", "event": ["start", "health_status", "die", "kill", "oom", "destroy"]})
                 for event in events:

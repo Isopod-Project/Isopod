@@ -1,6 +1,9 @@
 """Servers that stop before they finished starting count as crashed, whatever their exit code (#67)."""
+import os
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from backend import crashes, diagnostics, main
@@ -45,7 +48,6 @@ class FailedStartTests(unittest.TestCase):
         self.assertIsNone(self.run_once(2000, 2060))
         self.got_ready.side_effect, self.got_ready.return_value = None, False
         self.assertIsNone(self.send("die", 3000, exitCode="0"))  # Isopod didn't see it start
-        self.assertIsNone(self.run_once(4000, 4000 + crashes.LONGEST_START + 1))
         self.send("start", 9000)
         self.send("health_status: healthy", 9030)  # The log says nothing, but the server answered
         self.assertIsNone(self.send("die", 9060, exitCode="0"))
@@ -68,6 +70,39 @@ class FailedStartTests(unittest.TestCase):
         # The next loop is counted from the start
         self.run_once(3000, 3190)
         self.assertEqual(len(self.halted), 1)
+
+    def test_a_start_that_takes_hours_counts_too(self):
+        for i in range(LIMIT):
+            self.run_once(1000 + i * 9000, 9990 + i * 9000)
+        self.assertEqual(self.halted[0]["crash_loop_halted"]["count"], LIMIT)
+
+    def test_a_quick_crash_after_it_was_ready_ends_the_row(self):
+        self.run_once(1000, 1190, code="1")
+        self.run_once(1200, 1390, code="1")
+        self.send("start", 1400)
+        self.send("health_status: healthy", 1430)
+        self.send("die", 1460, exitCode="1")
+        self.run_once(1470, 1660, code="1")
+        self.assertEqual((self.halted, self.saved[-1]["count"]), ([], 1))
+
+    def reconnect(self):
+        client = mock.Mock()
+        client.events.side_effect = OSError("gone")
+        with mock.patch.object(crashes.time, "sleep", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.watchdog.run(lambda: client)
+
+    def test_failed_starts_from_before_the_event_stream_broke_dont_count(self):
+        self.run_once(1000, 1190)
+        self.run_once(1200, 1390)
+        self.reconnect()  # It can have been online in the meantime
+        self.assertEqual(self.run_once(1460, 1600)["count"], 1)
+        self.assertEqual(self.halted, [])
+
+    def test_a_start_from_before_the_event_stream_broke_isnt_this_run(self):
+        self.send("start", 1000)
+        self.reconnect()  # It can have stopped and started in the meantime
+        self.assertIsNone(self.send("die", 1450, exitCode="0"))
+        self.got_ready.assert_not_called()
 
     def test_a_start_in_between_ends_the_row(self):
         for i, ready in enumerate((False, False, True, False, False)):
@@ -95,26 +130,43 @@ class FailedStartTests(unittest.TestCase):
 
 
 class GotReadyTests(unittest.TestCase):
-    def ready(self, *chunks):
-        output = mock.MagicMock()
-        output.__iter__.return_value = iter(chunks)
-        client = mock.Mock()
-        client.containers.get.return_value.logs.return_value = output
-        with mock.patch.object(main, "get_docker_client", return_value=client):
-            result = main._got_ready("c1", 10.5, 20.5)
-        client.containers.get.return_value.logs.assert_called_once_with(stream=True, follow=False, since=10.5, until=20.5)
-        output.close.assert_called_once()
+    """With a script in place of the docker command"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.docker = Path(folder.name, "docker")
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{folder.name}:{os.environ['PATH']}"}))
+
+    def ready(self, *lines, start="2026-12-24T12:42:05.947463220Z", then="exit 0"):
+        log = "".join(f"{start} {line}\n" for line in lines)
+        self.docker.write_text(f"#!/bin/sh\necho \"$@\" > \"$0.args\"\ncat <<'END'\n{log}END\n{then}\n")
+        self.docker.chmod(0o755)
+        began = 1798116125.5  # 12:42:05.5
+        result = main._got_ready("c1", began, began + 1000)
+        self.assertEqual(Path(f"{self.docker}.args").read_text().split(),
+                         ["logs", "--timestamps", "--since", "1798116125.500000000", "--until", "1798117125.500000000", "c1"])
         return result
 
-    def test_reads_the_ready_line_also_across_chunks(self):
-        self.assertTrue(self.ready(b"Preparing level\n", b"[Server thread/INFO]: Done (4.", b"123s)! For help, type\n"))
-        self.assertTrue(self.ready(b"[INFO] Server started.\n"))
+    def test_reads_the_ready_line(self):
+        self.assertTrue(self.ready("Preparing level", "[Server thread/INFO]: Done (4.123s)! For help, type"))
+        self.assertTrue(self.ready("[INFO] Server started."))
 
     def test_no_ready_line(self):
-        self.assertIs(self.ready(b"[mc-image-helper] Done!\n", b"Failed to start the minecraft server\nmc-server-runner Done\n"), False)
+        self.assertIs(self.ready("[mc-image-helper] Done!", "Failed to start the minecraft server", "mc-server-runner\tDone"), False)
+
+    def test_a_log_that_cant_tell(self):
         self.assertIsNone(self.ready())
-        with mock.patch.object(main, "MAX_START_LOG", 5):
-            self.assertIsNone(self.ready(b"a lot of output"))
+        # The beginning, with the ready line, was rotated away
+        self.assertIsNone(self.ready("a lot of output", start="2026-12-24T12:52:05.947463220Z"))
+        self.assertIsNone(self.ready("Preparing level", then="exit 1"))
+        self.assertIsNone(self.ready("no such container", start="Error response from daemon:", then="exit 1"))
+
+    def test_a_log_that_never_ends(self):
+        with mock.patch.object(main, "START_LOG_TIMEOUT", 0.5):
+            started = time.monotonic()
+            self.assertIsNone(self.ready("Preparing level", then="exec sleep 20"))
+            self.assertLess(time.monotonic() - started, 10)
 
 
 class CrashStateTests(ServerCase):

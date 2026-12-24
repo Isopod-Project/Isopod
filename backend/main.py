@@ -5061,28 +5061,35 @@ def _container_log_tail(container_id: str) -> str:
         return ""
     return client.containers.get(container_id).logs(tail=200).decode("utf-8", errors="replace")
 
-MAX_START_LOG = 50_000_000
+# The watchdog waits for this, so a log that can't be read in time counts as unknown
+START_LOG_TIMEOUT = 10
+# Both images write their first line right away. A log that begins later has lost its start to log rotation.
+FIRST_LINE_WITHIN = 60
 
 def _got_ready(container_id: str, began: float, ended: float) -> Optional[bool]:
-    """Whether a server finished starting in this run of its container. None if its log can't be read, or is too long."""
-    client = get_docker_client()
-    if not client:
-        return None
-    # Stops reading at the line, which is near the start of a long log
-    read, rest = 0, ""
-    output = client.containers.get(container_id).logs(stream=True, follow=False, since=began, until=ended)
-    try:
-        for chunk in output:
-            text = rest + chunk.decode("utf-8", errors="replace")
-            if JAVA_READY.search(text) or bedrock.READY_MARKER in text:
-                return True
-            rest, read = text[-100:], read + len(chunk)
-            if read > MAX_START_LOG:
-                return None
-    finally:
-        output.close()
-    # Without any output, Docker isn't keeping the log
-    return False if read else None
+    """Whether a server finished starting in this run of its container. None if its log doesn't tell.
+    Uses the command, because the Docker library hides it when the log is cut off, and can wait forever."""
+    command = ["docker", "logs", "--timestamps", "--since", f"{began:.9f}", "--until", f"{ended:.9f}", container_id]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        timer = threading.Timer(START_LOG_TIMEOUT, process.kill)
+        timer.start()
+        try:
+            first = True
+            for line in iter(lambda: process.stdout.readline(65536), b""):
+                text = line.decode("utf-8", errors="replace")
+                if JAVA_READY.search(text) or bedrock.READY_MARKER in text:
+                    return True
+                if first:
+                    written = datetime.fromisoformat(text[:19]).replace(tzinfo=timezone.utc).timestamp()
+                    if written - began > FIRST_LINE_WITHIN:
+                        return None
+                    first = False
+            return False if process.wait() == 0 and not first else None
+        except ValueError:  # An error message in place of the log
+            return None
+        finally:
+            timer.cancel()
+            process.kill()
 
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,

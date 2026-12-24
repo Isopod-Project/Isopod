@@ -233,8 +233,8 @@ The live cases depend on external providers and run separately from normal test 
 
 `backend/crashes.py` follows Docker's container events. A container that ends without a stop from Isopod has crashed if its exit code isn't 0, it ran out of memory, or the server hadn't finished starting (#67). Forge exits with 0 when a mod is missing, so the exit code alone isn't enough.
 
-- For the last one, the watchdog notes each `start` event and, when that run ends, `main._got_ready` looks for the ready line (`JAVA_READY`, or `bedrock.READY_MARKER`) in the container's output of just that run. A healthy health check counts as ready too.
-- When it can't tell (no log, or Isopod didn't see the start), the exit code decides, as before.
+- For the last one, the watchdog notes each `start` event and, when that run ends, `main._got_ready` looks for the ready line (`JAVA_READY`, or `bedrock.READY_MARKER`) in the output of just that run, with `docker logs`. A healthy health check counts as ready too.
+- When it can't tell, the exit code decides, as before: Isopod didn't see the start, the log can't be read within `START_LOG_TIMEOUT`, or log rotation removed its beginning. After the event stream reconnects, the watchdog forgets the runs and failed starts it saw before, because it can have missed some.
 - Failed starts are saved with `failed_start` in `last_crash`. `CRASH_LOOP_LIMIT` of them in a row stop the server, however long each took, and `crash_loop_halted` then has `failed_starts`. A run that got ready, a stop from Isopod, or more than `CRASH_LOOP_WINDOW` between two runs starts the count again.
 
 ## 🩹 Crash Rollback Suggestions
