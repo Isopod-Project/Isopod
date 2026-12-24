@@ -473,6 +473,19 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 
 ---
 
+## 🔔 Discord notifications
+
+`notifications.py` has the settings, the message texts and the sending (#55). `main.notify_discord` ties them to servers.
+
+- **Events** come from the crash watchdog, which follows Docker's events: `starting`, `offline` and `crashed`. `online` comes from the log line that says the server is ready (`_wait_until_ready` follows the log of each run that starts), or from the image's first successful health check, whichever is first.
+- **Settings**: `.isopod_discord.json` in the servers folder counts for all servers. `discord.json` in a server's folder has its `mode` (`inherit`, `own` or `off`) and its own settings, and follows a rename, the trash and a restore. Exports and duplicates leave it out.
+- **The webhook URL is a secret**: it's only accepted for Discord's own hosts, stored in a file only its owner can read, and never sent back by these requests, which give the webhook's number instead. Like Isopod's other secrets, the file itself can be opened by the signed-in admin under **All Files**. An empty `url` in a request keeps the saved one.
+- **Sending** happens in one thread per server with messages waiting, so they stay in order and never hold up the watchdog. It tries again after 2, 10 and 30 seconds, or when Discord says so. A waiting message is dropped if its server's webhook, name or folder changes. A damaged settings file counts as `off`. The last result is in `last`, until Isopod restarts.
+- **Texts** can hold anything a server prints or is called, so `allowed_mentions` is empty, names are escaped, and log lines go through `diagnostics.redact`.
+- `GET`/`PUT`/`DELETE /api/settings/discord` and `GET`/`PUT /api/instances/{id}/discord` manage them. `POST …/test` sends a test message with the settings in the request.
+
+---
+
 ## 📤 Exports and copies of a running server
 
 - Copy a server's files inside `with server_operations.copying(path, cancelled), backups.saving_paused(path, cancelled) as is_saved:` and call `backups.require_saved` first (#322).

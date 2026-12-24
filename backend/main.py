@@ -71,6 +71,7 @@ from . import image_mods
 from . import state_files
 from . import uptime
 from . import schedules
+from . import notifications
 from . import server_operations
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -4306,6 +4307,9 @@ def _copy_instance(old_path: str, copy_path: str) -> None:
                     disk_space.guard(SERVERS_DIR, "the copy") as check_space:
                 backups.require_saved(old_path, is_saved, is_instance_idle)
                 safe_files.copy_tree(old_path, copy_path, skip=skip, check=lambda: (check(), check_space()))
+                # A copy doesn't post to the original's Discord channel. Not in skip: plugins have files with that name too.
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(copy_path, notifications.SERVER_FILE))
     except (HTTPException, disk_space.NotEnoughSpace):
         raise
     except backups.CopyCancelled:
@@ -5337,6 +5341,189 @@ def _got_ready(container_id: str, began: float, ended: float) -> Optional[bool]:
             timer.cancel()
             process.kill()
 
+def shared_discord_file() -> str:
+    return os.path.join(SERVERS_DIR, notifications.SHARED_FILE)
+
+def _discord_for(path: str) -> Tuple[str, Optional[dict]]:
+    """The file with the Discord settings that count for this server, and those settings, or None if it sends nothing."""
+    own_file = os.path.join(path, notifications.SERVER_FILE)
+    own = notifications.load(own_file)
+    if own["mode"] == "off":
+        return own_file, None
+    file, settings = (own_file, own) if own["mode"] == "own" else (shared_discord_file(), notifications.load(shared_discord_file()))
+    return file, settings if settings["url"] else None
+
+def notify_discord(path: str, event: str, details: dict) -> None:
+    """Send a message about a server in the background, if someone wants it."""
+    file, settings = _discord_for(path)
+    run = (details["container"], details["began"])
+    # Under the lock, so that a run's messages are in order: the log and the health check both tell when it's online,
+    # and reading the log can lag behind
+    with _runs_lock:
+        if event == "starting":
+            _starting_runs[path] = run
+        elif _starting_runs.get(path) == run or event != "online":
+            _starting_runs.pop(path, None)
+        else:
+            return
+        if settings and event in settings["events"]:
+            discord_sender.add(path, {**details, "event": event, "restarting": server_operations.is_restarting(path),
+                                      "name": server_name(path), "to": (file, settings["url"])})
+    if event == "starting" and settings and "online" in settings["events"]:
+        # The images check their health only now and then, but the log says right away that it's ready
+        threading.Thread(target=_wait_until_ready, args=(path, details), daemon=True, name="discord-ready").start()
+
+# The run of each server that hasn't been online yet, as container and start
+_starting_runs: Dict[str, Tuple[str, float]] = {}
+_runs_lock = threading.Lock()
+# A big modpack can take long, but not this long
+READY_WITHIN = 60 * 60
+
+def _wait_until_ready(path: str, details: dict) -> None:
+    """Follow the log of a server that just started until it's ready. Ends when its container stops."""
+    command = ["docker", "logs", "--follow", "--since", f"{details['began']:.9f}", details["container"]]
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            timer = threading.Timer(READY_WITHIN, process.kill)
+            timer.daemon = True
+            timer.start()
+            try:
+                ready = any(_is_ready_line(line) for line in iter(lambda: process.stdout.readline(65536), b""))
+            finally:
+                timer.cancel()
+                process.kill()
+    except OSError as e:
+        print(f"Couldn't follow the log of {os.path.basename(path)}: {e}")
+        return
+    if ready:
+        notify_discord(path, "online", {**details, "at": time.time()})
+
+def _is_ready_line(line: bytes) -> bool:
+    text = line.decode("utf-8", errors="replace")
+    return bool(JAVA_READY.search(text)) or bedrock.READY_MARKER in text
+
+def _last_log_lines(path: str, container: str, until: float) -> List[str]:
+    """The end of what a crashed server printed, without passwords and players' addresses."""
+    try:
+        result = subprocess.run(["docker", "logs", "--until", f"{until:.9f}", "--tail", "60", container],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=START_LOG_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    text = diagnostics.redact(result.stdout[-diagnostics.TAIL_BYTES:].decode("utf-8", errors="replace"), _server_secrets(path))
+    # The image's own program that runs the server also writes there, in tab-separated columns
+    return [line.rstrip()[:200] for line in text.splitlines() if line.strip() and "\tmc-server-runner\t" not in line]
+
+def _discord_facts(path: str) -> dict:
+    """What messages say about a server. The address only if the public one can be looked up."""
+    env, port, bedrock_only = read_compose_env(path), None, False
+    with contextlib.suppress(Exception), open(os.path.join(path, "docker-compose.yml"), "r", encoding="utf-8") as f:
+        services = (instance_compose.read_yaml(f) or {}).get("services") or {}
+        port = bedrock.host_port((services.get("mc") or list(services.values())[0])["ports"][0])
+    bedrock_only = bedrock.is_bedrock(env.get("TYPE"))
+    address = None
+    if _main_loop and port:
+        with contextlib.suppress(Exception):
+            public = asyncio.run_coroutine_threadsafe(public_address.get(), _main_loop).result(20)
+            host = (bedrock_address_setting() or public.ipv4) if bedrock_only else public.best
+            address = f"[{host}]:{port}" if host and ":" in host else f"{host}:{port}" if host else None
+    return {"version": re.sub("(?i)^latest$", "latest", str(env.get("VERSION") or "latest")), "address": address}
+
+def _send_discord(path: str, item: dict) -> None:
+    file, settings = _discord_for(path)
+    # While it waited, the settings can have changed, or the server can have been renamed or deleted. Better no
+    # message than one in a channel it wasn't meant for.
+    if not settings or item["event"] not in settings["events"] or item["to"] != (file, settings["url"]) or not os.path.isdir(path):
+        return
+    server = {**item, **_discord_facts(path)}
+    if item.get("began"):
+        server["ran"] = item["at"] - item["began"]
+    if item["event"] == "crashed" and settings["show_log"]:
+        server["log"] = _last_log_lines(path, item["container"], item["at"])
+    try:
+        notifications.post(settings["url"], notifications.message(item["event"], settings, server), notifications.RETRIES)
+        discord_deliveries.record(file, None)
+    except notifications.SendError as e:
+        print(f"Couldn't send a Discord message about {os.path.basename(path)}: {e}")
+        discord_deliveries.record(file, str(e))
+
+discord_sender = notifications.Sender(_send_discord)
+discord_deliveries = notifications.Deliveries()
+_main_loop: Optional[asyncio.AbstractEventLoop] = None
+
+class DiscordRequest(BaseModel):
+    mode: str = "own"
+    # Empty keeps the saved one, which the dashboard never gets to see
+    url: str = ""
+    name: str = ""
+    avatar_url: str = ""
+    events: List[str] = list(notifications.EVENTS)
+    show_address: bool = True
+    show_log: bool = True
+
+def _shown_discord(file: str) -> dict:
+    return {**notifications.shown(notifications.load(file)), "last": discord_deliveries.last(file)}
+
+def _checked_discord(file: str, req: DiscordRequest) -> dict:
+    try:
+        return notifications.validate(req.model_dump(), notifications.load(file))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+def _test_discord(settings: dict, name: str) -> dict:
+    body = notifications.message("online", settings, {"name": name})
+    body["embeds"][0].update(title="Isopod can post here", description="This is a test. Messages about your Minecraft servers will look like this one.")
+    try:
+        notifications.post(settings["url"], body)
+    except notifications.SendError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"message": "Sent"}
+
+@app.get("/api/settings/discord")
+def get_shared_discord():
+    return _shown_discord(shared_discord_file())
+
+@app.put("/api/settings/discord")
+def save_shared_discord(req: DiscordRequest):
+    file = shared_discord_file()
+    with notifications.saving:
+        notifications.save(file, _checked_discord(file, req))
+    discord_deliveries.forget(file)
+    return _shown_discord(file)
+
+@app.delete("/api/settings/discord")
+def remove_shared_discord():
+    with notifications.saving, contextlib.suppress(FileNotFoundError):
+        os.remove(shared_discord_file())
+    discord_deliveries.forget(shared_discord_file())
+    return _shown_discord(shared_discord_file())
+
+@app.post("/api/settings/discord/test")
+def test_shared_discord(req: DiscordRequest):
+    return _test_discord(_checked_discord(shared_discord_file(), req), "Isopod")
+
+@app.get("/api/instances/{instance_id}/discord")
+def get_discord(instance_id: str):
+    file = os.path.join(get_instance_path(instance_id), notifications.SERVER_FILE)
+    return {**_shown_discord(file), "shared": bool(notifications.load(shared_discord_file())["url"])}
+
+@app.put("/api/instances/{instance_id}/discord")
+def save_discord(instance_id: str, req: DiscordRequest):
+    file = os.path.join(get_instance_path(instance_id), notifications.SERVER_FILE)
+    if req.mode not in notifications.MODES:
+        raise HTTPException(status_code=400, detail="Choose which settings this server uses.")
+    # Without settings of its own, there's no reason to keep a webhook
+    with notifications.saving:
+        notifications.save(file, {**(_checked_discord(file, req) if req.mode == "own" else {}), "mode": req.mode})
+    discord_deliveries.forget(file)
+    return get_discord(instance_id)
+
+@app.post("/api/instances/{instance_id}/discord/test")
+def test_discord(instance_id: str, req: DiscordRequest):
+    path = get_instance_path(instance_id)
+    return _test_discord(_checked_discord(os.path.join(path, notifications.SERVER_FILE), req), server_name(path))
+
 crash_watchdog = crashes.CrashWatchdog(
     resolve_instance=_instance_path_for_project,
     save_meta=try_save_instance_meta,
@@ -5345,6 +5532,7 @@ crash_watchdog = crashes.CrashWatchdog(
     container_log=_container_log_tail,
     stopped=record_stop,
     got_ready=_got_ready,
+    notify=notify_discord,
 )
 
 def _containers_up(path: str) -> Optional[list]:
@@ -5424,12 +5612,13 @@ async def run_schedule(path: str, schedule: dict, is_wanted: Callable[[], bool])
     deadline = time.monotonic() + SCHEDULE_PATIENCE
     while True:
         try:
-            if not await asyncio.to_thread(is_wanted):
-                return schedules.SKIPPED, "It was changed or turned off before its turn."
             if server_operations.is_busy(path) or await asyncio.to_thread(backups.is_archiving, path):
                 raise HTTPException(status_code=409, detail="The server was busy with something else, such as a backup or an export.")
             if skipped := await asyncio.to_thread(_schedule_skips, path, action):
                 return schedules.SKIPPED, skipped
+            # Last, as it can have been changed while the server was busy
+            if not await asyncio.to_thread(is_wanted):
+                return schedules.SKIPPED, "It was changed or turned off before its turn."
             if action == "command":
                 answer = await asyncio.to_thread(_scheduled_command, instance_id, path, schedule["command"])
                 if not answer["success"] and "connect to RCON" in answer["output"]:
@@ -8205,6 +8394,8 @@ def shutdown_event():
 
 @app.on_event("startup")
 async def startup_event():
+    global _main_loop
+    _main_loop = asyncio.get_running_loop()
     diagnostics.keep_own_log()
     isopod_runs.start()
     asyncio.create_task(isopod_runs_loop())
