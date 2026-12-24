@@ -37,6 +37,7 @@ import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { NotesPanel } from "./components/NotesPanel";
+import { moveNotes, unsavedNotes } from "./lib/notes";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
@@ -722,9 +723,10 @@ export default function App() {
                body: JSON.stringify({ name: newName })
             });
             if (res.ok) {
+               const data = await res.json();
+               moveNotes(id, data.id);
                await fetchInstances();
                fetchGroups();
-               const data = await res.json();
                // Not if another server was selected in the meantime
                if (selectedIdRef.current === id) {
                   reloadAfterRename(id, data.id);
@@ -1502,6 +1504,7 @@ export default function App() {
    const forgetDeleted = (id: string) => {
       deletions.current[id] = deletionsOf(id) + 1;
       // A new server can get the same ID
+      moveNotes(id, null);
       setStatuses(({ [id]: _, ...others }) => others);
       forgetConfig(id);
    };
@@ -3451,6 +3454,13 @@ export default function App() {
       } else {
          checkSystemUpdates();
       }
+   }, []);
+
+   // After logging in again: what closed the notes was the session ending, so nobody could say so then
+   useEffect(() => {
+      const ids = unsavedNotes();
+      if (ids.length) void showAlert(`Your last changes to the notes of ${ids.join(", ")} aren't saved. Open the Notes tab there to save them.`, "Notes Not Saved");
+      // eslint-disable-next-line react-hooks/exhaustive-deps
    }, []);
 
    // Refs so the heartbeat below always sees the current state and handlers

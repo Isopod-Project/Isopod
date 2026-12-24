@@ -4,7 +4,7 @@ import { marked, type Token, type Tokens } from "marked";
 const HEADINGS = ["text-xl border-b border-line pb-1", "text-lg", "text-base", "text-sm", "text-sm", "text-sm"];
 const ALIGN: Record<string, string> = { left: "text-left", center: "text-center", right: "text-right" };
 
-const render = (tokens: Token[] | undefined): ReactNode[] => (tokens ?? []).map((token, i) => element(token, i));
+const render = (tokens: Token[] | undefined, inLink = false): ReactNode[] => (tokens ?? []).map((token, i) => element(token, i, inLink));
 
 function link(href: string, children: ReactNode, key: number) {
    // Anything else, such as javascript:, stays text
@@ -12,7 +12,7 @@ function link(href: string, children: ReactNode, key: number) {
    return <a key={key} href={href} target="_blank" rel="noopener noreferrer" className="text-accent-text underline hover:text-strong">{children}</a>;
 }
 
-function element(token: Token, key: number): ReactNode {
+function element(token: Token, key: number, inLink: boolean): ReactNode {
    switch (token.type) {
       case "space":
       case "def": return null;
@@ -20,17 +20,17 @@ function element(token: Token, key: number): ReactNode {
          // Below the tab's own heading
          return createElement(`h${Math.min(token.depth + 3, 6)}`, { key, className: `font-bold text-strong ${HEADINGS[token.depth - 1]}` }, render(token.tokens));
       case "paragraph": return <p key={key}>{render(token.tokens)}</p>;
-      case "strong": return <strong key={key} className="font-bold text-strong">{render(token.tokens)}</strong>;
-      case "em": return <em key={key}>{render(token.tokens)}</em>;
-      case "del": return <del key={key}>{render(token.tokens)}</del>;
+      case "strong": return <strong key={key} className="font-bold text-strong">{render(token.tokens, inLink)}</strong>;
+      case "em": return <em key={key}>{render(token.tokens, inLink)}</em>;
+      case "del": return <del key={key}>{render(token.tokens, inLink)}</del>;
       case "br": return <br key={key} />;
       case "hr": return <hr key={key} className="border-line" />;
       case "codespan": return <code key={key} className="px-1 py-0.5 rounded bg-control font-mono text-[0.9em]">{token.text}</code>;
       case "code": return <pre key={key} className="p-3 rounded bg-control font-mono text-xs whitespace-pre-wrap">{token.text}</pre>;
       case "blockquote": return <blockquote key={key} className="border-l-2 border-line pl-3 text-muted space-y-3">{render(token.tokens)}</blockquote>;
-      case "link": return link(token.href, render(token.tokens), key);
+      case "link": return link(token.href, render(token.tokens, true), key);
       // Loading a picture would tell another site when someone reads the notes
-      case "image": return link(token.href, token.text || token.href, key);
+      case "image": return inLink ? token.text || token.href : link(token.href, token.text || token.href, key);
       case "checkbox":
          return <input key={key} type="checkbox" checked={token.checked} disabled aria-label={token.checked ? "Done" : "Not done"} className="mr-2 align-middle" />;
       case "list": {

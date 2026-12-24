@@ -16,7 +16,7 @@ const TEMPLATES = [
 ];
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : "Something went wrong. Try again.";
-const smallButton = "px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body text-xs font-bold";
+const smallButton = "px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body text-xs font-bold disabled:opacity-50";
 
 export function NotesPanel({ instanceId, showAlert }: { instanceId: string; showAlert: ShowAlert }) {
    const [notes, setNotes] = useState<NotesSaver | null>(null);
@@ -110,11 +110,11 @@ export function NotesPanel({ instanceId, showAlert }: { instanceId: string; show
                      </div>
                   </div>
 
-                  {state.status === "changed" && (
+                  {(state.status === "changed" || state.status === "choosing") && (
                      <div role="alert" className="bg-warn/5 border border-warn/30 rounded-lg p-4 flex flex-wrap items-center gap-3 text-sm text-warn">
                         <span className="flex-1 min-w-48">These notes were changed somewhere else, so yours aren't saved. Which do you want to keep? The other ones are lost.</span>
-                        <button onClick={() => void choose("mine")} className={smallButton}>Keep mine</button>
-                        <button onClick={() => void choose("theirs")} className={smallButton}>Load the others</button>
+                        <button onClick={() => void choose("mine")} disabled={state.status === "choosing"} className={smallButton}>Keep mine</button>
+                        <button onClick={() => void choose("theirs")} disabled={state.status === "choosing"} className={smallButton}>Load the others</button>
                         {chooseError && <span className="w-full text-danger">{chooseError}</span>}
                      </div>
                   )}
@@ -134,6 +134,7 @@ export function NotesPanel({ instanceId, showAlert }: { instanceId: string; show
                            aria-label="Notes"
                            value={text}
                            maxLength={MAX_LENGTH}
+                           readOnly={state.status === "choosing"}
                            onChange={e => change(e.target.value)}
                            onKeyDown={e => {
                               if (e.key.toLowerCase() !== "s" || !(e.ctrlKey || e.metaKey)) return;

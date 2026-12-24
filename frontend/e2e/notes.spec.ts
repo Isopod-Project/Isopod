@@ -5,10 +5,13 @@ import { test, expect, MOCK_INSTANCES } from "./fixtures"
 
 /** Like the backend: keeps the notes, and refuses to overwrite newer ones. */
 async function mockNotes(page: Page, text = "") {
-  const server = { text, revision: text ? 1 : 0, saves: 0, broken: false }
+  // hold: a request waits for it before it's answered
+  const server = { text, revision: text ? 1 : 0, saves: 0, broken: false, status: 500, hold: undefined as Promise<void> | undefined }
   await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((i) => ({ ...i, has_compose: true })) }))
-  await page.route("**/api/instances/alpha/notes", async (route) => {
-    if (server.broken) return route.fulfill({ status: 500, json: { detail: "Couldn't save notes.md in the server's folder." } })
+  await page.route("**/api/instances/*/notes", async (route) => {
+    const { broken, hold } = server
+    await hold
+    if (broken) return route.fulfill({ status: server.status, json: { detail: "Couldn't save notes.md in the server's folder." } })
     if (route.request().method() === "GET") return route.fulfill({ json: { text: server.text, revision: String(server.revision) } })
     const sent = route.request().postDataJSON()
     if (sent.revision !== String(server.revision)) return route.fulfill({ status: 409, json: { detail: "These notes were changed somewhere else." } })
@@ -67,11 +70,11 @@ test("the preview shows Markdown, and HTML as text", async ({ page, errors }) =>
   await mockNotes(page, [
     "# Title", "**bold** `code` ~~gone~~", "- one", "  - inner", "- [x] done", "", "1. first", "", "```", "a <b>", "```", "",
     "| Mod | Version |", "| --- | --- |", "| Create | 6 |", "",
-    "[site](https://example.com) [bad](javascript:alert(1)) ![map](https://example.com/map.png)", "",
+    "[![badge](https://example.com/badge)](https://example.com/docs)", "", "[site](https://example.com) [bad](javascript:alert(1)) ![map](https://example.com/map.png)", "",
     "<img src=x onerror=alert(1)><script>alert(1)</script>",
   ].join("\n"))
   const outside: string[] = []
-  page.on("request", (r) => { if (r.url().includes("example.com") || r.url().endsWith("/x")) outside.push(r.url()) })
+  page.on("request", (r) => { if (new URL(r.url()).hostname !== "localhost" || r.url().endsWith("/x")) outside.push(r.url()) })
   page.on("dialog", (d) => { errors.problems.push(`dialog: ${d.message()}`); return d.dismiss() })
   await start(page)
   const preview = page.getByTestId("notes-preview")
@@ -84,8 +87,9 @@ test("the preview shows Markdown, and HTML as text", async ({ page, errors }) =>
   await expect(preview.getByRole("cell", { name: "Create" })).toBeVisible()
   await expect(preview.getByRole("link", { name: "site" })).toHaveAttribute("rel", "noopener noreferrer")
   await expect(preview.getByRole("link", { name: "map" })).toHaveAttribute("href", "https://example.com/map.png")
-  await expect(preview.getByRole("link")).toHaveCount(2)
-  await expect(preview.getByText("bad")).toBeVisible()
+  await expect(preview.getByRole("link", { name: "badge" })).toHaveAttribute("href", "https://example.com/docs")
+  await expect(preview.getByRole("link")).toHaveCount(3)
+  await expect(preview.getByText("bad", { exact: true })).toBeVisible()
   await expect(preview.locator("img, script")).toHaveCount(0)
   await expect(preview).toContainText("<img src=x onerror=alert(1)>")
   expect(outside).toEqual([])
@@ -142,4 +146,124 @@ test("notes that can't be loaded can be tried again", async ({ page, errors }) =
   server.broken = false
   await page.getByRole("button", { name: "Try again" }).click()
   await expect(page.getByTestId("notes-preview")).toHaveText("hello")
+})
+
+/** Until `release` is called, the notes' requests wait. */
+function hold(server: Awaited<ReturnType<typeof mockNotes>>) {
+  let release = () => {}
+  server.hold = new Promise<void>((resolve) => { release = resolve })
+  return () => { server.hold = undefined; release() }
+}
+
+test("nothing can be typed while the other notes are loading", async ({ page, errors }) => {
+  errors.expect(/409/)
+  const server = await mockNotes(page, "old")
+  await start(page)
+  await page.getByRole("button", { name: "Write" }).click()
+  Object.assign(server, { text: "theirs", revision: 5 })
+  await box(page).fill("mine")
+  const load = page.getByRole("button", { name: "Load the others" })
+  await expect(load).toBeVisible()
+  const release = hold(server)
+  await load.click()
+  await expect(load).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Keep mine" })).toBeDisabled()
+  await expect(box(page)).not.toBeEditable()
+  release()
+  await expect(box(page)).toHaveValue("theirs")
+  await expect(box(page)).toBeEditable()
+})
+
+test("a change that's undone while it's being saved is still followed up", async ({ page, errors }) => {
+  errors.expect(/500/)
+  const server = await mockNotes(page, "A")
+  await start(page)
+  await page.getByRole("button", { name: "Write" }).click()
+  const release = hold(server)
+  const sent = page.waitForRequest((r) => r.method() === "PUT")
+  await box(page).fill("B")
+  await sent
+  await box(page).fill("A")
+  server.broken = true
+  await page.keyboard.press("Escape")
+  release()
+  // B arrived, and A couldn't be saved after it
+  await expect(page.getByText("Your last changes to the notes aren't saved.")).toBeVisible()
+  expect(server.text).toBe("B")
+})
+
+test("closing and opening the tab while it loads asks once", async ({ page }) => {
+  const server = await mockNotes(page, "hello")
+  let loads = 0
+  page.on("request", (r) => { if (r.url().endsWith("/notes")) loads++ })
+  const release = hold(server)
+  await start(page)
+  await expect(page.getByText("Loading notes…")).toBeVisible()
+  await page.getByRole("dialog").getByRole("button", { name: "Backups", exact: true }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Notes", exact: true }).click()
+  await expect(page.getByText("Loading notes…")).toBeVisible()
+  release()
+  await expect(page.getByTestId("notes-preview")).toHaveText("hello")
+  expect(loads).toBe(1)
+})
+
+/** Types something, fails to save it, and closes the window. */
+async function leaveUnsaved(page: Page, server: Awaited<ReturnType<typeof mockNotes>>) {
+  await start(page)
+  await expect(box(page)).toBeVisible()
+  server.broken = true
+  await box(page).fill("draft")
+  await expect(page.getByText("Not saved:")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await page.getByRole("button", { name: "OK" }).click()
+  server.broken = false
+}
+
+test("unsaved notes go along when the server is renamed", async ({ page, errors }) => {
+  errors.expect(/500/)
+  const server = await mockNotes(page)
+  await leaveUnsaved(page, server)
+  await page.route("**/api/instances/alpha/rename", (route) => route.fulfill({ json: { id: "gamma" } }))
+  await page.route("**/api/instances", (route) => route.fulfill({ json: [{ ...MOCK_INSTANCES[0], id: "gamma", name: "Gamma", has_compose: true }] }))
+  const saved = page.waitForRequest((r) => r.method() === "PUT" && r.url().endsWith("/api/instances/gamma/notes"))
+  await page.getByRole("main").getByText("Alpha Server").click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Rename" }).click()
+  await page.locator("#dialog-input").fill("Gamma")
+  await page.keyboard.press("Enter")
+  expect((await saved).postDataJSON().text).toBe("draft")
+})
+
+test("unsaved notes of a deleted server aren't given to a new one with its ID", async ({ page, errors }) => {
+  errors.expect(/500/)
+  const server = await mockNotes(page)
+  await leaveUnsaved(page, server)
+  await page.route("**/api/instances/alpha", (route) => route.fulfill({ json: { message: "Deleted" } }))
+  await page.getByRole("complementary").getByRole("button", { name: "Delete", exact: true }).click()
+  await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: /Delete/ }).last().click()
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  // The list still has a server with that ID
+  await page.getByRole("main").getByText("Alpha Server").click()
+  await openNotes(page)
+  await expect(page.getByText("Saves by itself")).toBeVisible()
+  await expect(box(page)).toHaveValue("")
+  expect(server.saves).toBe(0)
+})
+
+test("after logging in again, the dashboard says which notes aren't saved", async ({ page, errors }) => {
+  errors.expect(/401/)
+  const server = await mockNotes(page, "old")
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: { username: "admin" } }))
+  await start(page)
+  await page.getByRole("button", { name: "Write" }).click()
+  Object.assign(server, { broken: true, status: 401 })
+  await box(page).fill("draft")
+  await page.getByLabel("Username").fill("admin")
+  server.broken = false
+  await page.getByLabel("Password", { exact: true }).fill("correct horse battery")
+  await page.keyboard.press("Enter")
+  await expect(page.getByText("Your last changes to the notes of alpha aren't saved.")).toBeVisible()
+  await page.getByRole("button", { name: "OK" }).click()
+  await page.getByRole("main").getByText("Alpha Server").click()
+  await openNotes(page)
+  await expect(box(page)).toHaveValue("draft")
 })
