@@ -44,6 +44,7 @@ _BUSY = {
     "rename": "This server is being renamed. Try again in a moment.",
     "restore": "A backup is being restored on this server. Try again when it's done.",
     "copy": "This server is being exported or duplicated. Try again when it's done.",
+    "mods": "This server's mods are being updated. Try again in a moment.",
     "rollback": "A mod is being rolled back on this server. Try again when it's done.",
 }
 

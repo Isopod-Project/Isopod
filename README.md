@@ -43,6 +43,7 @@
 - **Smart Mod Management**: 
   - Integrated Search for **Modrinth**.
   - **Auto-Dependency Resolution**: Automatically find and add required library mods.
+  - **Mod Updates**: Check all installed mods for newer versions, read what changed, and update them in one go.
   - **Version/Loader Safety**: Warnings for mismatched mods (e.g., Forge mod on a Fabric server).
 - **Modpacks**: Create an instance from a **Modrinth** or **CurseForge** modpack (CurseForge needs a free API key, see below).
 - **Server Types**: Vanilla, Fabric, Forge, NeoForge, and Quilt for mods; Paper, Purpur, Spigot, and Folia for plugins; Mohist, Youer, and Ketting for both at once. Each but Spigot and Ketting has a pickable loader version or build.

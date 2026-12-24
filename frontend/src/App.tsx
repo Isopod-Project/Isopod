@@ -42,6 +42,8 @@ import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { NotesPanel } from "./components/NotesPanel";
 import { moveNotes, unsavedNotes } from "./lib/notes";
+import { ModUpdatesDialog } from "./components/ModUpdatesDialog";
+import { updateKey, useModUpdates, withModUpdates, type UpdateJob } from "./components/useModUpdates";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import JavaOptions from "./components/JavaOptions";
@@ -502,6 +504,7 @@ export default function App() {
       source?: string;
    }
    const [modListView, setModListView] = useState<"list" | "search">("list");
+   const [modUpdatesOpen, setModUpdatesOpen] = useState(false);
    const [hybridList, setHybridList] = useState<HybridList>("mods");
    const [installedModsMeta, setInstalledModsMeta] = useState<any[]>([]);
    // Modrinth's project IDs -> the shorter names withKnownIds put in the settings instead
@@ -2578,29 +2581,59 @@ export default function App() {
       }
    };
 
-   const handleCheckUpdatesAndSyncMods = async () => {
-      if (!selectedId) return;
-      setIsInstanceModsLoading(true);
+   const modUpdates = useModUpdates(selectedId, (id: string, job: UpdateJob) => {
+      applySavedEnv(id, env => withModUpdates(env, job.settings));
+      fetchStatus(id);
+      fetchInstanceMods(id);
+      if (job.error || job.failed.length > 0) setModUpdatesOpen(true);
+      else {
+         const count = job.updated.length;
+         toastFor(id)(count === 1 ? `Updated ${job.updated[0].name} to ${job.updated[0].to}.` : modText`Updated ${count} mods.`);
+         setModUpdatesOpen(false);
+      }
+   });
+   const { open: loadModUpdates } = modUpdates;
+   const updatableCount = modUpdates.check?.updates.length ?? 0;
+
+   /** Downloads the configured mods that are missing. Says if that fails, and whether it worked at all. */
+   const syncMods = async (id: string) => {
       try {
-         const res = await fetch(`/api/instances/${selectedId}/mods/sync`, { method: "POST" });
+         const res = await fetch(`/api/instances/${id}/mods/sync`, { method: "POST" });
          if (!res.ok) throw await responseError(res, modText`Failed to sync mods`);
          const data = await res.json();
-         fetchStatus(selectedId);
-         await fetchInstanceMods(selectedId);
+         fetchStatus(id);
+         await fetchInstanceMods(id);
          const downloaded: string[] = data.downloaded || [];
          const failed = failedDownloads(data, modText);
          const lines = [];
          if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing ${downloaded.length === 1 ? modText`mod` : modText`mods`}: ${downloaded.join(", ")}.`);
          if (failed) lines.push(failed);
          if (failed) await showAlert(lines.join("\n"), modText`Mod Sync Incomplete`, "warning");
-         else toastFor(selectedId)(downloaded.length > 3
-            ? modText`Downloaded ${downloaded.length} missing mods.`
-            : lines[0] ?? modText`All configured mods are already installed.`);
+         else if (downloaded.length) toastFor(id)(downloaded.length > 3 ? modText`Downloaded ${downloaded.length} missing mods.` : lines[0]);
+         return true;
       } catch (e) {
          console.error("Error syncing mods", e);
          await showAlert(modText`Could not check mods: ${errorMessage(e)}`, modText`Mod Sync Failed`);
+         return false;
+      }
+   };
+
+   const handleCheckModUpdates = async () => {
+      const id = selectedId;
+      if (!id) return;
+      if (modUpdates.job?.running) return setModUpdatesOpen(true);
+      setIsInstanceModsLoading(true);
+      try {
+         if (!await syncMods(id)) return;
+         const found = await modUpdates.runCheck(id);
+         if (selectedIdRef.current !== id) return;
+         if (found.updates.length > 0 || found.skipped.length > 0) setModUpdatesOpen(true);
+         else toastFor(id)(found.checked > 0 ? modText`All mods are up to date.` : modText`There are no installed mods to check.`);
+      } catch (e) {
+         console.error("Error checking for mod updates", e);
+         await showAlert(errorMessage(e), modText`Couldn't Check for Updates`);
       } finally {
-         if (selectedIdRef.current === selectedId) setIsInstanceModsLoading(false);
+         if (selectedIdRef.current === id) setIsInstanceModsLoading(false);
       }
    };
 
@@ -3694,8 +3727,9 @@ export default function App() {
    useEffect(() => {
       if (editorOpen && selectedId && editTab === "mods" && !editingBedrock) {
          fetchInstanceMods(selectedId);
-      }
-   }, [editorOpen, selectedId, editTab, editingBedrock]);
+         loadModUpdates(selectedId).catch(e => console.error("Couldn't load the mod updates", e));
+      } else setModUpdatesOpen(false);
+   }, [editorOpen, selectedId, editTab, editingBedrock, loadModUpdates]);
 
    // A Bedrock server hides the Java-only tabs; don't leave one open from another instance
    useEffect(() => {
@@ -6985,6 +7019,7 @@ export default function App() {
                                                             displayName = displayName.split(/[-_]/).map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
                                                          }
 
+                                                         const update = mod.source === "file" ? modUpdates.byFile.get(updateKey(mod.filename)) : undefined;
                                                          // Resolving version
                                                          let displayVersion = mod.version || "-";
                                                          if (displayVersion === "-") {
@@ -7058,8 +7093,20 @@ export default function App() {
                                                                </td>
 
                                                                {/* Version */}
-                                                               <td className="px-3 py-2 font-mono text-[11px] truncate text-muted" title={displayVersion}>
-                                                                  {displayVersion}
+                                                               <td className="px-3 py-2 font-mono text-[11px] text-muted">
+                                                                  <div className="truncate" title={displayVersion}>{displayVersion}</div>
+                                                                  {update && (
+                                                                     <button
+                                                                        type="button"
+                                                                        onClick={(e) => { e.stopPropagation(); setModUpdatesOpen(true); }}
+                                                                        onDoubleClick={(e) => e.stopPropagation()}
+                                                                        title={`${update.current} → ${update.latest}`}
+                                                                        aria-label={`Update ${displayName} from ${update.current} to ${update.latest}`}
+                                                                        className="block max-w-full truncate font-bold text-ok hover:underline"
+                                                                     >
+                                                                        → {update.latest}
+                                                                     </button>
+                                                                  )}
                                                                </td>
 
                                                                {/* Last Modified */}
@@ -7114,12 +7161,22 @@ export default function App() {
                                           </button>
 
                                           <button
-                                             onClick={handleCheckUpdatesAndSyncMods}
-                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors flex items-center justify-between"
+                                             onClick={handleCheckModUpdates}
+                                             disabled={modUpdates.isChecking}
+                                             className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors flex items-center justify-between gap-2 disabled:cursor-wait"
                                           >
-                                             <span>Check for Updates</span>
-                                             {isInstanceModsLoading && <RefreshCw className="w-3 h-3 animate-spin text-accent-text" />}
+                                             <span>{modUpdates.isChecking ? "Checking..." : modUpdates.job?.running ? `Updating (${modUpdates.job.done} of ${modUpdates.job.total})` : "Check for Updates"}</span>
+                                             {(isInstanceModsLoading || modUpdates.job?.running) && <RefreshCw className="w-3 h-3 animate-spin text-accent-text" />}
                                           </button>
+
+                                          {updatableCount > 0 && !modUpdates.job?.running && (
+                                             <button
+                                                onClick={() => setModUpdatesOpen(true)}
+                                                className="w-full text-left px-3 py-1.5 rounded text-xs font-bold bg-ok/10 hover:bg-ok/20 text-ok border border-ok/30 transition-colors"
+                                             >
+                                                {updatableCount === 1 ? "1 Update" : `${updatableCount} Updates`}
+                                             </button>
+                                          )}
 
                                           <button
                                              disabled
@@ -9503,6 +9560,18 @@ export default function App() {
                   </div>
                </DialogPanel>
             </div>
+         )}
+         {modUpdatesOpen && modUpdates.check && editorOpen && editTab === "mods" && !pluginsShown && (
+            <ModUpdatesDialog
+               key={modUpdates.check.id}
+               check={modUpdates.check}
+               job={modUpdates.job}
+               isRunning={!!selectedStatus?.is_running}
+               modText={modText}
+               onApply={modUpdates.apply}
+               onBack={modUpdates.dismissResult}
+               onClose={() => { modUpdates.dismissResult(); setModUpdatesOpen(false); }}
+            />
          )}
          {modContextMenu && editorOpen && editTab === "mods" && (
             <Menu

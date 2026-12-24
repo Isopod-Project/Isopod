@@ -70,6 +70,8 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
     return { mode: "inherit", name: "", avatar_url: "", events: ["starting", "online", "offline", "crashed"], show_address: true, show_log: true, webhook: null, last: null, shared: false }
   if (path.endsWith("/schedules")) return { server: [], all: [] }
   if (path.endsWith("/mods")) return []
+  if (path.endsWith("/mods/updates")) return { check: null, job: null }
+  if (path.endsWith("/mods/updates/check")) return { id: "none", mc_version: "1.21.1", checked: 0, updates: [], skipped: [] }
   if (path.endsWith("/config")) return {}
   if (path.endsWith("/notes")) return { text: "", revision: "" }
   return []

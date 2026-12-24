@@ -345,6 +345,19 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 ---
 
+## 🔄 Mod Updates
+`backend/mod_updates.py` finds newer versions of installed mods (#49), and `main.py` installs them. Frontend: `useModUpdates.ts`, `ModUpdatesDialog.tsx`.
+
+- `POST /api/instances/{id}/mods/updates/check` hashes every jar and asks Modrinth which versions they are (`version_files`) and what's newest (`version_files/update`), in one request per combination of loaders and allowed version types. Nothing is guessed from file names, except whether a dependency is already there.
+- CurseForge mods are the ones with a record in `curseforge_files`. They go through `cf_matching_files()` and `cf_required_dependencies()`. The installed file is looked up in the project's files by hash, then by name, and else by the `date` in its record, so an older file isn't offered after the newest one was taken down.
+- **Which version is offered**: a mod the server image updates itself (in `MODRINTH_PROJECTS` and not pinned) gets what the image would install, by `MODRINTH_PROJECTS_DEFAULT_VERSION_TYPE` or `MODRINTH_ALLOWED_VERSION_TYPE`. Others never get a less stable version than they have. It has to be published later, and for one of the server's loaders the installed file is for: a NeoForge server also runs Forge files, but shouldn't switch between them.
+- **Dependencies**: only those the new version requires and the installed one didn't. One that was missing before is left missing. Projects that aren't for servers are skipped. A version that authors name isn't enforced, because they often name the one they happened to have: if the installed one is older, the dashboard says so (`newer`).
+- **Modpack mods** are left out, because the image puts the pack's versions back: for Modrinth packs by the saved list and the image's manifest, for CurseForge packs everything that isn't in the server's own lists.
+- The plan of a check stays in memory (`_update_plans`), with the download URLs and hashes. `POST .../updates/apply` (`{check_id, filenames}`) only takes files from it, so what's installed is what was shown. It's void once the settings that decide what fits change (`_update_basis`).
+- `apply` answers right away, and `GET .../mods/updates` gives the check and the progress. Everything is downloaded to a temporary folder first. Then comes the snapshot, and `_put_updates` claims the server (`server_operations`, kind `mods`) and swaps the files with `PluginFolder.swap()`. That renames the old files, places the new ones, saves the settings and records, and only then deletes the old ones. If anything fails, it's all put back. Uploads, toggles and saving the settings don't wait for the claim, so the hashes of the files that were moved away and the settings are looked at again in between.
+- The answer's `settings` says what changed in the lists of mods. `withModUpdates()` applies that to the open settings, so unsaved changes stay.
+- An updated mod's record has its SHA-1, so `image_mods.hand_over()` can hand the file to the image. A pinned entry (`slug:versionId`) is pinned to the new version.
+
 ## 🔐 Authentication
 
 `backend/auth.py` adds a single admin login:
