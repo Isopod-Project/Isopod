@@ -99,6 +99,7 @@ test("a picture that isn't square is cropped before it's uploaded, and the icon 
   await openSettings(page, { TYPE: "PAPER", MOTD: "Hi" }, true)
   const uploads: Buffer[] = []
   let removed = 0
+  await page.route("**/api/instances", (route) => route.fulfill({ json: [{ ...MOCK_INSTANCES[0], has_compose: true, icon_url: removed ? null : "/api/instances/alpha/icon" }] }))
   await page.route("**/api/instances/alpha/icon*", (route) => {
     const method = route.request().method()
     if (method === "POST") uploads.push(route.request().postDataBuffer()!)
@@ -146,4 +147,89 @@ test("a picture that isn't square is cropped before it's uploaded, and the icon 
   await page.getByRole("button", { name: "Remove Icon" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }).click()
   await expect.poll(() => removed).toBe(1)
+  await expect(page.getByRole("button", { name: "Remove Icon" })).toHaveCount(0)
+})
+
+test("a third line that's pasted in becomes a space right away", async ({ page }) => {
+  await openSettings(page, { TYPE: "PAPER", MOTD: "Hi" })
+  await motd(page).fill("one\\ntwo\\nthree")
+  await expect(motd(page)).toHaveValue("one\ntwo three")
+})
+
+test("a message changed in server.properties isn't put back by saving another setting", async ({ page }) => {
+  const puts = await openSettings(page, { TYPE: "PAPER", MOTD: "Old", MAX_PLAYERS: "8" })
+  await expect(motd(page)).toHaveValue("Old")
+  await page.getByLabel("Max players").fill("9")
+  await page.route("**/api/instances/alpha/files?**", (route) =>
+    route.fulfill({ json: { path: ".", items: [{ name: "server.properties", is_dir: false, size: 12, modified: 0, ext: ".properties" }] } }))
+  await page.route("**/api/instances/alpha/file/content**", (route) => route.fulfill({ json: route.request().method() === "PUT"
+    ? { message: "Saved", restart_required: false, synced_env: ["MOTD"], environment: { MOTD: "New\\nSecond" } }
+    : { content: "motd=Old" } }))
+  await page.getByRole("button", { name: "Files", exact: true }).last().click()
+  await page.getByText("server.properties", { exact: true }).dblclick()
+  await page.locator(".cm-content").click()
+  await page.keyboard.press("ControlOrMeta+a")
+  await page.keyboard.type("motd=New\\nSecond")
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByText(/Also updated in the server's settings: MOTD/)).toBeVisible()
+  await page.getByRole("button", { name: "Server Settings", exact: true }).click()
+  await expect(motd(page)).toHaveValue("New\nSecond")
+  await page.getByRole("button", { name: "Save Changes" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(() => puts.length).toBe(1)
+  expect(puts[0].environment).toMatchObject({ MOTD: "New\\nSecond", MAX_PLAYERS: "9" })
+})
+
+test("the preview for a new server shows the message it gets by default", async ({ page }) => {
+  await page.route("**/api/server-properties/fields*", (route) => route.fulfill({ json: { fields: FIELDS } }))
+  await page.goto("/")
+  await page.getByRole("button", { name: /Add Instance/ }).click()
+  await page.getByPlaceholder("e.g. My Modded World").fill("Cave")
+  await page.getByRole("button", { name: /Next/ }).click()
+  await page.getByRole("button", { name: /Advanced: server settings/ }).click()
+  await expect(preview(page)).toHaveText("Cave Hosted by Isopod")
+  await expect(motd(page)).toHaveAttribute("placeholder", "Default: Cave Hosted by Isopod")
+})
+
+test("a picture that takes long to read doesn't arrive in a New Instance opened later, or replace a newer one", async ({ page }) => {
+  // Reading a picture waits until the test lets it go on
+  await page.addInitScript(() => {
+    const decode = HTMLImageElement.prototype.decode
+    const waiting: (() => void)[] = []
+    Object.assign(window, { waiting })
+    HTMLImageElement.prototype.decode = function () {
+      const read = decode.call(this)
+      return new Promise<void>((go) => waiting.push(go)).then(() => read)
+    }
+  })
+  await page.goto("/")
+  const open = () => page.getByRole("button", { name: /Add Instance/ }).click()
+  const icon = page.getByRole("button", { name: "Choose an icon" })
+  const choose = async (width: number, height: number) => {
+    const before = await page.evaluate(() => (window as unknown as { waiting: unknown[] }).waiting.length)
+    const chooser = page.waitForEvent("filechooser")
+    await icon.click()
+    await (await chooser).setFiles({ name: "a.png", mimeType: "image/png", buffer: await picture(page, width, height) })
+    await page.waitForFunction((n) => (window as unknown as { waiting: unknown[] }).waiting.length > n, before)
+  }
+  const letGo = (which: number) => page.evaluate(async (n) => {
+    (window as unknown as { waiting: (() => void)[] }).waiting[n]()
+    await new Promise((done) => setTimeout(done, 200))
+  }, which)
+
+  await open()
+  await choose(64, 64)
+  await page.getByRole("button", { name: "Cancel" }).click()
+  await expect(icon).toHaveCount(0)
+  await open()
+  await letGo(0)
+  await expect(icon.locator("img")).toHaveCount(0)
+
+  // The first of two is ready last
+  await choose(400, 200)
+  await choose(64, 64)
+  await letGo(2)
+  await expect(icon.locator("img")).toHaveCount(1)
+  await letGo(1)
+  await expect(page.getByRole("dialog", { name: "Crop icon" })).toHaveCount(0)
 })

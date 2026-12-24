@@ -43,7 +43,7 @@ import { ServerProgressBar } from "./components/ServerProgressBar";
 import JavaOptions from "./components/JavaOptions";
 import { IconCropper } from "./components/IconCropper";
 import { loadPicture, needsNoCrop } from "./lib/iconCrop";
-import { hasHexColours } from "./lib/motd";
+import { hasHexColours, newServerMotd } from "./lib/motd";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
@@ -251,6 +251,8 @@ export default function App() {
    const [catMode, setCatMode] = useState(false);
    const [pendingIconId, setPendingIconId] = useState<string | null>(null);
    const [iconToCrop, setIconToCrop] = useState<{ picture: HTMLImageElement; onDone: (file: File | null) => void } | null>(null);
+   // The latest picture chosen per server (or "new"), so that one that took long to read doesn't replace it
+   const iconChoices = useRef<Record<string, number>>({});
    const iconInputRef = useRef<HTMLInputElement>(null);
    const [iconCacheBuster, setIconCacheBuster] = useState(Date.now());
    // Icon chosen in the New Instance modal; uploaded once the instance exists
@@ -263,7 +265,8 @@ export default function App() {
          return;
       }
       const url = URL.createObjectURL(newIconFile);
-      setNewIconPreview(url);
+      // A blob: address has none of these. The check shows CodeQL that this can't be read as HTML.
+      setNewIconPreview(/["&<>]/.test(url) ? null : url);
       return () => URL.revokeObjectURL(url);
    }, [newIconFile]);
 
@@ -338,6 +341,8 @@ export default function App() {
 
    // Modal states
    const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+   // A picture chosen in the New Instance modal doesn't arrive after it closed
+   useEffect(() => () => { if (isAddModalOpen) iconChoices.current.new = (iconChoices.current.new || 0) + 1; }, [isAddModalOpen]);
    const [newName, setNewName] = useState("");
    const [newGroup, setNewGroup] = useState("No group");
    const [connectionLost, setConnectionLost] = useState(false);
@@ -1352,12 +1357,16 @@ export default function App() {
       }
    };
 
-   /** The picture as a square icon, after asking which part if it isn't square. null if that's called off. */
-   const squareIcon = async (file: File): Promise<File | null> => {
+   /** The picture as a square icon, after asking which part if it isn't square. null if that's called off,
+       or if another one was chosen for the same server (or "new") meanwhile. */
+   const squareIcon = async (file: File, choiceFor: string): Promise<File | null> => {
+      const choice = iconChoices.current[choiceFor] = (iconChoices.current[choiceFor] || 0) + 1;
       const picture = await loadPicture(file);
+      const isLatest = () => iconChoices.current[choiceFor] === choice;
+      if (!isLatest()) return null;
       // The backend says what's wrong with a file that isn't a picture
       if (!picture || needsNoCrop(picture)) return file;
-      return new Promise(resolve => setIconToCrop({ picture, onDone: (cropped) => { setIconToCrop(null); resolve(cropped); } }));
+      return new Promise(resolve => setIconToCrop({ picture, onDone: (cropped) => { setIconToCrop(null); resolve(isLatest() ? cropped : null); } }));
    };
 
    const handleRemoveIcon = async (id: string) => {
@@ -1374,13 +1383,15 @@ export default function App() {
    const handleIconUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const chosen = e.target.files?.[0];
       e.target.value = "";
-      if (!pendingIconId || !chosen) return;
-      const file = await squareIcon(chosen);
-      if (!file) { setPendingIconId(null); return; }
+      const id = pendingIconId;
+      setPendingIconId(null);
+      if (!id || !chosen) return;
+      const file = await squareIcon(chosen, id);
+      if (!file) return;
       const formData = new FormData();
       formData.append("file", file);
       try {
-         const res = await fetch(`/api/instances/${pendingIconId}/icon`, { method: "POST", body: formData });
+         const res = await fetch(`/api/instances/${id}/icon`, { method: "POST", body: formData });
          if (res.ok) {
             setIconCacheBuster(Date.now());
             await fetchInstances();
@@ -1392,7 +1403,6 @@ export default function App() {
          console.error(err);
          await showAlert("Error uploading icon to server.", "Network Error");
       }
-      setPendingIconId(null);
    };
 
    const uploadNewInstanceIcon = async (instanceId: string): Promise<string | null> => {
@@ -2130,6 +2140,8 @@ export default function App() {
          setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
             ? { ...current, original: file.content, saving: false }
             : current);
+         // Else the next save in Edit would put the old values back
+         if (data.environment) applySavedEnv(file.instanceId, env => ({ ...env, ...data.environment }));
          toastFor(file.instanceId)(notice);
       } catch (error) {
          setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
@@ -5179,6 +5191,8 @@ export default function App() {
                                              motd={{
                                                 name: newName.trim() || "Minecraft Server",
                                                 iconUrl: newIconPreview || selectedModpack?.icon_url || undefined,
+                                                defaultText: newServerMotd(newName.trim() || "Minecraft Server"),
+                                                placeholder: addTab === "import" ? "Default: what the import has, or the server's name" : undefined,
                                                 hex: addTab === "custom" && hasHexColours(selectedAddLoader, selectedAddVersion),
                                              }}
                                              onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
@@ -9804,7 +9818,7 @@ export default function App() {
             onChange={(e) => {
                const chosen = e.target.files?.[0];
                e.target.value = "";
-               if (chosen) void squareIcon(chosen).then(file => { if (file) setNewIconFile(file); });
+               if (chosen) void squareIcon(chosen, "new").then(file => { if (file) setNewIconFile(file); });
             }}
          />
          {iconToCrop && <IconCropper picture={iconToCrop.picture} onDone={iconToCrop.onDone} />}

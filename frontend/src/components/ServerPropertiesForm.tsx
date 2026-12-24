@@ -51,7 +51,7 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
                      <MotdEditor
                         id={id}
                         value={value}
-                        placeholder={allowBlank ? `Default: ${field.default}` : undefined}
+                        placeholder={allowBlank ? motd.placeholder ?? `Default: ${motd.defaultText ?? field.default}` : undefined}
                         error={error}
                         context={{ ...motd, maxPlayers: values.MAX_PLAYERS || current.MAX_PLAYERS }}
                         onChange={next => onChange(field.env, next)}

@@ -25,29 +25,38 @@ export interface Char { text: string; style: Style; at: number }
 
 const HEX = /^§x((?:§[0-9a-f]){6})/i;
 
-/** The visible characters with their looks and their place in `text`. hex: whether the server knows hex colours;
-    without it the game reads their digits as six colour codes. */
-export function parseMotd(text: string, hex = true): Char[] {
-   const chars: Char[] = [];
+/** A code with the look it leads to (known: the game does something with it), or a visible character. */
+type Token = Char & { code: boolean; known: boolean };
+
+/** hex: whether the server knows hex colours; without it the game reads their digits as six colour codes. */
+function tokens(text: string, hex: boolean): Token[] {
+   const found: Token[] = [];
    let style: Style = {};
    for (let at = 0; at < text.length;) {
-      if (text[at] === "§" && at + 1 < text.length) {
-         const long = hex && HEX.exec(text.slice(at, at + 14));
-         const code = text[at + 1].toLowerCase();
-         const format = FORMAT_NAMES.find(name => FORMATS[name] === code);
-         if (long) style = { colour: `#${long[1].replaceAll("§", "").toUpperCase()}` };
-         else if (COLOURS.some(c => c.code === code)) style = { colour: code };
-         else if (format) style = { ...style, [format]: true };
-         else if (code === "r") style = {};
-         at += long ? long[0].length : 2;
-         continue;
-      }
       const char = String.fromCodePoint(text.codePointAt(at)!);
-      chars.push({ text: char, style, at });
-      at += char.length;
+      const code = char === "§" && at + 1 < text.length ? String.fromCodePoint(text.codePointAt(at + 1)!) : "";
+      const long = hex && code && HEX.exec(text.slice(at, at + 14));
+      let known = false;
+      if (code) {
+         const letter = code.toLowerCase();
+         const format = FORMAT_NAMES.find(name => FORMATS[name] === letter);
+         known = true;
+         if (long) style = { colour: `#${long[1].replaceAll("§", "").toUpperCase()}` };
+         else if (COLOURS.some(c => c.code === letter)) style = { colour: letter };
+         else if (format) style = { ...style, [format]: true };
+         else if (letter === "r") style = {};
+         else known = false;
+      }
+      const source = long ? long[0] : char + code;
+      found.push({ text: source, style, at, code: !!code, known });
+      at += source.length;
    }
-   return chars;
+   return found;
 }
+
+/** The visible characters with their looks and their place in `text`. */
+export const parseMotd = (text: string, hex = true): Char[] =>
+   tokens(text, hex).filter(t => !t.code).map(({ text, style, at }) => ({ text, style, at }));
 
 export const colourCode = (colour: string) => colour.startsWith("#") ? `§x${[...colour.slice(1).toLowerCase()].map(d => `§${d}`).join("")}` : `§${colour}`;
 
@@ -59,13 +68,17 @@ function codesBetween(from: Style, to: Style) {
    return (to.colour ? colourCode(to.colour) : "§r") + wanted.map(name => `§${FORMATS[name]}`).join("");
 }
 
+const sameLook = (a: Style, b: Style) => a.colour === b.colour && FORMAT_NAMES.every(name => a[name] === b[name]);
+
 export type Change = { colour: string } | { format: Format } | "clear";
 
 /** Changes the look of the text between two places. A format that all of it has already is taken away.
+    What's outside keeps its codes as they are written, apart from those needed where the selection ends.
     Gives the new text, and where the same characters are now. */
 export function restyle(text: string, start: number, end: number, change: Change): { text: string; start: number; end: number } {
-   const chars = parseMotd(text);
-   const picked = chars.filter(c => c.at >= start && c.at < end);
+   const all = tokens(text, true);
+   const isPicked = (t: Token) => !t.code && t.at >= start && t.at < end;
+   const picked = all.filter(isPicked);
    if (!picked.length) return { text, start, end };
    const on = typeof change === "object" && "format" in change && picked.every(c => c.style[change.format]);
    const restyled = (style: Style): Style => {
@@ -76,27 +89,47 @@ export function restyle(text: string, start: number, end: number, change: Change
       else next[change.format] = true;
       return next;
    };
-   let out = "", style: Style = {}, from = -1, to = 0;
-   for (const char of chars) {
-      const isPicked = picked.includes(char);
-      const next = isPicked ? restyled(char.style) : char.style;
-      out += codesBetween(style, next);
-      style = next;
-      if (isPicked && from < 0) from = out.length;
-      out += char.text;
-      if (isPicked) to = out.length;
+   // before: the look the text had here. now: the look the new text has here.
+   let out = "", before: Style = {}, now: Style = {}, codes: Token[] = [], from = -1, to = 0;
+   const addCodes = (next: Style, asWritten: boolean) => {
+      out += codes.filter(t => asWritten || !t.known).map(t => t.text).join("");
+      if (!asWritten) out += codesBetween(now, next);
+      codes = [];
+   };
+   for (const token of all) {
+      if (token.code) {
+         // Clearing also takes away selected codes that do nothing
+         if (change !== "clear" || token.known || token.at < start || token.at >= end) codes.push(token);
+         continue;
+      }
+      const isIn = isPicked(token);
+      const next = isIn ? restyled(token.style) : token.style;
+      addCodes(next, !isIn && sameLook(before, now));
+      before = token.style;
+      now = next;
+      if (isIn && from < 0) from = out.length;
+      out += token.text;
+      if (isIn) to = out.length;
    }
+   // Codes at the very end count for what's typed there next
+   if (change === "clear") codes = codes.filter(t => t.at < start || t.at >= end);
+   if (codes.length) addCodes(codes.some(t => t.known) ? codes[codes.length - 1].style : now, sameLook(before, now));
    return { text: out, start: from, end: to };
 }
 
 /** The variable's value as text with real line breaks. */
 export const motdText = (value: string) => value.replace(/\\n|\r\n?/g, "\n");
 
-/** Text as the variable's value. The game shows two lines, so further line breaks become spaces. */
-export const motdValue = (text: string) => {
-   const [first, ...rest] = text.replace(/\r\n?/g, "\n").split("\n");
-   return rest.length ? `${first}\\n${rest.join(" ")}` : first;
+/** Text as the variable's value. The game shows two lines, so further line breaks become spaces.
+    A message that already had more lines in `previous` keeps them. */
+export const motdValue = (text: string, previous = "") => {
+   const lines = motdText(text).split("\n");
+   const kept = Math.max(2, motdText(previous).split("\n").length);
+   return [...lines.slice(0, kept - 1), ...(lines.length >= kept ? [lines.slice(kept - 1).join(" ")] : [])].join("\\n");
 };
+
+/** What the backend sets for a new Java server without a message (MOTD_SUFFIX in main.py). */
+export const newServerMotd = (name: string) => `${name} Hosted by Isopod`;
 
 /** Whether a server turns §x codes into hex colours. Vanilla and the mod loaders send them on as they are. */
 export const hasHexColours = (type: string | undefined, version: string | undefined) => {

@@ -2636,7 +2636,14 @@ def _atomic_write_icon_file(target_path: str, payload: bytes) -> None:
         content_limits._cleanup_quietly(tmp_path)
 
 
+# A server's icon is two files. Uploading and removing it at once must not leave only one of them (#65).
+_icon_files = threading.Lock()
+
 def write_instance_icons(path: str, png_bytes: bytes) -> None:
+    with _icon_files:
+        _write_instance_icons(path, png_bytes)
+
+def _write_instance_icons(path: str, png_bytes: bytes) -> None:
     """Atomically write validated canonical PNG bytes to icon.png and data/server-icon.png (#223).
 
     Stages both temp files before replacing either target, rejects symlinks, and restores
@@ -2743,10 +2750,11 @@ def remove_icon(instance_id: str):
     data_dir = os.path.join(path, "data")
     if os.path.islink(data_dir):
         raise HTTPException(status_code=400, detail="The server's data folder is a link, so its icon can't be removed.")
-    for icon in (os.path.join(data_dir, "server-icon.png"), os.path.join(path, "icon.png")):
-        # Of a link, this removes only the link
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(icon)
+    with _icon_files:
+        for icon in (os.path.join(data_dir, "server-icon.png"), os.path.join(path, "icon.png")):
+            # Of a link, this removes only the link
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(icon)
     return {"message": "Icon removed"}
 
 DEFAULT_SETTINGS = {
@@ -7204,14 +7212,14 @@ def save_file_content(instance_id: str, req: FileWriteRequest):
 
     safe_files.write_text(target, req.content, root=base_path)
 
-    synced = []
+    updates = {}
     if target == os.path.join(base_path, "data", "server.properties"):
         env = read_compose_env(base_path)
         updates = server_properties.env_updates(req.content, env, bedrock.is_bedrock(env.get("TYPE")))
         if updates:
             set_compose_env(base_path, updates)
-            synced = sorted(updates)
-    return {"message": "Saved", "restart_required": instance_is_running(instance_id), "synced_env": synced}
+    return {"message": "Saved", "restart_required": instance_is_running(instance_id),
+            "synced_env": sorted(updates), "environment": updates}
 
 @app.get("/api/server-properties/fields")
 def server_property_fields(bedrock_server: bool = False):

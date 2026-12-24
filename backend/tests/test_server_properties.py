@@ -109,7 +109,7 @@ class InstanceTests(unittest.TestCase):
         with open(target) as f:
             self.assertEqual(json.load(f), [{"name": "Steve"}])
         self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
-        self.assertEqual(result, {"message": "Saved", "restart_required": False, "synced_env": []})
+        self.assertEqual(result, {"message": "Saved", "restart_required": False, "synced_env": [], "environment": {}})
 
     def test_refuses_paths_outside_the_instance(self):
         write_compose(self.folder, "srv", ["TYPE=PAPER"])
@@ -147,6 +147,7 @@ class InstanceTests(unittest.TestCase):
             f.write("max-players=20\nmotd=Old\ndifficulty=easy\n")
         result = self.save("data/server.properties", "max-players=8\nmotd=Cost $5\ndifficulty=easy\nview-distance=4\n")
         self.assertEqual(result["synced_env"], ["MAX_PLAYERS", "MOTD"])
+        self.assertEqual(result["environment"], {"MAX_PLAYERS": "8", "MOTD": "Cost $5"})
         env = compose_env(self.folder, "srv")
         self.assertEqual(env["MAX_PLAYERS"], "8")
         self.assertEqual(env["MOTD"], "Cost $$5")

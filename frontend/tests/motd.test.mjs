@@ -44,9 +44,24 @@ test("restyling keeps what the rest looks like", () => {
    }
 });
 
+test("codes outside the selection stay as they are written, also ones the game ignores", () => {
+   assert.equal(restyle("A §zcustom§a", 0, 1, { format: "bold" }).text, "§lA§r §zcustom§a");
+   assert.equal(restyle("A §😀!", 0, 1, { format: "bold" }).text, "§lA§r §😀!");
+   assert.equal(restyle("§L§6§6Gold§Z x", 13, 14, { colour: "c" }).text.startsWith("§L§6§6Gold§Z"), true);
+   assert.equal(restyle("a§zb", 0, 4, { colour: "c" }).text, "§ca§zb");
+   // At the end they're for what's typed next, unless they were selected to be cleared
+   assert.equal(restyle("§6Hi§a", 2, 4, { format: "bold" }).text, "§6§lHi§a");
+   assert.equal(restyle("Hi§zyou§l", 0, 9, "clear").text, "Hiyou");
+   assert.equal(shown("§😀!")[0][0], "!");
+});
+
 test("the second line is a typed-out \\n in the variable, and a third becomes a space", () => {
    assert.equal(motdValue("one\ntwo"), "one\\ntwo");
    assert.equal(motdValue("one\r\ntwo\nthree"), "one\\ntwo three");
+   assert.equal(motdValue("one\\ntwo\\nthree"), "one\\ntwo three");
+   // More lines that were saved before stay, but no more come in
+   assert.equal(motdValue("one\ntwo\nthree!", "one\\ntwo\\nthree"), "one\\ntwo\\nthree!");
+   assert.equal(motdValue("a\nb\nc\nd", "a\\nb\\nc"), "a\\nb\\nc d");
    assert.equal(motdText("one\\ntwo"), "one\ntwo");
    assert.equal(motdText(motdValue("a\n")), "a\n");
 });

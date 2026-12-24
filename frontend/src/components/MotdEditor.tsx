@@ -7,6 +7,9 @@ import { useMedia } from "../lib/media";
 export interface MotdContext {
    name: string;
    maxPlayers?: string;
+   /** What a new server gets if the field stays empty. */
+   defaultText?: string;
+   placeholder?: string;
    iconUrl?: string;
    /** Whether this server turns codes into hex colours. */
    hex: boolean;
@@ -101,7 +104,7 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
          const code = change === "clear" ? "§r" : "colour" in change ? colourCode(change.colour) : `§${FORMATS[change.format]}`;
          next = { text: text.slice(0, start) + code + text.slice(end), start: start + code.length, end: start + code.length };
       }
-      onChange(motdValue(next.text));
+      onChange(motdValue(next.text, value));
       select.current = [next.start, next.end];
       area.focus();
    };
@@ -135,7 +138,7 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
             value={text}
             placeholder={placeholder}
             onKeyDown={(e) => { if (e.key === "Enter" && text.includes("\n")) e.preventDefault(); }}
-            onChange={(e) => onChange(motdValue(e.target.value))}
+            onChange={(e) => onChange(motdValue(e.target.value, value))}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? `${id}-error` : `${id}-hint`}
             className={`${className} font-mono resize-none`}
@@ -145,7 +148,7 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
             <p role="status" className="text-[11px] text-warn pl-1">This server doesn't know custom colors. Only Paper, Purpur and Folia from 1.16 on do. Players see the colors in the preview.</p>
          )}
          <div className="flex phone:flex-col items-start gap-3">
-            <div className="w-full max-w-lg min-w-0"><ListPreview text={text || placeholder?.replace(/^Default: /, "") || ""} context={context} /></div>
+            <div className="w-full max-w-lg min-w-0"><ListPreview text={text || context.defaultText || ""} context={context} /></div>
             {context.onChangeIcon && (
                <div className="flex flex-col phone:flex-row gap-1.5 shrink-0">
                   <button type="button" onClick={context.onChangeIcon} className="px-3 py-1.5 rounded border border-line bg-control hover:bg-hover-strong text-soft text-xs font-medium transition-colors">Change Icon</button>

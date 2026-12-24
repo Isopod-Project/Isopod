@@ -242,7 +242,7 @@ The live cases depend on external providers and run separately from normal test 
 ## 💬 MOTD
 
 `frontend/src/lib/motd.ts` reads and writes Minecraft's formatting codes, and `components/MotdEditor.tsx` has the buttons and the preview.
-- The `MOTD` variable holds one line. A typed-out `\n` starts the second line; the server image turns it into a line break.
+- The `MOTD` variable holds one line. A typed-out `\n` starts the second line; the server image turns it into a line break. The buttons change codes only in the selection and where it ends. Other codes stay as they are written, also ones the game ignores.
 - `§x§R§R§G§G§B§B` is a hex colour on Paper and its forks. Vanilla and the mod loaders send it to players as it is, and the game then reads six colour codes and shows the last. The preview does the same (`hasHexColours`).
 - Icons that aren't square are cropped in the browser (`lib/iconCrop.ts`) and made 64×64 by the backend. `DELETE /api/instances/{id}/icon` removes them.
 

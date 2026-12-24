@@ -6,6 +6,7 @@ import io
 import os
 import struct
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -166,6 +167,23 @@ class IconUploadTests(unittest.TestCase):
             self.assertEqual(self.client.delete("/api/instances/srv1/icon").status_code, 200)
             self.assertFalse(os.path.exists(self.icon_path) or os.path.exists(self.mc_icon_path))
         self.assertEqual(self.client.get("/api/instances/srv1/icon").status_code, 404)
+
+    def test_removing_during_an_upload_leaves_no_icon_behind(self):
+        png = _make_image_bytes("PNG", size=(64, 64), color=(1, 2, 3))
+        real_replace = os.replace
+        removal = threading.Thread(target=main.remove_icon, args=("srv1",))
+
+        def remove_after_first(src, dst):
+            real_replace(src, dst)
+            if os.path.normcase(dst) == os.path.normcase(self.icon_path):
+                removal.start()
+                removal.join(0.5)  # Without a lock, the removal finishes here
+
+        with mock.patch("backend.main.os.replace", side_effect=remove_after_first):
+            main.write_instance_icons(self.instance_dir, png)
+        removal.join(10)
+        self.assertFalse(removal.is_alive())
+        self.assertFalse(os.path.exists(self.icon_path) or os.path.exists(self.mc_icon_path))
 
     def test_removing_a_linked_icon_keeps_what_it_points_to(self):
         outside = os.path.join(self.tmp.name, "outside.png")
