@@ -40,6 +40,7 @@ import { NotesPanel } from "./components/NotesPanel";
 import { moveNotes, unsavedNotes } from "./lib/notes";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
+import JavaOptions from "./components/JavaOptions";
 import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./components/MemoryPicker";
 import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
@@ -3757,11 +3758,15 @@ export default function App() {
          /Starting minecraft server version/,
          // Boot progress, so Simplified isn't blank while a server starts (#210)
          /^\[init\]/, /RCON running on/, /Server started\./,
-         /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/
+         /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/,
+         // Java refusing its launch options (#56)
+         /^Error\b/, /^(Unrecognized|Improperly specified|Conflicting|Invalid|Unexpected|Missing)\b.*\b(option|heap|size|value)/
       ];
+      // Java gives the reason on the next line
+      const JAVA_FAILED = /^Error occurred during initialization/;
       return logLines
-         .filter(({ text, fromCommand }) => {
-            if (fromCommand) return true;
+         .filter(({ text, fromCommand }, i) => {
+            if (fromCommand || (i > 0 && JAVA_FAILED.test(logLines[i - 1].text))) return true;
             if (text.includes('> ')) return true;
             return allowedPatterns.some(p => p.test(text));
          })
@@ -6575,13 +6580,12 @@ export default function App() {
                                  {instanceProperties?.id === selectedId ? (
                                     <ServerPropertiesForm
                                        fields={instanceProperties.fields}
-                                       // The compose file holds `$` as `$$`; the form shows and takes the plain text
                                        values={Object.fromEntries(instanceProperties.fields
                                           .filter(f => config.environment[f.env] !== undefined)
-                                          .map(f => [f.env, config.environment[f.env].replace(/\$\$/g, "$")]))}
+                                          .map(f => [f.env, config.environment[f.env]]))}
                                        current={instanceProperties.current}
                                        errors={editPropertyErrors}
-                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value.replace(/\$/g, "$$$$") } }))}
+                                       onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value } }))}
                                     />
                                  ) : (
                                     <div className="flex items-center gap-2 text-sm text-faint"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
@@ -8354,6 +8358,13 @@ export default function App() {
                                              />
                                           </div>
                                        </div>
+                                    )}
+                                    {!editingBedrock && (
+                                       <JavaOptions
+                                          key={selectedId}
+                                          environment={config.environment}
+                                          onChange={(update) => setConfig(prev => ({ ...prev, environment: update(prev.environment) }))}
+                                       />
                                     )}
                                     <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-center phone:items-start justify-between gap-4">
                                        <div>
