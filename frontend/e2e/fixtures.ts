@@ -66,6 +66,7 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
   if (path.endsWith("/users")) return { whitelist: [], ops: [], banned: [] }
   if (path === "/api/instances/alpha/backups")
     return { backups: [], snapshots: [], worlds: [], settings: {}, deleted_with_server: { backups: 0, snapshots: 0 } }
+  if (path.endsWith("/schedules")) return { server: [], all: [] }
   if (path.endsWith("/mods")) return []
   if (path.endsWith("/config")) return {}
   if (path.endsWith("/notes")) return { text: "", revision: "" }

@@ -47,6 +47,8 @@ _BUSY = {
     "rollback": "A mod is being rolled back on this server. Try again when it's done.",
 }
 
+_RESTARTING = "This server is already restarting."
+
 # Starts get their own threads: downloads that take an hour mustn't use up the ones other work needs
 _start_threads = ThreadPoolExecutor(max_workers=32, thread_name_prefix="server-start")
 
@@ -102,9 +104,22 @@ def _key(instance_path: str) -> str:
     return os.path.normcase(os.path.abspath(instance_path))
 
 
+def _refuse_if_busy(key: str) -> None:
+    for other in [_active.get(key), *_copies.get(key, [])]:
+        if other:
+            raise HTTPException(status_code=409, detail=_BUSY[other.kind])
+
+
 def current(instance_path: str) -> Optional[Operation]:
     with _changed:
         return _active.get(_key(instance_path))
+
+
+def is_busy(instance_path: str) -> bool:
+    """Whether anything is going on with the server that a scheduled action has to wait for."""
+    key = _key(instance_path)
+    with _changed:
+        return key in _active or key in _restarting or bool(_copies.get(key))
 
 
 def is_restarting(instance_path: str) -> bool:
@@ -113,13 +128,15 @@ def is_restarting(instance_path: str) -> bool:
 
 
 @contextlib.contextmanager
-def restarting(instance_path: str) -> Iterator[None]:
+def restarting(instance_path: str, polite: bool = False) -> Iterator[None]:
     """Mark the server as restarting, from before its stop until after its start, or raise a 409 if it is already.
     The stop and the start are operations of their own, so Stop and Force Kill can still call them off."""
     key = _key(instance_path)
     with _changed:
         if key in _restarting:
-            raise HTTPException(status_code=409, detail="This server is already restarting.")
+            raise HTTPException(status_code=409, detail=_RESTARTING)
+        if polite:
+            _refuse_if_busy(key)
         _restarting.add(key)
     try:
         yield
@@ -154,7 +171,7 @@ def stop_requests(instance_path: str) -> Optional[int]:
 
 @contextlib.contextmanager
 def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (), alongside: Iterable[str] = (),
-              expected_stops: Optional[int] = None) -> Iterator[Operation]:
+              expected_stops: Optional[int] = None, polite: bool = False) -> Iterator[Operation]:
     """Claim the server for one operation, or raise a 409 if another one has it.
 
     Operations named in `interrupts` are called off instead. That waits for them to end, so
@@ -162,6 +179,8 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (), alo
 
     With `expected_stops`, a 409 as for an interrupted operation if stop_requests isn't that number
     any more. A restart uses it so that it never brings back a server someone stopped meanwhile.
+
+    A `polite` one is refused if anything at all is going on, and then leaves no trace. Schedules use it.
     """
     key = _key(instance_path)
     op = Operation(kind)
@@ -170,6 +189,11 @@ def operation(instance_path: str, kind: str, interrupts: Iterable[str] = (), alo
         if expected_stops is not None and _stop_requests.get(key, 0) != expected_stops:
             op.cancel()
             op.raise_if_cancelled()
+        if polite:
+            # A restart is given expected_stops for its own stop and start
+            if key in _restarting and expected_stops is None:
+                raise HTTPException(status_code=409, detail=_RESTARTING)
+            _refuse_if_busy(key)
         if kind in ("stop", "kill"):
             _stop_requests[key] = _stop_requests.get(key, 0) + 1
         # Stop during a restart that's still stopping: that goes on, and the server stays stopped after it

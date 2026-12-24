@@ -197,6 +197,15 @@ def archive_lock(instance_path: str) -> threading.RLock:
         return _archive_locks.setdefault(key, threading.RLock())
 
 
+def is_archiving(instance_path: str) -> bool:
+    """Whether another thread is making or restoring an archive of this server."""
+    lock = archive_lock(instance_path)
+    if not lock.acquire(blocking=False):
+        return True
+    lock.release()
+    return False
+
+
 def _with_archive_lock(work):
     """Take the lock before looking at the worlds, so what's found is what gets archived or replaced."""
     @functools.wraps(work)
