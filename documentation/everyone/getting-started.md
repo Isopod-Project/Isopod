@@ -558,6 +558,21 @@ Good to know:
   - Players need the same mods in their game, so they can keep using the instance.
 - **A singleplayer world**: the folder with its `level.dat`.
 
+## 🌐 Hostnames
+Players can join each Java server by a name of its own, like `smp.example.com`, without a port. All servers then share one port, so you only forward that one on your router. You need a domain.
+
+1. At your domain's DNS provider, add an **A** record for each name that points to your public IP address. A single `*.example.com` record covers them all.
+2. In Isopod, open **Settings → Hostnames**, turn on **Use hostnames** and save. The port should be 25565, the one Minecraft uses when players enter none. If a server has it, give that server another port first under **Edit → Configuration**, and restart it.
+3. Under **Edit → Configuration**, turn on **Hostname** for each server, enter its name and click **Save Hostname**. It works right away.
+4. Forward TCP port 25565 on your router to this computer.
+
+- **Server for any other address** is where players go who enter your IP address or a name that no server has. Choose the server that had port 25565, and its players can keep the address they know. With **None**, they can't connect.
+- Every server keeps its own port, which works as before.
+- The side panel shows the hostname among the server's addresses once it works.
+- To the server, everyone who joins by hostname has the same IP address. Ban players by name: an IP ban would lock out all of them.
+- Bedrock players, also on servers with cross-play, need the address and port.
+- A copied or imported server starts without a hostname.
+
 ## 🌍 Worlds and Datapacks
 The **World** tab in a server's **Edit** window lists the worlds in its folder, with their size, Minecraft version and when they were last saved. **In use** marks the one the server plays.
 - **Export** downloads a world as a `.zip` you can open in Minecraft or import in Isopod (a `.mcworld` on Bedrock). It works while the server runs.

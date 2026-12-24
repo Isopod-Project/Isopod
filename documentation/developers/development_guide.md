@@ -533,6 +533,15 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 - A mod is only for the game if its jar says so. Otherwise it's a guess, from Prism's notes in `mods/.index` or from `modpacks.is_client_only_mod`, and a mod that another one needs stays on.
 - Everything in it comes from someone else: versions go into the environment, so they have to match `VERSION_RE`, and only folders are taken, never files next to them.
 
+## 🌐 Hostnames
+
+- `backend/hostname_proxy.py` runs mc-router in the container `isopod-hostname-proxy` (#61). [ADR 0005](../../docs/adr/0005-hostname-proxy.md) says why it's built like this.
+- `HostnameProxy.sync()` makes the container and its routes match the files: the settings in `.isopod_hostname_proxy.json`, and `hostname_proxy` in each server's metadata. It runs every 15 seconds and right after `hostnames_changed()`, so nothing else that moves or deletes servers has to know about it.
+- Changed routes are loaded with SIGHUP, which keeps players connected. Only another port or image makes a new container.
+- Routes go to the port a running server really has. After a port change, that's the old one until it restarts.
+- `used_host_ports()` includes the proxy's port, so no server gets it.
+- To try it without DNS, send a status request with any hostname to the port, as a client does. mc-router's log names each hostname it has no server for: `docker logs isopod-hostname-proxy`.
+
 ## 📝 Notes
 
 - A server's notes are `notes.md` in its folder, next to `docker-compose.yml`, where the server can't reach them (#53). `GET /api/instances/{id}/notes` returns `text` and `revision`, a hash of the text. `PUT` needs the revision the change is based on, and answers 409 if the notes have changed since.
