@@ -7391,7 +7391,8 @@ def _scan_mod_files_on_disk(
             mod_display_name = (cached.get("name") if cached else None) or jar_meta["name"] or fname
             mod_display_name = re.sub(r'[-_vV]?\d+(\.\d+)+.*$', '', mod_display_name).strip()
             mod_display_name = re.sub(r'[-_]\d+.*$', '', mod_display_name).strip()
-            if not mod_display_name:
+            # Nothing is left of "[1.4.7]Some Mod"
+            if not re.search(r"\w", mod_display_name):
                 mod_display_name = jar_meta["name"] or fname
 
             version_str = jar_meta.get("version")

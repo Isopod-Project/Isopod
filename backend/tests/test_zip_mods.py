@@ -65,6 +65,11 @@ class ZipModTests(unittest.TestCase):
             "Lite-Mod-1.2.litemod": ("Lite Mod", "1.2", True),
         })
 
+    def test_a_name_that_starts_with_a_version_stays(self):
+        self.put("[1.4.7]someCorev2.02.zip", archive({"a.class": ""}))
+        mod, = self.listed().values()
+        self.assertEqual((mod["name"], mod["version"]), ("[1.4.7]Somecorev2.02", "2.02"))
+
     def test_zips_that_are_no_mods_dont_break_the_list(self):
         self.put("mod.jar", archive({"mcmod.info": INFO}))
         self.put("broken.zip", b"not a zip")

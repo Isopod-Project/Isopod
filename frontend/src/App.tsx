@@ -7198,7 +7198,7 @@ export default function App() {
                                                          displayName = displayName.replace(/\.(jar|zip|litemod)(\.disabled)?$/i, '');
                                                          displayName = displayName.replace(/[-_vV]?\d+(\.\d+)+.*$/, '');
                                                          displayName = displayName.replace(/[-_]\d+.*$/, '').trim();
-                                                         if (!displayName) displayName = mod.name || mod.id;
+                                                         if (!/[\p{L}\p{N}]/u.test(displayName)) displayName = mod.name || mod.id;
                                                          if (displayName.includes('-') || displayName.includes('_')) {
                                                             displayName = displayName.split(/[-_]/).map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
                                                          }
