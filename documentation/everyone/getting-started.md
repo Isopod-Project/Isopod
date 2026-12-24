@@ -196,7 +196,31 @@ To change the password or log out, open **Settings → Account**. Passwords must
 
 After you first log in, a card in the bottom-left corner offers a short walkthrough of the dashboard. It highlights the main controls one at a time. Click **Skip** if you don't want it; you can run it any time from **Settings → General → Replay Walkthrough**. After an update that adds new dashboard controls, the same card offers a short **What's new** tour of them.
 
-**Forgot the password?** Delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected.
+**Forgot the password?** Delete `.isopod_auth.json` from your servers folder and reload the dashboard. Isopod makes a new setup code; get it the same way as above and set up the account again. Your servers aren't affected. API tokens stop working, so make new ones.
+
+## 🔑 API Tokens
+Scripts, bots and home automation can use Isopod with an API token instead of your password.
+1. Open **Settings → API Tokens**, enter a name and choose what the token can do.
+2. Click **Create Token** and copy it. Isopod never shows it again.
+3. Send it with each request as `Authorization: Bearer <token>`:
+
+```bash
+curl -H "Authorization: Bearer isopod_..." http://<host>:8000/api/instances
+curl -X POST -H "Authorization: Bearer isopod_..." http://<host>:8000/api/instances/<id>/restart
+curl -H "Authorization: Bearer isopod_..." -H "Content-Type: application/json" -d '{"command":"say Hello"}' http://<host>:8000/api/instances/<id>/command
+```
+
+| Permission | Requests |
+| --- | --- |
+| **Read status** | `GET /api/instances` (each server's `id` is in here), `GET /api/instances/<id>/status`, `/players` and `/disk`, `GET /api/resources`, `GET /api/system/disk`, `GET /api/system/info` |
+| **Start and stop** | `POST /api/instances/<id>/start`, `/stop` and `/restart` |
+| **Run commands** | `POST /api/instances/<id>/command`, `GET /api/instances/<id>/console/stream` (server-sent events) |
+
+- A token works for all servers. It can't open files, settings, backups or anything else, and it can't make other tokens.
+- **Run commands** is powerful: it can make anyone an operator, or stop a server with `stop`. The status includes your public IP address.
+- **Revoke** in the same place stops a token right away. Changing your password doesn't revoke tokens.
+- `401` means the token isn't valid, for example because it was revoked. `403` means it isn't allowed to do that.
+- Without HTTPS, others on your network could read the token on its way. See [HTTPS](#https).
 
 ## 🔄 Updating Isopod
 **Settings → Updates** tells you when a new release is out and shows its release notes. Click **Update Now** to install it. Servers running on host Docker stay online. On Docker-in-Docker installs, running servers save and stop first, and servers set to restart come back afterwards. If the new version fails to start, Isopod goes back to the one you had and tells you.

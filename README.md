@@ -59,6 +59,7 @@
 - **Notes**: Keep a checklist, changelog or rules with each server, written in Markdown and saved as you type.
 - **Automatic World Backups**: Schedule per-instance world backups with retention limits, or back up on demand; unchanged worlds are skipped and failures show on the dashboard; download, restore, or delete backups from the instance's Backups tab.
 - **Schedules**: Restart, stop or start servers, or run console commands, at a time of day, at an interval, or by a cron expression, for one server or all of them.
+- **API Tokens**: Let scripts, bots and home automation read status, start and stop servers, or run commands, each with only the permissions you give it.
 - **Discord Notifications**: Post in a Discord channel when a server starts, comes online, stops or crashes, for all servers or with a webhook per server.
 - **Pre-update Snapshots**: Isopod snapshots the world, mods, config, and server settings before you change the Minecraft version, loader, or mods, so you can roll a bad update back in one click.
 - **Crash Watchdog**: Crashed servers are flagged with the exit code, restart on their own (Always, Only after a crash, or Never), and stop restarting after 3 crashes in 2 minutes or 3 failed starts in a row. A Crash Report view shows the root cause and suspected mods, and suggests rolling a suspect back to the version recorded in a pre-update snapshot.

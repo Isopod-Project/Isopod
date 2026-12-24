@@ -362,21 +362,18 @@ CurseForge modpacks go through the official API at `https://api.curseforge.com/v
 
 `backend/auth.py` adds a single admin login:
 
-- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session and device tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
+- **Storage:** `SERVERS_DIR/.isopod_auth.json` holds the username, the argon2 password hash, and the SHA-256 hashes of live session, device and API tokens. If the file exists but can't be read, the API answers `503` instead of reopening first-run setup.
 - **Setup code (#228):** while `.isopod_auth.json` doesn't exist, `SERVERS_DIR/.isopod_setup_code` (mode `0600`) holds a random 12-character one-time code. Isopod makes it on startup or on the first `/api/auth/status` call, prints `Isopod setup code: XXXX-XXXX-XXXX` to stdout once per process, and keeps it across restarts. No API route returns it. `POST /api/auth/setup` needs it as `setup_code` (case, spaces and dashes ignored) and answers `403` to a wrong one. Wrong codes have no lockout, because every client shares one address behind Docker (#260). Creating the admin deletes the file; deleting `.isopod_auth.json` later makes a new code.
 - **Sessions:** `POST /api/auth/setup` (only while no account exists, with the setup code) and `POST /api/auth/login` set the `isopod_session` cookie: random, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS (see [HTTPS](#-https)), 30 days. `POST /api/auth/logout` revokes it on the server. `POST /api/auth/password` changes the password and ends every other session. Setup, login and password change also set an `isopod_device` cookie (random, `HttpOnly`, `SameSite=Strict`, one year; logout keeps it), stored hashed in `.isopod_auth.json`. After 10 failed logins in 15 minutes a counter gets `429` with `Retry-After`, even for the right password. A browser with a valid device cookie has its own counter; every other login shares its client address's counter, which in a standard install is every browser because they all arrive through Docker's port mapping (#260). A correct login resets only its own counter. A password change forgets every device except the caller's.
 - **List of logins (#327):** `session_info` in `.isopod_auth.json` holds, by the same hashes as `sessions`, a random public `id`, the browser and system (known names only, taken from `User-Agent`), when the login started, and its last use (saved at most every 5 minutes). `GET /api/auth/sessions` lists the active logins with these ids, never tokens or hashes. `DELETE /api/auth/sessions/{id}` signs one out and `POST /api/auth/sessions/end-others` all but the caller's. Logins from before the list have no `session_info`; they get one when the list is opened or on their next use. An open console stream checks its login every 2 seconds (`console_stream.while_allowed`) and ends with it.
-- **Enforcement:** `AuthMiddleware` answers `401` to every `/api` request and WebSocket upgrade without a valid session. Only `/api/health` and `/api/auth/{status,login,setup,logout}` are open. The frontend files themselves are public.
+- **Enforcement:** `AuthMiddleware` answers `401` to every `/api` request without a valid session or API token, and to every WebSocket upgrade without a valid session. `403` means an API token isn't allowed to do that. Only `/api/health` and `/api/auth/{status,login,setup,logout}` are open. The frontend files themselves are public.
 - **Frontend:** `AuthGate` (`frontend/src/components/AuthGate.tsx`) wraps `App`. It shows setup or login until `/api/auth/status` says the user is logged in, and goes back to the login screen whenever an `/api` call returns `401`. The e2e fixtures answer `/api/auth/status` as logged in, so other specs don't need to log in.
 
-For scripts, log in once and reuse the cookie:
-
-```bash
-curl -c jar -H 'Content-Type: application/json' -d '{"username":"admin","password":"..."}' http://<host>:8000/api/auth/login
-curl -b jar http://<host>:8000/api/instances
-```
-
-Scoped API tokens for automation (`Authorization: Bearer`) are tracked in #68.
+- **API tokens (#68):** `Authorization: Bearer isopod_…` instead of the cookie, for scripts. `api_tokens` in `.isopod_auth.json` holds, by the SHA-256 hash of each token, its public `id`, name, scopes, and when it was made and last used. Deleting the file for recovery also ends the tokens; a password change doesn't.
+  - `TOKEN_ROUTES` lists every endpoint a token can reach, by scope (`read`, `control`, `command`). `AuthMiddleware` answers `403` to anything else, so a new endpoint is closed to tokens until it's added there. Don't add one that returns settings, files or secrets.
+  - A request with an Isopod token is judged by the token alone, even with a valid cookie. Other `Authorization` headers are ignored, because a proxy may add its own.
+  - `GET`/`POST /api/auth/tokens` and `DELETE /api/auth/tokens/{id}` manage them and need a login. Only the answer to `POST` has the token itself.
+  - A long answer checks `request.state.still_allowed()` now and then, which covers both logins and tokens. The console stream ends within about 2 seconds after a token is revoked.
 
 ---
 

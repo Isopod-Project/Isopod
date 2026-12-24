@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
 
@@ -46,7 +46,7 @@ def make_app(store):
     return app
 
 
-class AuthTests(unittest.TestCase):
+class AuthTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, ".isopod_auth.json")
@@ -72,6 +72,8 @@ class AuthTests(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(data, f)
 
+
+class AuthTests(AuthTestCase):
     def test_first_run_reports_setup_required(self):
         self.assertEqual(
             self.client.get("/api/auth/status").json(),
@@ -317,6 +319,176 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/instances").status_code, 401)
         self.assertEqual(self.client.get("/api/auth/status").status_code, 503)
         self.assertEqual(self.client.post("/api/auth/setup", json={**ADMIN, "setup_code": "ABCD-EFGH-JKMN"}).status_code, 503)
+
+
+class ApiTokenTests(AuthTestCase):
+    """API tokens (#68). Uses a stand-in for each endpoint, so nothing here depends on Docker."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_admin()
+        app = make_app(self.store)
+
+        @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+        def anything(path: str, request: Request):
+            return {"reached": path, "allowed": request.state.still_allowed()}
+        self.app = app
+
+    def create(self, name="Bot", scopes=("read",)):
+        res = self.client.post("/api/auth/tokens", json={"name": name, "scopes": list(scopes)})
+        self.assertEqual(res.status_code, 200, res.text)
+        return res.json()
+
+    def call(self, token, method, path, **headers):
+        return TestClient(self.app).request(method, path, headers={"Authorization": f"Bearer {token}", **headers})
+
+    def test_the_token_is_shown_once_and_stored_hashed(self):
+        made = self.create("  Home   Assistant ", ["control", "read"])
+        self.assertTrue(made["token"].startswith("isopod_"))
+        self.assertEqual((made["name"], made["scopes"], made["last_used"]), ("Home Assistant", ["read", "control"], None))
+        listed = self.client.get("/api/auth/tokens")
+        self.assertEqual(listed.json(), [{k: v for k, v in made.items() if k != "token"}])
+        with open(self.path, encoding="utf-8") as f:
+            saved = f.read()
+        self.assertNotIn(made["token"], saved)
+        self.assertNotIn(auth._token_hash(made["token"]), listed.text)
+        self.assertIn(auth._token_hash(made["token"]), saved)
+
+    def test_each_scope_opens_only_its_own_endpoints(self):
+        # Written out, so a change to what tokens can reach has to be made here too
+        server = "/api/instances/alpha"
+        routes = {
+            "read": [("GET", "/api/instances"), ("GET", f"{server}/status"), ("GET", f"{server}/players"), ("GET", f"{server}/disk"),
+                     ("GET", "/api/resources"), ("GET", "/api/system/disk"), ("GET", "/api/system/info")],
+            "control": [("POST", f"{server}/start"), ("POST", f"{server}/stop"), ("POST", f"{server}/restart")],
+            "command": [("POST", f"{server}/command"), ("GET", f"{server}/console/stream")],
+        }
+        self.assertEqual({scope: [(method, pattern.pattern.replace("[^/]+", "alpha")) for method, pattern in entries]
+                          for scope, entries in auth.TOKEN_ROUTES.items()}, routes)
+        for scope in routes:
+            token = self.create(scope, [scope])["token"]
+            for other, entries in routes.items():
+                for method, path in entries:
+                    with self.subTest(scope=scope, method=method, path=path):
+                        res = self.call(token, method, path)
+                        self.assertEqual(res.status_code, 200 if other == scope else 403)
+                        if other != scope:
+                            self.assertIn(auth.SCOPE_NAMES[other], res.json()["detail"])
+
+    def test_no_token_opens_anything_else(self):
+        token = self.create("All", list(auth.TOKEN_ROUTES))["token"]
+        for method, path in [("GET", "/api/auth/tokens"), ("POST", "/api/auth/tokens"), ("GET", "/api/auth/sessions"),
+                             ("POST", "/api/auth/password"), ("GET", "/api/settings"), ("PUT", "/api/settings"), ("GET", "/api/files"),
+                             ("GET", "/api/instances/alpha/file/content"), ("GET", "/api/instances/alpha/config"),
+                             ("POST", "/api/instances"), ("DELETE", "/api/instances/alpha"), ("GET", "/api/instances/alpha/start"),
+                             ("POST", "/api/instances/alpha/kill"), ("POST", "/api/instances/alpha/start/"),
+                             ("POST", "/api/instances/alpha/files/start"), ("GET", "/api/instances/alpha/status/x"),
+                             ("GET", "/api/instances/alpha/export/status"), ("POST", "/api/system/update"), ("GET", "/api")]:
+            with self.subTest(method=method, path=path):
+                res = self.call(token, method, path)
+                self.assertEqual((res.status_code, res.json()), (403, {"detail": "API tokens can't be used for this."}))
+        # Nor a WebSocket
+        with self.assertRaises(WebSocketDenialResponse) as denied:
+            with TestClient(self.app).websocket_connect("/api/console", headers={"Authorization": f"Bearer {token}"}):
+                pass
+        self.assertEqual(denied.exception.status_code, 403)
+
+    def test_a_revoked_or_made_up_token_is_refused(self):
+        made, other = self.create(), self.create("Other")
+        self.assertEqual(self.call(made["token"], "GET", "/api/instances").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/auth/tokens/{made['id']}").status_code, 200)
+        for token in (made["token"], "isopod_made-up", "isopod_", "isopod_" + "x" * 5000):
+            self.assertEqual(self.call(token, "GET", "/api/instances").status_code, 401)
+        self.assertEqual(self.client.delete(f"/api/auth/tokens/{made['id']}").status_code, 404)
+        self.assertEqual(self.call(other["token"], "GET", "/api/instances").status_code, 200)
+
+    def test_a_long_answer_can_tell_that_its_token_was_revoked(self):
+        made, seen = self.create("Log", ["command"]), []
+
+        @self.app.middleware("http")
+        async def keep(request, call_next):
+            answer = await call_next(request)
+            seen.append(request.state.still_allowed)
+            return answer
+        self.assertTrue(self.call(made["token"], "GET", "/api/instances/alpha/console/stream").json()["allowed"])
+        self.assertTrue(seen[0]())
+        self.client.delete(f"/api/auth/tokens/{made['id']}")
+        self.assertFalse(seen[0]())
+
+    def test_the_token_decides_even_in_a_logged_in_browser(self):
+        token = self.create()["token"]
+        cookies = {auth.SESSION_COOKIE: self.client.cookies[auth.SESSION_COOKIE]}
+        browser = TestClient(self.app, cookies=cookies)
+        self.assertEqual(browser.get("/api/settings", headers={"Authorization": f"Bearer {token}"}).status_code, 403)
+        # A proxy's own Authorization header changes nothing
+        for header in ("Basic YTpi", "Bearer eyJhbGciOi", "Bearer", ""):
+            self.assertEqual(browser.get("/api/settings", headers={"Authorization": header}).status_code, 200)
+            self.assertEqual(TestClient(self.app).get("/api/instances", headers={"Authorization": header}).status_code, 401)
+        self.assertEqual(TestClient(self.app).get("/api/instances", headers={"Authorization": f"bearer  {token}"}).status_code, 200)
+
+    def test_names_and_scopes_are_checked(self):
+        self.create("Bot")
+        for body, status in [({"name": " ", "scopes": ["read"]}, 400), ({"name": "x" * 51, "scopes": ["read"]}, 400),
+                             ({"name": "a\u202eb", "scopes": ["read"]}, 400), ({"name": "New", "scopes": []}, 400),
+                             ({"name": "New", "scopes": ["read", "admin"]}, 400), ({"name": "bOT", "scopes": ["read"]}, 409)]:
+            with self.subTest(body=body):
+                self.assertEqual(self.client.post("/api/auth/tokens", json=body).status_code, status)
+        with mock.patch.object(auth, "MAX_API_TOKENS", 1):
+            self.assertEqual(self.client.post("/api/auth/tokens", json={"name": "New", "scopes": ["read"]}).status_code, 409)
+        self.assertEqual(len(self.client.get("/api/auth/tokens").json()), 1)
+
+    def test_tokens_outlive_a_password_change_but_not_the_account(self):
+        token = self.create()["token"]
+        res = self.client.post("/api/auth/password", json={"current_password": ADMIN["password"], "new_password": "battery staple"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.call(token, "GET", "/api/instances").status_code, 200)
+        os.remove(self.path)
+        self.assertEqual(self.call(token, "GET", "/api/instances").status_code, 401)
+        self.setup_admin()
+        self.assertEqual(self.call(token, "GET", "/api/instances").status_code, 401)
+
+    def test_last_use_is_saved_now_and_then_and_a_full_disk_stops_no_script(self):
+        token = self.create()["token"]
+        with mock.patch.object(self.store, "_save", side_effect=OSError("full")):
+            self.assertEqual(self.call(token, "GET", "/api/instances").status_code, 200)
+        self.store._noted.clear()
+        with mock.patch.object(self.store, "_save", wraps=self.store._save) as save:
+            for _ in range(3):
+                self.assertEqual(self.call(token, "GET", "/api/instances").status_code, 200)
+        self.assertEqual(save.call_count, 1)
+        self.assertAlmostEqual(self.client.get("/api/auth/tokens").json()[0]["last_used"], time.time(), delta=60)
+
+    def test_damaged_tokens_do_not_work_and_do_not_end_logins(self):
+        made = self.create()
+        data = self.read_file()
+        key, good = next(iter(data["api_tokens"].items()))
+        for damaged in ([], None, {key: None}, {key: {**good, "scopes": ["admin"]}}, {key: {**good, "scopes": "read"}},
+                        {key: {**good, "scopes": []}}, {key: {**good, "scopes": [["read"]]}}, {key: {**good, "id": 5}},
+                        {key: {**good, "id": "a#b"}}):
+            with self.subTest(damaged=damaged):
+                self.write_file({**data, "api_tokens": damaged})
+                self.assertEqual(self.call(made["token"], "GET", "/api/instances").status_code, 401)
+                self.assertEqual(self.client.get("/api/auth/tokens").json(), [])
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{broken")
+        self.assertEqual(self.call(made["token"], "GET", "/api/instances").status_code, 503)
+
+    def test_a_command_is_never_an_option_of_the_rcon_client(self):
+        from backend import main
+        with mock.patch.object(main, "get_instance_path", return_value=self.tmp.name), \
+                mock.patch.object(main, "read_compose_env", return_value={}), \
+                mock.patch.object(main.subprocess, "run") as run:
+            run.return_value = mock.Mock(stdout="", stderr="", returncode=0)
+            main.execute_command("alpha", main.CommandRequest(command="--host=example.com"))
+        self.assertEqual(run.call_args.args[0][-3:], ["rcon-cli", "--", "--host=example.com"])
+
+    def test_every_token_endpoint_exists_in_isopod(self):
+        from backend import main
+        for scope, entries in auth.TOKEN_ROUTES.items():
+            for method, pattern in entries:
+                path = pattern.pattern.replace("[^/]+", "{instance_id}")
+                with self.subTest(method=method, path=path):
+                    self.assertTrue(any(getattr(r, "path", None) == path and method in (getattr(r, "methods", None) or ()) for r in main.app.routes))
 
 
 class SetupCodeTests(unittest.TestCase):

@@ -92,7 +92,7 @@ for (const [works, reopen] of [[true, false], [true, true], [false, false], [fal
     const openSettings = page.getByRole("button", { name: /^Settings$/ })
     if (reopen) await openSettings.click()
     answer()
-    if (!works) await page.getByRole("button", { name: "OK" }).click()
+    if (!works) await page.getByRole("button", { name: "OK", exact: true }).click()
     if (!reopen) await openSettings.click()
     await expect(saveButton(page)).toBeDisabled()
     await expect(page.locator("html")).toHaveAttribute("data-theme", works ? "light" : "dark")

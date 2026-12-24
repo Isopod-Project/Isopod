@@ -4715,16 +4715,15 @@ def find_mc_container(instance_id: str):
 async def stream_console(instance_id: str, request: Request):
     """The server's console output from container start, live (#210). See backend/console_stream.py."""
     get_instance_path(instance_id)
-    token = request.cookies.get(auth.SESSION_COOKIE)
 
-    async def logged_in() -> bool:
+    async def still_allowed() -> bool:
         try:
-            return await asyncio.to_thread(auth_store.username_for, token) is not None
+            return await asyncio.to_thread(request.state.still_allowed)
         except auth.AuthStoreError:
             return False
     return StreamingResponse(
         console_stream.while_allowed(
-            console_stream.stream(lambda: find_mc_container(instance_id), request.is_disconnected), logged_in),
+            console_stream.stream(lambda: find_mc_container(instance_id), request.is_disconnected), still_allowed),
         media_type="text/event-stream",
         # No buffering in nginx and the like, or the console arrives in lumps
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -4738,9 +4737,10 @@ def execute_command(instance_id: str, req: CommandRequest):
         # Bedrock has no RCON; the reply is read back from the server log
         ok, output = bedrock.run_command(path, req.command)
         return {"output": output, "success": ok}
-    # Using 'docker compose exec mc rcon-cli [command]'
+    # Using 'docker compose exec mc rcon-cli -- [command]'. Without the --, a command could be an option
+    # like --host, which sends the RCON password elsewhere.
     # rcon-cli is the built-in helper in itzg/minecraft-server
-    cmd = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", req.command)
+    cmd = instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", "--", req.command)
     try:
         # Check if running
         result = subprocess.run(cmd, cwd=path, capture_output=True, text=True, timeout=10)

@@ -123,6 +123,24 @@ test.describe("Updating mods", () => {
     await expect(dialog.getByRole("checkbox", { name: "Update Farm" })).toBeVisible()
   })
 
+  test("an update that fails while the Edit window is closed is reported when it's opened again", async ({ page }) => {
+    const dialog = await openUpdates(page)
+    jobs = [{ ...finished, running: true }]
+    await dialog.getByRole("button", { name: "Update Selected (2)" }).click()
+    await dialog.getByRole("button", { name: "Hide" }).click()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("button", { name: "Mods", exact: true })).toHaveCount(0)
+    jobs = [{ ...finished, failed: [{ name: "Farm", reason: "The connection failed during the download." }] }]
+    await page.waitForResponse(async (r) => r.url().endsWith("/mods/updates") && (await r.text()).includes("The connection failed"))
+    await page.getByRole("button", { name: "Edit" }).first().click()
+    const again = page.waitForResponse((r) => r.url().endsWith("/mods/updates"))
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await again
+    await expect(dialog.getByRole("alert")).toContainText("Farm: The connection failed")
+    await dialog.getByRole("button", { name: "Back to the List" }).click()
+    await expect(dialog.getByRole("alert")).toHaveCount(0)
+  })
+
   test("an update that ends while another server is open is reported when its server is opened again", async ({ page }) => {
     const dialog = await openUpdates(page)
     jobs = [{ ...finished, running: true }]
