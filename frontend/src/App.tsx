@@ -52,7 +52,7 @@ import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./lib/playerLookup";
-import { formatBytes, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
+import { formatBytes, formatDuration, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
 
@@ -111,6 +111,8 @@ interface InstanceStatus {
    public_ip?: string | null;
    // When it last ran, null if never
    last_online?: number | null;
+   // How long it has been running (null if it isn't) and in all, and the most players seen at once
+   uptime?: { session_seconds: number | null; total_seconds: number; peak_players: number };
    containers: { state?: string }[];
    startup_status?: string;
    startup_percent?: number;
@@ -4494,6 +4496,19 @@ export default function App() {
                            {!selectedStatus || connectionLost ? "Unknown" : selectedStatus.containers?.some(c => c.state === "running") ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
                         </span>
                      </div>
+                     {selectedStatus?.uptime && !connectionLost && (() => {
+                        const { session_seconds, total_seconds, peak_players } = selectedStatus.uptime;
+                        return [
+                           ["Running For", session_seconds !== null && formatDuration(session_seconds), "Since the server's last start"],
+                           ["Total Uptime", total_seconds > 0 && formatDuration(total_seconds), "All the time this server has run, as far as Isopod has counted it"],
+                           ["Most Players", peak_players > 0 && peak_players.toLocaleString(), "The most players seen online at once"],
+                        ].map(([name, value, title]) => value && (
+                           <div key={name as string} title={title as string} className="flex items-center justify-between text-[11px]">
+                              <span className="text-faint uppercase font-bold tracking-wider">{name}</span>
+                              <span className="text-muted">{value}</span>
+                           </div>
+                        ));
+                     })()}
                   </div>
                </>
             ) : (

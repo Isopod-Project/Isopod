@@ -229,6 +229,15 @@ The live cases depend on external providers and run separately from normal test 
 
 ---
 
+## ⏱️ Uptime
+
+`backend/uptime.py` keeps `uptime: {seconds, until}` and `peak_players` in a server's `isopod-meta.json`. `until` is the moment up to which its runs are counted, so counting a run twice adds nothing.
+- A loop counts running servers every minute, from Docker's `StartedAt`. A stop event adds the rest. When Isopod missed the stop, the status request takes it from `FinishedAt`, except with exit code 255: that is a container Docker lost, such as in a power cut, and its `FinishedAt` is when Docker noticed.
+- The player count comes from the image's health check (`mc-monitor`), which Docker keeps with the container. Asking the server itself would write to its log and wake it from sleep.
+- `GET /status` returns `uptime: {session_seconds, total_seconds, peak_players}`.
+
+---
+
 ## 💥 Failed Starts
 
 `backend/crashes.py` follows Docker's container events. A container that ends without a stop from Isopod has crashed if its exit code isn't 0, it ran out of memory, or the server hadn't finished starting (#67). Forge exits with 0 when a mod is missing, so the exit code alone isn't enough.

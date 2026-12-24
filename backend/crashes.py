@@ -44,8 +44,8 @@ class CrashWatchdog:
         # Gets the folder, when the crash happened, and the metadata to save if it does stop the server
         halt: Callable[[str, float, dict], None],
         container_log: Optional[Callable[[str], str]] = None,
-        # Gets the folder and when its server stopped, for whatever reason
-        stopped: Callable[[str, float], None] = lambda path, at: None,
+        # Gets the folder, when its server stopped, for whatever reason, and when it had started, if known
+        stopped: Callable[[str, float, Optional[float]], None] = lambda path, at, began: None,
         # Gets a container and when its run began and ended. Whether the server finished starting in it,
         # or None if that isn't clear.
         got_ready: Callable[[str, float, float], Optional[bool]] = lambda container_id, began, ended: None,
@@ -110,7 +110,7 @@ class CrashWatchdog:
         if not path:
             return None
         stopped_at = at
-        self.stopped(path, stopped_at)
+        self.stopped(path, stopped_at, began)
 
         try:
             exit_code = int(attrs.get("exitCode", 0))
