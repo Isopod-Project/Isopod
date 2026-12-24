@@ -92,6 +92,7 @@ test("mistakes are shown, and what was typed stays", async ({ page }) => {
   await page.getByRole("button", { name: "Add Schedule" }).click()
   await expect(page.getByRole("alert")).toHaveText("A cron expression has five parts.")
   await expect(page.getByLabel("Cron expression")).toHaveValue("nope")
+  await expect(page.getByText("A cron expression has five parts.")).toHaveCount(1)
   await page.getByRole("button", { name: "Cancel" }).click()
   await expect(page.getByText("No schedules yet.")).toBeVisible()
 })
@@ -136,10 +137,10 @@ test("a schedule in another time zone says so and keeps it", async ({ page }) =>
 test("a failed change is reported and the list stays as it was", async ({ page }) => {
   const server = await mockSchedules(page, { server: [NIGHTLY], all: [] })
   server.refuse = "The disk is full."
-  await page.getByRole("switch", { name: "Nightly: on" }).click()
+  await page.getByRole("switch", { name: "Nightly" }).click()
   await expect(page.getByRole("alertdialog")).toContainText("The disk is full.")
   await page.getByRole("alertdialog").getByRole("button").first().click()
-  await expect(page.getByRole("switch", { name: "Nightly: on" })).toBeChecked()
+  await expect(page.getByRole("switch", { name: "Nightly" })).toBeChecked()
 })
 
 test("another form can't open until the first is saved", async ({ page }) => {

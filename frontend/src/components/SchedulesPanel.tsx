@@ -145,7 +145,7 @@ function ScheduleForm({ editing, scope: startScope, onSave, onCancel }: Schedule
                </select>
             </div>
          )}
-         <NextRuns draft={draft} />
+         {!problem && <NextRuns draft={draft} />}
 
          <div>
             <label htmlFor="schedule-name" className={fieldLabel}>Name (optional)</label>
@@ -263,7 +263,7 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
             <ul className="space-y-3">
                {lists[scope].map(s => form?.schedule?.id === s.id ? <li key={s.id}>{renderForm()}</li> : (
                   <li key={s.id} className="bg-surface border border-line rounded-lg px-4 py-3 flex items-start gap-4">
-                     <div className="pt-0.5"><Switch small label={`${titleOf(s)}: on`} checked={s.enabled} disabled={busy === s.id} onChange={on => void toggle(scope, s, on)} /></div>
+                     <div className="pt-0.5"><Switch small label={titleOf(s)} checked={s.enabled} disabled={busy === s.id} onChange={on => void toggle(scope, s, on)} /></div>
                      <div className="min-w-0 flex-1 space-y-1">
                         <div className={`text-sm font-bold [overflow-wrap:anywhere] ${s.enabled ? "text-strong" : "text-muted"} ${!s.name && s.action === "command" ? "font-mono" : ""}`}>{titleOf(s)}</div>
                         <div className="text-xs text-muted [overflow-wrap:anywhere]">
