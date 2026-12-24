@@ -7448,8 +7448,6 @@ async def _run_mod_updates(instance_id: str, path: str, plan: dict, updates: Lis
                                                   {**{u["filename"]: sources[u["filename"]] for u in ready}, **{plan["new_mods"][p]["id"]: sources[p] for p in needed}}, job)
     except HTTPException as e:
         job["error"] = str(e.detail)
-    except disk_space.NotEnoughSpace as e:
-        job["error"] = str(e)
     except Exception as e:
         print(f"Couldn't update the mods of {os.path.basename(path)}: {type(e).__name__}: {e}")
         job["error"] = "Something went wrong, so nothing was changed."
