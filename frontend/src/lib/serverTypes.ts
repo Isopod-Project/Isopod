@@ -16,3 +16,7 @@ export const serverTypeName = (type: string, modpackLoader?: string) => {
    const name = isTechnic ? "Technic pack" : nameOf(type || "VANILLA");
    return (isTechnic || type.toUpperCase() === "MODRINTH") && modpackLoader ? `${nameOf(modpackLoader)} · ${name}` : name;
 };
+
+// Types whose Minecraft version comes from a modpack, or from a jar that Isopod doesn't know (#420)
+const OWN_VERSION = new Set(["MODRINTH", "AUTO_CURSEFORGE", "CURSEFORGE", "FTBA", "CUSTOM"]);
+export const hasOwnVersion = (type?: string) => OWN_VERSION.has((type ?? "").toUpperCase());
