@@ -42,7 +42,7 @@ class CurseForge:
     def __init__(self, files, client_mods=2, project="77", slug="my-pack"):
         self.client_files, self.client_mods, self.project, self.slug = files, client_mods, project, slug
         self.requests, self.down, self.broken_downloads, self.no_link = [], None, 0, False
-        self.corrupt = False
+        self.corrupt, self.blocked_mods, self.missing_mods = False, [], []
 
     def _file(self, file_id):
         client = {str(k): v for k, v in self.client_files.items()}
@@ -50,7 +50,7 @@ class CurseForge:
             return {"id": int(file_id), "gameVersions": ["1.20.1"], "isServerPack": False,
                     "serverPackFileId": int(file_id) + 1000 if client[file_id] else None}
         data = client[str(int(file_id) - 1000)]
-        return {"id": int(file_id), "isServerPack": True, "downloadUrl": None if self.no_link else f"{CDN}/{file_id}.zip", "fileLength": len(data),
+        return {"id": int(file_id), "isServerPack": True, "parentProjectFileId": int(file_id) - 1000, "downloadUrl": None if self.no_link else f"{CDN}/{file_id}.zip", "fileLength": len(data),
                 "hashes": [{"algo": 1, "value": hashlib.sha1(data, usedforsecurity=False).hexdigest()}]}
 
     def __call__(self, request):
@@ -64,8 +64,8 @@ class CurseForge:
             if path.endswith("/mods/files"):
                 # File 1 is tagged Client, 2 both, and the others nothing
                 tags = {1: ["Client"], 2: ["Client", "Server"]}
-                return httpx.Response(200, json={"data": [{"id": n, "modId": n + 100, "gameVersions": ["1.20.1", *tags.get(n, [])]}
-                                                          for n in json.loads(request.content)["fileIds"]]})
+                return httpx.Response(200, json={"data": [{"id": n, "modId": n + 100, "gameVersions": ["1.20.1", *tags.get(n, [])], "downloadUrl": None if n in self.blocked_mods else "x"}
+                                                          for n in json.loads(request.content)["fileIds"] if n not in self.missing_mods]})
             if "/files/" in path:
                 try:
                     return httpx.Response(200, json={"data": self._file(path.rpartition("/")[2])})
@@ -257,7 +257,7 @@ class ServerPackTests(unittest.TestCase):
         os.rename(self.data / "mods" / "a-1.jar", self.data / "mods" / "a-1.jar.disabled")
         self.set_version("2")
         self.start()
-        self.assertEqual(self.files(), {"mods/a-2.jar", "mods/b.jar.disabled", "mods/mine.jar", "config/b", "world/level.dat"})
+        self.assertEqual(self.files(), {"mods/a-2.jar.disabled", "mods/b.jar.disabled", "mods/mine.jar", "config/b", "world/level.dat"})
         self.assertEqual((self.data / "mods" / "b.jar.disabled").read_text(), "2")
         self.assertEqual((self.data / "config" / "b").read_text(), "2")
 
@@ -395,6 +395,122 @@ class ServerPackTests(unittest.TestCase):
             self.start()
         self.assertEqual(e.exception.status_code, 409)
         self.assertEqual(self.env()["CF_FILE_ID"], "2")
+        self.assertEqual(self.files(), set())
+
+    def test_modpack_changed_while_the_old_mods_are_removed(self):
+        self.cf = CurseForge({1: make_zip(COMPLETE), 2: make_zip({"manifest.json": manifest(2)}), 3: None})
+        self.create()
+        self.start()
+        self.set_version("2")
+        real = server_packs.remove
+
+        def remove(data_dir):
+            real(data_dir)
+            self.set_version("3")
+        with patch.object(server_packs, "remove", remove), self.assertRaises(main.HTTPException) as e:
+            self.start()
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertEqual((self.env()["CF_FILE_ID"], self.env()["ISOPOD_SERVER_PACK"]), ("3", "files"))
+
+    def test_existing_world_is_safe_from_packs_with_parts_of_one(self):
+        self.cf = CurseForge({1: make_zip({"mods/a.jar": "", "world/datapacks/d.zip": "1"}),
+                              2: make_zip({"mods/a.jar": "", "world/region/r.0.0.mca": "pack"}), 3: make_zip({"mods/a.jar": ""})})
+        self.create()
+        self.start()
+        (self.data / "world" / "region").mkdir()
+        (self.data / "world" / "level.dat").write_text("mine")
+        (self.data / "world" / "region" / "r.0.0.mca").write_text("mine")
+        for version in ("2", "3"):
+            self.set_version(version)
+            self.start()
+            self.assertEqual((self.data / "world" / "region" / "r.0.0.mca").read_text(), "mine")
+            self.assertTrue((self.data / "world" / "datapacks" / "d.zip").exists())
+
+    def test_failed_update_puts_everything_back(self):
+        self.cf = CurseForge({1: make_zip({"mods/a.jar": "1", "config/a": "1", "config/old": "1"}),
+                              2: make_zip({"mods/a.jar": "2", "config/a": "2", "config/b": "2", "config/z": "2"})})
+        self.create()
+        self.start()
+        (self.data / "config" / "a").write_text("edited")
+        (self.data / "config" / "z").mkdir()
+        (self.data / "config" / "z" / "mine").touch()
+        before = (self.data / ".isopod-server-pack.json").read_text()
+        with patch.object(server_packs, "remove"):
+            self.set_version("2")
+            self.start()
+        self.assertEqual(self.files(), {"mods/a.jar", "config/a", "config/old", "config/z/mine"})
+        self.assertEqual((self.data / "config" / "a").read_text(), "edited")
+        self.assertEqual((self.data / "mods" / "a.jar").read_text(), "1")
+        self.assertEqual((self.data / ".isopod-server-pack.json").read_text(), before)
+        self.assertEqual(self.source()["reason"], server_packs.NOT_INSTALLED)
+
+    def test_stop_during_the_unpacking_puts_everything_back(self):
+        self.cf = CurseForge({1: make_zip({"mods/a-1.jar": "1"}), 2: make_zip({"mods/a-2.jar": "2", "mods/b.jar": "2"})})
+        self.create()
+        self.start()
+        self.set_version("2")
+        real = server_packs._Moves.put
+
+        def put(moves, source, rel):
+            real(moves, source, rel)
+            server_operations.current(str(self.path)).cancel()
+        with patch.object(server_packs._Moves, "put", put), self.assertRaises(main.HTTPException) as e:
+            self.start()
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertEqual(self.files(), {"mods/a-1.jar"})
+        self.start()
+        self.assertEqual(self.files(), {"mods/a-2.jar", "mods/b.jar"})
+
+    def test_mods_missing_after_an_import_are_unpacked_again(self):
+        self.cf = CurseForge({1: make_zip({"mods/a.jar": "1", "config/a": "1", "config/b": "1"})})
+        self.create()
+        self.start()
+        (self.data / "mods" / "a.jar").unlink()
+        (self.data / "config" / "a").write_text("edited")
+        self.start()
+        self.assertEqual(self.files(), {"mods/a.jar", "config/a", "config/b"})
+        self.assertEqual((self.data / "config" / "a").read_text(), "edited")
+        self.cf.client_files[2] = make_zip({"mods/a.jar": "2"})
+        self.set_version("2")
+        self.start()
+        self.assertEqual(self.files(), {"mods/a.jar"})
+
+    def test_switched_mods_are_recognized_under_a_new_filename(self):
+        def jar(mod_id):
+            return make_zip({"fabric.mod.json": json.dumps({"schemaVersion": 1, "id": mod_id, "version": "1"})})
+        self.cf = CurseForge({1: make_zip({"mods/a-1.jar": jar("a"), "mods/b-1.jar": jar("b"), "mods/c-1.jar.disabled": jar("c"), "mods/d-1.jar.disabled": jar("d")}),
+                              2: make_zip({"mods/a-2.jar": jar("a"), "mods/b-2.jar": jar("b"), "mods/c-2.jar.disabled": jar("c"), "mods/d-2.jar.disabled": jar("d")})})
+        self.create()
+        self.start()
+        os.rename(self.data / "mods" / "a-1.jar", self.data / "mods" / "a-1.jar.disabled")
+        os.rename(self.data / "mods" / "c-1.jar.disabled", self.data / "mods" / "c-1.jar")
+        self.set_version("2")
+        self.start()
+        self.assertEqual(self.files(), {"mods/a-2.jar.disabled", "mods/b-2.jar", "mods/c-2.jar", "mods/d-2.jar.disabled"})
+
+    def test_server_file_picked_by_its_own_id(self):
+        self.cf = CurseForge({1: make_zip(COMPLETE)})
+        env = self.create(version="1001")
+        self.assertEqual((env["ISOPOD_SERVER_PACK"], env["CF_FILE_ID"]), ("files", "1"))
+        self.start()
+        self.set_version("1001")
+        self.start()
+        self.assertEqual(self.env()["CF_FILE_ID"], "1")
+        self.cf.requests.clear()
+        self.start()
+        self.assertEqual(self.cf.requests, [])
+
+    def test_server_files_are_not_versions_to_pick(self):
+        files = [{"id": 2, "isServerPack": True, "displayName": "Server"}, {"id": 1, "displayName": "Client", "gameVersions": ["1.20.1"]}]
+        self.cf = lambda request: httpx.Response(200, json={"data": files})
+        self.assertEqual([v["id"] for v in asyncio.run(main.get_curseforge_project_versions("77"))], ["1"])
+
+    def test_list_with_mods_that_cannot_be_downloaded(self):
+        for problem in ("blocked_mods", "missing_mods"):
+            with self.subTest(problem=problem):
+                self.cf = CurseForge({1: make_zip({"manifest.json": manifest(3)})})
+                setattr(self.cf, problem, [3])
+                self.assertEqual(self.check(), {"source": "client", "reason": server_packs.BLOCKED_MODS, "size": None})
 
     def test_start_that_was_cut_off_is_done_again(self):
         self.cf = CurseForge({1: make_zip({"mods/a.jar": "", "mods/b.jar": ""})})

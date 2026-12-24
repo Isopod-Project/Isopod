@@ -13,17 +13,19 @@ Isopod can use, by the value of ISOPOD_SERVER_PACK in the server's environment:
 Some have neither, only a script that downloads the mods. Then, or when anything goes wrong, the client pack
 is used without the client-only mods Isopod knows.
 """
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import zipfile
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import httpx
 
-from . import content_limits, curseforge_installs, disk_space, memory_advice, safe_files
+from . import content_limits, curseforge_installs, disk_space, memory_advice, rollback, safe_files
 from .published_files import MismatchError, PublishedFile
 
 FLAG = "ISOPOD_SERVER_PACK"
@@ -50,6 +52,8 @@ SOME_MODS = "This pack's server pack only contains some of its mods."
 UNREADABLE = "This pack's server pack can't be read."
 UNCHECKED = "Isopod couldn't check this pack's server pack."
 OTHER_KIND = "This version's server pack is made differently from the one before."
+NOT_INSTALLED = "This pack's server pack couldn't be installed."
+BLOCKED_MODS = "Some mods of this pack's server pack can't be downloaded."
 DOWNLOAD_FAILED = "This pack's server pack couldn't be downloaded."
 
 # In the pack's top folder: the image has its own of these, and Isopod manages the player lists
@@ -147,8 +151,9 @@ async def project_id(client: httpx.AsyncClient, api: str, headers: dict, slug: s
 
 
 async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int, file_id: int) -> dict:
-    """The server pack of a modpack's file, as {"kind", "file", "forced"}. Raises Unusable if there's none to use.
-    "forced" are the projects on a list that the image would leave out, because their file is only tagged Client."""
+    """The server pack of a modpack's file, as {"kind", "file", "forced", "client_id"}. Raises Unusable if there's none to use.
+    "forced" are the projects on a list that the image would leave out, because their file is only tagged Client.
+    "client_id" is the client pack's file, also if file_id is the server pack's own."""
     try:
         file = await _data(client, f"{api}/mods/{project}/files/{file_id}", headers) or {}
         if not file.get("isServerPack"):
@@ -159,6 +164,7 @@ async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int,
         if not url:
             raise Unusable(APP_ONLY)
         server_id = int(file["id"])
+        client_id = int(file.get("parentProjectFileId") or 0) if server_id == file_id else file_id
         if server_id not in _layouts:
             _layouts[server_id] = await content_limits.run_bounded(
                 memory_advice._read_archive, url, layout, timeout=content_limits.DEFAULT_METADATA_DEADLINE)
@@ -166,6 +172,8 @@ async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int,
         forced = set()
         for start in range(0, len(found.listed), FILES_PER_REQUEST):
             files = await _data(client, f"{api}/mods/files", headers, post={"fileIds": found.listed[start:start + FILES_PER_REQUEST]}) or []
+            if len(files) < len(set(found.listed[start:start + FILES_PER_REQUEST])) or not all(f.get("downloadUrl") for f in files):
+                raise Unusable(BLOCKED_MODS)
             forced |= {int(f["modId"]) for f in files if "Client" in f["gameVersions"] and "Server" not in f["gameVersions"]}
     except (httpx.HTTPError, KeyError, TypeError, AttributeError) as e:
         print(f"Couldn't look up the server pack of CurseForge file {file_id}: {e!r}")
@@ -182,7 +190,7 @@ async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int,
             in_client = 0
         if found.mods * 5 < in_client:
             raise Unusable(SOME_MODS)
-    return {"kind": found.kind, "file": file, "forced": sorted(forced)}
+    return {"kind": found.kind, "file": file, "forced": sorted(forced), "client_id": client_id or file_id}
 
 
 def settings(found: Optional[dict], before: Dict[str, str]) -> Dict[str, Optional[str]]:
@@ -195,7 +203,7 @@ def settings(found: Optional[dict], before: Dict[str, str]) -> Dict[str, Optiona
         own = {} if was_list else {EXCLUDED: None}
         return {**{key: None for key in LOADER_ONLY}, **NO_FILTER, **own, FORCED: ",".join(map(str, found["forced"])) or None,
                 FLAG: f"{LIST}:{server_id}", "CF_FILE_ID": server_id}
-    values: Dict[str, Optional[str]] = {FLAG: FILES, **LOADER_ONLY} if found else {key: None for key in (FLAG, *LOADER_ONLY)}
+    values: Dict[str, Optional[str]] = {FLAG: FILES, **LOADER_ONLY, "CF_FILE_ID": str(found["client_id"])} if found else {key: None for key in (FLAG, *LOADER_ONLY)}
     if was_list:
         excluded = ",".join(filter(None, (curseforge_installs.exclude_mods_value(), before.get(EXCLUDED))))
         values.update({**{key: None for key in NO_FILTER}, FORCED: None, EXCLUDED: excluded})
@@ -232,7 +240,16 @@ def is_due(env: dict, data_dir: str) -> bool:
     kind = kind_of(env)
     if kind == LIST:
         return env[FLAG] != f"{LIST}:{version}"
-    return kind == FILES and _state(data_dir).get("pack") != version
+    return kind == FILES and (_state(data_dir).get("pack") != version or not _has_mods(data_dir))
+
+
+def _has_mods(data_dir: str) -> bool:
+    """Whether there are any. An export without them still has the state file."""
+    try:
+        return any(name.endswith((".jar", ".jar.disabled")) or os.path.isdir(os.path.join(data_dir, "mods", name))
+                   for name in os.listdir(os.path.join(data_dir, "mods")))
+    except OSError:
+        return False
 
 
 def _wanted(rel: str) -> bool:
@@ -295,17 +312,90 @@ def _either_way(files: Iterable[str]) -> List[str]:
     return [name for rel in files for name in (rel, _switched(rel)) if name]
 
 
+def _mod_ids(folder: str) -> Dict[str, str]:
+    """The mod IDs of the jars in a mods folder, by "mods/<filename>"."""
+    if not os.path.isdir(folder):
+        return {}
+    try:
+        return {f"mods/{mod['file']}": mod_id for mod_id, mod in rollback.read_mods_dir(folder).items()}
+    except (OSError, ValueError) as e:
+        print(f"Couldn't read the mods in {folder}: {e!r}")
+        return {}
+
+
+def _switched_mods(old: Iterable[str], new: Iterable[str], unpacked: str, data_dir: str) -> Dict[str, str]:
+    """What to call the new mods that the owner had turned off or on, by the pack's name for them.
+    A mod's file usually has another name in each version, so they're matched by mod ID too."""
+    def is_there(rel: str) -> bool:
+        return os.path.lexists(os.path.join(data_dir, rel))
+    by_owner = {rel: other for rel in old if (other := _switched(rel)) and is_there(other) and not is_there(rel)}
+    result = {rel: by_owner[rel] for rel in new if rel in by_owner}
+    renamed = {rel: other for rel, other in by_owner.items() if rel not in result}
+    if renamed:
+        ids = _mod_ids(os.path.join(data_dir, "mods"))
+        turned_off = {ids[other]: other.endswith(".disabled") for other in renamed.values() if other in ids}
+        for rel, mod_id in _mod_ids(os.path.join(unpacked, "mods")).items():
+            if rel in new and rel not in result and turned_off.get(mod_id, rel.endswith(".disabled")) != rel.endswith(".disabled"):
+                result[rel] = _switched(rel) or rel
+    return result
+
+
+class _Moves:
+    """Files moved in a server's folder, to be put back if not all of them can be."""
+
+    def __init__(self, data_dir: str, aside: str):
+        self.data_dir, self.aside = data_dir, aside
+        self.placed: List[str] = []
+        self.taken: List[Tuple[str, str]] = []
+
+    def _move(self, rel: str, outside: str, into: bool) -> None:
+        folder, name = os.path.split(os.path.join(self.data_dir, rel))
+        with safe_files.open_folder(self.data_dir, folder, create=into) as at:
+            inside = name if at is not None else os.path.join(folder, name)
+            if into:
+                os.rename(outside, inside, dst_dir_fd=at)
+            else:
+                if stat.S_ISDIR(os.stat(inside, dir_fd=at, follow_symlinks=False).st_mode):
+                    raise IsADirectoryError(errno.EISDIR, "A folder is in the way", rel)
+                os.rename(inside, outside, src_dir_fd=at)
+
+    def take_away(self, rel: str) -> None:
+        kept = os.path.join(self.aside, str(len(self.taken)))
+        try:
+            self._move(rel, kept, into=False)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            # With a folder in its place, put() fails
+            return
+        self.taken.append((rel, kept))
+
+    def put(self, source: str, rel: str) -> None:
+        self.take_away(rel)
+        self._move(rel, source, into=True)
+        self.placed.append(rel)
+
+    def undo(self) -> None:
+        _remove(self.data_dir, self.placed)
+        for rel, kept in reversed(self.taken):
+            try:
+                self._move(rel, kept, into=True)
+            except OSError as e:
+                print(f"Couldn't put {rel} back: {e!r}")
+
+
 def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Callable[[], None]) -> None:
     """Move unpacked files into the server's folder, and take away those of the version before.
-    If it's cut off, the next start does it again."""
+    An error puts everything back. If Isopod itself is cut off, the next start does it again."""
     os.makedirs(data_dir, exist_ok=True)
+    state = _state(data_dir)
     # Never over a world that's there, and never one that a later version would delete
     worlds = {rel.rpartition("/")[0] + "/" for rel in files if rel.rpartition("/")[2] == "level.dat" and "/" in rel}
-    kept_worlds = tuple(world for world in worlds if os.path.lexists(os.path.join(data_dir, world.rstrip("/"))))
-    files = [rel for rel in files if not rel.startswith(kept_worlds)] if kept_worlds else files
+    protected = tuple({world for world in worlds if os.path.lexists(os.path.join(data_dir, world.rstrip("/")))}
+                      | {f"{entry.name}/" for entry in os.scandir(data_dir) if os.path.lexists(os.path.join(entry.path, "level.dat"))})
+    files = [rel for rel in files if not rel.startswith(protected)]
     once = {rel for rel in ("server.properties", "server-icon.png") if rel in files}
-    # The server owner's own changes to these stay
-    files = [rel for rel in files if rel not in once or not os.path.lexists(os.path.join(data_dir, rel))]
+    # The server owner's own changes to these stay. If only the mods got lost, that goes for all others too.
+    is_repair = state.get("pack") == pack
+    files = [rel for rel in files if not (is_repair or rel in once) or not os.path.lexists(os.path.join(data_dir, rel))]
     if "server.properties" in files:
         path = os.path.join(unpacked, "server.properties")
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -313,23 +403,25 @@ def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Call
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
 
-    old = _state_files(_state(data_dir))
-    replaceable = [rel for rel in files if rel not in once and not (worlds and rel.startswith(tuple(worlds)))]
+    old = [rel for rel in _state_files(state) if not rel.startswith(protected)]
+    replaceable = [rel for rel in files if rel not in once and not rel.startswith(tuple(worlds))]
+    names = _switched_mods(old, set(files), unpacked, data_dir)
     state_path = os.path.join(data_dir, STATE_FILE)
+    aside = tempfile.mkdtemp(prefix="old-", dir=os.path.dirname(unpacked))
+    moves = _Moves(data_dir, aside)
     safe_files.write_json(state_path, {"pack": None, "files": sorted({*old, *replaceable})})
-    # Mods the owner turned off, or on, stay like that
-    switched = {rel: other for rel in set(files) & set(old) if (other := _switched(rel)) and os.path.lexists(os.path.join(data_dir, other))}
-    _remove(data_dir, _either_way(rel for rel in old if rel not in switched))
-    for rel in files:
-        check()
-        folder, name = os.path.split(os.path.join(data_dir, switched.get(rel, rel)))
-        with safe_files.open_folder(data_dir, folder, create=True) as at:
-            source = os.path.join(unpacked, *rel.split("/"))
-            if at is None:
-                os.replace(source, os.path.join(folder, name))
-            else:
-                os.rename(source, name, dst_dir_fd=at)
-    safe_files.write_json(state_path, {"pack": pack, "files": sorted(replaceable)})
+    try:
+        for rel in [] if is_repair else _either_way(old):
+            check()
+            moves.take_away(rel)
+        for rel in files:
+            check()
+            moves.put(os.path.join(unpacked, *rel.split("/")), names.get(rel, rel))
+        safe_files.write_json(state_path, {"pack": pack, "files": sorted({*old, *replaceable} if is_repair else replaceable)})
+    except BaseException:
+        moves.undo()
+        safe_files.write_json(state_path, state)
+        raise
 
 
 def remove(data_dir: str) -> None:

@@ -6,7 +6,7 @@ const CLIENT = "Isopod will use the client pack and filter out known client-only
 test.describe("CurseForge server packs", () => {
   let created: Record<string, unknown>[]
 
-  const open = async (page: Page) => {
+  const open = async (page: Page, others: { id: string; name: string }[] = []) => {
     created = []
     await page.route("**/api/instances", (route) => {
       if (route.request().method() !== "POST") return route.fallback()
@@ -14,7 +14,7 @@ test.describe("CurseForge server packs", () => {
       return route.fulfill({ json: { id: "new-server" } })
     })
     await page.route("**/api/mods/search/curseforge*", (route) =>
-      route.fulfill({ json: [{ id: "77", name: "Big Pack", summary: "", author: "a", downloads: 1, provider: "curseforge" }] }))
+      route.fulfill({ json: [{ id: "77", name: "Big Pack" }, ...others].map((pack) => ({ ...pack, summary: "", author: "a", downloads: 1, provider: "curseforge" })) }))
     await page.route("**/api/mods/curseforge/77/versions", (route) =>
       route.fulfill({ json: [
         { id: "1", name: "Big Pack 2", game_versions: ["1.20.1"], loaders: ["forge"], version_type: "release" },
@@ -65,6 +65,32 @@ test.describe("CurseForge server packs", () => {
     answer()
     await expect(page.getByText(CLIENT)).toBeVisible()
     await expect(page.getByRole("button", { name: "Create Instance" })).toBeEnabled()
+  })
+
+  test("a version of the pack picked before is never used for another", async ({ page }) => {
+    let answer = () => {}
+    const asked = new Promise<void>((resolve) => { answer = resolve })
+    await page.route("**/api/modpacks/server-pack?*", (route) =>
+      route.fulfill({ json: { source: "client", reason: "This pack has no server pack.", size: null } }))
+    await page.route("**/api/mods/curseforge/88/versions", async (route) => {
+      await asked
+      await route.fulfill({ json: [{ id: "8", name: "Other 1", game_versions: ["1.20.1"], loaders: ["forge"], version_type: "release" }] })
+    })
+    await open(page, [{ id: "88", name: "Other Pack" }])
+    const next = page.getByRole("button", { name: /Next/ })
+    await expect(next).toBeEnabled()
+    await page.getByRole("button", { name: "Other Pack", exact: true }).click()
+    await expect(next).toBeDisabled()
+    // Back to the first one, before the other's versions arrive
+    await page.getByRole("button", { name: "Big Pack", exact: true }).click()
+    await expect(page.getByRole("combobox", { name: "Modpack version" })).toHaveValue("1")
+    const late = page.waitForResponse("**/api/mods/curseforge/88/versions")
+    answer()
+    await (await late).finished()
+    await expect(page.getByRole("combobox", { name: "Modpack version" }).locator("option")).toHaveCount(2)
+    await nextWithEula(page)
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect.poll(() => created.map((c) => [c.cf_id, c.modpack_version])).toEqual([["77", "1"]])
   })
 
   test("a failed check doesn't stop the server from being created", async ({ page, errors }) => {

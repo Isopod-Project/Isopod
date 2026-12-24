@@ -386,6 +386,7 @@ export default function App() {
    const [modpackSearchError, setModpackSearchError] = useState("");
    const [selectedModpack, setSelectedModpack] = useState<any>(null);
    const [modpackVersions, setModpackVersions] = useState<any[]>([]);
+   const modpackVersionsRequest = useRef(0);
    const [selectedModpackVersion, setSelectedModpackVersion] = useState<string>("");
    const [isModpackVersionsLoading, setIsModpackVersionsLoading] = useState(false);
    const [importFile, setImportFile] = useState<File | null>(null);
@@ -1025,11 +1026,16 @@ export default function App() {
    const serverPack = useServerPack(isCurseForgePack ? String(selectedModpack.id) : null, isCurseForgePack ? String(selectedModpackVersion || "") : null);
 
    const fetchModpackVersions = async (packId: string, provider: string) => {
+      const request = ++modpackVersionsRequest.current;
       setIsModpackVersionsLoading(true);
+      // Another pack's version must never go along with this one
+      setModpackVersions([]);
+      setSelectedModpackVersion("");
       try {
          const res = await fetch(`/api/mods/${provider}/${packId}/versions`);
          if (!res.ok) throw new Error("Failed to fetch modpack versions");
          const data = await res.json();
+         if (request !== modpackVersionsRequest.current) return;
          setModpackVersions(data);
          if (data && data.length > 0) {
             const latestRelease = data.find((v: any) => v.version_type === "release") || data[0];
@@ -1039,10 +1045,11 @@ export default function App() {
          }
       } catch (e) {
          console.error("Failed to fetch modpack versions", e);
+         if (request !== modpackVersionsRequest.current) return;
          setModpackVersions([]);
          setSelectedModpackVersion("");
       } finally {
-         setIsModpackVersionsLoading(false);
+         if (request === modpackVersionsRequest.current) setIsModpackVersionsLoading(false);
       }
    };
 

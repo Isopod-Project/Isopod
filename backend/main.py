@@ -1253,14 +1253,19 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
     """Unpack the server pack of a CurseForge modpack server that doesn't have that version's files yet (#240).
     If that isn't possible, the server gets the client pack."""
     data_dir = os.path.join(path, "data")
-    server_packs.clear_leftovers(path)
+    await server_operations.in_thread(server_packs.clear_leftovers, path)
     env = read_compose_env(path)
-    if not server_packs.is_due(env, data_dir):
+    if not await server_operations.in_thread(server_packs.is_due, env, data_dir):
         return
     if not cf_api_key():
         raise HTTPException(status_code=503, detail=CF_KEY_MISSING)
     version = str(env.get("CF_FILE_ID") or "")
     kind = server_packs.kind_of(env)
+
+    def raise_if_changed() -> None:
+        now = read_compose_env(path)
+        if any(now.get(key) != env.get(key) for key in ("TYPE", "CF_SLUG", "CF_FILE_ID", server_packs.FLAG)):
+            raise HTTPException(status_code=409, detail="The server's modpack was changed while it was starting. Start it again.")
     found: Optional[dict] = None
     problem = None
     operation.detail = "Looking for the server pack..."
@@ -1273,7 +1278,7 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
                     if kind == server_packs.LIST:
                         # The image would delete the mods it installed before, and ours with the same names
                         raise server_packs.Unusable(server_packs.OTHER_KIND)
-                    await _unpack_server_pack(client, found["file"], path, version, operation)
+                    await _unpack_server_pack(client, found["file"], path, str(found["client_id"]), operation, raise_if_changed)
             except server_packs.Unavailable as e:
                 raise HTTPException(status_code=502, detail="CurseForge didn't answer, or refused the API key, so the modpack can't be "
                                                             "installed. Try again later, or check the key in Settings → CurseForge.") from e
@@ -1284,17 +1289,18 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
     finally:
         operation.detail = None
     operation.raise_if_cancelled()
-    now = read_compose_env(path)
-    if any(now.get(key) != env.get(key) for key in ("TYPE", "CF_SLUG", "CF_FILE_ID", server_packs.FLAG)):
-        raise HTTPException(status_code=409, detail="The server's modpack was changed while it was starting. Start it again.")
+    raise_if_changed()
     if kind == server_packs.FILES and not (found and found["kind"] == server_packs.FILES):
         await server_operations.in_thread(server_packs.remove, data_dir)
+        # A save may have come in meanwhile. From here on, none can.
+        raise_if_changed()
     if problem:
         print(f"Using the client pack for {os.path.basename(path)}: {problem}")
         save_instance_meta(path, {SERVER_PACK_PROBLEM: {"version": version, "reason": problem}})
-    set_compose_env(path, server_packs.settings(found, now))
+    set_compose_env(path, server_packs.settings(found, read_compose_env(path)))
 
-async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, version: str, operation: server_operations.Operation) -> None:
+async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, version: str, operation: server_operations.Operation,
+                              raise_if_changed: Callable[[], None]) -> None:
     size = int(file.get("fileLength") or 0)
 
     def on_progress(total: int) -> None:
@@ -1306,8 +1312,11 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
         operation.detail = "Unpacking the server pack..."
         os.mkdir(folder)
         files = server_packs.unpack(archive, folder, operation.raise_if_cancelled)
+        raise_if_changed()
+        reason[0] = server_packs.NOT_INSTALLED
         server_packs.place(folder, files, os.path.join(path, "data"), version, operation.raise_if_cancelled)
 
+    reason = [server_packs.UNREADABLE]
     work = await server_operations.in_thread(server_packs.work_folder, path)
     try:
         archive = await server_packs.download(client, file, work.name, on_progress)
@@ -1316,8 +1325,8 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
         except (HTTPException, disk_space.NotEnoughSpace):
             raise
         except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError) as e:
-            print(f"Couldn't unpack server pack {file.get('id')} for {os.path.basename(path)}: {e!r}")
-            raise server_packs.Unusable(server_packs.UNREADABLE) from e
+            print(f"Couldn't install server pack {file.get('id')} for {os.path.basename(path)}: {e!r}")
+            raise server_packs.Unusable(reason[0]) from e
     finally:
         await server_operations.in_thread(work.cleanup)
 
@@ -3383,6 +3392,9 @@ async def get_curseforge_project_versions(project_id: str):
                 files = res.json().get("data", [])
                 results = []
                 for f in files:
+                    # Isopod finds those by itself, from the version they belong to
+                    if f.get("isServerPack"):
+                        continue
                     game_versions = []
                     loaders = []
                     for ver in f.get("gameVersions", []):
