@@ -87,9 +87,12 @@ class PluginFolder:
         self.at = at  # None on Windows, which can't hold a folder open (development only)
 
     def _entry(self, name: str) -> str:
-        if not name or name in (".", "..") or "\0" in name or "/" in name or os.sep in name:
+        folder = os.path.normpath(self.path) + os.sep
+        path = os.path.normpath(os.path.join(folder, name))
+        # Only a name directly in this folder, spelled as it is
+        if "\0" in name or not path.startswith(folder) or path[len(folder):] != name or os.path.basename(path) != name:
             raise FileNotFoundError(name)
-        return name if self.at is not None else os.path.join(self.path, name)
+        return os.path.basename(path) if self.at is not None else path
 
     def taken(self, name: str) -> bool:
         """Whether anything has this name."""
@@ -121,7 +124,7 @@ class PluginFolder:
             for name, source in files.items():
                 copy = f".{secrets.token_hex(8)}.part"
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-                fd = os.open(self._entry(copy), flags, 0o644, dir_fd=self.at)
+                fd = os.open(self._entry(copy), flags, 0o600, dir_fd=self.at)
                 copies[name] = copy
                 with os.fdopen(fd, "wb") as out, safe_files.open_file(source) as data:
                     while chunk := data.read(1 << 20):
@@ -132,6 +135,7 @@ class PluginFolder:
                             os.fchown(out.fileno(), owner.st_uid, owner.st_gid)
                         except OSError:
                             pass
+                        os.fchmod(out.fileno(), 0o644)
             for name in files:
                 os.replace(self._entry(copies[name]), self._entry(name), src_dir_fd=self.at, dst_dir_fd=self.at)
                 del copies[name]

@@ -386,7 +386,8 @@ class PluginTests(ServerCase):
         for path in ("mods/mod.jar", "plugins/config.yml"):
             with open(os.path.join(self.folder, "srv", "data", path), "w") as f:
                 f.write("x")
-        for name in ("../mods/mod.jar", "config.yml", "missing.jar", ""):
+        for name in ("../mods/mod.jar", "./Vault-1.jar", "x/../Vault-1.jar", os.path.join(self.plugins, "Vault-1.jar"), "Vault-1.jar\0.jar",
+                     "config.yml", "missing.jar", "..", ""):
             with self.subTest(name):
                 self.refused(404, main.delete_hybrid_plugin, "srv", main.DeletePluginRequest(filename=name))
                 self.refused(404, main.toggle_hybrid_plugin, "srv", main.TogglePluginRequest(filename=name, enabled=False))
@@ -397,6 +398,7 @@ class PluginTests(ServerCase):
     def test_uploads_go_to_the_plugins_folder(self):
         asyncio.run(main.upload_hybrid_plugin("srv", UploadFile(io.BytesIO(jar("Mine")), filename="mine.jar")))
         self.assertEqual(list(self.listed()), ["mine.jar"])
+        self.assertEqual(os.stat(os.path.join(self.plugins, "mine.jar")).st_mode & 0o777, 0o644)
         self.refused(400, main.upload_hybrid_plugin, "srv", UploadFile(io.BytesIO(b"x"), filename="mine.txt"))
         main.toggle_hybrid_plugin("srv", main.TogglePluginRequest(filename="mine.jar", enabled=False))
         asyncio.run(main.upload_hybrid_plugin("srv", UploadFile(io.BytesIO(jar("New")), filename="mine.jar")))
