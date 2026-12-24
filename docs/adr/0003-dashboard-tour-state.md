@@ -12,6 +12,6 @@ The tours themselves live in the frontend (`frontend/src/lib/tours.ts`), since t
 
 ## Limits
 
-- The state is per install, not per person. Everyone who logs in shares it, which matches the single admin account.
+- The state is per install, not per person. Everyone who logs in shares it, which matched the single admin account it was made for. Since #64 there can be more admins; other users get no tours.
 - A release has to add its tour to `UPDATE_TOURS` under the version it ships as. A tour filed under a version that never ships appears with the next release above it.
 - Deleting `.isopod_tours.json` on an install that has an admin makes it look like an upgrade from v0.5.0 at the next start.

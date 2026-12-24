@@ -17,7 +17,7 @@ class ComposeGuardTests(unittest.TestCase):
         self.root = Path(tmp.name, "test")
         (self.root / "data").mkdir(parents=True)
         for p in (patch.object(main, "SERVERS_DIR", tmp.name),
-                  patch.object(main.auth_store, "username_for", return_value="admin")):
+                  patch.object(main.auth_store, "user_for", return_value=main.access.ISOPOD)):
             p.start()
             self.addCleanup(p.stop)
         self.client = TestClient(main.app)

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock, BellRing, KeyRound } from "lucide-react";
+import { AlertTriangle, Folder, Play, Square, Settings, Plus, RefreshCw, Layers, Gamepad2, AlertCircle, Edit, Trash2, Database, Cpu, Box, Terminal, X, Search, Check, CheckSquare, ExternalLink, Save, ChevronRight, FileText, ArrowLeft, Monitor, Shield, Sun, Moon, Languages, Users, Pencil, Tag, Copy, List, Share, HelpCircle, Info, Globe, Image, ArrowDown, RotateCcw, Skull, Download, Upload, FolderPlus, FilePlus, Scissors, Clipboard, Archive, Cat, History, Flame, Loader, Package, MoreVertical, Activity, Power, NotebookPen, CalendarClock, BellRing, KeyRound, CircleUser } from "lucide-react";
 import { FileEditor } from "./components/FileEditor";
 import { ServerPropertiesForm, ServerPropertyErrorSummary } from "./components/ServerPropertiesForm";
 import { serverPropertyErrors, useServerPropertyFields, type ServerPropertyField } from "./lib/serverProperties";
@@ -29,6 +29,8 @@ import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
 import { useTours } from "./components/useTours";
 import { WELCOME_TOUR, type TourActions } from "./lib/tours";
 import { AccountSettings } from "./components/AuthGate";
+import { UsersPanel } from "./components/UsersPanel";
+import { recheckAccess, useAuth, type Permission } from "./lib/auth";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
 import { DeleteServerDialog } from "./components/DeleteServerDialog";
 import { DeletedServers } from "./components/DeletedServers";
@@ -41,7 +43,7 @@ import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { NotesPanel } from "./components/NotesPanel";
-import { moveNotes, unsavedNotes } from "./lib/notes";
+import { moveNotes, notesOf, unsavedNotes } from "./lib/notes";
 import { ModUpdatesDialog } from "./components/ModUpdatesDialog";
 import { updateKey, useModUpdates, withModUpdates, type UpdateJob } from "./components/useModUpdates";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
@@ -95,6 +97,12 @@ const withKnownIds = (env: Record<string, string>, key: string, found: any[]) =>
 const PHONE = "(width < 48rem), (height < 30rem)";
 
 const EMBEDDED_TABS = ["logs", "mods", "files", "properties", "backups"];
+// What the editor's tabs need (#64). Those that aren't here need "configure".
+const TAB_PERMISSIONS: Record<string, Permission[]> = {
+   logs: ["console"], users: ["console"], files: ["files"], backups: ["backups"], schedules: ["control", "console"],
+};
+// The one that opens instead of one the user can't use. Each permission but "control" opens one of these.
+const FIRST_TABS = ["logs", "properties", "files", "backups"];
 
 interface Instance {
    id: string;
@@ -232,7 +240,13 @@ function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean })
    </p>;
 }
 
+/** What's kept for a server. Its ID can be "constructor", which every object already has. */
+const own = <T,>(kept: Record<string, T>, id: string): T | undefined => Object.hasOwn(kept, id) ? kept[id] : undefined;
+
 export default function App() {
+   const { username, isAdmin, can } = useAuth();
+   const tabOpen = (id: string | null | undefined, tab: string) => can(id, ...(TAB_PERMISSIONS[tab] ?? ["configure"]));
+   const firstTab = (id: string | null | undefined) => FIRST_TABS.find(tab => tabOpen(id, tab));
    const [instances, setInstances] = useState<Instance[]>([]);
    const [statuses, setStatuses] = useState<Record<string, InstanceStatus>>({});
    const [resourceUsage, setResourceUsage] = useState<ResourceUsage | null>(null);
@@ -425,7 +439,9 @@ export default function App() {
 
    // Edit Modal states
    const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-   const [editTab, setEditTab] = useState("logs");
+   const [isGlobalBrowser, setIsGlobalBrowser] = useState(false);
+   const [chosenTab, setEditTab] = useState("logs");
+   const editTab = isGlobalBrowser || !selectedId || tabOpen(selectedId, chosenTab) ? chosenTab : firstTab(selectedId) ?? "";
    const [serverLogs, setServerLogs] = useState<Record<string, string>>({});
    const [manualLogs, setManualLogs] = useState<Record<string, { anchor: string, content: string }[]>>({});
    const [isLogsLoading, setIsLogsLoading] = useState(false);
@@ -574,7 +590,6 @@ export default function App() {
    const [currentFilePath, setCurrentFilePath] = useState(".");
    const [isFilesLoading, setIsFilesLoading] = useState(false);
    const [viewingFile, setViewingFile] = useState<{ name: string, instanceId: string | null, path: string, content: string, original: string, saving: boolean } | null>(null);
-   const [isGlobalBrowser, setIsGlobalBrowser] = useState(false);
 
    // Enhanced File Explorer State (#59)
    const [selectedFileNames, setSelectedFileNames] = useState<string[]>([]);
@@ -596,7 +611,7 @@ export default function App() {
    // Global App Settings
    const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
    // First-time walkthrough and "What's New" tours (#302), offered once instances have loaded
-   const tours = useTours(!loading);
+   const tours = useTours(!loading && isAdmin);
    const [settingsTab, setSettingsTab] = useState("general");
    const [globalSettings, setGlobalSettings] = useState({
       language: 'English',
@@ -721,7 +736,15 @@ export default function App() {
       return () => window.removeEventListener('click', handleClick);
    }, []);
 
+   // What the user may do with all of the picked servers
+   const batchActions: BatchAction[] = [
+      ...(picked.ids.every(id => can(id, "control")) ? ["start", "stop", "restart"] as const : []),
+      ...(isAdmin ? ["move", "delete"] as const : []),
+   ];
+   const canPick = instances.length > 1 && instances.some(inst => can(inst.id, "control"));
+   const hasMenu = (id: string) => can(id, "control") || !!firstTab(id);
    const openServerMenu = async (id: string, x: number, y: number) => {
+      if (!hasMenu(id)) return;
       if (picked.ids.length > 1 && picked.ids.includes(id)) {
          setContextMenu(null);
          if (!batchBusy) setBatchMenu({ x, y });
@@ -778,11 +801,13 @@ export default function App() {
    };
 
    const fetchInstances = async () => {
+      let shown: string[] | null = null;
       try {
          const res = await fetch("/api/instances");
          if (!res.ok) throw new Error("Backend error");
          const data = await res.json();
          setInstances(data as Instance[]);
+         shown = data.map((inst: Instance) => inst.id);
 
          // Auto select the first instance if none is selected
          // On a phone the panel covers the list, so that waits for a tap
@@ -794,7 +819,7 @@ export default function App() {
             }
          }
          fetchResourceUsage();
-         void fetchDiskSpace();
+         if (isAdmin) void fetchDiskSpace();
          setConnectionLost(false);
       } catch (e) {
          console.error(e);
@@ -802,6 +827,7 @@ export default function App() {
       } finally {
          setLoading(false);
       }
+      return shown;
    };
 
    // Last known statuses can't be trusted while the backend is unreachable
@@ -980,7 +1006,8 @@ export default function App() {
 
    // Console view (#210): the selected server's console and tabs sit on the main page. The
    // Edit window still opens over it with every tab; while it's open, it owns the editor.
-   const consoleLayout = globalSettings.layout === "console";
+   // Not for a server where the user has none of those tabs: the side panel shows all there is
+   const consoleLayout = globalSettings.layout === "console" && (!selectedId || !!firstTab(selectedId));
    const embeddedEditor = consoleLayout && !isEditModalOpen && !!selectedId && instances.some(i => i.id === selectedId);
    const EditorFrame = embeddedEditor ? "div" as unknown as typeof DialogPanel : DialogPanel;
    // The editor's tabs are on screen, in the Edit window or on the main page
@@ -1057,7 +1084,7 @@ export default function App() {
    const nameOptional = addTab === "import";
    const nameMissing = !nameOptional && !newName.trim();
    const addingBedrock = addTab === "custom" && isBedrockType(selectedAddLoader);
-   const newPropertyFields = useServerPropertyFields(addingBedrock);
+   const newPropertyFields = useServerPropertyFields(addingBedrock, isAdmin);
    // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
    const filledNewProperties = () => Object.fromEntries(
       Object.entries(newProperties).filter(([env, value]) => value.trim() && newPropertyFields.some(f => f.env === env)));
@@ -1634,6 +1661,7 @@ export default function App() {
          setIsResourcePackSearching(false);
       }
       setConfigError("");
+      if (!can(id, "configure")) return null;
       try {
          const res = await fetch(`/api/instances/${id}/config`);
          if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
@@ -1915,7 +1943,9 @@ export default function App() {
       let proceed = false;
       let shouldRestartAfter = false;
 
-      if (isRunning) {
+      if (isRunning && !can(selectedId, "control")) {
+         proceed = await showConfirm("Save the changes? They apply the next time the server starts. You don't have permission to restart it.", "Save Configuration", { confirmLabel: "Save" });
+      } else if (isRunning) {
          const confirmed = await showConfirm("Apply changes and restart the server now?", "Apply Configuration", { confirmLabel: "Save and restart" });
          if (confirmed) {
             proceed = true;
@@ -2038,7 +2068,8 @@ export default function App() {
       }
    };
 
-   const fetchFileList = async (id: string | null, path: string = ".") => {
+   // Everyone but admins only gets at a server's data folder
+   const fetchFileList = async (id: string | null, path: string = isAdmin ? "." : "data") => {
       const request = ++latestFileListRef.current;
       openFolderRef.current = { id, path };
       setIsFilesLoading(true);
@@ -2569,6 +2600,7 @@ export default function App() {
    };
 
    const fetchInstanceMods = async (instId?: string, forceReset = false) => {
+      if (!can(instId || selectedId, "configure")) return;
       const id = instId || selectedId;
       if (!id || selectedIdRef.current !== id) return;
       const deleted = deletionsOf(id);
@@ -2987,6 +3019,11 @@ export default function App() {
    };
 
    const checkSystemUpdates = async (force: boolean = false) => {
+      if (!isAdmin) {
+         const { version } = await fetch("/api/system/info").then(res => res.json()).catch(() => ({}));
+         if (version) setUpdateInfo({ current_version: version });
+         return;
+      }
       setIsCheckingUpdates(true);
       try {
          const res = await fetch(`/api/system/check-updates?force=${force}`);
@@ -3012,11 +3049,11 @@ export default function App() {
       setCommandDraft("");
 
       const appendToConsole = (content: string) => {
-         const lines = (serverLogs[id] || "").split('\n').filter(Boolean);
+         const lines = (own(serverLogs, id) || "").split('\n').filter(Boolean);
          const lastLine = lines[lines.length - 1] || "";
          setManualLogs(prev => ({
             ...prev,
-            [id]: [...(prev[id] || []), { anchor: lastLine, content }]
+            [id]: [...(own(prev, id) || []), { anchor: lastLine, content }]
          }));
       };
 
@@ -3397,7 +3434,7 @@ export default function App() {
       if (!id) return;
       setIsGlobalBrowser(false);
       setIsEditModalOpen(true);
-      setEditTab("logs");
+      setEditTab(firstTab(id) ?? "logs");
       setLogView("console");
       setFollowLatest(true);
       fetchMcVersions();
@@ -3444,7 +3481,7 @@ export default function App() {
       }
    };
 
-   const openSettings = (tab = "general") => {
+   const openSettings = (tab = isAdmin ? "general" : "account") => {
       setOriginalGlobalSettings(JSON.stringify(globalSettings));
       setIsSettingsModalOpen(true);
       setSettingsTab(tab);
@@ -3471,7 +3508,8 @@ export default function App() {
          const res = await fetch("/api/settings");
          if (res.ok) {
             const data = await res.json();
-            setGlobalSettings(data);
+            // Only admins get all of them
+            setGlobalSettings(prev => ({ ...prev, ...data }));
             rememberTheme(data.theme);
             setSavedLanAddress(data.lanAddress || "");
             if (data.defaultMemory) setNewMemory(data.defaultMemory);
@@ -3575,6 +3613,7 @@ export default function App() {
 
    // After logging in again: what closed the notes was the session ending, so nobody could say so then
    useEffect(() => {
+      notesOf(username ?? "");
       const ids = unsavedNotes();
       if (ids.length) void showAlert(`Your last changes to the notes of ${ids.join(", ")} aren't saved. Open the Notes tab there to save them.`, "Notes Not Saved");
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3611,10 +3650,38 @@ export default function App() {
       const interval = setInterval(() => {
          instances.forEach((inst: Instance) => fetchStatus(inst.id));
          fetchResourceUsage();
-         void fetchDiskSpace();
+         if (isAdmin) void fetchDiskSpace();
       }, 5000);
       return () => clearInterval(interval);
-   }, [instances, globalSettings.autoRefresh]);
+   }, [instances, globalSettings.autoRefresh, isAdmin]);
+
+   // An admin changed what this user may do (`can` is a new one then). What's gone mustn't stay on screen.
+   const canBefore = useRef(can);
+   useEffect(() => {
+      if (canBefore.current === can) return;
+      canBefore.current = can;
+      if (!isAdmin) {
+         setIsAddModalOpen(false);
+         setSettingsTab("account");
+         if (isGlobalBrowser) {
+            setIsGlobalBrowser(false);
+            setIsEditModalOpen(false);
+         }
+      }
+      // The Edit window would have no tabs left
+      if (selectedId && !firstTab(selectedId)) setIsEditModalOpen(false);
+      setContextMenu(null);
+      fetchGroups();
+      void fetchInstances().then(shown => {
+         if (!shown) return;
+         setStatuses(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => shown.includes(id))));
+         const selected = selectedIdRef.current;
+         if (!selected || shown.includes(selected)) return;
+         setIsEditModalOpen(false);
+         setSelectedId(window.matchMedia(PHONE).matches ? null : shown[0] ?? null);
+      });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [can]);
 
    // Real-time Status & Progress Bar Polling in Editing View
    useEffect(() => {
@@ -3662,17 +3729,19 @@ export default function App() {
       });
       source.onmessage = (e) => {
          const chunk = e.data as string;
-         const { text, dropped } = appendConsole(consoleTextRef.current[id] || "", chunk);
+         const { text, dropped } = appendConsole(own(consoleTextRef.current, id) || "", chunk);
          consoleTextRef.current[id] = text;
          setServerLogs(prev => ({ ...prev, [id]: text }));
          // Lines that fell off the top move Clear's cut-off point back with them
-         if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (prev[id] || 0) - dropped) }));
+         if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (own(prev, id) || 0) - dropped) }));
          if (commandsReadyIn(chunk)) setCommandsReady(prev => ({ ...prev, [id]: true }));
       };
       source.onerror = () => {
          setIsLogsLoading(false);
          // Refused for good. If that's because this login ended, any other call shows the login screen (#327).
          if (source.readyState === EventSource.CLOSED) fetch("/api/instances").catch(() => {});
+         // Or because the user may not see the console anymore (#64)
+         if (source.readyState === EventSource.CLOSED) recheckAccess();
       };
       return () => source.close();
    }, [consoleVisible, selectedId, consoleStreamKey]);
@@ -3815,6 +3884,7 @@ export default function App() {
 
    const selectedInstance = instances.find(i => i.id === selectedId);
    const selectedStatus = selectedId ? statuses[selectedId] : null;
+   const rollbackNeedsStop = !!selectedStatus?.is_running && !can(selectedId, "control");
    const savedVersion = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.["VERSION"] || "" : "", [originalConfig]) || selectedStatus?.version || "";
    const modsChangedNotice = selectedId && selectedStatus?.mods_changed && (
       <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
@@ -3824,12 +3894,12 @@ export default function App() {
                ? "Restart to apply your changes. The server is still running with the mods and plugins it started with."
                : modText`Restart to apply mod changes. The server is still running with the mods it started with.`}
          </span>
-         <button
+         {can(selectedId, "control") && <button
             onClick={() => handleRestart(selectedId)}
             className="px-2.5 py-1 rounded border border-warn/40 font-bold hover:bg-warn/10 transition-colors"
          >
             Restart
-         </button>
+         </button>}
          <button
             onClick={() => handleDismissModsChanged(selectedId)}
             className="px-2.5 py-1 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-colors"
@@ -3856,11 +3926,11 @@ export default function App() {
    // Merge server logs with output from console commands. Each line is tagged
    // so Simplified mode can always keep what the user ran and its response.
    const getMergedLogLines = (id: string) => {
-      const base = serverLogs[id] || "";
-      const offset = clearedLogsOffset[id] || 0;
+      const base = own(serverLogs, id) || "";
+      const offset = own(clearedLogsOffset, id) || 0;
       const baseLogs = base.length >= offset ? base.slice(offset) : "";
       const merged = baseLogs.split('\n').map(text => ({ text, fromCommand: false }));
-      (manualLogs[id] || []).forEach(entry => {
+      (own(manualLogs, id) || []).forEach(entry => {
          if (!entry.content) return;
          const added = entry.content.split('\n').map(text => ({ text, fromCommand: true }));
          let anchorIdx = -1;
@@ -3961,6 +4031,11 @@ export default function App() {
    }, [editsServer, isEditModalOpen, selectedId]);
    useEffect(() => {
       if (editsServer && selectedId && editTab === "users") fetchInstanceUsers(selectedId);
+   }, [editsServer, selectedId, editTab]);
+   // Nobody clicked it open if it's instead of a tab this user can't use
+   useEffect(() => {
+      if (editsServer && selectedId && editTab === "files" && openFolderRef.current?.id !== selectedId) fetchFileList(selectedId);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
    }, [editsServer, selectedId, editTab]);
    useEffect(() => {
       if (embeddedEditor && !EMBEDDED_TABS.includes(editTab)) setEditTab("logs");
@@ -4124,7 +4199,7 @@ export default function App() {
                   <img src="/logo.png" className="w-8 h-8 rounded" alt="Isopod Logo" />
                   <span className="hidden @min-[600px]:inline text-xl font-bold tracking-tight text-strong">Isopod</span>
                </div>
-               <button
+               {isAdmin && <button
                   title="Add Instance"
                   aria-label="Add Instance"
                   onClick={openAddInstance}
@@ -4133,8 +4208,8 @@ export default function App() {
                >
                   <Plus className="w-4 h-4 text-ok" />
                   <span className="hidden @min-[960px]:inline">Add Instance</span>
-               </button>
-               <button
+               </button>}
+               {isAdmin && <button
                   title="All Files"
                   aria-label="All Files"
                   onClick={() => {
@@ -4147,7 +4222,7 @@ export default function App() {
                >
                   <Folder className="w-4 h-4 text-warn" />
                   <span className="hidden @min-[960px]:inline">All Files</span>
-               </button>
+               </button>}
                <button
                   title="Settings"
                   aria-label="Settings"
@@ -4230,7 +4305,7 @@ export default function App() {
                      );
                   })}
                   {/* The side panel has it on wider screens */}
-                  <button
+                  {hasMenu(selectedInstance.id) && <button
                      type="button"
                      onClick={(e) => openServerMenuBelow(e, selectedInstance.id)}
                      title="Actions"
@@ -4239,7 +4314,7 @@ export default function App() {
                      className="not-phone:hidden sticky right-0 ml-auto shrink-0 p-2 rounded bg-control text-body"
                   >
                      <MoreVertical className="w-4 h-4" />
-                  </button>
+                  </button>}
                </nav>
                <div ref={setEditorSlot} className="flex-1 min-w-0 min-h-0" />
             </main>
@@ -4276,8 +4351,8 @@ export default function App() {
                   <div data-tour="server-list" className="flex flex-col items-center justify-center h-full text-faint">
                      <div className="mb-4"><IsopodLogo /></div>
                      <p className="font-bold text-body">No servers yet</p>
-                     <p className="text-sm text-muted mt-1 mb-4">Create a server or import a world to get started.</p>
-                     <button onClick={openAddInstance} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Add Instance</button>
+                     <p className="text-sm text-muted mt-1 mb-4">{isAdmin ? "Create a server or import a world to get started." : "An admin of this Isopod hasn't given you access to a server yet."}</p>
+                     {isAdmin && <button onClick={openAddInstance} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Add Instance</button>}
                   </div>
                ) : (
                   <div data-tour="server-list" className="space-y-8">
@@ -4295,7 +4370,7 @@ export default function App() {
                               crashed={connectionLost ? 0 : members.filter(inst => { const crash = statuses[inst.id]?.crash; return showsCrash(crash) && crash.state !== "isopod"; }).length}
                               collapsed={collapsedGroups.isCollapsed(groupName)}
                               onToggle={() => collapsedGroups.toggle(groupName)}
-                              actions={!ungrouped && (
+                              actions={isAdmin && !ungrouped && (
                                  <>
                                     <button
                                        onClick={() => handleRenameGroup(groupName)}
@@ -4327,15 +4402,15 @@ export default function App() {
                                     players={playerLists[inst.id]}
                                     onSelect={(e) => { if (!batchBusy && picked.click(e, inst.id)) return; setSelectedId(inst.id); }}
                                     onContextMenu={(e) => handleContextMenu(e, inst.id)}
-                                    onOpenMenu={(e) => openServerMenuBelow(e, inst.id)}
+                                    onOpenMenu={hasMenu(inst.id) ? (e) => openServerMenuBelow(e, inst.id) : undefined}
                                     menuOpen={contextMenu?.instanceId === inst.id}
                                  />
                               ))}
                            </ServerGroup>
                         );
                      })}
-                     {(picked.ids.length > 1 || batchBusy) && (
-                        <BatchBar count={picked.ids.length} busy={batchBusy} onAction={runBatch} onClear={picked.clear} />
+                     {(picked.ids.length > 1 || batchBusy) && batchActions.length > 0 && (
+                        <BatchBar allowed={batchActions} count={picked.ids.length} busy={batchBusy} onAction={runBatch} onClear={picked.clear} />
                      )}
                   </div>
                )}
@@ -4348,7 +4423,7 @@ export default function App() {
             {selectedInstance ? (
                <>
                   <div className="p-6 flex flex-col items-center border-b border-line relative group">
-                     <button
+                     {hasMenu(selectedInstance.id) && <button
                         type="button"
                         onClick={(e) => openServerMenuBelow(e, selectedInstance.id)}
                         title="More actions"
@@ -4358,7 +4433,7 @@ export default function App() {
                         className="absolute top-4 left-4 p-1 rounded-full bg-panel border border-line text-muted hover:text-strong hover:bg-hover transition phone:p-2.5 shadow-lg"
                      >
                         <MoreVertical className="w-3.5 h-3.5" />
-                     </button>
+                     </button>}
                      <button
                         onClick={() => selectServer(null)}
                         title="Close"
@@ -4369,12 +4444,13 @@ export default function App() {
                      <button
                         type="button"
                         aria-label="Change icon"
+                        disabled={!can(selectedInstance.id, "configure")}
                         onClick={() => {
                            setPendingIconId(selectedInstance.id);
                            iconInputRef.current?.click();
                         }}
-                        className="w-24 h-24 bg-bar rounded-lg shadow-inner flex flex-col items-center justify-center mb-4 relative cursor-pointer group/icon overflow-hidden border border-line-strong hover:border-info transition-all duration-300"
-                        title="Click to change icon"
+                        className="w-24 h-24 bg-bar rounded-lg shadow-inner flex flex-col items-center justify-center mb-4 relative cursor-pointer disabled:cursor-default group/icon overflow-hidden border border-line-strong enabled:hover:border-info transition-all duration-300"
+                        title={can(selectedInstance.id, "configure") ? "Click to change icon" : undefined}
                      >
                         {selectedInstance.icon_url ? (
                            <img
@@ -4387,9 +4463,9 @@ export default function App() {
                         )}
 
                         {/* Premium hover overlay */}
-                        <div className="absolute inset-0 bg-black/60 opacity-0 group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
+                        {can(selectedInstance.id, "configure") && <div className="absolute inset-0 bg-black/60 opacity-0 group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 flex items-center justify-center transition-opacity duration-300">
                            <Pencil className="w-6 h-6 text-on-solid drop-shadow-md animate-in zoom-in-50 duration-200" />
-                        </div>
+                        </div>}
 
                         {selectedStatus?.is_running && (
                            <span className="absolute top-2 right-2 flex h-3 w-3 z-10">
@@ -4445,7 +4521,7 @@ export default function App() {
                                  <HelpButton topic="crash" iconClassName="w-3.5 h-3.5" />
                               </div>
                               <div className="flex gap-1.5">
-                                 {selectedStatus.crash.state !== "isopod" && <button
+                                 {can(selectedInstance.id, "console") && selectedStatus.crash.state !== "isopod" && <button
                                     type="button"
                                     onClick={openCrashReport}
                                     className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-xs"
@@ -4453,19 +4529,19 @@ export default function App() {
                                     <FileText className="w-3.5 h-3.5" />
                                     View Crash Report
                                  </button>}
-                                 <button
+                                 {can(selectedInstance.id, "console") && <button
                                     type="button"
                                     onClick={() => handleDismissCrash(selectedInstance.id)}
                                     className="px-2 py-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all text-xs"
                                  >
                                     Dismiss
-                                 </button>
+                                 </button>}
                               </div>
                            </div>
                         </div>
                      )}
 
-                     {!connectionLost && selectedStatus?.pending_snapshot && (
+                     {!connectionLost && can(selectedInstance.id, "backups") && selectedStatus?.pending_snapshot && (
                         <div role="region" aria-label="Previous state" className="w-full mt-3 px-4">
                            <div className="w-full bg-info/5 border border-info/30 p-3 rounded flex flex-col gap-2">
                               <div className="flex items-start gap-2 text-xs text-info">
@@ -4476,11 +4552,14 @@ export default function App() {
                                  </span>
                                  <HelpButton topic="snapshot" iconClassName="w-3.5 h-3.5" />
                               </div>
+                              {rollbackNeedsStop && <p id="rollback-needs-stop" className="text-xs text-muted">The server has to be stopped first, and you don't have permission to do that.</p>}
                               <div className="flex gap-1.5">
                                  <button
                                     type="button"
                                     onClick={() => handleRestoreSnapshot(selectedInstance.id, selectedStatus.pending_snapshot!)}
-                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-info/10 hover:bg-info/20 border border-info/30 text-info transition-all font-bold text-xs"
+                                    disabled={rollbackNeedsStop}
+                                    aria-describedby={rollbackNeedsStop ? "rollback-needs-stop" : undefined}
+                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-info/10 hover:bg-info/20 border border-info/30 text-info transition-all font-bold text-xs disabled:opacity-50 disabled:pointer-events-none"
                                  >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     Restore previous state
@@ -4498,7 +4577,7 @@ export default function App() {
                         </div>
                      )}
 
-                     {!connectionLost && selectedStatus?.modpack_update && (
+                     {!connectionLost && can(selectedInstance.id, "configure") && selectedStatus?.modpack_update && (
                         <div role="region" aria-label="Modpack update" className="w-full mt-3 px-4">
                            <div className="w-full bg-ok/5 border border-ok/30 p-3 rounded flex flex-col gap-2">
                               <div className="flex items-start gap-2 text-xs text-ok">
@@ -4531,7 +4610,8 @@ export default function App() {
                            instanceId={selectedInstance.id}
                            list={playerLists[selectedInstance.id]}
                            onChanged={() => fetchPlayers(selectedInstance.id)}
-                           readOnly={isBedrockType(selectedStatus.type)}
+                           readOnly={isBedrockType(selectedStatus.type) || !can(selectedInstance.id, "console")}
+                           showOperators={can(selectedInstance.id, "console")}
                            showAlert={showAlert}
                            showConfirm={showConfirm}
                            showPrompt={showPrompt}
@@ -4540,8 +4620,8 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-4 flex flex-col gap-1.5 flex-1 shrink-0">
-                     {selectedStatus?.is_running ? (
+                  {hasMenu(selectedInstance.id) && <div className="p-4 flex flex-col gap-1.5 flex-1 shrink-0">
+                     {!can(selectedInstance.id, "control") ? null : selectedStatus?.is_running ? (
                         <div data-tour="server-power" className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">
                               <button
@@ -4581,16 +4661,16 @@ export default function App() {
                         </button>
                      )}
 
-                     <div className="h-px bg-control my-2"></div>
+                     {firstTab(selectedInstance.id) && <div className="h-px bg-control my-2"></div>}
 
-                     <button
+                     {firstTab(selectedInstance.id) && <button
                         onClick={() => openEditModal()}
                         data-tour="server-edit"
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Edit className="w-4 h-4" /> Edit
-                     </button>
-                     <button
+                     </button>}
+                     {can(selectedInstance.id, "files") && <button
                         onClick={() => {
                            setIsGlobalBrowser(false);
                            setIsEditModalOpen(true);
@@ -4600,31 +4680,31 @@ export default function App() {
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Folder className="w-4 h-4" /> Files
-                     </button>
-                     <button
+                     </button>}
+                     {isAdmin && <button
                         onClick={() => handleExport(selectedInstance.id)}
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
                         <Share className="w-4 h-4 text-info" /> Export
-                     </button>
-                     <div className="h-px bg-control my-2"></div>
-                     <button
+                     </button>}
+                     {isAdmin && <div className="h-px bg-control my-2"></div>}
+                     {isAdmin && <button
                         onClick={() => setDeleteTarget(selectedInstance.id)}
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-danger/15 text-danger transition-colors"
                      >
                         <Trash2 className="w-4 h-4" /> Delete
-                     </button>
-                  </div>
+                     </button>}
+                  </div>}
 
-                  <div className="mt-auto p-4 bg-raised border-t border-line space-y-3">
-                     {addressInfo && <ServerAddresses variant="lines" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={setLanAddress} />}
+                  <div className={`p-4 bg-raised border-line space-y-3 ${hasMenu(selectedInstance.id) ? "mt-auto border-t" : "border-b"}`}>
+                     {addressInfo && <ServerAddresses variant="lines" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={isAdmin ? setLanAddress : undefined} />}
                      <div className="flex items-center justify-between text-[11px]">
                         <span className="text-faint uppercase font-bold tracking-wider">Version</span>
                         <span className="text-accent-text font-mono font-bold bg-accent-line/10 px-2 py-0.5 rounded border border-accent-line/20">
                            {selectedStatus?.version || "Unknown"}
                         </span>
                      </div>
-                     {isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && (
+                     {can(selectedInstance.id, "configure") && isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && (
                         <button
                            onClick={openVersionUpdate}
                            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-ok/10 text-ok border border-ok/20 hover:bg-ok/20 transition-colors"
@@ -5537,7 +5617,7 @@ export default function App() {
                            { tab: "files", label: "Files", Icon: Folder },
                            { tab: "properties", label: "Server Settings", Icon: Settings },
                            { tab: "backups", label: "Backups", Icon: Archive },
-                        ].map(({ tab, label, Icon }) => (
+                        ].filter(({ tab }) => tabOpen(selectedId, tab)).map(({ tab, label, Icon }) => (
                            <button
                               key={tab}
                               role="tab"
@@ -5625,23 +5705,23 @@ export default function App() {
                         <div className="modal-nav flex flex-col gap-1.5 min-h-0 overflow-y-auto">
                            {/* All Files isn't about a server */}
                            {!isGlobalBrowser && (<>
-                           <button
+                           {tabOpen(selectedId, "logs") && <button
                               onClick={() => setEditTab("logs")}
                               aria-current={editTab === "logs" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Terminal className="w-4 h-4" />
                               Console
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "version") && <button
                               onClick={() => setEditTab("version")}
                               aria-current={editTab === "version" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "version" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Database className="w-4 h-4" />
                               Versions
-                           </button>
-                           {!editingBedrock && (
+                           </button>}
+                           {!editingBedrock && tabOpen(selectedId, "loader") && (
                            <button
                               onClick={() => setEditTab("loader")}
                               aria-current={editTab === "loader" ? "page" : undefined}
@@ -5652,7 +5732,7 @@ export default function App() {
                            </button>
                            )}
                            </>)}
-                           <button
+                           {(isGlobalBrowser || tabOpen(selectedId, "files")) && <button
                               onClick={() => {
                                  setEditTab("files");
                                  fetchFileList(isGlobalBrowser ? null : (selectedInstance?.id || null));
@@ -5662,57 +5742,57 @@ export default function App() {
                            >
                               <Folder className="w-4 h-4" />
                               Files
-                           </button>
+                           </button>}
                            {!isGlobalBrowser && (<>
-                           <button
+                           {tabOpen(selectedId, "world") && <button
                               onClick={() => setEditTab("world")}
                               aria-current={editTab === "world" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "world" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Globe className="w-4 h-4" />
                               World
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "properties") && <button
                               onClick={() => setEditTab("properties")}
                               aria-current={editTab === "properties" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
                               Server Settings
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "backups") && <button
                               onClick={() => setEditTab("backups")}
                               aria-current={editTab === "backups" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "backups" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Archive className="w-4 h-4" />
                               Backups
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "schedules") && <button
                               onClick={() => setEditTab("schedules")}
                               aria-current={editTab === "schedules" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "schedules" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <CalendarClock className="w-4 h-4" />
                               Schedules
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "notifications") && <button
                               onClick={() => setEditTab("notifications")}
                               aria-current={editTab === "notifications" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "notifications" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <BellRing className="w-4 h-4" />
                               Notifications
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "mods") && <button
                               onClick={() => setEditTab("mods")}
                               aria-current={editTab === "mods" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Box className="w-4 h-4" />
                               {editingBedrock ? "Add-ons" : modText`Mods`}
-                           </button>
-                           {!!config.environment?.["MODRINTH_MODPACK"] && (
+                           </button>}
+                           {!!config.environment?.["MODRINTH_MODPACK"] && tabOpen(selectedId, "modpack") && (
                            <button
                               onClick={() => setEditTab("modpack")}
                               aria-current={editTab === "modpack" ? "page" : undefined}
@@ -5722,23 +5802,23 @@ export default function App() {
                               Modpack
                            </button>
                            )}
-                           <button
+                           {tabOpen(selectedId, "resource-pack") && <button
                               onClick={() => setEditTab("resource-pack")}
                               aria-current={editTab === "resource-pack" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "resource-pack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Layers className="w-4 h-4" />
                               Resource Packs
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "config") && <button
                               onClick={() => setEditTab("config")}
                               aria-current={editTab === "config" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "config" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
                               Configuration
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "users") && <button
                               onClick={() => {
                                  if (editTab === "users") fetchInstanceUsers(selectedInstance?.id || "");
                                  setEditTab("users");
@@ -5749,15 +5829,15 @@ export default function App() {
                            >
                               <Users className="w-4 h-4" />
                               User Management
-                           </button>
-                           <button
+                           </button>}
+                           {tabOpen(selectedId, "notes") && <button
                               onClick={() => setEditTab("notes")}
                               aria-current={editTab === "notes" ? "page" : undefined}
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "notes" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <NotebookPen className="w-4 h-4" />
                               Notes
-                           </button>
+                           </button>}
                            </>)}
                         </div>
 
@@ -5768,7 +5848,7 @@ export default function App() {
                               </div>
                            )}
                            {!isGlobalBrowser && <ServerPropertyErrorSummary errors={editPropertyErrors} className="mb-1" />}
-                           {!isGlobalBrowser && (
+                           {!isGlobalBrowser && can(selectedId, "configure") && (
                               <button
                                  onClick={handleSaveConfig}
                                  disabled={isSaving || editPropertiesInvalid || !configChanged}
@@ -6806,6 +6886,7 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
+                              canDownload={can(selectedId, "files")}
                               failure={selectedStatus?.backup_failure}
                               disk={diskSpace?.disks.find(d => d.name === "backups") || diskSpace?.disks[0]}
                               onBackedUp={() => fetchStatus(selectedId)}
@@ -6832,6 +6913,7 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
+                              canRestart={can(selectedId, "control")}
                               showToast={toastFor(selectedId)}
                               showAlert={showAlert}
                               onUpdated={(result) => handleModpackUpdated(selectedId, result)}
@@ -8787,12 +8869,12 @@ export default function App() {
                                     <span className="text-soft">{version}</span>
                                  </div>
 
-                                 {addressInfo && <ServerAddresses variant="pills" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={setLanAddress} />}
+                                 {addressInfo && <ServerAddresses variant="pills" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={isAdmin ? setLanAddress : undefined} />}
                               </div>
 
                               {/* Right: Quick Action Controls */}
                               <div className="flex flex-wrap justify-end items-center gap-2 ml-auto whitespace-nowrap">
-                                 {editTab !== "logs" && (
+                                 {editTab !== "logs" && tabOpen(selectedInstance.id, "logs") && (
                                     <button
                                        onClick={() => setEditTab("logs")}
                                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-hover text-soft hover:text-strong font-semibold text-xs border border-line transition-all"
@@ -8803,7 +8885,7 @@ export default function App() {
                                     </button>
                                  )}
 
-                                 {!isRunning ? (
+                                 {!can(selectedInstance.id, "control") ? null : !isRunning ? (
                                     <button
                                        onClick={(e) => handleStart(selectedInstance.id, e)}
                                        className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-ok-solid hover:bg-ok-solid-hover text-on-solid font-bold text-xs shadow-md shadow-ok/20 transition-all"
@@ -9003,7 +9085,7 @@ export default function App() {
                         </div>
                         <div>
                            <h2 id="settings-title" className="text-xl font-bold text-strong">Application Settings</h2>
-                           <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5 phone:hidden">Global Configuration & Defaults</p>
+                           {isAdmin && <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5 phone:hidden">Global Configuration & Defaults</p>}
                         </div>
                      </div>
                      <div className="flex items-center gap-2">
@@ -9021,12 +9103,12 @@ export default function App() {
                   <div className="flex-1 flex phone:flex-col overflow-hidden">
                      {/* Sidebar */}
                      <div data-testid="settings-tabs" className="modal-nav w-56 max-lg:w-44 bg-panel border-r border-line p-3 flex flex-col gap-1.5">
-                        <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-2">Preferences</h5>
+                        {isAdmin && <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-2">Preferences</h5>}
                         {[
                            { id: "general", name: "General", icon: Monitor },
                            { id: "language", name: "Language", icon: Languages },
                            { id: "appearance", name: "Appearance", icon: Moon }
-                        ].map((tab) => (
+                        ].filter(() => isAdmin).map((tab) => (
                            <button
                               key={tab.id}
                               aria-current={settingsTab === tab.id ? "page" : undefined}
@@ -9038,18 +9120,19 @@ export default function App() {
                            </button>
                         ))}
 
-                        <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-4">System</h5>
+                        {isAdmin && <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-4">System</h5>}
                         {[
                            { id: "defaults", name: "Server Defaults", icon: Database },
                            { id: "updates", name: "Updates", icon: RefreshCw },
                            { id: "curseforge", name: "CurseForge", icon: Flame },
                            { id: "notifications", name: "Notifications", icon: BellRing },
-                           { id: "account", name: "Account", icon: Users },
+                           { id: "account", name: "Account", icon: CircleUser },
+                           { id: "users", name: "Users", icon: Users },
                            { id: "api", name: "API Tokens", icon: KeyRound },
                            { id: "deleted", name: "Deleted Servers", icon: Trash2 },
                            { id: "diagnostics", name: "Diagnostics", icon: Activity },
                            { id: "advanced", name: "Advanced", icon: Shield }
-                        ].map((tab) => (
+                        ].filter(tab => isAdmin || tab.id === "account").map((tab) => (
                            <button
                               key={tab.id}
                               aria-current={settingsTab === tab.id ? "page" : undefined}
@@ -9409,6 +9492,7 @@ export default function App() {
                         )}
 
                         {settingsTab === "account" && <AccountSettings />}
+                        {settingsTab === "users" && <UsersPanel confirm={showConfirm} servers={instances} />}
                         {settingsTab === "api" && <ApiTokens confirm={showConfirm} />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
                         {settingsTab === "notifications" && <DiscordSettings confirm={showConfirm} />}
@@ -9563,7 +9647,7 @@ export default function App() {
                         >
                            {globalSettingsDirty ? "Discard Changes" : "Close"}
                         </button>
-                        <button
+                        {isAdmin && <button
                            onClick={handleSaveGlobalSettings}
                            disabled={isSavingGlobal || !globalSettingsDirty}
                            className={`px-8 py-2.5 rounded-lg flex items-center gap-2 font-bold transition-all shadow-xl text-sm ${!globalSettingsDirty
@@ -9573,7 +9657,7 @@ export default function App() {
                         >
                            {isSavingGlobal ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                            Save Settings
-                        </button>
+                        </button>}
                      </div>
                   </div>
                </DialogPanel>
@@ -9650,7 +9734,7 @@ export default function App() {
                </button>
             </Menu>
          )}
-         {batchMenu && <BatchMenu count={picked.ids.length} {...batchMenu} onAction={runBatch} onClose={() => setBatchMenu(null)} />}
+         {batchMenu && <BatchMenu allowed={batchActions} count={picked.ids.length} {...batchMenu} onAction={runBatch} onClose={() => setBatchMenu(null)} />}
          {contextMenu && (
             <Menu
                key={contextMenu.instanceId}
@@ -9664,14 +9748,14 @@ export default function App() {
                   {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
                </div>
 
-               <button
+               {isAdmin && <button
                   role="menuitem"
                   onClick={() => { handleRename(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Pencil className="w-4 h-4" /> Rename
-               </button>
-               <button
+               </button>}
+               {can(contextMenu.instanceId, "configure") && <button
                   role="menuitem"
                   onClick={(e) => {
                      e.stopPropagation();
@@ -9682,8 +9766,8 @@ export default function App() {
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Image className="w-4 h-4 text-info" /> Change Icon
-               </button>
-               {!consoleLayout && instances.length > 1 && (
+               </button>}
+               {!consoleLayout && canPick && (
                   <button
                      role="menuitem"
                      onClick={() => {
@@ -9698,9 +9782,9 @@ export default function App() {
                   </button>
                )}
 
-               <div className="h-px bg-control-strong my-1"></div>
+               {can(contextMenu.instanceId, "control") && (can(contextMenu.instanceId, "configure") || (!consoleLayout && canPick)) && <div className="h-px bg-control-strong my-1"></div>}
 
-               {(() => {
+               {can(contextMenu.instanceId, "control") && (() => {
                   const isRunning = statuses[contextMenu.instanceId]?.is_running;
                   return (
                      <>
@@ -9758,23 +9842,23 @@ export default function App() {
                   );
                })()}
 
-               <div className="h-px bg-control-strong my-1"></div>
+               {can(contextMenu.instanceId, "control") && firstTab(contextMenu.instanceId) && <div className="h-px bg-control-strong my-1"></div>}
 
-               <button
+               {firstTab(contextMenu.instanceId) && <button
                   role="menuitem"
                   onClick={async () => { if (await selectServer(contextMenu.instanceId)) openEditModal(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <List className="w-4 h-4" /> Edit...
-               </button>
-               <button
+               </button>}
+               {isAdmin && <button
                   role="menuitem"
                   onClick={() => { handleChangeGroup(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Tag className="w-4 h-4 text-info" /> Change Group...
-               </button>
-               <button
+               </button>}
+               {can(contextMenu.instanceId, "files") && <button
                   role="menuitem"
                   onClick={async () => {
                      setContextMenu(null);
@@ -9787,8 +9871,8 @@ export default function App() {
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Folder className="w-4 h-4" /> Files
-               </button>
-               <button
+               </button>}
+               {isAdmin && <button
                   role="menuitem"
                   onClick={() => { handleExport(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center justify-between px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
@@ -9797,21 +9881,21 @@ export default function App() {
                      <Share className="w-4 h-4" /> Export...
                   </div>
                   <ChevronRight className="w-3.5 h-3.5 opacity-50" />
-               </button>
-               <button
+               </button>}
+               {isAdmin && <button
                   role="menuitem"
                   onClick={() => { handleDuplicate(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <Copy className="w-4 h-4" /> Duplicate
-               </button>
-               <button
+               </button>}
+               {isAdmin && <button
                   role="menuitem"
                   onClick={() => { setDeleteTarget(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-danger hover:bg-danger-solid-hover hover:text-on-solid transition-colors text-left"
                >
                   <Trash2 className="w-4 h-4" /> Delete
-               </button>
+               </button>}
             </Menu>
          )}
          {dialog && (

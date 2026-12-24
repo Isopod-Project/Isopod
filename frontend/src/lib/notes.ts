@@ -103,19 +103,27 @@ export class NotesSaver {
 }
 
 // Notes that are open, or couldn't be saved when their tab was closed. Those are still there when it's opened again.
-const kept = new Map<string, NotesSaver>();
+let kept = new Map<string, NotesSaver>();
+// A tab that's closed and opened again gets the same notes, so that an answer that comes late can't replace newer ones
+let loading = new Map<string, Promise<NotesSaver>>();
+const users = new Map<string, { kept: typeof kept; loading: typeof loading }>();
+
+/** Call it when someone logs in. Others who use this window after them don't get their unsaved notes, and they get them back. */
+export function notesOf(username: string) {
+   if (!users.has(username)) users.set(username, { kept: new Map(), loading: new Map() });
+   ({ kept, loading } = users.get(username)!);
+}
 
 window.addEventListener("beforeunload", e => {
-   for (const saver of kept.values()) {
-      if (!saver.unsaved) continue;
-      // Leaving the page can end a request, so the browser asks
-      void saver.save();
-      e.preventDefault();
+   for (const { kept: theirs } of users.values()) {
+      for (const saver of theirs.values()) {
+         if (!saver.unsaved) continue;
+         // Leaving the page can end a request, so the browser asks
+         if (theirs === kept) void saver.save();
+         e.preventDefault();
+      }
    }
 });
-
-// A tab that's closed and opened again gets the same notes, so that an answer that comes late can't replace newer ones
-const loading = new Map<string, Promise<NotesSaver>>();
 
 export async function openNotes(id: string): Promise<NotesSaver> {
    const saver = kept.get(id);
@@ -123,11 +131,12 @@ export async function openNotes(id: string): Promise<NotesSaver> {
       void saver.save(); // What was wrong can be over
       return saver;
    }
+   const mine = { kept, loading };
    const load = loading.get(id) ?? request(notesUrl(id)).then(({ text, revision }) => {
       const opened = new NotesSaver(id, text, revision);
-      if (loading.get(id) === load) kept.set(id, opened);
+      if (mine.loading.get(id) === load) mine.kept.set(id, opened);
       return opened;
-   }).finally(() => { if (loading.get(id) === load) loading.delete(id); });
+   }).finally(() => { if (mine.loading.get(id) === load) mine.loading.delete(id); });
    loading.set(id, load);
    return load;
 }

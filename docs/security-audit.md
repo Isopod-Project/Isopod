@@ -142,7 +142,7 @@ These are by design for now and are tracked separately:
 
 Cross-origin access is off by default: there are no CORS headers unless `ISOPOD_CORS_ORIGINS` lists extra origins, and state-changing requests and WebSocket upgrades from a foreign `Origin` get `403` (`backend/security.py`, #144). This doesn't stop DNS rebinding, where the attacker's page and the API share an origin; the login covers that, since the attacker's origin never gets the session cookie.
 
-Every `/api` route and WebSocket needs a session from the dashboard login (`backend/auth.py`, #143). The password is stored as an argon2 hash.
+Every `/api` route and WebSocket needs a session from the dashboard login (`backend/auth.py`, #143). Passwords are stored as argon2 hashes. Users who aren't admins only reach what `MEMBER_ROUTES` in `backend/access.py` lists, with the permission it names, and only the `data` folder of a server's files (#64).
 
 ### CurseForge alert investigation (#149)
 

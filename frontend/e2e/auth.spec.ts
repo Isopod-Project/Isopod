@@ -4,7 +4,7 @@ import { test, expect } from "./fixtures"
 // which screen it shows for each /api/auth/status answer, and what it sends.
 
 const LOGGED_OUT = { setup_required: false, authenticated: false, username: null }
-const LOGGED_IN = { setup_required: false, authenticated: true, username: "admin" }
+const LOGGED_IN = { setup_required: false, authenticated: true, username: "admin", role: "admin", access: {} }
 
 // 401s are logged by the browser as failed resources; these tests cause them on purpose.
 const UNAUTHORIZED = /status of 401/

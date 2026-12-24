@@ -17,7 +17,7 @@ class UpdateTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         patches = [
             mock.patch.object(main, "SERVERS_DIR", self.tmp.name),
-            mock.patch.object(main.auth_store, "username_for", return_value="admin"),
+            mock.patch.object(main.auth_store, "user_for", return_value=main.access.ISOPOD),
         ]
         for p in patches:
             p.start()

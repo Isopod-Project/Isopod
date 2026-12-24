@@ -8,7 +8,8 @@ interface ServerAddressesProps {
    variant: "lines" | "pills";
    copiedId: string | null;
    onCopy: (text: string, id: string) => void;
-   onSetLan: () => void;
+   /** Not for users who can't change settings */
+   onSetLan?: () => void;
 }
 
 const UNAVAILABLE = "Isopod couldn't look up your public address. It tries again after 5 minutes.";
@@ -30,6 +31,7 @@ export function ServerAddresses({ info, variant, copiedId, onCopy, onSetLan }: S
          )}
          {serverAddresses(info).map(({ id, label: name, address, hint }) => {
             const key = `${variant}-${id}`;
+            if (id === "lan" && !address && !onSetLan) return null;
             if (id === "lan" && !address) return (
                <button key={id} type="button" onClick={onSetLan} title="Isopod can't tell this computer's address on your network. Enter it in Settings."
                   className={`${box} transition ${lines ? "hover:bg-hover" : "hover:bg-hover-soft hover:border-line-strong"}`}>

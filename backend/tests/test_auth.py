@@ -119,7 +119,7 @@ class AuthTests(AuthTestCase):
         self.assertEqual(fresh.post("/api/auth/logout").status_code, 200)
         self.assertEqual(fresh.get("/api/instances").status_code, 401)
         # The old token is revoked server-side, not just cleared from the browser
-        self.assertIsNone(self.store.username_for(token))
+        self.assertIsNone(self.store.user_for(token))
 
     def test_wrong_password_is_rejected_and_rate_limited(self):
         self.setup_admin()
@@ -695,7 +695,7 @@ class AuthHardeningTests(unittest.TestCase):
             self.assertEqual(res.status_code, 400)
 
         # Overlong session cookie fails closed without error
-        self.assertIsNone(self.store.username_for("x" * (auth.MAX_TOKEN_LENGTH + 1)))
+        self.assertIsNone(self.store.user_for("x" * (auth.MAX_TOKEN_LENGTH + 1)))
 
     def test_overlong_setup_inputs_rejected_before_hashing(self):
         code = self.store.setup_code()
@@ -742,7 +742,7 @@ class AuthHardeningTests(unittest.TestCase):
             t.start()
             self.assertTrue(entered.wait(timeout=2), "login never entered verify")
             # Session validation and authenticated HTTP calls must not block on the in-flight login
-            self.assertEqual(self.store.username_for(session_token), "admin")
+            self.assertEqual(self.store.user_for(session_token).username, "admin")
             self.assertEqual(self.client.get("/api/instances").status_code, 200)
             release.set()
             t.join(timeout=5)
@@ -792,7 +792,7 @@ class AuthHardeningTests(unittest.TestCase):
 
             # Known browser is not starved by anonymous verification slots
             token, _ = self.login_admin("10.0.0.50", device=known_device)
-            self.assertEqual(self.store.username_for(token), "admin")
+            self.assertEqual(self.store.user_for(token).username, "admin")
 
             release.set()
             for t in threads:
@@ -801,7 +801,7 @@ class AuthHardeningTests(unittest.TestCase):
         self.assertEqual(outcomes, [401, 401])
         # Slots are returned cleanly after blocked verifications finish
         token2, _ = self.login_admin("10.0.0.99")
-        self.assertEqual(self.store.username_for(token2), "admin")
+        self.assertEqual(self.store.user_for(token2).username, "admin")
 
     def test_in_flight_attempts_count_toward_per_client_rate_limit(self):
         self.setup_admin()
@@ -873,8 +873,8 @@ class AuthHardeningTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 200)
             new_token = response.cookies[auth.SESSION_COOKIE]
-            self.assertEqual(self.store.username_for(new_token), "admin")
-            self.assertIsNone(self.store.username_for(admin_token))
+            self.assertEqual(self.store.user_for(new_token).username, "admin")
+            self.assertIsNone(self.store.user_for(admin_token))
 
             login_release.set()
             t.join(timeout=5)
@@ -916,7 +916,7 @@ class AuthHardeningTests(unittest.TestCase):
         self.assertEqual(outcome, [401])
         # Old password still works; new password was never committed
         token, _ = self.login_admin("10.0.0.3")
-        self.assertEqual(self.store.username_for(token), "admin")
+        self.assertEqual(self.store.user_for(token).username, "admin")
 
     def test_concurrent_password_changes_allow_only_one_winner(self):
         self.setup_admin()
@@ -958,11 +958,11 @@ class AuthHardeningTests(unittest.TestCase):
         winner = [r for r in results if r[0] == 200][0]
         loser = [r for r in results if r[0] == 401][0]
         self.assertEqual(len(issued_sessions), 1)
-        self.assertEqual(self.store.username_for(issued_sessions[0]), "admin")
-        self.assertIsNone(self.store.username_for(t1))
-        self.assertIsNone(self.store.username_for(t2))
+        self.assertEqual(self.store.user_for(issued_sessions[0]).username, "admin")
+        self.assertIsNone(self.store.user_for(t1))
+        self.assertIsNone(self.store.user_for(t2))
         tok, _ = self.store.login(ADMIN["username"], winner[1], "10.0.0.12")
-        self.assertEqual(self.store.username_for(tok), "admin")
+        self.assertEqual(self.store.user_for(tok).username, "admin")
         with self.assertRaises(auth.HTTPException) as ctx:
             self.store.login(ADMIN["username"], loser[1], "10.0.0.13")
         self.assertEqual(ctx.exception.status_code, 401)
@@ -1000,7 +1000,7 @@ class AuthHardeningTests(unittest.TestCase):
 
             # Known browser still logs in cleanly despite full failure table & locked overflow bucket
             token, _ = self.login_admin("192.0.2.250", device=known_device)
-            self.assertEqual(self.store.username_for(token), "admin")
+            self.assertEqual(self.store.user_for(token).username, "admin")
 
             # Known browser failures keep per-device tracking without exceeding max_failed_clients
             with self.assertRaises(auth.HTTPException) as ctx:
@@ -1011,7 +1011,7 @@ class AuthHardeningTests(unittest.TestCase):
         # Once the failure window expires, expired entries and overflow state are pruned
         with mock.patch("backend.auth.time.time", return_value=base_time + auth.FAILED_LOGIN_WINDOW + 1):
             token, _ = self.login_admin("192.0.2.0")
-            self.assertEqual(self.store.username_for(token), "admin")
+            self.assertEqual(self.store.user_for(token).username, "admin")
             self.assertEqual(self.store._failed, {})
             self.assertEqual(self.store._overflow_failed, [])
 
@@ -1089,7 +1089,7 @@ class AuthHardeningTests(unittest.TestCase):
         self.assertEqual(sorted(r[0] for r in outcomes), [200, 200])
         # Both minted sessions must be valid and the stored hash updated once
         for _, tok, _ in outcomes:
-            self.assertEqual(self.store.username_for(tok), "admin")
+            self.assertEqual(self.store.user_for(tok).username, "admin")
         with open(self.path, encoding="utf-8") as f:
             new_hash = json.load(f)["password_hash"]
         self.assertNotEqual(new_hash, old_hash)
@@ -1130,7 +1130,7 @@ class AuthHardeningTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 200)
             new_token = response.cookies[auth.SESSION_COOKIE]
-            self.assertEqual(self.store.username_for(new_token), "admin")
+            self.assertEqual(self.store.user_for(new_token).username, "admin")
 
             login_release.set()
             t.join(timeout=5)

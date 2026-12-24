@@ -27,6 +27,8 @@ interface OnlinePlayersProps extends PlayerDialogs {
    onChanged: () => void;
    /** Names only, no actions: they're RCON commands, and Bedrock has no RCON. */
    readOnly?: boolean;
+   /** Whether the user may see who's an operator. The list of them comes with the console permission (#64). */
+   showOperators?: boolean;
 }
 
 const isOnline = (list: PlayerList | undefined, name: string) =>
@@ -43,7 +45,7 @@ export function PlayerCount({ list }: { list: PlayerList | undefined }) {
 }
 
 /** Online players for the side panel, each with kick/ban/op/whitelist/message/teleport actions unless `readOnly`. */
-export function OnlinePlayers({ instanceId, list, onChanged, readOnly, ...dialogs }: OnlinePlayersProps) {
+export function OnlinePlayers({ instanceId, list, onChanged, readOnly, showOperators = true, ...dialogs }: OnlinePlayersProps) {
    const [expanded, setExpanded] = useState<string | null>(null);
    // Op and whitelist state lives in User Management, not in the `list` output
    const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -57,8 +59,8 @@ export function OnlinePlayers({ instanceId, list, onChanged, readOnly, ...dialog
 
    // The parent keys this component by instance, so switching servers starts fresh
    useEffect(() => {
-      fetchUsers();
-   }, [fetchUsers]);
+      if (showOperators) fetchUsers();
+   }, [fetchUsers, showOperators]);
 
    const actions = usePlayerActions(instanceId, dialogs, (action) => {
       if (["op", "deop", "whitelist_add", "whitelist_remove"].includes(action)) fetchUsers();
