@@ -72,7 +72,8 @@ def is_client_only_mod(filename: str) -> bool:
         "lambdynamiclights", "bobby", "distanthorizons", "fancymenu", "konkrete",
         "controlling", "searchables", "customskinloader", "fabrishot", "perspectivemod",
         "chunkfade", "shulboxtooltip", "itemphysics", "ambience", "visuality",
-        "skinlayers", "3dskinlayers", "wavesurfer", "legendarytooltips"
+        "skinlayers", "3dskinlayers", "wavesurfer", "legendarytooltips",
+        "optifine", "previewoptifine", "optifabric"
     ]
 
     # Puzzle itself, not Puzzles Lib, which server mods need (#394)

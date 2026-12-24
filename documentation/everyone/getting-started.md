@@ -284,7 +284,7 @@ Use the Compose file from your install. On Linux with the original Docker-in-Doc
 - **MOTD and icon**: In **Edit → Server Settings** on a Java server, select part of the MOTD and pick a color or style. The preview shows the server as Minecraft's server list does, apart from the game's own font. The MOTD has at most two lines. Custom colors only work on Paper, Purpur, Spigot and Folia from 1.16 on, so other servers don't offer them. **Change Icon** takes a picture, lets you crop it if it isn't square, and saves it as the server's 64×64 `server-icon.png`. **Remove Icon** goes back to Minecraft's default. A new MOTD or icon shows after the server's next start.
 - **Last Activity**: The side panel shows when a server last ran: **Now** while it runs, **Never** for a new, copied or imported server that hasn't been started here. Changing settings doesn't change it.
 - **Uptime and players**: Under it are **Running For** (since the last start), **Total Uptime** (every run added up, also across restarts and updates of Isopod) and **Most Players** (the most online at once). Isopod counts from the version that added this, so a server from before starts at its current run. Time spent asleep counts as running. Players are checked about every 30 seconds, so someone who leaves sooner can be missed. A copied or imported server starts from zero.
-- **Names**: A server is called exactly what you type, up to 100 characters. Its folder and ID are made from the letters and numbers in it: `McDonald's SMP (1.21)` is in `mcdonald-s-smp-1-21`. Servers from before Isopod kept the typed name show one made from the folder, such as `Smp`, until you rename them. When you import, leave the name empty to keep the one in the export, or the file's name for a world.
+- **Names**: A server is called exactly what you type, up to 100 characters. Its folder and ID are made from the letters and numbers in it: `McDonald's SMP (1.21)` is in `mcdonald-s-smp-1-21`. Servers from before Isopod kept the typed name show one made from the folder, such as `Smp`, until you rename them. When you import, leave the name empty to keep the one in the export or launcher instance, or the file's name for a world.
 - **Several servers at once**: `Ctrl + Click` servers on the dashboard (`Cmd` on a Mac), `Shift + Click` for everything in between, or `Ctrl + A` for all of them. **⋮ → Select** does the same without a mouse. With two or more selected, a bar below them has **Start**, **Stop**, **Restart**, **Move to Group...** and **Delete...**, and so has the right-click menu of a selected server. Servers an action doesn't apply to are skipped, and one that fails doesn't stop the rest; a message says which. `Esc` or a click next to the servers clears the selection. Servers in a collapsed group are never included.
 - **Rename**: Click **⋮** on a server, or right-click it, and choose **Rename**. Stop the server first, because its name decides which container belongs to it. The message in the server list changes along, unless you wrote your own.
 - **Live Console**: Watch a server's output live from the moment it starts, including setup, mod downloads and world loading. Scroll up to read and the console stops following; **Jump to latest** takes you back. The command box opens as soon as the server accepts commands and shows **Server starting** until then.
@@ -542,6 +542,17 @@ Good to know:
 - If the server is busy, for example with an export, a schedule waits up to 5 minutes for it. It never interrupts a backup, an export or a start.
 - Schedules only work while Isopod is running. One that is more than 5 minutes late is skipped until its next time, so a nightly restart never comes in the middle of the day.
 - Duplicated and imported servers keep their schedules, but turned off.
+
+## 📥 Importing
+**Add Instance → Import** makes a server from a `.zip`:
+- **An Isopod server export** keeps its settings, worlds, mods and configs.
+- **A Prism Launcher or MultiMC instance.** In the launcher, right-click the instance, choose **Export**, and as a zip, not as a modpack for Modrinth or CurseForge. Keep its `mods` and `config` folders ticked, and `saves` for its worlds.
+  - The server gets the instance's name, icon, Minecraft version and mod loader, its mods and configs, and folders such as `kubejs` and `defaultconfigs`. Resource packs, shaders, screenshots, logs and the game's own settings aren't imported.
+  - Mods that only work in the game, such as Sodium, Iris and OptiFine, are turned off, unless another mod needs them. Isopod can miss one. If the server crashes because of a mod, turn it off in the **Mods** tab.
+  - The server uses the world played last, under the name `world`. If there are several, the **World** tab has the others.
+  - The RAM is chosen by the number of mods. Change it under **Edit → Configuration**.
+  - Players need the same mods in their game, so they can keep using the instance.
+- **A singleplayer world**: the folder with its `level.dat`.
 
 ## 🌍 Worlds and Datapacks
 The **World** tab in a server's **Edit** window lists the worlds in its folder, with their size, Minecraft version and when they were last saved. **In use** marks the one the server plays.

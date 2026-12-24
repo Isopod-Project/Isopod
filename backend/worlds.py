@@ -37,6 +37,10 @@ WORLD_NAME_RE = re.compile(r"\w[\w .-]{0,62}")
 # What servers keep in their data folder, whether or not it's there yet
 RESERVED_NAMES = {"mods", "plugins", "config", "logs", "libraries", "versions", "cache", "crash-reports", "worlds", "world_templates",
                   "datapacks", "resource_packs", "behavior_packs", "defaultconfigs", "kubejs"}
+# Files there. A folder with such a name would keep the server from starting.
+SERVER_FILES = {"server.properties", "eula.txt", "ops.json", "whitelist.json", "banned-players.json", "banned-ips.json", "usercache.json",
+                "bukkit.yml", "spigot.yml", "commands.yml", "help.yml", "permissions.yml", "server-icon.png", "run.sh", "run.bat",
+                "user_jvm_args.txt"}
 
 
 class WorldError(ValueError):
@@ -238,8 +242,8 @@ def check_new_name(data_dir: str, name: str, is_bedrock: bool) -> str:
         raise WorldError("The name can't be a path.")
     taken = [path]
     if not is_bedrock:
-        if name.lower() in RESERVED_NAMES:
-            raise WorldError(f"The server uses the folder {name} for something else. Choose another name.")
+        if name.lower() in RESERVED_NAMES | SERVER_FILES:
+            raise WorldError(f"The server uses the name {name} for something else. Choose another name.")
         for *_, ending in DIMENSIONS.values():
             if name.lower().endswith(ending):
                 raise WorldError(f"Some servers keep a dimension in a folder that ends with {ending}. Choose another name.")
