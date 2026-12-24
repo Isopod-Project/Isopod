@@ -145,10 +145,13 @@ _ONE_SERVER: Dict[Tuple[str, ...], List[Tuple[str, str]]] = {
         ("GET", "/backups"),
         ("POST", "/backups"),
         ("PUT", "/backups/settings"),
-        ("GET", "/backups/[^/]+"),
         ("DELETE", "/backups/[^/]+"),
         ("POST", "/backups/[^/]+/restore"),
         ("DELETE", "/snapshots/pending"),
+    ],
+    # The archives have more than the world: a snapshot has the Compose file and server.properties, with their secrets
+    ("backups", "files"): [
+        ("GET", "/backups/[^/]+"),
     ],
     # The report's "undo the last change" restores a snapshot
     ("backups", "console"): [

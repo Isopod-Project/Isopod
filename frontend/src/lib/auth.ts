@@ -15,10 +15,13 @@ export type AuthContextValue = {
    logout: () => Promise<void>;
 };
 
+/** Only what's really in there: a server can have an ID such as "constructor", which every object has. */
+export const accessTo = (access: Access, server: string): Permission[] | undefined => Object.hasOwn(access, server) ? access[server] : undefined;
+
 /** The same rules as User.permissions in backend/access.py. */
 export function mayUse(role: Role, access: Access, server: string | null | undefined, needed: Permission[]): boolean {
    if (role === "admin") return true;
-   const granted = server ? access[server] ?? access[ALL_SERVERS] : undefined;
+   const granted = server ? accessTo(access, server) ?? accessTo(access, ALL_SERVERS) : undefined;
    return !!granted && (role === "operator" || !needed.length) && needed.every(p => granted.includes(p));
 }
 

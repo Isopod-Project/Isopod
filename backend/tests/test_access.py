@@ -106,6 +106,13 @@ class RouteTests(unittest.TestCase):
             if method != "GET" and not path.startswith("/api/auth/"):
                 self.assertFalse(access.allowed(kim, method, filled(path)), path)
 
+    def test_a_download_needs_files_too(self):
+        # A snapshot has the Compose file and server.properties in it
+        request = ("GET", "/api/instances/alpha/backups/snapshot-1.zip")
+        self.assertFalse(access.allowed(user(alpha=["backups"]), *request))
+        self.assertFalse(access.allowed(user(alpha=["files"]), *request))
+        self.assertTrue(access.allowed(user(alpha=["backups", "files"]), *request))
+
     def test_schedules_need_all_they_can_do(self):
         request = ("POST", "/api/instances/alpha/schedules")
         self.assertFalse(access.allowed(user(alpha=["control"]), *request))
@@ -339,6 +346,26 @@ class ServerTests(unittest.TestCase):
         self.assertIn("backupsPath", self.client.get("/api/settings").json())
         names = {item["name"] for item in self.client.get(self.base + "/files").json()["items"]}
         self.assertIn("docker-compose.yml", names)
+
+    def test_the_memory_check_only_leaves_out_their_own_server(self):
+        self.user = user(alpha=["configure"], beta=["control"])
+        with mock.patch.object(main, "get_docker_client", return_value=mock.Mock()), \
+                mock.patch.object(main.resource_usage, "running_instances", return_value={}):
+            def check(**params):
+                return self.client.get("/api/system/memory-check", params=params).status_code
+            self.assertEqual([check(), check(instance_id="alpha"), check(instance_id="beta"), check(instance_id="gamma")], [200, 200, 403, 403])
+            self.user = access.ISOPOD
+            self.assertEqual(check(instance_id="beta"), 200)
+
+    def test_a_modpack_update_restarts_only_for_who_may_restart(self):
+        def update(restart):
+            return self.client.post(self.base + "/modpack/update", json={"version_id": "x", "restart": restart}).status_code
+        self.user = user(alpha=["configure"])
+        with mock.patch.object(main, "modpack_env", return_value=({}, {})), \
+                mock.patch.object(main.modpacks, "load_target", side_effect=main.modpacks.ModpackError("reached", 418)):
+            self.assertEqual([update(True), update(False)], [403, 418])
+            self.user = user(alpha=["configure", "control"])
+            self.assertEqual(update(True), 418)
 
     def test_files_stay_in_the_data_folder(self):
         os.symlink("..", os.path.join(self.tmp, "alpha", "data", "up"))

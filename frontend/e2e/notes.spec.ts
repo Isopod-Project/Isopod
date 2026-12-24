@@ -270,6 +270,40 @@ test("after logging in again, the dashboard says which notes aren't saved", asyn
   expect(server.text).toBe("draft")
 })
 
+test("the next user doesn't get someone else's unsaved notes", async ({ page, errors }) => {
+  errors.expect(/401/)
+  const server = await mockNotes(page, "old")
+  let username = "admin"
+  await page.route("**/api/auth/status", (route) => route.fulfill({ json: { setup_required: false, authenticated: true, username, role: "admin", access: {} } }))
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: { username } }))
+  const logIn = async () => {
+    await page.getByLabel("Username").fill(username)
+    await page.getByLabel("Password", { exact: true }).fill("correct horse battery")
+    await page.keyboard.press("Enter")
+  }
+  await start(page)
+  await page.getByRole("button", { name: "Write" }).click()
+  Object.assign(server, { broken: true, status: 401 })
+  await box(page).fill("draft")
+  await page.getByLabel("Username").waitFor()
+  server.broken = false
+  username = "kim"
+  await logIn()
+  await page.getByRole("main").getByText("Alpha Server").click()
+  await openNotes(page)
+  await expect(page.getByTestId("notes-preview")).toContainText("old")
+  await expect(page.getByText("aren't saved")).toHaveCount(0)
+  expect(server.text).toBe("old")
+  // Whoever wrote them still has them
+  await page.getByRole("dialog").getByTitle("Close").click()
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await page.getByTestId("settings-tabs").getByRole("button", { name: "Account" }).click()
+  await page.getByRole("button", { name: "Log out", exact: true }).click()
+  username = "admin"
+  await logIn()
+  await expect(page.getByText("Your last changes to the notes of alpha aren't saved.")).toBeVisible()
+})
+
 test("a wide table scrolls by itself on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 })
   await mockNotes(page, "| Date | Changed by whom | Modification | Description | Reference |\n|-|-|-|-|-|\n| 2026-12-20 | Administrator | Lithium | Performance | Changelog |")

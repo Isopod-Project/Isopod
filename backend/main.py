@@ -617,6 +617,9 @@ def read_instance_disk_use(instance_id: str) -> dict:
 def check_server_memory(memory: Optional[str] = None, instance_id: Optional[str] = None):
     if memory is not None and not MEMORY_RE.fullmatch(memory.strip()):
         raise HTTPException(status_code=422, detail="Use a memory size such as 4G or 3072M.")
+    # Leaving out a server shows how much memory it has
+    if instance_id and "configure" not in (access.current_user().permissions(instance_id) or ()):
+        raise HTTPException(status_code=403, detail=auth.NOT_ALLOWED)
     client = get_docker_client()
     if not client:
         raise HTTPException(status_code=503, detail="Docker client not initialized")
@@ -5968,6 +5971,8 @@ async def get_modpack_status(instance_id: str, force: bool = False):
 
 @app.post("/api/instances/{instance_id}/modpack/update")
 async def update_modpack(instance_id: str, req: ModpackUpdateRequest):
+    if req.restart and "control" not in (access.current_user().permissions(instance_id) or ()):
+        raise HTTPException(status_code=403, detail=auth.NOT_ALLOWED)
     path = get_instance_path(instance_id)
     env, modpack = modpack_env(path)
     version_id = url_segment(req.version_id, "modpack version")

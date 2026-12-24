@@ -208,8 +208,8 @@ Others can get their own login, with only what you allow them.
    - **Start and stop**: start, stop, restart and force kill.
    - **Console and players**: read the console, run any command, and manage Minecraft operators, the whitelist and bans.
    - **Files**: view, download, edit, upload and delete everything in the server's `data` folder. Isopod's own files next to it stay out of reach.
-   - **Backups**: make, download, restore and delete them. Restoring one while the server runs also needs **Start and stop**.
-   - **Settings and mods**: the version, loader, settings, mods, icon, notes and notifications.
+   - **Backups**: make, restore and delete them. Downloading one also needs **Files**, because it can have the server's passwords in it. Restoring one while the server runs also needs **Start and stop**.
+   - **Settings and mods**: the version, loader, settings, mods, icon, notes and notifications. Restarting the server to apply them also needs **Start and stop**.
 
    Schedules need both **Start and stop** and **Console and players**, because they can do both.
 3. Click **Create Invite Link** and send the link privately. Whoever opens it first chooses the password. It works once, for 7 days, and Isopod shows it only this once. It starts with the address you're using yourself, so replace that part if they reach Isopod at another one, for example over a VPN.

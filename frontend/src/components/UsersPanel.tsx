@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Copy, RefreshCw, UserPlus, Users } from "lucide-react";
-import { ALL_SERVERS, inviteLink, type Access, type Permission, type Role } from "../lib/auth";
+import { accessTo, ALL_SERVERS, inviteLink, type Access, type Permission, type Role } from "../lib/auth";
 import { COPY_FAILED, copyText } from "../lib/clipboard";
 import type { ShowConfirm } from "../lib/dialogs";
 import { request, RequestError } from "../lib/request";
@@ -23,7 +23,7 @@ const PERMISSIONS: { id: Permission; label: string; hint: string }[] = [
    { id: "control", label: "Start and stop", hint: "Start, stop, restart and force kill." },
    { id: "console", label: "Console and players", hint: "Read the console, run any command, and manage operators, the whitelist and bans." },
    { id: "files", label: "Files", hint: "View, download, edit, upload and delete everything in the server's data folder." },
-   { id: "backups", label: "Backups", hint: "Make, download, restore and delete backups." },
+   { id: "backups", label: "Backups", hint: "Make, restore and delete backups. With Files, also download them." },
    { id: "configure", label: "Settings and mods", hint: "Change the version, settings, mods, icon, notes and notifications." },
 ];
 const DEFAULT_PERMISSIONS: Permission[] = ["control", "console"];
@@ -105,11 +105,11 @@ function GrantFields({ grant, servers, onChange }: { grant: Grant; servers: Serv
                      {[...servers, ...gone].map(server => (
                         <li key={server.id} className="space-y-3">
                            <label className="flex items-start gap-3 cursor-pointer">
-                              <input type="checkbox" className={check} checked={server.id in access}
+                              <input type="checkbox" className={check} checked={!!accessTo(access, server.id)}
                                  onChange={e => set(e.target.checked ? { ...access, [server.id]: last.current } : without(server.id))} />
                               <span className="text-sm break-words min-w-0">{server.name}</span>
                            </label>
-                           {role === "operator" && access[server.id] && (
+                           {role === "operator" && accessTo(access, server.id) && (
                               <div className="ml-7 pb-2"><PermissionChoice label={`What they can do on ${server.name}`} granted={access[server.id]} onChange={granted => set({ ...access, [server.id]: granted })} /></div>
                            )}
                         </li>

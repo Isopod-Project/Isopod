@@ -42,6 +42,7 @@ const DEFAULT_SETTINGS: BackupSettings = { enabled: false, on_start: false, inte
 interface BackupsPanelProps {
    instanceId: string;
    isRunning: boolean;
+   canDownload: boolean;
    // From the server's status, which is polled. The tab reloads when it changes.
    failure?: BackupFailure | null;
    // The disk the backups are on
@@ -130,7 +131,7 @@ function CountInput({ id, min, value, className, onSave }: { id: string; min: nu
    );
 }
 
-export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, onBackedUp, showAlert, showConfirm, showToast }: BackupsPanelProps) {
+export function BackupsPanel({ modText, instanceId, isRunning, canDownload, failure, disk, onBackedUp, showAlert, showConfirm, showToast }: BackupsPanelProps) {
    const [settings, setSettings] = useState<BackupSettings>(DEFAULT_SETTINGS);
    const [backups, setBackups] = useState<BackupItem[]>([]);
    const [snapshots, setSnapshots] = useState<BackupItem[]>([]);
@@ -285,14 +286,14 @@ export function BackupsPanel({ modText, instanceId, isRunning, failure, disk, on
             <div className="text-[11px] text-faint truncate" title={b.name}>{b.name} · {formatSize(b.size)}</div>
          </div>
          <div className="flex items-center gap-1.5 shrink-0">
-            <a
+            {canDownload && <a
                href={`/api/instances/${instanceId}/backups/${encodeURIComponent(b.name)}`}
                download
                className="p-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all"
                title={isSnapshot ? "Download snapshot" : "Download backup"}
             >
                <Download className="w-3.5 h-3.5" />
-            </a>
+            </a>}
             <button
                type="button"
                onClick={() => restoreBackup(b.name, isSnapshot)}

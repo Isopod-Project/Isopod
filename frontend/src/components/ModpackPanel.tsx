@@ -39,6 +39,7 @@ export interface ModpackUpdateResult {
 interface ModpackPanelProps {
    instanceId: string;
    isRunning: boolean;
+   canRestart: boolean;
    showAlert: ShowAlert;
    showToast: ShowToast;
    onUpdated: (result: ModpackUpdateResult) => void;
@@ -81,10 +82,11 @@ function VersionTypeTag({ type }: { type: string }) {
    return <span className={`text-[11px] font-bold uppercase tracking-wider border rounded px-1.5 py-px ${color}`}>{type}</span>;
 }
 
-function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel, onConfirm }: {
+function ConfirmUpdateDialog({ target, current, isRunning, canRestart, isUpdating, onCancel, onConfirm }: {
    target: ModpackVersion;
    current: ModpackVersion | null;
    isRunning: boolean;
+   canRestart: boolean;
    isUpdating: boolean;
    onCancel: () => void;
    onConfirm: (options: { backup: boolean; restart: boolean }) => void;
@@ -122,7 +124,8 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
                      <span className="block text-xs text-faint">Saves the worlds, mods, config, and server settings, so you can roll back from the side panel or the Backups tab.</span>
                   </span>
                </label>
-               {isRunning && (
+               {isRunning && !canRestart && <p className="text-xs text-faint">The new version installs the next time the server starts. You don't have permission to restart it.</p>}
+               {isRunning && canRestart && (
                   <label className="flex items-start gap-2 cursor-pointer">
                      <input type="checkbox" checked={restart} onChange={(e) => setRestart(e.target.checked)} disabled={isUpdating} className="mt-0.5" />
                      <span>
@@ -137,7 +140,7 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
                   Cancel
                </button>
                <button
-                  onClick={() => onConfirm({ backup, restart: isRunning && restart })}
+                  onClick={() => onConfirm({ backup, restart: isRunning && canRestart && restart })}
                   disabled={isUpdating}
                   className="flex items-center gap-2 px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs transition-all disabled:opacity-60"
                >
@@ -150,7 +153,7 @@ function ConfirmUpdateDialog({ target, current, isRunning, isUpdating, onCancel,
    );
 }
 
-export function ModpackPanel({ instanceId, isRunning, showAlert, showToast, onUpdated }: ModpackPanelProps) {
+export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, showToast, onUpdated }: ModpackPanelProps) {
    const [status, setStatus] = useState<ModpackStatus | null>(null);
    const [error, setError] = useState<string | null>(null);
    const [isLoading, setIsLoading] = useState(true);
@@ -344,6 +347,7 @@ export function ModpackPanel({ instanceId, isRunning, showAlert, showToast, onUp
                target={target}
                current={current}
                isRunning={isRunning}
+               canRestart={canRestart}
                isUpdating={isUpdating}
                onCancel={() => setTarget(null)}
                onConfirm={applyUpdate}

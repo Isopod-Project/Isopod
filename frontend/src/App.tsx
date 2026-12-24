@@ -43,7 +43,7 @@ import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
 import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { NotesPanel } from "./components/NotesPanel";
-import { moveNotes, unsavedNotes } from "./lib/notes";
+import { moveNotes, notesOf, unsavedNotes } from "./lib/notes";
 import { ModUpdatesDialog } from "./components/ModUpdatesDialog";
 import { updateKey, useModUpdates, withModUpdates, type UpdateJob } from "./components/useModUpdates";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
@@ -240,8 +240,11 @@ function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean })
    </p>;
 }
 
+/** What's kept for a server. Its ID can be "constructor", which every object already has. */
+const own = <T,>(kept: Record<string, T>, id: string): T | undefined => Object.hasOwn(kept, id) ? kept[id] : undefined;
+
 export default function App() {
-   const { isAdmin, can } = useAuth();
+   const { username, isAdmin, can } = useAuth();
    const tabOpen = (id: string | null | undefined, tab: string) => can(id, ...(TAB_PERMISSIONS[tab] ?? ["configure"]));
    const firstTab = (id: string | null | undefined) => FIRST_TABS.find(tab => tabOpen(id, tab));
    const [instances, setInstances] = useState<Instance[]>([]);
@@ -798,11 +801,13 @@ export default function App() {
    };
 
    const fetchInstances = async () => {
+      let shown: string[] | null = null;
       try {
          const res = await fetch("/api/instances");
          if (!res.ok) throw new Error("Backend error");
          const data = await res.json();
          setInstances(data as Instance[]);
+         shown = data.map((inst: Instance) => inst.id);
 
          // Auto select the first instance if none is selected
          // On a phone the panel covers the list, so that waits for a tap
@@ -822,6 +827,7 @@ export default function App() {
       } finally {
          setLoading(false);
       }
+      return shown;
    };
 
    // Last known statuses can't be trusted while the backend is unreachable
@@ -1937,7 +1943,9 @@ export default function App() {
       let proceed = false;
       let shouldRestartAfter = false;
 
-      if (isRunning) {
+      if (isRunning && !can(selectedId, "control")) {
+         proceed = await showConfirm("Save the changes? They apply the next time the server starts. You don't have permission to restart it.", "Save Configuration", { confirmLabel: "Save" });
+      } else if (isRunning) {
          const confirmed = await showConfirm("Apply changes and restart the server now?", "Apply Configuration", { confirmLabel: "Save and restart" });
          if (confirmed) {
             proceed = true;
@@ -3041,11 +3049,11 @@ export default function App() {
       setCommandDraft("");
 
       const appendToConsole = (content: string) => {
-         const lines = (serverLogs[id] || "").split('\n').filter(Boolean);
+         const lines = (own(serverLogs, id) || "").split('\n').filter(Boolean);
          const lastLine = lines[lines.length - 1] || "";
          setManualLogs(prev => ({
             ...prev,
-            [id]: [...(prev[id] || []), { anchor: lastLine, content }]
+            [id]: [...(own(prev, id) || []), { anchor: lastLine, content }]
          }));
       };
 
@@ -3605,6 +3613,7 @@ export default function App() {
 
    // After logging in again: what closed the notes was the session ending, so nobody could say so then
    useEffect(() => {
+      notesOf(username ?? "");
       const ids = unsavedNotes();
       if (ids.length) void showAlert(`Your last changes to the notes of ${ids.join(", ")} aren't saved. Open the Notes tab there to save them.`, "Notes Not Saved");
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3644,7 +3653,33 @@ export default function App() {
          if (isAdmin) void fetchDiskSpace();
       }, 5000);
       return () => clearInterval(interval);
-   }, [instances, globalSettings.autoRefresh]);
+   }, [instances, globalSettings.autoRefresh, isAdmin]);
+
+   // An admin changed what this user may do (`can` is a new one then). What's gone mustn't stay on screen.
+   const canBefore = useRef(can);
+   useEffect(() => {
+      if (canBefore.current === can) return;
+      canBefore.current = can;
+      if (!isAdmin) {
+         setIsAddModalOpen(false);
+         setSettingsTab("account");
+         if (isGlobalBrowser) {
+            setIsGlobalBrowser(false);
+            setIsEditModalOpen(false);
+         }
+      }
+      setContextMenu(null);
+      fetchGroups();
+      void fetchInstances().then(shown => {
+         if (!shown) return;
+         setStatuses(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => shown.includes(id))));
+         const selected = selectedIdRef.current;
+         if (!selected || shown.includes(selected)) return;
+         setIsEditModalOpen(false);
+         setSelectedId(window.matchMedia(PHONE).matches ? null : shown[0] ?? null);
+      });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [can]);
 
    // Real-time Status & Progress Bar Polling in Editing View
    useEffect(() => {
@@ -3692,11 +3727,11 @@ export default function App() {
       });
       source.onmessage = (e) => {
          const chunk = e.data as string;
-         const { text, dropped } = appendConsole(consoleTextRef.current[id] || "", chunk);
+         const { text, dropped } = appendConsole(own(consoleTextRef.current, id) || "", chunk);
          consoleTextRef.current[id] = text;
          setServerLogs(prev => ({ ...prev, [id]: text }));
          // Lines that fell off the top move Clear's cut-off point back with them
-         if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (prev[id] || 0) - dropped) }));
+         if (dropped) setClearedLogsOffset(prev => ({ ...prev, [id]: Math.max(0, (own(prev, id) || 0) - dropped) }));
          if (commandsReadyIn(chunk)) setCommandsReady(prev => ({ ...prev, [id]: true }));
       };
       source.onerror = () => {
@@ -3847,6 +3882,7 @@ export default function App() {
 
    const selectedInstance = instances.find(i => i.id === selectedId);
    const selectedStatus = selectedId ? statuses[selectedId] : null;
+   const rollbackNeedsStop = !!selectedStatus?.is_running && !can(selectedId, "control");
    const savedVersion = useMemo<string>(() => originalConfig ? JSON.parse(originalConfig).environment?.["VERSION"] || "" : "", [originalConfig]) || selectedStatus?.version || "";
    const modsChangedNotice = selectedId && selectedStatus?.mods_changed && (
       <div role="status" className="mx-3 mt-3 px-3 py-2 bg-warn/10 border border-warn/30 rounded flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-warn" data-testid="mods-changed">
@@ -3888,11 +3924,11 @@ export default function App() {
    // Merge server logs with output from console commands. Each line is tagged
    // so Simplified mode can always keep what the user ran and its response.
    const getMergedLogLines = (id: string) => {
-      const base = serverLogs[id] || "";
-      const offset = clearedLogsOffset[id] || 0;
+      const base = own(serverLogs, id) || "";
+      const offset = own(clearedLogsOffset, id) || 0;
       const baseLogs = base.length >= offset ? base.slice(offset) : "";
       const merged = baseLogs.split('\n').map(text => ({ text, fromCommand: false }));
-      (manualLogs[id] || []).forEach(entry => {
+      (own(manualLogs, id) || []).forEach(entry => {
          if (!entry.content) return;
          const added = entry.content.split('\n').map(text => ({ text, fromCommand: true }));
          let anchorIdx = -1;
@@ -4514,11 +4550,14 @@ export default function App() {
                                  </span>
                                  <HelpButton topic="snapshot" iconClassName="w-3.5 h-3.5" />
                               </div>
+                              {rollbackNeedsStop && <p id="rollback-needs-stop" className="text-xs text-muted">The server has to be stopped first, and you don't have permission to do that.</p>}
                               <div className="flex gap-1.5">
                                  <button
                                     type="button"
                                     onClick={() => handleRestoreSnapshot(selectedInstance.id, selectedStatus.pending_snapshot!)}
-                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-info/10 hover:bg-info/20 border border-info/30 text-info transition-all font-bold text-xs"
+                                    disabled={rollbackNeedsStop}
+                                    aria-describedby={rollbackNeedsStop ? "rollback-needs-stop" : undefined}
+                                    className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-info/10 hover:bg-info/20 border border-info/30 text-info transition-all font-bold text-xs disabled:opacity-50 disabled:pointer-events-none"
                                  >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     Restore previous state
@@ -6845,6 +6884,7 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
+                              canDownload={can(selectedId, "files")}
                               failure={selectedStatus?.backup_failure}
                               disk={diskSpace?.disks.find(d => d.name === "backups") || diskSpace?.disks[0]}
                               onBackedUp={() => fetchStatus(selectedId)}
@@ -6871,6 +6911,7 @@ export default function App() {
                               key={selectedId}
                               instanceId={selectedId}
                               isRunning={!!selectedStatus?.is_running}
+                              canRestart={can(selectedId, "control")}
                               showToast={toastFor(selectedId)}
                               showAlert={showAlert}
                               onUpdated={(result) => handleModpackUpdated(selectedId, result)}

@@ -122,6 +122,57 @@ test.describe("What the dashboard shows", () => {
     await expect(page.getByText("You don't have permission to do this.")).toBeVisible()
     await expect(panel(page).getByRole("button", { name: "Start" })).toHaveCount(0)
   })
+
+  test("a server that's taken away goes, and nothing asks for it anymore", async ({ page, errors }) => {
+    errors.expect(FORBIDDEN)
+    await as(page, "operator", { alpha: ["files"], beta: ["control"] })
+    await page.goto("/")
+    await panel(page).getByRole("button", { name: "Edit", exact: true }).click()
+    await page.getByRole("dialog", { name: "Editing: Alpha Server" }).waitFor()
+    const asked = await as(page, "operator", { beta: ["control"] })
+    let refused = 0
+    await page.route("**/api/instances/alpha/**", (route) => { refused++; return route.fulfill({ status: 403, json: { detail: "No" } }) })
+    // The open window asks for the status every few seconds
+    await expect(panel(page).getByRole("heading", { name: "Beta Server" })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page.getByText("Alpha Server")).toHaveCount(0)
+    expect(asked).toContain("GET /api/groups")
+    const before = refused
+    await page.waitForTimeout(3500)
+    expect(refused).toBe(before)
+  })
+
+  test("without Start and stop, saving doesn't restart and a rollback that must stop the server is off", async ({ page }) => {
+    await running(page, { pending_snapshot: { name: "a.zip", reason: "Before an update", created: 1 } })
+    await page.route("**/api/instances/*/config", (route) => route.fulfill({ json: { image: "itzg/minecraft-server", environment: { VERSION: "1.21.4" }, restart_policy: "always" } }))
+    const asked = await as(page, "operator", { "*": ["configure", "backups"] })
+    await page.goto("/")
+    await expect(panel(page).getByRole("button", { name: "Restore previous state" })).toBeDisabled()
+    await expect(panel(page).getByText("The server has to be stopped first")).toBeVisible()
+    await panel(page).getByRole("button", { name: "Edit", exact: true }).click()
+    const window = page.getByRole("dialog", { name: "Editing: Alpha Server" })
+    await window.locator(".modal-nav").getByRole("button", { name: "Configuration" }).click()
+    await window.getByLabel("Restart automatically").selectOption("on-failure")
+    await window.getByRole("button", { name: "Save Changes" }).click()
+    const question = page.getByRole("alertdialog")
+    await expect(question).toContainText("the next time the server starts")
+    await question.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(page.getByText("Saved. Changes apply on next launch.")).toBeVisible()
+    expect(asked).toContain("PUT /api/instances/alpha/config")
+    expect(asked.filter((r) => /\/(restart|stop)$/.test(r))).toEqual([])
+  })
+
+  test("a backup can only be downloaded with Files", async ({ page }) => {
+    const backup = { name: "world.zip", size: 1, created: 1792756800 }
+    await page.route("**/api/instances/*/backups", (route) => route.fulfill({ json: { settings: { enabled: false, interval_hours: 24, keep: 5, snapshot_keep: 3, on_start: false }, backups: [backup], snapshots: [], worlds: ["world"], location: "" } }))
+    await as(page, "operator", { alpha: ["backups"], beta: ["backups", "files"] }, "console")
+    await page.goto("/")
+    await expect(page.getByTitle("Delete backup")).toBeVisible()
+    await expect(page.getByTitle("Download backup")).toHaveCount(0)
+    await page.getByRole("main").getByText("Beta Server").click()
+    await page.getByRole("tab", { name: "Backups" }).click()
+    await expect(page.getByTitle("Download backup")).toBeVisible()
+  })
 })
 
 test.describe("Managing users", () => {
@@ -168,7 +219,18 @@ test.describe("Managing users", () => {
     expect(sent).toEqual([{ method: "POST", path: "/api/auth/users", body: { username: "kim", role: "operator", access: { beta: ["control", "files"] } } }])
     await expect(list(page).nth(1)).toContainText("The link works until")
     await page.getByRole("button", { name: "Done" }).click()
-    await expect(page.getByText("the-code")).toHaveCount(0)
+    await expect(page.getByRole("region", { name: "Invite link" })).toHaveCount(0)
+  })
+
+  test("a server can have the name of something every object has", async ({ page }) => {
+    await page.route("**/api/instances", (route) => route.fulfill({ json: [{ id: "constructor", name: "Constructor", path: "", has_compose: false, status: "Valid", group: "" }] }))
+    await open(page, [OWNER])
+    await page.getByRole("button", { name: "Invite User" }).click()
+    await page.getByRole("radio", { name: "Only these servers" }).check()
+    const box = page.getByRole("checkbox", { name: "Constructor" })
+    await expect(box).not.toBeChecked()
+    await box.check()
+    await expect(page.getByRole("group", { name: "What they can do on Constructor" }).getByRole("checkbox", { checked: true })).toHaveCount(2)
   })
 
   test("a taken name is said and what was entered stays", async ({ page, errors }) => {
