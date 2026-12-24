@@ -31,6 +31,7 @@ const HELP_TOPICS = {
    "resource-pack": "mod-management/resource-packs",
    "mod-search": "mod-management/curseforge-mods",
    config: "server-tuning",
+   "java-options": "server-tuning/java-options",
    notes: "dashboard-guide/notes",
 
    // Instance editor tabs on a Bedrock server ("bedrock-" + editTab)

@@ -14,7 +14,7 @@ export interface MemoryAdvice {
 
 const PRESETS = ["1G", "2G", "4G", "6G", "8G"];
 
-const gb = (value: string) => {
+export const memoryGb = (value: string) => {
    // Same sizes the backend accepts: a number and M or G, as in 4G or 3072M
    const m = /^\s*(\d{1,6}(?:\.\d{1,2})?)([MG])\s*$/i.exec(value || "");
    if (!m) return null;
@@ -22,7 +22,7 @@ const gb = (value: string) => {
 };
 
 export const isValidMemory = (value: string) => {
-   const size = gb(value);
+   const size = memoryGb(value);
    return size !== null && size >= 0.5;
 };
 
@@ -55,7 +55,7 @@ interface Props {
 
 /** RAM (Java heap) for a server, with presets and the backend's suggestion. */
 export default function MemoryPicker({ value, onChange, advice: rawAdvice, loading, compact, instanceId }: Props) {
-   const size = gb(value);
+   const size = memoryGb(value);
    const [result, setResult] = useState<{ value: string; instanceId?: string; message: string }>();
    const warning = result && result.value === value && result.instanceId === instanceId && result.message;
    useEffect(() => {
@@ -77,7 +77,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
    // No mods counted (a server whose pack hasn't installed yet) is nothing to suggest from;
    // the advice still carries Docker's memory for the warning below
    const advice = rawAdvice && (rawAdvice.basis === "pack" || rawAdvice.mods > 0) ? rawAdvice : null;
-   const tooLittle = advice && size !== null && size < (gb(advice.memory) ?? 0);
+   const tooLittle = advice && size !== null && size < (memoryGb(advice.memory) ?? 0);
    const hostMemory = rawAdvice?.host_memory;
    const overHost = hostMemory && size !== null && size * 1024 ** 3 > hostMemory;
    return (
