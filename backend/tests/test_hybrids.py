@@ -160,6 +160,25 @@ class SettingsTests(ServerCase):
         self.save(TYPE="YOUER", VERSION="latest")
         self.assertNotIn("MOHIST_BUILD", self.service()[1])
 
+    def test_changing_between_a_plugin_server_and_a_hybrid_keeps_files_but_not_the_other_kinds_list(self):
+        self.create("paper", "1.20.1")
+        path = os.path.join(self.folder, "srv")
+        lists = {"MODRINTH_PROJECTS": "vault,shops", "MODRINTH_DISABLED": "chat", "CURSEFORGE_FILES": "123"}
+        self.save(**lists)
+        main.record_files(path, {"vault": {"file": "Vault.jar", "mod_id": "vault", "project": "id-vault", "sha1": "x"}}, "modrinth_files")
+        answer = self.save(TYPE="MOHIST")
+        self.assertFalse(lists.keys() & self.service()[1].keys())
+        self.assertEqual(answer["corrected"], dict.fromkeys(lists))
+        self.assertEqual(main.installed_plugins(path), {"vault": {"file": "Vault.jar", "mod_id": "vault", "project": "id-vault"}})
+        self.assertEqual(main.modrinth_installed_files(path), {})
+        self.save(MODRINTH_PROJECTS="ferrite-core")
+        self.save(MOTD="Hi")
+        self.assertEqual(self.service()[1]["MODRINTH_PROJECTS"], "ferrite-core")
+        self.save(TYPE="KETTING")
+        self.assertEqual(self.service()[1]["MODRINTH_PROJECTS"], "ferrite-core")
+        self.save(TYPE="PURPUR")
+        self.assertNotIn("MODRINTH_PROJECTS", self.service()[1])
+
     def test_a_version_without_builds_is_refused_and_changes_nothing(self):
         self.create("mohist")
         before = self.service()
@@ -243,6 +262,61 @@ class PluginTests(ServerCase):
         self.assertIn("Vault has no plugin file for Mohist 1.20.1", self.refused(409, self.install, "shops"))
         self.assertEqual(self.listed(), {})
 
+    def test_a_failed_download_of_something_required_installs_nothing(self):
+        self.web.answers["cdn.modrinth.com/Vault-1.jar"] = jar("Other")
+        self.snapshot.reset_mock()
+        self.assertIn("Nothing was installed", self.refused(502, self.install, "shops"))
+        self.assertEqual(self.listed(), {})
+        self.assertEqual(main.installed_plugins(os.path.join(self.folder, "srv")), {})
+        self.snapshot.assert_not_called()
+
+    def test_another_plugin_with_the_same_file_name_is_not_replaced(self):
+        asyncio.run(main.upload_hybrid_plugin("srv", UploadFile(io.BytesIO(jar("Mine")), filename="Vault-1.jar")))
+        for name in ("Vault-1.jar", "Vault-1.jar.disabled"):
+            with self.subTest(name):
+                self.assertIn("another plugin file named Vault-1.jar", self.refused(409, self.install, "shops"))
+                self.assertEqual({n: p["name"] for n, p in self.listed().items()}, {name: self.listed()[name]["name"]})
+                with open(os.path.join(self.plugins, name), "rb") as f:
+                    self.assertEqual(f.read(), jar("Mine"))
+            if name.endswith(".jar"):
+                main.toggle_hybrid_plugin("srv", main.TogglePluginRequest(filename=name, enabled=False))
+        main.delete_hybrid_plugin("srv", main.DeletePluginRequest(filename="Vault-1.jar.disabled"))
+        self.publish("vault", "Vault", "Shops-1.jar", data=jar("Shops"))
+        self.refused(409, self.install, "shops")
+        self.assertEqual(self.listed(), {})
+
+    def test_something_required_that_is_off_is_turned_on(self):
+        self.install("vault")
+        main.toggle_hybrid_plugin("srv", main.TogglePluginRequest(filename="Vault-1.jar", enabled=False))
+        self.assertEqual(self.install("shops")["installed"], ["Shops"])
+        self.assertEqual({name: p["enabled"] for name, p in self.listed().items()}, {"Shops-1.jar": True, "Vault-1.jar": True})
+
+    def test_a_folder_swapped_for_a_link_changes_nothing_elsewhere(self):
+        self.install("vault")
+        outside = os.path.join(self.folder, "outside")
+        os.mkdir(outside)
+        with open(os.path.join(outside, "Vault-1.jar"), "w") as f:
+            f.write("another server's")
+
+        def swap(*_, **__):
+            # While Isopod takes the snapshot, after everything was checked
+            os.rename(self.plugins, self.plugins + "-old")
+            os.symlink(outside, self.plugins)
+        requests = [(main.toggle_hybrid_plugin, main.TogglePluginRequest(filename="Vault-1.jar", enabled=False)),
+                    (main.install_hybrid_plugin, main.InstallPluginRequest(project_id="shops")),
+                    (main.delete_hybrid_plugin, main.DeletePluginRequest(filename="Vault-1.jar"))]
+        for call, request in requests:
+            with self.subTest(call.__name__):
+                self.snapshot.side_effect = swap
+                result = call("srv", request)
+                if asyncio.iscoroutine(result):
+                    asyncio.run(result)
+                self.assertEqual(os.listdir(outside), ["Vault-1.jar"])
+                self.snapshot.side_effect = None
+                self.refused(403, call, "srv", request)
+                os.remove(self.plugins)
+                os.rename(self.plugins + "-old", self.plugins)
+
     def test_a_damaged_download_or_an_outside_file_name_is_refused(self):
         self.web.answers["cdn.modrinth.com/Vault-1.jar"] = jar("Other")
         self.refused(502, self.install, "vault")
@@ -290,6 +364,9 @@ class PluginTests(ServerCase):
         asyncio.run(main.upload_hybrid_plugin("srv", UploadFile(io.BytesIO(jar("Mine")), filename="mine.jar")))
         self.assertEqual(list(self.listed()), ["mine.jar"])
         self.refused(400, main.upload_hybrid_plugin, "srv", UploadFile(io.BytesIO(b"x"), filename="mine.txt"))
+        main.toggle_hybrid_plugin("srv", main.TogglePluginRequest(filename="mine.jar", enabled=False))
+        asyncio.run(main.upload_hybrid_plugin("srv", UploadFile(io.BytesIO(jar("New")), filename="mine.jar")))
+        self.assertEqual(os.listdir(self.plugins), ["mine.jar"])
 
     def test_other_servers_do_not_have_a_second_list(self):
         with open(os.path.join(self.folder, "srv", "docker-compose.yml")) as f:

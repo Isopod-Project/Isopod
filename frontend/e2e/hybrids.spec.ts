@@ -17,6 +17,7 @@ test.describe("Mohist, Youer and Ketting in Add Instance (#87)", () => {
     for (const type of ["YOUER", "KETTING", "MOHIST"]) await expect(page.getByRole("button", { name: type, exact: true })).toBeVisible()
     await page.getByRole("button", { name: "MOHIST", exact: true }).click()
     const note = page.getByRole("note")
+    await expect(note).toContainText("Forge mods and Paper, Spigot or Bukkit plugins")
     await expect(note).toContainText("best-effort: some mods and plugins don't work")
     await expect(note).toContainText("Mohist has no builds for Minecraft 1.21.1.")
     await note.getByRole("button", { name: "Use 1.20.1" }).click()
@@ -123,6 +124,27 @@ test.describe("A server that runs mods and plugins (#87)", () => {
 
     await page.getByTestId("plugin-file-input").setInputFiles({ name: "mine.jar", mimeType: "application/java-archive", buffer: Buffer.from("x") })
     await expect.poll(() => sent.at(-1)?.action).toBe("upload")
+  })
+
+  test("a slow first answer doesn't replace the list from after a change", async ({ page }) => {
+    await open(page, "Mods")
+    let answerFirst = () => {}
+    const waiting = new Promise<void>((go) => { answerFirst = go })
+    let requests = 0
+    await page.route("**/api/instances/*/plugins", async (route) => {
+      const first = ++requests === 1
+      if (first) await waiting
+      await route.fulfill({ json: first ? [] : plugins })
+    })
+    const late = page.waitForResponse(async (response) => response.url().endsWith("/plugins") && (await response.text()) === "[]")
+    await page.getByRole("button", { name: "plugins", exact: true }).click()
+    await expect.poll(() => requests).toBe(1)
+    await page.getByTestId("plugin-file-input").setInputFiles({ name: "mine.jar", mimeType: "application/java-archive", buffer: Buffer.from("x") })
+    await expect(page.getByRole("heading", { name: "Plugins (1 installed)" })).toBeVisible()
+    answerFirst()
+    await late
+    await page.waitForTimeout(200)
+    await expect(page.getByRole("heading", { name: "Plugins (1 installed)" })).toBeVisible()
   })
 
   test("other servers have one list", async ({ page }) => {

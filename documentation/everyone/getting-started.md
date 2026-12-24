@@ -272,6 +272,7 @@ A server on the **latest** Minecraft version runs the newest version its server 
   - **Ketting** runs Forge mods on Minecraft 1.20.1, 1.20.2, and 1.20.4. It always uses its newest build.
   - Hybrids are behind Minecraft, so **latest** means the best supported version here, and Isopod writes that version in the server's settings. It refuses a version that has no build.
   - The **Mods** tab has a **Mods | Plugins** switch. Mods work as on any mod server. Under **Plugins**, **Download Plugins** searches Modrinth and also installs the plugins that one requires. **Add File** takes any plugin `.jar`, such as one from CurseForge. Plugins aren't updated by themselves: remove one and install it again to get its newest version. Removing a plugin keeps the folder with its settings.
+  - If you change a plugin server such as Paper to a hybrid, its plugins stay and are listed under **Plugins**. If you change a hybrid to a plugin server, its plugins stay too, but its mods don't run there. Their files stay in the `mods` folder.
 
 ## 📦 What a Modpack Installs
 A modpack is made for players, so some of its mods only work on a client and can crash a server. Isopod installs the same pack and version your players use, without those. Players still install the whole pack on their own computers.

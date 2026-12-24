@@ -13,7 +13,7 @@ export function HybridNote({ type, version, missing, onVersion }: { type: string
    return (
       <>
          <p>
-            {hybrid.name} runs {hybrid.loader} mods and Paper, Spigot or Bukkit plugins on one server. It's best-effort: some mods and plugins don't work, or break each other, and their
+            {hybrid.name} runs {hybrid.loader} mods and {hybrid.plugins} plugins on one server. It's best-effort: some mods and plugins don't work, or break each other, and their
             authors usually don't help with problems on it. Make backups, and use a mod loader or Paper if you only need one kind.
          </p>
          {latest ? <p>It'll use Minecraft {hybrid.bestVersion}, its best supported version.</p> : missing && (
@@ -103,16 +103,21 @@ export function HybridPlugins({ instanceId, type, version, restartNotice, onChan
    const fileInput = useRef<HTMLInputElement>(null);
    const url = `/api/instances/${instanceId}/plugins`;
 
-   const load = useCallback((isGone: () => boolean = () => false) => fetch(url)
-      .then(async (res) => {
+   // Counts the requests, so a slow answer from before a change isn't shown after it
+   const request = useRef(0);
+   const load = useCallback((isGone: () => boolean = () => false) => {
+      const mine = ++request.current;
+      const isOld = () => isGone() || mine !== request.current;
+      return fetch(url).then(async (res) => {
          if (!res.ok) throw await failure(res, "Failed to load the plugins");
          const data = await res.json();
-         if (isGone()) return;
+         if (isOld()) return;
          setPlugins(Array.isArray(data) ? data : []);
          setLoadError("");
       })
-      .catch((e) => { if (!isGone()) setLoadError(messageOf(e)); })
-      .finally(() => { if (!isGone()) setIsLoading(false); }), [url]);
+         .catch((e) => { if (!isOld()) setLoadError(messageOf(e)); })
+         .finally(() => { if (!isOld()) setIsLoading(false); });
+   }, [url]);
 
    useEffect(() => {
       let gone = false;

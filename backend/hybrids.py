@@ -3,10 +3,16 @@
 Their mods work as on the loader they're built on, through the server's settings. Plugins can't: the server image
 only installs mods for these types. So Isopod puts the plugins' files in data/plugins itself.
 """
+import os
+import secrets
+import stat
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import httpx
+
+from . import safe_files
 
 MOHIST_API = "https://api.mohistmc.com/project"
 
@@ -48,11 +54,14 @@ async def builds(client: httpx.AsyncClient, server_type: str, version: Optional[
     if hybrid.versions is not None:
         # Its launcher downloads the newest build, and there's no public list to pick another from
         return [{"id": "latest", "stable": True}] if version in hybrid.versions else []
-    known = await client.get(f"{MOHIST_API}/{server_type.lower()}/versions")
-    known.raise_for_status()
-    if version not in [v.get("name") for v in known.json()]:
+    project = f"{MOHIST_API}/{hybrid.name.lower()}"
+    res = await client.get(f"{project}/versions")
+    res.raise_for_status()
+    # Their own name for it goes in the address, not what someone typed
+    known = next((v["name"] for v in res.json() if v["name"] == version), None)
+    if known is None:
         return []
-    res = await client.get(f"{MOHIST_API}/{server_type.lower()}/{version}/builds")
+    res = await client.get(f"{project}/{known}/builds")
     res.raise_for_status()
     return [{"id": str(build["id"]), "stable": True} for build in res.json()]
 
@@ -68,3 +77,76 @@ async def missing(server_type: str, version: Optional[str]) -> Optional[str]:
         print(f"Couldn't check whether there's a {hybrid.name} {version}: {type(e).__name__}")
         return None
     return f"{hybrid.name} has no builds for Minecraft {version}. Its best supported version is {hybrid.default_version}."
+
+
+class PluginFolder:
+    """A server's plugins folder, held open: a server that swaps it for a link can't send changes somewhere else."""
+
+    def __init__(self, path: str, at: Optional[int]):
+        self.path = path
+        self.at = at  # None on Windows, which can't hold a folder open (development only)
+
+    def _entry(self, name: str) -> str:
+        if not name or name in (".", "..") or "\0" in name or "/" in name or os.sep in name:
+            raise FileNotFoundError(name)
+        return name if self.at is not None else os.path.join(self.path, name)
+
+    def taken(self, name: str) -> bool:
+        """Whether anything has this name."""
+        try:
+            os.stat(self._entry(name), dir_fd=self.at, follow_symlinks=False)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def is_plugin(self, name: str) -> bool:
+        if not name.lower().endswith((".jar", ".jar.disabled")):
+            return False
+        try:
+            return stat.S_ISREG(os.stat(self._entry(name), dir_fd=self.at, follow_symlinks=False).st_mode)
+        except FileNotFoundError:
+            return False
+
+    def rename(self, name: str, to: str) -> None:
+        os.rename(self._entry(name), self._entry(to), src_dir_fd=self.at, dst_dir_fd=self.at)
+
+    def remove(self, name: str) -> None:
+        os.remove(self._entry(name), dir_fd=self.at)
+
+    def add(self, files: Dict[str, str]) -> None:
+        """Put files (name: where it is now) in the folder, replacing those with the same names. All are copied before
+        the first one gets its name, so a full disk leaves the folder as it was."""
+        copies: Dict[str, str] = {}
+        try:
+            for name, source in files.items():
+                copy = f".{secrets.token_hex(8)}.part"
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                fd = os.open(self._entry(copy), flags, 0o644, dir_fd=self.at)
+                copies[name] = copy
+                with os.fdopen(fd, "wb") as out, safe_files.open_file(source) as data:
+                    while chunk := data.read(1 << 20):
+                        out.write(chunk)
+                    if self.at is not None:
+                        owner = os.fstat(self.at)
+                        try:
+                            os.fchown(out.fileno(), owner.st_uid, owner.st_gid)
+                        except OSError:
+                            pass
+            for name in files:
+                os.replace(self._entry(copies[name]), self._entry(name), src_dir_fd=self.at, dst_dir_fd=self.at)
+                del copies[name]
+        finally:
+            for copy in copies.values():
+                try:
+                    self.remove(copy)
+                except OSError:
+                    pass
+
+
+@contextmanager
+def plugin_folder(instance_path: str) -> Iterator[PluginFolder]:
+    """The server's plugins folder, made if it isn't there. An UnsafePathError if it leads outside the server's data."""
+    data = os.path.join(instance_path, "data")
+    path = os.path.join(data, "plugins")
+    with safe_files.open_folder(data, path, create=True) as at:
+        yield PluginFolder(path, at)
