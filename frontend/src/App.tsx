@@ -8070,52 +8070,53 @@ export default function App() {
                                        </button>
                                     )}
 
-                                    {selectedFileNames.length > 0 && (
-                                       <>
-                                          <button
-                                             onClick={() => handleDownloadFilesOrFolders(selectedFileNames)}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
-                                             title="Download selected items"
-                                          >
-                                             <Download className="w-3.5 h-3.5 text-info" /> Download ({selectedFileNames.length})
-                                          </button>
-                                          <button
-                                             onClick={() => {
-                                                setFileClipboard({
-                                                   action: "cut",
-                                                   files: [...selectedFileNames],
-                                                   sourceDir: currentFilePath,
-                                                   instanceId: isGlobalBrowser ? null : selectedId
-                                                });
-                                             }}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
-                                             title="Cut selected items"
-                                          >
-                                             <Scissors className="w-3.5 h-3.5" /> Cut
-                                          </button>
-                                          <button
-                                             onClick={() => {
-                                                setFileClipboard({
-                                                   action: "copy",
-                                                   files: [...selectedFileNames],
-                                                   sourceDir: currentFilePath,
-                                                   instanceId: isGlobalBrowser ? null : selectedId
-                                                });
-                                             }}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
-                                             title="Copy selected items"
-                                          >
-                                             <Copy className="w-3.5 h-3.5" /> Copy
-                                          </button>
-                                          <button
-                                             onClick={() => handleDeleteFilesOrFolders(selectedFileNames)}
-                                             className="flex items-center gap-1.5 px-2.5 py-1.5 bg-danger/10 hover:bg-danger/20 border border-danger/40 rounded text-xs text-danger font-medium transition"
-                                             title="Delete selected items"
-                                          >
-                                             <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedFileNames.length})
-                                          </button>
-                                       </>
-                                    )}
+                                    {/* Always there: if they came with the first click of a double-click, the list could move under the second (#403) */}
+                                    <button
+                                       disabled={selectedFileNames.length === 0}
+                                       onClick={() => handleDownloadFilesOrFolders(selectedFileNames)}
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition disabled:opacity-40 disabled:pointer-events-none"
+                                       title="Download selected items"
+                                    >
+                                       <Download className="w-3.5 h-3.5 text-info" /> Download ({selectedFileNames.length})
+                                    </button>
+                                    <button
+                                       disabled={selectedFileNames.length === 0}
+                                       onClick={() => {
+                                          setFileClipboard({
+                                             action: "cut",
+                                             files: [...selectedFileNames],
+                                             sourceDir: currentFilePath,
+                                             instanceId: isGlobalBrowser ? null : selectedId
+                                          });
+                                       }}
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition disabled:opacity-40 disabled:pointer-events-none"
+                                       title="Cut selected items"
+                                    >
+                                       <Scissors className="w-3.5 h-3.5" /> Cut
+                                    </button>
+                                    <button
+                                       disabled={selectedFileNames.length === 0}
+                                       onClick={() => {
+                                          setFileClipboard({
+                                             action: "copy",
+                                             files: [...selectedFileNames],
+                                             sourceDir: currentFilePath,
+                                             instanceId: isGlobalBrowser ? null : selectedId
+                                          });
+                                       }}
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition disabled:opacity-40 disabled:pointer-events-none"
+                                       title="Copy selected items"
+                                    >
+                                       <Copy className="w-3.5 h-3.5" /> Copy
+                                    </button>
+                                    <button
+                                       disabled={selectedFileNames.length === 0}
+                                       onClick={() => handleDeleteFilesOrFolders(selectedFileNames)}
+                                       className="flex items-center gap-1.5 px-2.5 py-1.5 bg-danger/10 hover:bg-danger/20 border border-danger/40 rounded text-xs text-danger font-medium transition disabled:opacity-40 disabled:pointer-events-none"
+                                       title="Delete selected items"
+                                    >
+                                       <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedFileNames.length})
+                                    </button>
 
                                     <button
                                        onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath)}

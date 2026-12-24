@@ -57,6 +57,31 @@ test.describe("Files tab", () => {
     await expect(row(page, "server.properties")).toBeVisible()
   })
 
+  test("selecting a file doesn't move the list, so a double-click hits the same file", async ({ page }) => {
+    const actions = ["Download", "Cut", "Copy", "Delete"].map((name) => page.getByTitle(`${name} selected items`))
+    // In a folder there's a Back button too
+    tree.world.push(file("notes.txt"))
+    await row(page, "world").dblclick()
+    const target = row(page, "notes.txt")
+    await expect(target).toBeVisible()
+    for (const width of [1280, 1000, 390]) {
+      await page.setViewportSize({ width, height: 800 })
+      // The window slides in when it opens
+      await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished)))
+      const before = await target.boundingBox()
+      await target.click()
+      for (const action of actions) await expect(action).toBeEnabled()
+      expect.soft((await target.boundingBox())!.y, `at ${width}`).toBe(before!.y)
+      await target.click({ modifiers: ["ControlOrMeta"] })
+      for (const action of actions) await expect.soft(action).toBeDisabled({ timeout: 1000 })
+    }
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await target.hover()
+    const { x, y, width, height } = (await target.boundingBox())!
+    await page.mouse.dblclick(x + width / 2, y + height / 2)
+    await expect(page.getByText("motd=Hello from the test")).toBeVisible()
+  })
+
   test("a folder that can't be loaded shows an error instead of the old files", async ({ page, errors }) => {
     errors.expect(/500/, /Failed to fetch files/)
     await page.route("**/api/instances/alpha/files?path=world", (route) =>
