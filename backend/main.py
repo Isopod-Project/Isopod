@@ -5612,12 +5612,13 @@ async def run_schedule(path: str, schedule: dict, is_wanted: Callable[[], bool])
     deadline = time.monotonic() + SCHEDULE_PATIENCE
     while True:
         try:
-            if not await asyncio.to_thread(is_wanted):
-                return schedules.SKIPPED, "It was changed or turned off before its turn."
             if server_operations.is_busy(path) or await asyncio.to_thread(backups.is_archiving, path):
                 raise HTTPException(status_code=409, detail="The server was busy with something else, such as a backup or an export.")
             if skipped := await asyncio.to_thread(_schedule_skips, path, action):
                 return schedules.SKIPPED, skipped
+            # Last, as it can have been changed while the server was busy
+            if not await asyncio.to_thread(is_wanted):
+                return schedules.SKIPPED, "It was changed or turned off before its turn."
             if action == "command":
                 answer = await asyncio.to_thread(_scheduled_command, instance_id, path, schedule["command"])
                 if not answer["success"] and "connect to RCON" in answer["output"]:
