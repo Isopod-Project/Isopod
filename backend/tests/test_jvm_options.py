@@ -12,13 +12,13 @@ from backend import curseforge_installs, jvm_options, main
 
 class SizeTests(unittest.TestCase):
     def test_sizes_java_takes(self):
-        for given, expected in (("4G", "4G"), ("512m", "512M"), (" 2g ", "2G"), ("75%", "75%"),
+        for given, expected in (("4G", "4G"), ("512m", "512M"), (" 2g ", "2G"),
                                 ("1.5G", "1536M"), ("2GB", "2048M"), ("1T", "1048576M")):
             with self.subTest(given=given):
                 self.assertEqual(jvm_options.java_size(given), expected)
 
     def test_refuses_what_java_cannot_read(self):
-        for given in ("lots", "4", "-1G", "0G", "0%", "101%", "4 G 2", "1G -version"):
+        for given in ("lots", "4", "-1G", "0G", "75%", "4 G 2", "1G -version"):
             with self.subTest(given=given), self.assertRaises(ValueError):
                 jvm_options.java_size(given)
 
@@ -31,7 +31,8 @@ class OptionTests(unittest.TestCase):
 
     def test_refuses_what_keeps_the_server_from_starting(self):
         for options in ("UseZGC", "-Dname='two words'", '-Dname="x"', "-Xmx8G", "-Xms1G", "-XX:MaxHeapSize=8g",
-                        "-XX:InitialHeapSize=1g", "-jar other.jar", "-version", "-cp x", "--add-opens",
+                        "-XX:InitialHeapSize=1g", "-jar other.jar", "-version", "-cp x", "-Dname=O'Brien",
+                        "--module=java.base/java.lang.String", "--class-path=x", "--add-opens",
                         "--add-opens -Dx=1", "-", "-Dx=" + "y" * 9000):
             with self.subTest(options=options[:30]), self.assertRaises(ValueError):
                 jvm_options.check_options(options)
@@ -56,16 +57,16 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(self.apply({"MEMORY": "4G", "INIT_MEMORY": "1.5G"}), {"MEMORY": "4G", "INIT_MEMORY": "1536M"})
         self.apply({"MEMORY": "4G", "INIT_MEMORY": "4096M"})
         for env in ({"MEMORY": "2G", "INIT_MEMORY": "3G"}, {"MEMORY": "4G", "MAX_MEMORY": "2G", "INIT_MEMORY": "3G"},
-                    {"INIT_MEMORY": "2G"}):
-            with self.subTest(env=env), self.assertRaisesRegex(ValueError, "Initial RAM can't be more"):
+                    {"INIT_MEMORY": "2G"}, {"MEMORY": "4G", "MAX_MEMORY": "2G"}):
+            with self.subTest(env=env), self.assertRaisesRegex(ValueError, "can't be more than the server's RAM"):
                 self.apply(env)
 
     def test_lowering_ram_below_the_initial_memory_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "Initial RAM can't be more"):
+        with self.assertRaisesRegex(ValueError, "can't be more than the server's RAM"):
             self.apply({"MEMORY": "1G", "INIT_MEMORY": "2G"}, {"MEMORY": "4G", "INIT_MEMORY": "2G"})
 
     def test_what_was_already_there_is_left_alone(self):
-        old = {"MEMORY": "1.5G", "INIT_MEMORY": "3G", "JVM_OPTS": "-Xmx9G '", "USE_AIKAR_FLAGS": "true",
+        old = {"MEMORY": "75%", "INIT_MEMORY": "3G", "JVM_OPTS": "-Xmx9G '", "USE_AIKAR_FLAGS": "true",
                "JVM_XX_OPTS": "-XX:+UseZGC"}
         self.assertEqual(self.apply({**old, "MOTD": "new"}, old), {**old, "MOTD": "new"})
 

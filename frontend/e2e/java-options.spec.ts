@@ -63,8 +63,22 @@ test.describe("Java launch options (#56)", () => {
     await expect(page.getByText("More than the server's RAM (2G).")).toBeVisible()
     await initial.fill("lots")
     await expect(page.getByText("Use a size like 2G or 512M")).toBeVisible()
-    await initial.fill("1G")
+    await initial.fill("256M")
     await expect(initial).toHaveAttribute("aria-invalid", "false")
+  })
+
+  test("leaving Low RAM takes back only the initial RAM it filled in", async ({ page }) => {
+    await openConfiguration(page, { TYPE: "PAPER", VERSION: "1.21.4", MEMORY: "2G" })
+    const preset = page.getByLabel("Preset")
+    const initial = page.getByLabel("Initial RAM")
+    await preset.selectOption("low-ram")
+    await expect(initial).toHaveValue("512M")
+    await preset.selectOption("default")
+    await expect(initial).toHaveValue("")
+    await initial.fill("512M")
+    await preset.selectOption("low-ram")
+    await preset.selectOption("aikar")
+    await expect(initial).toHaveValue("512M")
   })
 
   test("a refused argument says why and keeps what was typed", async ({ page, errors }) => {

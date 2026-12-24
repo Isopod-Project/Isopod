@@ -23,20 +23,26 @@ const withValue = (env: Env, key: string, value: string): Env => {
    return rest;
 };
 
-export const javaPreset = (env: Env): JavaPreset => {
-   if (isTrue(env.USE_AIKAR_FLAGS)) return "aikar";
-   const set = words(env.JVM_XX_OPTS);
-   return LOW_RAM_FLAGS.every(flag => set.includes(flag)) ? "low-ram" : "default";
-};
+// Kept together as one block, so options the user set themselves are never taken for the preset's
+const LOW_RAM_BLOCK = ` ${LOW_RAM_FLAGS.join(" ")} `;
+const padded = (options?: string) => ` ${words(options).join(" ")} `;
 
-export const withJavaPreset = (env: Env, preset: JavaPreset): Env => {
+export const javaPreset = (env: Env): JavaPreset =>
+   isTrue(env.USE_AIKAR_FLAGS) ? "aikar" : padded(env.JVM_XX_OPTS).includes(LOW_RAM_BLOCK) ? "low-ram" : "default";
+
+/** env with another preset. initialIsPresets: the initial RAM came from Low RAM and not from the user. */
+export const withJavaPreset = (env: Env, preset: JavaPreset, initialIsPresets = false): Env => {
    const before = javaPreset(env);
    if (preset === before) return env;
-   const others = words(env.JVM_XX_OPTS).filter(flag => !LOW_RAM_FLAGS.includes(flag));
-   let next = withValue(env, "JVM_XX_OPTS", [...others, ...(preset === "low-ram" ? LOW_RAM_FLAGS : [])].join(" "));
-   next = withValue(next, "USE_AIKAR_FLAGS", preset === "aikar" ? "true" : "");
-   if (preset === "low-ram" && !next.INIT_MEMORY) next = withValue(next, "INIT_MEMORY", LOW_RAM_INITIAL);
-   if (before === "low-ram" && next.INIT_MEMORY === LOW_RAM_INITIAL) next = withValue(next, "INIT_MEMORY", "");
+   let next = withValue(env, "USE_AIKAR_FLAGS", preset === "aikar" ? "true" : "");
+   if (padded(env.JVM_XX_OPTS).includes(LOW_RAM_BLOCK)) {
+      next = withValue(next, "JVM_XX_OPTS", padded(env.JVM_XX_OPTS).replace(LOW_RAM_BLOCK, " ").trim());
+      if (initialIsPresets && next.INIT_MEMORY === LOW_RAM_INITIAL) next = withValue(next, "INIT_MEMORY", "");
+   }
+   if (preset === "low-ram") {
+      next = withValue(next, "JVM_XX_OPTS", `${next.JVM_XX_OPTS || ""}${LOW_RAM_BLOCK}`.trim());
+      if (!next.INIT_MEMORY) next = withValue(next, "INIT_MEMORY", LOW_RAM_INITIAL);
+   }
    return next;
 };
 

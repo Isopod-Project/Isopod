@@ -16,13 +16,21 @@ test("a preset can be picked and taken back without touching other options", () 
    const low = withJavaPreset(aikar, "low-ram");
    assert.equal(javaPreset(low), "low-ram");
    assert.deepEqual(low, { MEMORY: "4G", JVM_XX_OPTS: [EXIT_ON_OOM, ...LOW_RAM_FLAGS].join(" "), INIT_MEMORY: "512M" });
-   assert.deepEqual(withJavaPreset(low, "default"), start);
+   assert.deepEqual(withJavaPreset(low, "default", true), start);
 });
 
 test("the Low RAM preset keeps an initial RAM the user chose", () => {
-   const low = withJavaPreset({ MEMORY: "4G", INIT_MEMORY: "1G" }, "low-ram");
-   assert.equal(low.INIT_MEMORY, "1G");
-   assert.equal(withJavaPreset(low, "default").INIT_MEMORY, "1G");
+   for (const INIT_MEMORY of ["1G", "512M"]) {
+      const low = withJavaPreset({ MEMORY: "4G", INIT_MEMORY }, "low-ram");
+      assert.equal(low.INIT_MEMORY, INIT_MEMORY);
+      assert.equal(withJavaPreset(low, "default").INIT_MEMORY, INIT_MEMORY);
+   }
+});
+
+test("options the user set themselves survive every preset, also ones Low RAM has too", () => {
+   const start = { MEMORY: "4G", INIT_MEMORY: "1G", JVM_XX_OPTS: `-XX:MinHeapFreeRatio=20 ${EXIT_ON_OOM}` };
+   assert.equal(withJavaPreset(start, "aikar").JVM_XX_OPTS, start.JVM_XX_OPTS);
+   assert.deepEqual(withJavaPreset(withJavaPreset(start, "low-ram"), "default"), start);
 });
 
 test("presets set by hand are recognised", () => {

@@ -8342,6 +8342,7 @@ export default function App() {
                                     )}
                                     {!editingBedrock && (
                                        <JavaOptions
+                                          key={selectedId}
                                           environment={config.environment}
                                           onChange={(update) => setConfig(prev => ({ ...prev, environment: update(prev.environment) }))}
                                        />

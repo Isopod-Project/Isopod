@@ -1,5 +1,6 @@
+import { useRef } from "react";
 import { HelpButton } from "./HelpButton";
-import { isValidMemory, memoryGb } from "./MemoryPicker";
+import { memoryGb } from "./MemoryPicker";
 import {
    customJavaOptions, javaPreset, withCustomJavaOptions, withInitialMemory, withJavaPreset, type JavaPreset,
 } from "../lib/javaOptions";
@@ -18,10 +19,17 @@ interface Props {
 /** Initial RAM, garbage collector preset, and custom arguments for a Java server. */
 export default function JavaOptions({ environment, onChange }: Props) {
    const preset = javaPreset(environment);
+   // Whether picking Low RAM here filled in the initial RAM, so that leaving it takes only that back
+   const filledInitial = useRef(false);
+   const pickPreset = (next: JavaPreset) => {
+      const filled = filledInitial.current;
+      if (next === "low-ram") filledInitial.current = !environment.INIT_MEMORY;
+      onChange(env => withJavaPreset(env, next, filled));
+   };
    const initial = environment.INIT_MEMORY || "";
    const ram = environment.MAX_MEMORY || environment.MEMORY || "";
-   const problem = !initial || /^\d{1,3}%$/.test(initial) ? ""
-      : !isValidMemory(initial) ? "Use a size like 2G or 512M, 512M or more."
+   const problem = !initial ? ""
+      : (memoryGb(initial) ?? 0) < 2 / 1024 ? "Use a size like 2G or 512M."
       : (memoryGb(initial) ?? 0) > (memoryGb(ram) ?? Infinity) ? `More than the server's RAM (${ram}). The server can't start like that.`
       : "";
    return (
@@ -43,7 +51,7 @@ export default function JavaOptions({ environment, onChange }: Props) {
                id="java-preset"
                aria-describedby="java-preset-about"
                value={preset}
-               onChange={(e) => onChange(env => withJavaPreset(env, e.target.value as JavaPreset))}
+               onChange={(e) => pickPreset(e.target.value as JavaPreset)}
                className="shrink-0 max-w-full bg-sunken border border-line p-2 rounded text-sm text-body focus:outline-none focus:border-accent-line"
             >
                {PRESETS.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -65,7 +73,10 @@ export default function JavaOptions({ environment, onChange }: Props) {
                aria-invalid={!!problem}
                value={initial}
                placeholder={ram || "Same as RAM"}
-               onChange={(e) => onChange(env => withInitialMemory(env, e.target.value))}
+               onChange={(e) => {
+                  filledInitial.current = false;
+                  onChange(env => withInitialMemory(env, e.target.value));
+               }}
                className={`w-24 shrink-0 bg-inset border ${problem ? "border-danger" : "border-line"} p-2 rounded text-sm font-mono text-accent-text focus:outline-none focus:border-accent-line`}
             />
          </div>
