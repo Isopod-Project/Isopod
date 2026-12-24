@@ -15,11 +15,13 @@ import json
 import math
 import time
 import zipfile
-from typing import Optional, Tuple
+from typing import Any, Callable, Optional, Tuple, TypeVar
 
 import httpx
 
 from . import content_limits
+
+T = TypeVar("T")
 
 GIB = 1024 ** 3
 MIB = 1024 ** 2
@@ -231,17 +233,20 @@ def _stream_download_sync(
     return buf.getvalue()
 
 
-def _read_archive(url: str, reader) -> Tuple[int, Optional[int]]:
-    """reader(zip bytes or file) for the archive at url, fetching only what it needs under hard bounds."""
-    with httpx.Client(headers={"User-Agent": "Isopod-Project/Isopod"}, follow_redirects=True) as client:
+def read_archive(url: str, reader: Callable[[Any], T], *, transport: Optional[httpx.BaseTransport] = None, max_read_bytes: Optional[int] = None,
+                 buffer_size: int = 256 * 1024, on_size: Callable[[int], object] = lambda size: None) -> T:
+    """reader(zip bytes or file) for the archive at url, fetching only what it needs under hard bounds.
+    `on_size` gets the archive's size, or 0 if its host doesn't say."""
+    with httpx.Client(headers={"User-Agent": "Isopod-Project/Isopod"}, follow_redirects=True, transport=transport) as client:
         # Some CDNs refuse ranges on the address they redirect from, so ask where it lands first
         head = client.head(url, timeout=20.0)
         if head.status_code != 200:
             raise ValueError(f"download returned {head.status_code}")
         final_url = str(head.url)
         size = int(head.headers.get("content-length") or 0)
+        on_size(size)
         if size and "bytes" in head.headers.get("accept-ranges", "").lower():
-            return reader(io.BufferedReader(RangeFile(client, final_url, size), buffer_size=256 * 1024))
+            return reader(io.BufferedReader(RangeFile(client, final_url, size, max_total_bytes=max_read_bytes), buffer_size=buffer_size))
         if size > MAX_ARCHIVE_BYTES:
             raise content_limits.ContentLimitError("Modpack archive is too large to inspect.", status_code=413)
         raw = _stream_download_sync(
@@ -264,7 +269,7 @@ async def modrinth_pack(client: httpx.AsyncClient, version_id: str) -> Tuple[int
         if not url:
             raise ValueError("this version has no .mrpack file")
         _pack_cache[key] = await content_limits.run_bounded(
-            _read_archive,
+            read_archive,
             url,
             mrpack_counts,
             timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE,
@@ -284,7 +289,7 @@ async def curseforge_pack(client: httpx.AsyncClient, api_base: str, headers: dic
         if not url:
             raise ValueError("CurseForge gave no download link for this file")
         _pack_cache[key] = await content_limits.run_bounded(
-            _read_archive,
+            read_archive,
             url,
             cf_manifest_counts,
             timeout=content_limits.DEFAULT_DOWNLOAD_DEADLINE,

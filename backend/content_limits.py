@@ -8,6 +8,7 @@ queue-expiration dropping, commit gates, and worker-exit synchronization before 
 """
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import io
 import os
 import secrets
@@ -16,7 +17,7 @@ import struct
 import threading
 import time
 import zipfile
-from typing import Any, Callable, Optional, Tuple, TypeVar
+from typing import Any, Callable, Iterator, Optional, Tuple, TypeVar
 
 import httpx
 
@@ -238,6 +239,32 @@ class ArchiveBudget:
                 f"{self.label} unpacks to more than {format_limit(self.max_total_bytes)}.",
                 status_code=400,
             )
+
+
+class _SmallReads:
+    """A file that refuses to read more than `limit` bytes at once."""
+
+    def __init__(self, file: Any, limit: int, label: str):
+        self._file, self.limit, self._label = file, limit, label
+
+    def read(self, size: int = -1) -> bytes:
+        if self.limit and not 0 <= size <= self.limit:
+            raise ContentLimitError(f"{self._label} has too many files.", status_code=413)
+        return self._file.read(size)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._file, name)
+
+
+@contextlib.contextmanager
+def open_zip(data: Any, *, max_directory_bytes: int, label: str) -> Iterator[zipfile.ZipFile]:
+    """A zip from a path or file. ZipFile makes an object for each file it lists before any of them can be counted, so
+    a list that's too long is refused before it's read."""
+    with contextlib.ExitStack() as stack:
+        file = _SmallReads(stack.enter_context(open(data, "rb")) if isinstance(data, str) else data, max_directory_bytes, label)
+        z = stack.enter_context(zipfile.ZipFile(file))
+        file.limit = 0
+        yield z
 
 
 def is_zip_symlink(info: zipfile.ZipInfo) -> bool:
