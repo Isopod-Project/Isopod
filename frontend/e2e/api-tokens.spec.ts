@@ -43,6 +43,8 @@ test("a new token is shown once, with only the chosen permissions", async ({ pag
   const shown = page.getByRole("region", { name: "New token" })
   await expect(shown.getByLabel("Token", { exact: true })).toHaveValue("isopod_aaaaaaaaaa")
   await expect(shown.getByLabel("Token", { exact: true })).toBeFocused()
+  // Another one would replace it before it's copied
+  await expect(create).toHaveCount(0)
   expect(calls).toEqual([{ method: "POST", path: "/api/auth/tokens", body: { name: "Discord bot", scopes: ["control"] } }])
   await shown.getByRole("button", { name: "Copy" }).click()
   await expect(shown.getByRole("status")).toHaveText("Copied.")
@@ -68,6 +70,27 @@ test("a token is only revoked after a confirmation", async ({ page }) => {
   await expect(list.getByRole("listitem")).toHaveCount(1)
   await expect(list).toContainText("Home Assistant")
   expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["DELETE /api/auth/tokens/b2"])
+})
+
+test("a list that arrives late doesn't hide a new token", async ({ page }) => {
+  const made = token("new", "Bot")
+  let answerFirst = () => {}, lists = 0
+  const waiting = new Promise<void>((resolve) => { answerFirst = resolve })
+  await page.route("**/api/auth/tokens", async (route) => {
+    if (route.request().method() === "POST") return route.fulfill({ json: { ...made, token: "isopod_aaaaaaaaaa" } })
+    if (++lists > 1) return route.fulfill({ json: [made] })
+    await waiting
+    return route.fulfill({ json: [] })
+  })
+  await open(page)
+  await page.getByLabel("Name", { exact: true }).fill("Bot")
+  await page.getByRole("button", { name: "Create Token" }).click()
+  await expect.poll(() => lists).toBe(2)
+  const late = page.waitForResponse(async (r) => r.url().endsWith("/api/auth/tokens") && (await r.text()) === "[]")
+  answerFirst()
+  await late
+  await page.waitForTimeout(100)
+  await expect(page.getByRole("button", { name: "Revoke Bot" })).toBeVisible()
 })
 
 test("a refused name keeps what was typed, and a failed list can be retried", async ({ page, errors }) => {

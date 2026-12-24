@@ -355,8 +355,16 @@ class ApiTokenTests(AuthTestCase):
         self.assertIn(auth._token_hash(made["token"]), saved)
 
     def test_each_scope_opens_only_its_own_endpoints(self):
-        routes = {scope: [(method, pattern.pattern.replace("[^/]+", "alpha")) for method, pattern in entries]
-                  for scope, entries in auth.TOKEN_ROUTES.items()}
+        # Written out, so a change to what tokens can reach has to be made here too
+        server = "/api/instances/alpha"
+        routes = {
+            "read": [("GET", "/api/instances"), ("GET", f"{server}/status"), ("GET", f"{server}/players"), ("GET", f"{server}/disk"),
+                     ("GET", "/api/resources"), ("GET", "/api/system/disk"), ("GET", "/api/system/info")],
+            "control": [("POST", f"{server}/start"), ("POST", f"{server}/stop"), ("POST", f"{server}/restart")],
+            "command": [("POST", f"{server}/command"), ("GET", f"{server}/console/stream")],
+        }
+        self.assertEqual({scope: [(method, pattern.pattern.replace("[^/]+", "alpha")) for method, pattern in entries]
+                          for scope, entries in auth.TOKEN_ROUTES.items()}, routes)
         for scope in routes:
             token = self.create(scope, [scope])["token"]
             for other, entries in routes.items():
@@ -455,7 +463,8 @@ class ApiTokenTests(AuthTestCase):
         data = self.read_file()
         key, good = next(iter(data["api_tokens"].items()))
         for damaged in ([], None, {key: None}, {key: {**good, "scopes": ["admin"]}}, {key: {**good, "scopes": "read"}},
-                        {key: {**good, "scopes": []}}, {key: {**good, "scopes": [["read"]]}}, {key: {**good, "id": 5}}):
+                        {key: {**good, "scopes": []}}, {key: {**good, "scopes": [["read"]]}}, {key: {**good, "id": 5}},
+                        {key: {**good, "id": "a#b"}}):
             with self.subTest(damaged=damaged):
                 self.write_file({**data, "api_tokens": damaged})
                 self.assertEqual(self.call(made["token"], "GET", "/api/instances").status_code, 401)

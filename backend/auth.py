@@ -152,7 +152,7 @@ def _is_number(value) -> bool:
 def _valid_api_tokens(tokens) -> dict:
     """The API tokens by their hashes, without damaged ones, which then don't work."""
     def valid(entry):
-        return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+        return (isinstance(entry, dict) and isinstance(entry.get("id"), str) and re.fullmatch(r"[0-9a-f]{16}", entry["id"])
                 and isinstance(entry.get("name"), str) and _is_number(entry.get("created"))
                 and isinstance(entry.get("scopes"), list) and entry["scopes"]
                 and all(isinstance(scope, str) and scope in TOKEN_ROUTES for scope in entry["scopes"])

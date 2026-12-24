@@ -31,9 +31,14 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
    const [copied, setCopied] = useState("");
    const madeField = useRef<HTMLInputElement>(null);
 
-   const load = useCallback(() => request("/api/auth/tokens").then(
-      (list: Token[]) => { setTokens(list); setListError(""); },
-      (e) => setListError(errorText(e))), []);
+   const loads = useRef(0);
+   const load = useCallback(() => {
+      // An answer from before a change mustn't replace a newer one
+      const id = ++loads.current;
+      return request("/api/auth/tokens").then(
+         (list: Token[]) => { if (id === loads.current) { setTokens(list); setListError(""); } },
+         (e) => { if (id === loads.current) setListError(errorText(e)); });
+   }, []);
    useEffect(() => { void load(); }, [load]);
    // It can't be shown again, so it mustn't be missed below the edge of the window
    useEffect(() => { madeField.current?.focus(); madeField.current?.select(); }, [made]);
@@ -46,7 +51,9 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
          const { token, ...entry }: Token & { token: string } = await request("/api/auth/tokens", "POST", { name, scopes });
          setMade({ id: entry.id, name: entry.name, token });
          setCopied("");
+         // Also when loading the new list fails
          setTokens(list => [entry, ...(list || [])]);
+         void load();
          setName("");
          setScopes(["read"]);
       } catch (e) {
@@ -71,7 +78,7 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
       }
       setTokens(list => list && list.filter(t => t.id !== token.id));
       setMade(m => m?.id === token.id ? null : m);
-      setListError("");
+      void load();
       setBusy(false);
    };
 
@@ -82,7 +89,8 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
             <p className="text-sm text-faint">Let scripts, bots and home automation use Isopod without your password. A token works for all servers, but only for what you allow it.</p>
          </div>
 
-         {made && (
+         {/* No form meanwhile: another new token would replace this one, which may not be copied yet */}
+         {made ? (
             <section aria-label="New token" className="space-y-3 p-4 bg-surface rounded-lg border border-accent-line">
                <p className="text-sm"><strong>Copy the token for {made.name} now.</strong> Isopod never shows it again. Keep it as safe as a password.</p>
                <div className="flex flex-wrap gap-2">
@@ -92,28 +100,28 @@ export function ApiTokens({ confirm }: { confirm: ShowConfirm }) {
                </div>
                <p role="status" className="text-xs text-faint">{copied || <>Send it with each request as <code>Authorization: Bearer &lt;token&gt;</code>.</>}</p>
             </section>
+         ) : (
+            <form onSubmit={create}>
+               <fieldset disabled={busy} className="space-y-4 p-4 bg-surface rounded-lg border border-line">
+                  <legend className="sr-only">New token</legend>
+                  <div>
+                     <label htmlFor="api-token-name" className="block font-bold text-sm mb-1.5">Name</label>
+                     <input id="api-token-name" className={inputClass} required maxLength={50} autoComplete="off" placeholder="Home Assistant" value={name} onChange={e => { setName(e.target.value); setError(""); }} />
+                  </div>
+                  <div role="group" aria-label="What the token can do" className="space-y-3">
+                     {SCOPES.map(({ id, label, hint }) => (
+                        <label key={id} className="flex items-start gap-3 cursor-pointer">
+                           <input type="checkbox" className="w-4 h-4 mt-0.5 shrink-0 accent-accent-line" checked={scopes.includes(id)}
+                              onChange={e => { setScopes(e.target.checked ? [...scopes, id] : scopes.filter(s => s !== id)); setError(""); }} />
+                           <span><span className="block text-sm font-bold">{label}</span><span className="block text-xs text-faint">{hint}</span></span>
+                        </label>
+                     ))}
+                  </div>
+                  {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+                  <button type="submit" disabled={!name.trim() || !scopes.length} className={`${button} bg-accent hover:bg-accent-hover text-on-solid`}>Create Token</button>
+               </fieldset>
+            </form>
          )}
-
-         <form onSubmit={create}>
-            <fieldset disabled={busy} className="space-y-4 p-4 bg-surface rounded-lg border border-line">
-               <legend className="sr-only">New token</legend>
-               <div>
-                  <label htmlFor="api-token-name" className="block font-bold text-sm mb-1.5">Name</label>
-                  <input id="api-token-name" className={inputClass} required maxLength={50} autoComplete="off" placeholder="Home Assistant" value={name} onChange={e => { setName(e.target.value); setError(""); }} />
-               </div>
-               <div role="group" aria-label="What the token can do" className="space-y-3">
-                  {SCOPES.map(({ id, label, hint }) => (
-                     <label key={id} className="flex items-start gap-3 cursor-pointer">
-                        <input type="checkbox" className="w-4 h-4 mt-0.5 shrink-0 accent-accent-line" checked={scopes.includes(id)}
-                           onChange={e => { setScopes(e.target.checked ? [...scopes, id] : scopes.filter(s => s !== id)); setError(""); }} />
-                        <span><span className="block text-sm font-bold">{label}</span><span className="block text-xs text-faint">{hint}</span></span>
-                     </label>
-                  ))}
-               </div>
-               {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-               <button type="submit" disabled={!name.trim() || !scopes.length} className={`${button} bg-accent hover:bg-accent-hover text-on-solid`}>Create Token</button>
-            </fieldset>
-         </form>
 
          <section aria-labelledby="api-token-list" className="space-y-3 p-4 bg-surface rounded-lg border border-line">
             <div>
