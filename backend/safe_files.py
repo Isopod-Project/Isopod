@@ -318,10 +318,11 @@ def zip_file(zipf: zipfile.ZipFile, root: str, path: str, arcname: str, never: C
     return _zip(zipf, lambda: open_inside(root, path), arcname, never, check)
 
 
-def _tree_files(root: str, folder: str, arc_root: str, skip: Iterable[str]) -> Iterator[Tuple[Callable[[], BinaryIO], str]]:
-    """How to open each file in a folder, and its path from arc_root. Open it before asking for the next."""
-    prefix = os.path.relpath(folder, arc_root)
-    for rel, _dirs, files, entry, at in walk(root, folder):
+def _tree_files(root: str, folder: str, prefix: str, skip: Iterable[str], skip_at_top: Container[str] = ()) -> Iterator[Tuple[Callable[[], BinaryIO], str]]:
+    """How to open each file in a folder, and its path after prefix. Open it before asking for the next."""
+    for rel, dirs, files, entry, at in walk(root, folder):
+        if rel == ".":
+            dirs[:] = [name for name in dirs if name not in skip_at_top]
         for name in files:
             if name in skip:
                 continue
@@ -337,12 +338,14 @@ def _tree_files(root: str, folder: str, arc_root: str, skip: Iterable[str]) -> I
 
 
 def zip_tree(zipf: zipfile.ZipFile, root: str, folder: str, arc_root: str, skip: Iterable[str] = (),
-             check: Callable[[], None] = lambda: None) -> None:
-    """Add folder's files to zipf under their path from arc_root, leaving out links that lead outside root.
+             check: Callable[[], None] = lambda: None, never: Container[FileId] = (), to: Optional[str] = None,
+             skip_at_top: Container[str] = ()) -> None:
+    """Add folder's files to zipf under their path from arc_root, or in the folder `to`, leaving out links that lead
+    outside root, the files in `never` under any name, and the folders in skip_at_top directly in this one.
     `check` is called all the time and can raise an error to stop."""
     try:
-        for source, arcname in _tree_files(root, folder, arc_root, skip):
-            _zip(zipf, source, arcname, check=check)
+        for source, arcname in _tree_files(root, folder, to or os.path.relpath(folder, arc_root), skip, skip_at_top):
+            _zip(zipf, source, arcname, never, check)
     except UnsafePathError as e:
         print(f"Left {os.path.basename(folder)} out of the archive: {e}")
 
@@ -384,7 +387,7 @@ def trees_match_zip(zipf: zipfile.ZipFile, root: str, folders: Iterable[str], ar
     for read_contents in (False, True):
         found = set()
         for folder in folders:
-            for source, arcname in _tree_files(root, folder, arc_root, skip):
+            for source, arcname in _tree_files(root, folder, os.path.relpath(folder, arc_root), skip):
                 check()
                 try:
                     src = source()

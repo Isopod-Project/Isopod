@@ -12,7 +12,7 @@ import threading
 import urllib.parse
 import zipfile
 from dataclasses import dataclass
-from typing import BinaryIO, Callable, Dict, Iterator, List
+from typing import BinaryIO, Callable, Dict, Iterator, List, Optional, Set
 
 import yaml
 from starlette.responses import StreamingResponse
@@ -122,13 +122,17 @@ def write(path: str, fill: Callable[[zipfile.ZipFile], None], cancelled: threadi
         raise
 
 
+def secret_files(path: str) -> Set[Optional[safe_files.FileId]]:
+    """The server's files with secrets in them. A link to one of them under another name would bring those along."""
+    return {safe_files.file_id(os.path.join(path, f))
+            for f in (*RCON_SECRET_FILES, notifications.SERVER_FILE, os.path.join("data", "server.properties"))}
+
+
 def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.Event) -> None:
     worlds = backups.find_world_dirs(path)
     data_dir = os.path.join(path, "data")
     name = os.path.basename(path)
-    # A link to one of these under another name would bring the RCON password along
-    secret_files = {
-        safe_files.file_id(os.path.join(path, f)) for f in (*RCON_SECRET_FILES, notifications.SERVER_FILE, os.path.join("data", "server.properties"))}
+    never = secret_files(path)
     for root, _dirs, files in os.walk(path, onerror=safe_files.walk_error):
         for file in files:
             if cancelled.is_set():
@@ -151,7 +155,7 @@ def _fill(zipf: zipfile.ZipFile, path: str, parts: Parts, cancelled: threading.E
             else:
                 # Links in data/ may only point to the server's own files
                 in_data = rel_path.startswith("data" + os.sep)
-                safe_files.zip_file(zipf, data_dir if in_data else path, file_path, rel_path, never=secret_files)
+                safe_files.zip_file(zipf, data_dir if in_data else path, file_path, rel_path, never=never)
 
 
 class ExportDownload(StreamingResponse):

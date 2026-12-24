@@ -107,7 +107,7 @@ test("resets a dimension after a confirmation", async ({ page }) => {
   await expect(dialog).not.toContainText("dragon")
   await dialog.getByRole("button", { name: "Reset The Nether" }).click()
   await expect(page.getByText("The Nether is reset.")).toBeVisible()
-  expect(server.sent).toEqual([{ path: "worlds/reset", body: { world: "world", dimension: "nether" } }])
+  expect(server.sent).toEqual([{ path: "worlds/reset", body: { world: "world", dimension: "nether", snapshot: true } }])
 })
 
 test("says that a reset can't be undone without snapshots", async ({ page }) => {
@@ -169,6 +169,25 @@ test("datapacks can't be switched while the server starts", async ({ page }) => 
   await open(page)
   await expect(page.getByRole("switch", { name: "Enable graves" })).toBeDisabled()
   await expect(section(page)).toContainText("isn't online yet")
+})
+
+test("asks a slow server again only after it answered", async ({ page }) => {
+  await page.clock.install()
+  const server = await mock(page, { running: true })
+  server.state = "busy"
+  await open(page)
+  await expect(section(page)).toContainText("isn't online yet")
+  let asked = 0
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => { answer = resolve })
+  await page.route("**/api/instances/alpha/datapacks?*", async (route) => { asked++; await held; return route.fallback() })
+  await page.clock.runFor(6000)
+  await expect.poll(() => asked).toBe(1)
+  await page.clock.runFor(20_000)
+  expect(asked).toBe(1)
+  server.state = "ready"
+  answer()
+  await expect(page.getByRole("switch", { name: "Enable graves" })).toBeEnabled()
 })
 
 test("adds a datapack file, and says so if it isn't on", async ({ page }) => {

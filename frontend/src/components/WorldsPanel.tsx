@@ -104,7 +104,7 @@ export function WorldsPanel({ instanceId, type, version, isRunning, level, canEx
          `Players who logged out in ${label} should leave it first: they come back at the same spot, which can be inside a wall. ${undo}`,
          `Reset ${label}?`, { confirmLabel: `Reset ${label}`, destructive: true })) return;
       await act(`${dimension} ${world.name}`, `${label} Not Reset`, async () => {
-         await request(`${url}/reset`, "POST", { world: world.name, dimension });
+         await request(`${url}/reset`, "POST", { world: world.name, dimension, snapshot: !!found?.snapshots });
          showToast(`${label} is reset. The server makes it anew when it starts.`);
          onChanged();
       });
@@ -146,7 +146,7 @@ export function WorldsPanel({ instanceId, type, version, isRunning, level, canEx
                            <p className="text-xs text-faint">
                               {world.exists
                                  ? [sizeOf(world.size), world.version && `Minecraft ${world.version}`, world.modified && `Saved ${new Date(world.modified * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`].filter(Boolean).join(" · ")
-                                 : "The server makes this world when it starts. Add datapacks that change how it's generated before that."}
+                                 : isRunning ? "The server hasn't saved this world yet." : "The server makes this world when it starts. Add datapacks that change how it's generated before that."}
                            </p>
                         </div>
                         {world.exists && (
@@ -224,8 +224,12 @@ function Datapacks({ instanceId, world, type, version, isRunning, showAlert, sho
    const waiting = isRunning && found?.state === "busy";
    useEffect(() => {
       if (!waiting) return;
-      const timer = setInterval(() => void load(), 5000);
-      return () => clearInterval(timer);
+      let timer: ReturnType<typeof setTimeout>;
+      // Only after the last answer, or a slow server's would always be out of date
+      const again = () => { timer = setTimeout(() => void load().then(() => { if (!gone) again(); }), 5000); };
+      let gone = false;
+      again();
+      return () => { gone = true; clearTimeout(timer); };
    }, [waiting, load]);
 
    const change = async (what: string, title: string, work: () => Promise<void>) => {

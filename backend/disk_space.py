@@ -6,6 +6,7 @@ check for room before they start and stop before the disk is full.
 import contextlib
 import errno
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -73,28 +74,33 @@ def guard(folder: str, what: str) -> Iterator[Callable[[], None]]:
         raise
 
 
-class ImportSpaceMiddleware:
-    """Refuse an import that doesn't fit in the temporary folder. FastAPI saves the upload there
-    before the endpoint runs, so the endpoint itself would be too late."""
-    PATH = "/api/instances/import"
+class UploadSpaceMiddleware:
+    """Refuse an import or datapack that doesn't fit in the temporary folder, or is too large. The upload is saved there
+    before the endpoint sees it, so the endpoint itself would be too late."""
     IN_MEMORY = 1024 ** 2  # A smaller file isn't written to the disk
 
-    def __init__(self, app):
+    def __init__(self, app, uploads: Dict[str, Tuple[str, Optional[int]]]):
+        """uploads: what a path's uploads are called, and the most bytes one may have. The paths are regular expressions."""
         self.app = app
+        self.uploads = [(re.compile(path), what, most) for path, (what, most) in uploads.items()]
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] != self.PATH:
+        found = [(what, most) for path, what, most in self.uploads if scope["type"] == "http" and path.fullmatch(scope["path"])]
+        if not found:
             await self.app(scope, receive, send)
             return
+        what, most = found[0]
         folder = tempfile.gettempdir()
         length = dict(scope["headers"]).get(b"content-length", b"")
         received = 0
-        with guard(folder, "this import") as check:
+        with guard(folder, what) as check:
             async def checked_receive():
                 nonlocal received
+                if most is not None and max(received, int(length) if length.isdigit() else 0) > most:
+                    raise HTTPException(status_code=413, detail=f"The upload is larger than {readable(most)}.")
                 try:
                     if not received and length.isdigit() and int(length) > self.IN_MEMORY:
-                        require(folder, int(length), "this import")
+                        require(folder, int(length), what)
                     message = await receive()
                     received += len(message.get("body", b""))
                     if received > self.IN_MEMORY:

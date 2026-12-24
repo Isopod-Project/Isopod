@@ -149,7 +149,11 @@ class UpdateInfo(BaseModel):
 
 
 # Added first so it runs last, only for requests that are allowed
-app.add_middleware(disk_space.ImportSpaceMiddleware)
+app.add_middleware(disk_space.UploadSpaceMiddleware, uploads={
+    r"/api/instances/import": ("this import", None),
+    # With some room for the names of a folder's files
+    r"/api/instances/[^/]+/datapacks/upload": ("this upload", datapacks.MAX_UPLOAD_BYTES + 32 * 1024 ** 2),
+})
 
 SERVERS_DIR = os.getenv("SERVERS_DIR", "./servers")
 
@@ -4412,8 +4416,12 @@ _publishing = threading.Lock()
 def remove_unfinished_copies() -> None:
     """Remove what's left of duplicates that Isopod was stopped in the middle of."""
     for entry in list(os.scandir(SERVERS_DIR)):
-        if entry.name.startswith(UNFINISHED_COPY_PREFIX) and entry.is_dir(follow_symlinks=False):
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        if entry.name.startswith(UNFINISHED_COPY_PREFIX):
             shutil.rmtree(entry.path, ignore_errors=True)
+        else:
+            worlds.remove_unfinished(entry.path)
 
 class NotesRequest(BaseModel):
     text: str
@@ -4620,6 +4628,8 @@ class WorldRequest(BaseModel):
 
 class ResetDimensionRequest(WorldRequest):
     dimension: Literal["nether", "end"]
+    # Whether the user was told that a snapshot is taken first
+    snapshot: bool = False
 
 
 class DuplicateWorldRequest(WorldRequest):
@@ -4630,7 +4640,7 @@ def world_env(path: str) -> dict:
     """The server's environment, for finding its worlds. A running server uses the world it started with, which is in
     server.properties, also when another one has been chosen for its next start."""
     env = read_compose_env(path)
-    if (env.get("LEVEL") or env.get("LEVEL_NAME")) and is_instance_running(path):
+    if (env.get("LEVEL") or env.get("LEVEL_NAME")) and _containers_up(path):
         with contextlib.suppress(OSError), safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
             if re.search(r"^level-name *=", f.read(), re.MULTILINE):
                 return {key: value for key, value in env.items() if key not in ("LEVEL", "LEVEL_NAME")}
@@ -4654,6 +4664,8 @@ def world_errors() -> Iterator[None]:
         raise HTTPException(status_code=507, detail=str(e)) from e
     except backups.NotSavedError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Isopod couldn't change the server's files: {e.strerror or 'unknown error'}.") from e
 
 
 @app.get("/api/instances/{instance_id}/worlds")
@@ -4678,23 +4690,20 @@ async def reset_world_dimension(instance_id: str, req: ResetDimensionRequest):
         raise HTTPException(status_code=400, detail="Bedrock servers keep all dimensions in one place, so one of them can't be reset.")
 
     def reset() -> Optional[dict]:
-        if is_instance_running(path):
+        # Also not while Docker is about to restart it
+        if datapack_state(path) != datapacks.STOPPED:
             raise HTTPException(status_code=409, detail="Stop the server before resetting a dimension.")
         name = worlds.DIMENSION_NAMES[req.dimension]
-        if not worlds.dimension_folders(os.path.join(path, "data"), check_world(path, env, req.world), req.dimension):
+        if not worlds.dimension_folders(os.path.join(path, "data"), worlds.world_folders(path, env, req.world), req.dimension):
             raise worlds.WorldNotFound(f"{name} isn't there. The server makes it when it starts.")
         snapshot = take_pre_update_snapshot(path, f"Before resetting {name} of {req.world}", fresh=True)
+        if req.snapshot and not snapshot:
+            raise HTTPException(status_code=409, detail="Snapshots were turned off for this server meanwhile, so this couldn't be undone. Nothing was reset.")
         with backups.archive_lock(path):
             worlds.reset_dimension(path, env, req.world, req.dimension)
         return snapshot
     with world_errors(), server_operations.operation(path, "world"):
         return {"snapshot": await server_operations.in_thread(reset)}
-
-
-def check_world(path: str, env: dict, name: str) -> str:
-    """The name of a world the server has. A WorldNotFound otherwise."""
-    worlds.world_folders(path, env, name)
-    return name
 
 
 @app.post("/api/instances/{instance_id}/worlds/duplicate")
@@ -4718,7 +4727,7 @@ async def start_world_export(instance_id: str, req: WorldRequest, request: Reque
     path = get_instance_path(instance_id)
     env = world_env(path)
     with world_errors():
-        await asyncio.to_thread(check_world, path, env, req.world)
+        await asyncio.to_thread(worlds.world_folders, path, env, req.world)
         file = await copy_while_connected(request, path, lambda cancelled: worlds.export(path, env, req.world, cancelled, is_instance_idle))
     ending = ".mcworld" if bedrock.is_bedrock(env.get("TYPE")) else ".zip"
     name = os.path.basename(path)
@@ -4751,9 +4760,10 @@ def datapack_world(path: str, name: str) -> datapacks.World:
     if bedrock.is_bedrock(env.get("TYPE")):
         raise HTTPException(status_code=400, detail="Bedrock servers have add-ons instead of datapacks.")
     data_dir = os.path.join(path, "data")
-    in_use = name == worlds.level_name(data_dir, env)
-    if not in_use or os.path.exists(os.path.join(data_dir, name, "level.dat")):
-        worlds.world_folders(path, env, name)
+    used = worlds.level_name(data_dir, env)
+    in_use = name == used
+    # From here on it's a name from the server's files or settings, not from the request
+    name = used if in_use and not os.path.exists(os.path.join(data_dir, used, "level.dat")) else worlds.world_folders(path, env, name)[0]
     version = env.get("VERSION")
     with contextlib.suppress(level_dat.LevelDatError):
         version = level_dat.read(os.path.join(data_dir, name, "level.dat"), data_dir).text(("Data", "Version", "Name")) or version
@@ -4767,13 +4777,26 @@ def _record_datapacks(path: str, world: str, changes: Dict[str, Optional[dict]])
     record_files(path, {f"{world}/{name}": record for name, record in changes.items()}, DATAPACK_RECORDS)
 
 
-def _add_datapacks(path: str, world: str, packs: Dict[str, str], records: Dict[str, Optional[dict]]) -> dict:
+def _add_datapacks(path: str, world: str, packs: Dict[str, str], records: Dict[str, dict]) -> dict:
+    """Add packs, with where they come from if that's Modrinth. Then older files of the same projects go."""
     with world_errors():
         datapack_world(path, world)
         take_pre_update_snapshot(path, DATAPACKS_REASON)
         with server_operations.operation(path, "world"):
-            active, problem = datapack_world(path, world).add(packs)
-        _record_datapacks(path, world, {name: records.get(name) for name in packs})
+            shown = datapack_world(path, world)
+            projects = {record["project"] for record in records.values()}
+            before = get_instance_meta(path).get(DATAPACK_RECORDS) or {}
+            old = [key[len(world) + 1:] for key, record in before.items()
+                   if key.startswith(f"{world}/") and record.get("project") in projects and key[len(world) + 1:] not in packs]
+            active, problem = shown.add(packs)
+            _record_datapacks(path, world, {name: records.get(name) for name in packs})
+            # If the server doesn't take the new one, the older one may still work
+            if old and not problem:
+                there = {pack["filename"] for pack in shown.packs()}
+                for name in old:
+                    for filename in {name, f"{name}.disabled"} & there:
+                        shown.remove(filename)
+                _record_datapacks(path, world, {name: None for name in old})
     return {"installed": list(packs), "active": active, "problem": problem}
 
 
@@ -4865,7 +4888,7 @@ def delete_datapack(instance_id: str, req: DatapackRequest):
         take_pre_update_snapshot(path, DATAPACKS_REASON)
         with server_operations.operation(path, "world"):
             datapack_world(path, req.world).remove(req.filename)
-        _record_datapacks(path, req.world, {req.filename.removesuffix(".disabled"): None})
+            _record_datapacks(path, req.world, {req.filename.removesuffix(".disabled"): None})
     return {"deleted": True}
 
 
@@ -4883,7 +4906,7 @@ async def install_datapack(instance_id: str, req: InstallDatapackRequest):
     # Nothing goes in the world until everything is here
     with tempfile.TemporaryDirectory() as downloads:
         packs: Dict[str, str] = {}
-        records: Dict[str, Optional[dict]] = {}
+        records: Dict[str, dict] = {}
         try:
             async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
                 mc_version = await real_mc_version(env.get("VERSION") or "latest", env.get("TYPE"))
@@ -4910,27 +4933,7 @@ async def install_datapack(instance_id: str, req: InstallDatapackRequest):
             raise HTTPException(status_code=502, detail=f"{e} Nothing was installed.") from e
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
             raise HTTPException(status_code=502, detail="Modrinth didn't answer, or its answer couldn't be read. Nothing was installed.") from e
-        return await asyncio.to_thread(_replace_datapacks, path, req.world, packs, records)
-
-
-def _replace_datapacks(path: str, world: str, packs: Dict[str, str], records: Dict[str, Optional[dict]]) -> dict:
-    """Add packs from Modrinth. Older files of the same projects go."""
-    before = get_instance_meta(path).get(DATAPACK_RECORDS) or {}
-    projects = {record["project"] for record in records.values() if record}
-    old = [key[len(world) + 1:] for key, record in before.items()
-           if key.startswith(f"{world}/") and record.get("project") in projects and key[len(world) + 1:] not in packs]
-    answer = _add_datapacks(path, world, packs, records)
-    if answer["problem"]:
-        # The older one may still work
-        return answer
-    with world_errors(), server_operations.operation(path, "world"):
-        shown = datapack_world(path, world)
-        there = {pack["filename"] for pack in shown.packs()}
-        for name in old:
-            for filename in {name, f"{name}.disabled"} & there:
-                shown.remove(filename)
-    _record_datapacks(path, world, {name: None for name in old})
-    return answer
+        return await asyncio.to_thread(_add_datapacks, path, req.world, packs, records)
 
 
 def check_import_port(port: Optional[int], bedrock_server: bool) -> None:

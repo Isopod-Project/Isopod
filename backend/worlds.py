@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import threading
 import zipfile
 from typing import BinaryIO, Callable, Dict, List, Optional, Tuple
@@ -31,6 +32,7 @@ DEFAULT_LEVEL_NAME = "world"
 # session.lock belongs to the running server. With the same uid.dat, Paper refuses to load the copy next to the original.
 NOT_COPIED = ("session.lock", "uid.dat")
 COPY_PREFIX = ".isopod-copy-"
+RESET_PREFIX = ".isopod-reset-"
 WORLD_NAME_RE = re.compile(r"\w[\w .-]{0,62}")
 # What servers keep in their data folder, whether or not it's there yet
 RESERVED_NAMES = {"mods", "plugins", "config", "logs", "libraries", "versions", "cache", "crash-reports", "worlds", "world_templates",
@@ -65,16 +67,29 @@ def _folder(data_dir: str, *parts: str) -> Optional[str]:
     return path if os.path.isdir(path) and os.path.realpath(path) == os.path.normpath(real) else None
 
 
-def _java_folders(names: List[str]) -> Dict[str, List[str]]:
+def _is_dimension_folder(data_dir: str, name: str) -> bool:
+    """Whether a folder is one that Paper keeps a dimension in, and not a world of its own that's only named like one:
+    those have an Overworld too."""
+    folder = os.path.join(data_dir, name)
+    return not any(os.path.lexists(os.path.join(folder, n)) for n in ("region", "dimensions"))
+
+
+def _java_folders(instance_path: str) -> Dict[str, List[str]]:
     """Each world, with the folders Paper keeps its other dimensions in."""
-    endings = [ending for _, _, ending in DIMENSIONS.values()]
-    return {name: [name] + [name + e for e in endings if name + e in names]
-            for name in names if not any(name.endswith(e) and name[:-len(e)] in names for e in endings)}
+    data_dir = os.path.join(instance_path, "data")
+    names = backups.find_world_dirs(instance_path)
+    others = {name: [name + ending for *_, ending in DIMENSIONS.values()
+                     if name + ending in names and _is_dimension_folder(data_dir, name + ending)] for name in names}
+    parts = {other for found in others.values() for other in found}
+    return {name: [name] + found for name, found in others.items() if name not in parts}
 
 
-def dimension_folders(data_dir: str, world: str, dimension: str) -> List[str]:
+def dimension_folders(data_dir: str, folders: List[str], dimension: str) -> List[str]:
+    """Where a world with these folders has this dimension."""
     new, old, ending = DIMENSIONS[dimension]
-    found = [_folder(data_dir, world, new), _folder(data_dir, world, old), _folder(data_dir, world + ending, old)]
+    world = folders[0]
+    found = [_folder(data_dir, world, new), _folder(data_dir, world, old)]
+    found += [_folder(data_dir, other, old) for other in folders[1:] if other == world + ending]
     return [folder for folder in found if folder]
 
 
@@ -98,7 +113,7 @@ def _java_world(data_dir: str, name: str, folders: List[str], in_use: bool) -> d
         world["level_name"] = dat.text(("Data", "LevelName"))
         world["version"] = dat.text(("Data", "Version", "Name"))
     for dimension in DIMENSIONS:
-        found = dimension_folders(data_dir, name, dimension)
+        found = dimension_folders(data_dir, folders, dimension)
         if found:
             world["dimensions"][dimension] = {"size": _size(data_dir, found)}
     return world
@@ -131,7 +146,7 @@ def list_worlds(instance_path: str, env: dict) -> List[dict]:
     if bedrock.is_bedrock(env.get("TYPE")):
         return _in_order(_bedrock_worlds(data_dir, env))
     used = level_name(data_dir, env)
-    folders = _java_folders(backups.find_world_dirs(instance_path))
+    folders = _java_folders(instance_path)
     worlds = [_java_world(data_dir, name, all_folders, name == used) for name, all_folders in folders.items()]
     if used and not any(w["in_use"] for w in worlds):
         worlds.append({"name": used, "folders": [], "in_use": True, "exists": False, "level_name": None, "version": None,
@@ -140,41 +155,70 @@ def list_worlds(instance_path: str, env: dict) -> List[dict]:
 
 
 def world_folders(instance_path: str, env: dict, name: str) -> List[str]:
-    """The folders of a world in data. A WorldNotFound if there's no such world."""
+    """The folders of a world in data, with their names from the disk. A WorldNotFound if there's no such world."""
     if bedrock.is_bedrock(env.get("TYPE")):
-        if name in bedrock.world_names(os.path.join(instance_path, "data")):
-            return [os.path.join("worlds", name)]
+        for known in bedrock.world_names(os.path.join(instance_path, "data")):
+            if known == name:
+                return [os.path.join("worlds", known)]
     else:
-        folders = _java_folders(backups.find_world_dirs(instance_path)).get(name)
+        folders = _java_folders(instance_path).get(name)
         if folders:
             return folders
     raise WorldNotFound("That world isn't there anymore.")
 
 
 def reset_dimension(instance_path: str, env: dict, world: str, dimension: str) -> None:
-    """Delete a dimension, so the server makes it anew with the same seed. The server has to be stopped."""
+    """Delete a dimension, so the server makes it anew with the same seed. The server has to be stopped.
+    If that fails, everything is as it was."""
     data_dir = os.path.join(instance_path, "data")
-    world_folders(instance_path, env, world)
-    found = dimension_folders(data_dir, world, dimension)
+    folders = world_folders(instance_path, env, world)
+    found = dimension_folders(data_dir, folders, dimension)
     if not found:
         raise WorldNotFound(f"{DIMENSION_NAMES[dimension]} isn't there. The server makes it when it starts.")
-    if dimension == "end":
-        # First, because without this the dragon would be missing. A fight that starts over in the old End does no harm.
-        for folder in (world, world + DIMENSIONS["end"][2]):
-            level = os.path.join(data_dir, folder, "level.dat")
-            if os.path.isfile(level):
-                level_dat.change(level, data_dir, _without_dragon_fight)
+    # Moved there in one go, because deleting takes time and can stop halfway
+    aside = tempfile.mkdtemp(prefix=RESET_PREFIX, dir=data_dir)
+    moved: List[Tuple[str, str]] = []
     try:
         for folder in found:
-            for entry in list(os.scandir(folder)):
-                if entry.name in KEPT_IN_DIMENSION:
-                    continue
-                if entry.is_dir(follow_symlinks=False):
-                    shutil.rmtree(entry.path)
-                else:
-                    os.remove(entry.path)
+            old = os.path.join(aside, str(len(moved)))
+            os.rename(folder, old)
+            moved.append((folder, old))
+            os.mkdir(folder)
+            shutil.copystat(old, folder)
+            for name in KEPT_IN_DIMENSION:
+                if os.path.lexists(os.path.join(old, name)):
+                    os.rename(os.path.join(old, name), os.path.join(folder, name))
+        _give_to_owner_of(data_dir, found)
+        if dimension == "end":
+            for folder in folders:
+                level = os.path.join(data_dir, folder, "level.dat")
+                if os.path.isfile(level):
+                    level_dat.change(level, data_dir, _without_dragon_fight)
+    except BaseException:
+        for folder, old in reversed(moved):
+            if os.path.isdir(folder):
+                for name in os.listdir(folder):
+                    os.rename(os.path.join(folder, name), os.path.join(old, name))
+                os.rmdir(folder)
+            os.rename(old, folder)
+        os.rmdir(aside)
+        raise
     finally:
         disk_space.forget_sizes(data_dir)
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def remove_unfinished(instance_path: str) -> None:
+    """Remove what's left of copies and resets that Isopod was stopped in the middle of."""
+    data_dir = os.path.join(instance_path, "data")
+    for folder in (data_dir, os.path.join(data_dir, "worlds")):
+        # Not through a link
+        if os.path.realpath(folder) != os.path.join(os.path.realpath(instance_path), os.path.relpath(folder, instance_path)):
+            continue
+        with contextlib.suppress(OSError):
+            for entry in list(os.scandir(folder)):
+                if entry.name.startswith((COPY_PREFIX, RESET_PREFIX)) and entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path, ignore_errors=True)
 
 
 def _without_dragon_fight(dat: level_dat.LevelDat) -> level_dat.LevelDat:
@@ -193,11 +237,16 @@ def check_new_name(data_dir: str, name: str, is_bedrock: bool) -> str:
     else:
         if name.lower() in RESERVED_NAMES:
             raise WorldError(f"The server uses the folder {name} for something else. Choose another name.")
+        for *_, ending in DIMENSIONS.values():
+            if name.lower().endswith(ending):
+                raise WorldError(f"Some servers keep a dimension in a folder that ends with {ending}. Choose another name.")
         taken = [os.path.join(data_dir, name + ending) for ending in ("", *(d[2] for d in DIMENSIONS.values()))]
     for path in taken:
+        if not os.path.normpath(path).startswith(os.path.normpath(data_dir) + os.sep):
+            raise WorldError("The name can't be a path.")
         if os.path.lexists(path):
             raise WorldError(f"There's already a folder named {os.path.basename(path)}. Choose another name.")
-    return name
+    return os.path.basename(taken[0])
 
 
 def duplicate(instance_path: str, env: dict, world: str, name: str, cancelled: threading.Event, is_idle: Callable[[str], bool]) -> str:
@@ -221,7 +270,7 @@ def duplicate(instance_path: str, env: dict, world: str, name: str, cancelled: t
             os.mkdir(unfinished)
             copies = []
             for source in sources:
-                target = os.path.join(unfinished, name + os.path.basename(source)[len(world):])
+                target = os.path.join(unfinished, name + os.path.basename(source)[len(os.path.basename(sources[0])):])
                 safe_files.copy_tree(source, target, skip=NOT_COPIED, check=lambda: (check_cancelled(), has_room()))
                 copies.append(target)
         _name_copy(copies[0], unfinished, name, is_bedrock)
@@ -264,8 +313,14 @@ def export(instance_path: str, env: dict, world: str, cancelled: threading.Event
     data_dir = os.path.join(instance_path, "data")
     folders = [os.path.join(data_dir, f) for f in world_folders(instance_path, env, world)]
     top = folders[0] if bedrock.is_bedrock(env.get("TYPE")) else data_dir
+    # Paper's other dimensions go where every other server and the game itself have them. An older Paper moves them back.
+    others = {old: os.path.join(folder, old) for folder in folders[1:] for _, old, ending in DIMENSIONS.values()
+              if folder == folders[0] + ending and os.path.isdir(os.path.join(folder, old))}
 
     def fill(zipf: zipfile.ZipFile) -> None:
-        for folder in folders:
-            safe_files.zip_tree(zipf, data_dir, folder, top, skip=backups.SKIPPED_FILES)
+        # A link to one of these would bring the RCON password along
+        never = exports.secret_files(instance_path)
+        safe_files.zip_tree(zipf, data_dir, folders[0], top, skip=backups.SKIPPED_FILES, never=never, skip_at_top=others)
+        for old, folder in others.items():
+            safe_files.zip_tree(zipf, data_dir, folder, top, skip=backups.SKIPPED_FILES, never=never, to=os.path.join(os.path.basename(folders[0]), old))
     return exports.write(instance_path, fill, cancelled, is_idle)

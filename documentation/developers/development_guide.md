@@ -134,7 +134,7 @@ Disk space is separate (`backend/disk_space.py`), so it also works when Docker d
 - `GET /api/system/disk` returns `{disks: [{name: "servers"|"backups", total, free, low, message}], max_upload}`. `backups` is only there if the global backup folder is on another disk. `max_upload` is the largest file that can be imported; the dashboard checks it before uploading.
 - `GET /api/instances/{id}/disk` returns `{server, backups}` in bytes. Measuring `server` reads the whole folder, so it's cached for 5 minutes and only asked for the selected server.
 - Before writing something large, call `disk_space.require(folder, bytes, what)`. If the final size isn't certain, write inside `disk_space.guard(folder, what)` and call the check it gives you all the time. Measure what goes in before pausing a server's saving, because that can take a while. Both raise `NotEnoughSpace`, which the API answers with a 507.
-- FastAPI saves an uploaded file in the temporary folder before the endpoint runs, so `disk_space.ImportSpaceMiddleware` checks imports while they arrive.
+- FastAPI saves an uploaded file in the temporary folder before the endpoint runs, so `disk_space.UploadSpaceMiddleware` checks imports and datapacks while they arrive. Add the path of another large upload in `backend/main.py`.
 
 ---
 
@@ -544,9 +544,10 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
   | Older | `world/DIM-1` | `world/DIM1` |
   | Older, Paper and its forks | `world_nether/DIM-1` | `world_the_end/DIM1` |
 
-- Before 26, `level.dat` remembers that the dragon was killed (`Data/DragonFight`), so a reset of The End removes that too. Paper's `paper-world.yml` in the dimension's folder stays.
+- Before 26, `level.dat` remembers that the dragon was killed (`Data/DragonFight`), so a reset of The End removes that too. Paper's `paper-world.yml` in the dimension's folder stays. A folder like `world_nether` only counts as part of `world` if it has no Overworld of its own.
+- A reset moves the dimension aside in one step and puts it back if anything fails. An export puts Paper's older folders where every other server and the game have them, so the `.zip` opens anywhere.
 - `backend/level_dat.py` changes only the bytes of the values it's asked to, so everything mods keep in `level.dat` stays as it was. Don't write the file from a parsed copy.
-- A running server switches datapacks with the `datapack` command, and only knows a new file after `datapack list`. Don't read which packs are on from that list: Paper 26.3 cuts it off after a few. `datapacks._ask` asks for each pack instead, with a command that changes nothing. On a stopped server, `level.dat` is changed. Packs that are in neither of its lists are turned on at the next start. Isopod renames a `.zip` to `.zip.disabled` when there's no `level.dat` yet; a folder renamed like that would still be loaded.
+- A running server switches datapacks with the `datapack` command, and only knows a new file after `datapack list`. Don't read which packs are on from that list: Paper 26.3 cuts it off after a few. `datapacks._ask` asks for each pack instead, with a command that changes nothing. On a stopped server, `level.dat` is changed. Packs that are in neither of its lists are turned on at the next start. Isopod renames a `.zip` to `.zip.disabled` when there's no `level.dat` with such a list yet; a folder renamed like that would still be loaded.
 - Which file came from which Modrinth project is in `datapack_files` in `.isopod_meta.json`.
 
 ## 🗑️ Deleted servers

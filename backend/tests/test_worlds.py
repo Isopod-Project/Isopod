@@ -1,4 +1,5 @@
 """Worlds, their dimensions and datapacks (#51)."""
+import asyncio
 import gzip
 import hashlib
 import io
@@ -13,6 +14,7 @@ import unittest
 import zipfile
 from unittest import mock
 
+from fastapi import HTTPException
 from starlette.testclient import TestClient
 
 from backend import access, backups, content_limits, datapacks, disk_space, level_dat, main, worlds
@@ -70,6 +72,12 @@ class LevelDatTests(unittest.TestCase):
         # And back, to the byte
         self.assertEqual(dat.with_texts((D, "DataPacks", "Enabled"), ["vanilla"]).data, raw)
         self.assertEqual(dat.without((D, "nothing")).data, raw)
+
+    def test_names_as_java_writes_them(self):
+        """DataInput.readUTF can't read normal UTF-8 for these."""
+        dat = level_dat.LevelDat(gzip.decompress(level())).with_text((D, "LevelName"), "a\U0001f30d\0é")
+        self.assertIn(b"a\xed\xa0\xbc\xed\xbc\x8d\xc0\x80\xc3\xa9", dat.data)
+        self.assertEqual(dat.text((D, "LevelName")), "a\U0001f30d\0é")
 
     def test_damaged_files_are_an_error(self):
         whole = gzip.decompress(level())
@@ -218,6 +226,64 @@ class WorldTests(ServerCase):
         self.assertEqual(self.there("world/DIM-1/region/r.mca"), [True])
         self.assertEqual(backups.list_snapshots(self.path), [])
 
+    def test_a_world_that_is_only_named_like_a_dimension(self):
+        for name in ("survival", "survival_nether"):
+            self.write(f"{name}/level.dat", level(name))
+            self.write(f"{name}/region/r.mca")
+            self.write(f"{name}/DIM-1/region/r.mca")
+        self.assertEqual({w["name"] for w in self.worlds() if w["exists"]}, {"survival", "survival_nether"})
+        self.post("worlds/reset", world="survival", dimension="nether")
+        self.assertEqual(self.there("survival/DIM-1/region/r.mca", "survival_nether/DIM-1/region/r.mca"), [False, True])
+
+    def test_reset_leaves_what_a_snapshot_does_not_have(self):
+        self.write("world/level.dat", level())
+        self.write("world_nether/DIM-1/region/r.mca")
+        self.post("worlds/reset", 404, world="world", dimension="nether")
+        self.assertEqual(self.there("world_nether/DIM-1/region/r.mca"), [True])
+
+    def test_a_reset_that_fails_changes_nothing(self):
+        self.write("world/level.dat", level(DragonFight={"DragonKilled": True}))
+        self.write("world/DIM1/region/r.mca")
+        self.write("world/DIM1/paper-world.yml")
+        with mock.patch.object(level_dat, "change", side_effect=OSError(5, "Input/output error")):
+            self.assertIn("Input/output error", self.post("worlds/reset", 500, world="world", dimension="end")["detail"])
+        self.assertEqual(self.there("world/DIM1/region/r.mca", "world/DIM1/paper-world.yml"), [True, True])
+        self.assertEqual(sorted(os.listdir(self.data)), ["world"])
+
+    def test_reset_waits_for_no_restart_and_keeps_its_promise(self):
+        self.write("world/level.dat", level())
+        self.write("world/DIM-1/region/r.mca")
+        self.up = [mock.Mock(status="restarting")]
+        with mock.patch.object(main, "is_instance_running", return_value=False):
+            self.post("worlds/reset", 409, world="world", dimension="nether")
+        self.up = []
+        main.save_instance_meta(self.path, {"backup_settings": {"snapshot_keep": 0}})
+        with mock.patch.object(backups, "get_settings", return_value={"snapshot_keep": 0}):
+            self.assertIn("Nothing was reset", self.post("worlds/reset", 409, world="world", dimension="nether", snapshot=True)["detail"])
+            self.assertEqual(self.there("world/DIM-1/region/r.mca"), [True])
+            self.assertIsNone(self.post("worlds/reset", world="world", dimension="nether", snapshot=False)["snapshot"])
+        self.assertEqual(self.there("world/DIM-1/region/r.mca"), [False])
+
+    def test_what_a_stopped_isopod_left_is_removed(self):
+        self.write("world/level.dat", level())
+        self.write(".isopod-copy-1/world/level.dat")
+        self.write(".isopod-reset-1/0/region/r.mca")
+        self.write("worlds/.isopod-copy-1/x")
+        main.remove_unfinished_copies()
+        self.assertEqual(self.there(".isopod-copy-1", ".isopod-reset-1", "worlds/.isopod-copy-1", "world/level.dat"), [False, False, False, True])
+
+    def test_an_export_has_paper_dimensions_where_the_game_has_them(self):
+        self.write("world/level.dat", level())
+        self.write("world/region/r.mca", b"overworld")
+        self.write("world/DIM-1/region/r.mca", b"from before Paper")
+        self.write("world_nether/level.dat", level("world_nether"))
+        self.write("world_nether/DIM-1/region/r.mca", b"nether")
+        self.write("server.properties", b"rcon.password=canary\n")
+        os.symlink("../server.properties", os.path.join(self.data, "world", "notes.txt"))
+        with zipfile.ZipFile(io.BytesIO(self.client.get(self.post("worlds/export", world="world")["download"]).content)) as z:
+            self.assertEqual(sorted(z.namelist()), ["world/DIM-1/region/r.mca", "world/level.dat", "world/region/r.mca"])
+            self.assertEqual(z.read("world/DIM-1/region/r.mca"), b"nether")
+
     def test_reset_does_not_follow_a_link(self):
         self.write("world/level.dat", level())
         outside = os.path.join(self.tmp, "beta")
@@ -240,7 +306,7 @@ class WorldTests(ServerCase):
         self.assertEqual(self.there("Copy 1/region/r.mca", "Copy 1_nether/level.dat", "Copy 1/uid.dat", "Copy 1/session.lock"), [True, True, False, False])
         self.assertEqual(self.dat("Copy 1").text((D, "LevelName")), "Copy 1")
         self.assertEqual(self.dat().text((D, "LevelName")), "world")
-        for name in ("world", "Copy 1", "mods", "Config", "", "..", "a/b", "../x", ".hidden", "a.", "x" * 64):
+        for name in ("world", "Copy 1", "other_nether", "other_the_end", "mods", "Config", "", "..", "a/b", "../x", ".hidden", "a.", "x" * 64):
             self.post("worlds/duplicate", 400, world="world", name=name)
         self.write("b_the_end/x")
         self.post("worlds/duplicate", 400, world="world", name="b")
@@ -264,12 +330,15 @@ class WorldTests(ServerCase):
         self.write("world/session.lock")
         self.write("world/datapacks/a.zip")
         self.write("world_the_end/level.dat", level())
+        self.write("world_the_end/DIM1/region/r.mca")
+        # Someone deleted what was in it
+        self.write("world_nether/level.dat", level())
         self.write("mods/a.jar")
         link = self.post("worlds/export", world="world")["download"]
         res = self.client.get(link)
         self.assertIn("Alpha%20-%20world.zip", res.headers["content-disposition"])
         with zipfile.ZipFile(io.BytesIO(res.content)) as z:
-            self.assertEqual(sorted(z.namelist()), ["world/datapacks/a.zip", "world/level.dat", "world_the_end/level.dat"])
+            self.assertEqual(sorted(z.namelist()), ["world/DIM1/region/r.mca", "world/datapacks/a.zip", "world/level.dat"])
         self.assertEqual(self.client.get(link).status_code, 404)
         self.post("worlds/export", 404, world="mods")
 
@@ -418,6 +487,33 @@ class DatapackTests(ServerCase):
         self.server.refuses = "Enabling data pack [file/a.zip (world)]\nReload failed; keeping old data"
         self.assertIn("Stop the server, turn the datapack on", self.post("datapacks/toggle", 409, world="world", filename="a.zip", enabled=True)["detail"])
 
+    def test_a_world_that_cannot_say_which_packs_are_off(self):
+        """One from a version before datapacks. The name does it then."""
+        nothing = {D: {"LevelName": "world", "DataPacks": {"Enabled": ["vanilla"]}}}
+        self.write("world/level.dat", gzip.compress(b"\x0a\0\0" + nbt(nothing)[1]))
+        self.write("world/datapacks/a.zip", pack())
+        self.assertEqual(self.post("datapacks/toggle", world="world", filename="a.zip", enabled=False)["filename"], "a.zip.disabled")
+        self.assertEqual(self.shown(), {"a.zip.disabled": False})
+
+    def test_an_upload_that_is_too_large_is_refused_while_it_arrives(self):
+        self.write("world/level.dat", level())
+        space = next(m for m in main.app.user_middleware if m.cls is disk_space.UploadSpaceMiddleware)
+        path = next(p for p in space.kwargs["uploads"] if "datapacks" in p)
+        seen = []
+
+        async def endpoint(scope, receive, send):
+            while (await receive()).get("more_body"):
+                seen.append(1)
+        app = disk_space.UploadSpaceMiddleware(endpoint, {path: ("this upload", 1000)})
+
+        async def receive():
+            return {"type": "http.request", "body": b"x" * 400, "more_body": True}
+        for headers, chunks in (([(b"content-length", b"1001")], 0), ([], 3)):
+            seen.clear()
+            with self.assertRaises(HTTPException) as refused:
+                asyncio.run(app({"type": "http", "path": self.url + "/datapacks/upload", "headers": headers}, receive, None))
+            self.assertEqual((refused.exception.status_code, len(seen)), (413, chunks))
+
     def test_a_starting_server(self):
         self.write("world/level.dat", level(off=["file/a.zip"]))
         self.write("world/datapacks/a.zip", pack())
@@ -502,7 +598,10 @@ class DatapackTests(ServerCase):
         self.assertEqual(shown["terra-1.zip"], ("T1", "Terra", "https://modrinth.com/datapack/terra"))
         # A newer version replaces the file of the old one, whatever it's called
         web.answers["api.modrinth.com/v2/project/T1/version"] = version("terra-2.zip", second)
-        self.post("datapacks/install", world="world", project_id="terra")
+        with mock.patch.object(main.server_operations, "operation", side_effect=main.server_operations.operation) as operation:
+            self.post("datapacks/install", world="world", project_id="terra")
+        # All at once, so nobody can put another terra-1.zip there in between
+        operation.assert_called_once()
         self.assertEqual(self.shown(), {"lib.zip": True, "terra-2.zip": True})
         self.assertEqual(self.lists()[0], ["vanilla", "file/lib.zip", "file/terra-2.zip"])
         web.answers["cdn.modrinth.com/terra-2.zip"] = b"something else"

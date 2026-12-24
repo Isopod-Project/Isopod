@@ -50,8 +50,9 @@ class LevelDat:
         end = at + 2 + struct.unpack_from(">H", self._data, at)[0]
         if end > len(self._data):
             raise IndexError
-        # Java's own UTF-8 can have halves of characters
-        return self._data[at + 2:end].decode("utf-8", "surrogatepass"), end
+        # As _packed writes it
+        text = self._data[at + 2:end].replace(b"\xc0\x80", b"\0").decode("utf-8", "surrogatepass")
+        return text.encode("utf-16-be", "surrogatepass").decode("utf-16-be", "surrogatepass"), end
 
     def _compound(self, at: int, path: Path, depth: int) -> int:
         while True:
@@ -153,7 +154,9 @@ class LevelDat:
 
 
 def _packed(value: str) -> bytes:
-    raw = value.encode("utf-8", "surrogatepass")
+    # Java's own UTF-8: characters above U+FFFF as two surrogates, and NUL as two bytes
+    units = value.encode("utf-16-be", "surrogatepass")
+    raw = "".join(map(chr, struct.unpack(f">{len(units) // 2}H", units))).encode("utf-8", "surrogatepass").replace(b"\0", b"\xc0\x80")
     if len(raw) > 0xFFFF:
         raise LevelDatError("That name is too long.")
     return struct.pack(">H", len(raw)) + raw

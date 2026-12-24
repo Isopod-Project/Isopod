@@ -240,12 +240,16 @@ class World:
                           "description": description or "", "broken": description is None})
         return sorted(found, key=lambda p: p["filename"].lower())
 
-    def _require(self, name: str) -> bool:
-        """Whether the pack is a folder. An error if it isn't there."""
-        entries = self._entries()
-        if name not in entries:
-            raise DatapackError("The datapack isn't there anymore.", 404)
-        return entries[name]
+    def _require(self, name: str) -> Tuple[str, bool]:
+        """The pack's name as it is on the disk, and whether it's a folder. An error if it isn't there."""
+        for known, is_folder in self._entries().items():
+            if known == name:
+                return known, is_folder
+        raise DatapackError("The datapack isn't there anymore.", 404)
+
+    def _can_save(self) -> bool:
+        """Whether level.dat can say that a pack is off. An older one can't until a newer server has loaded it."""
+        return os.path.exists(self.level) and level_dat.read(self.level, self.data).texts(_DISABLED) is not None
 
     def _save(self, name: str, enabled: Optional[bool]) -> None:
         """Put a pack in the lists of a world that no server has open, or with None in neither."""
@@ -263,7 +267,7 @@ class World:
 
     def toggle(self, name: str, enabled: bool) -> str:
         """Turn a pack on or off. Returns its file name, which only changes for one that's off by its name."""
-        is_folder = self._require(name)
+        name, is_folder = self._require(name)
         if self.state == BUSY:
             raise DatapackError("The server is starting, stopping or asleep. Change its datapacks when it's online or stopped.", 409)
         if name.lower().endswith(".disabled"):
@@ -277,12 +281,12 @@ class World:
             name = to
         if self.state == READY:
             _switch(self.path, name, enabled)
-        elif os.path.exists(self.level):
+        elif self._can_save():
             self._save(name, enabled)
         elif not enabled:
-            # Before the world is there, only the name can keep the server from loading a pack
+            # Only the name can keep the server from loading a pack then
             if is_folder:
-                raise DatapackError("A pack in a folder can only be turned off once the server has made this world. Delete it instead.", 409)
+                raise DatapackError("A pack in a folder can only be turned off once the server has loaded this world. Delete it instead.", 409)
             with hybrids.mod_folder(self.data, self.folder) as folder:
                 if folder.taken(f"{name}.disabled"):
                     raise DatapackError(f"There's already a file named {name}.disabled. Delete one of them first.", 409)
@@ -324,7 +328,7 @@ class World:
         return True, None
 
     def remove(self, name: str) -> None:
-        is_folder = self._require(name)
+        name, is_folder = self._require(name)
         if self.state == READY:
             try:
                 _switch(self.path, name, False)
