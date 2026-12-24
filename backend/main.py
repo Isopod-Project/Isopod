@@ -1086,6 +1086,35 @@ def read_instance_status(instance_id: str) -> dict:
         "modpack_update": modpack_update,
     }
 
+# With these the version comes from a pack or an unknown jar, or something else picks the Java
+_OWN_JAVA_TYPES = {"MODRINTH", "AUTO_CURSEFORGE", "CURSEFORGE", "FTBA", "CUSTOM", "SPIGOT", "BUKKIT"}
+
+
+def picks_java(env: dict) -> bool:
+    """Whether a server's VERSION alone says which Java it needs."""
+    return not bedrock.is_bedrock(env.get("TYPE")) and (env.get("TYPE") or "VANILLA").strip().upper() not in _OWN_JAVA_TYPES
+
+
+def java_image_for(image: str, version: Optional[str]) -> str:
+    """The image for a Minecraft version, or image itself if its Java fits. "latest" and weekly snapshots get the newest Java."""
+    if re.match(r"\d+\.\d", version or ""):
+        return image_for_mc_version(image, str(version))
+    return image if server_hardening.java_variant(image) in ("", None) else server_hardening.java_image("latest")
+
+
+def repair_java(config: dict, meta: dict) -> bool:
+    """Give a server whose last start failed the Java for its Minecraft version, if it has the image that every new
+    server got before #426. One that starts keeps what it has."""
+    service = ((config or {}).get("services") or {}).get("mc")
+    if not isinstance(service, dict) or not (meta.get("last_crash") or {}).get("failed_start"):
+        return False
+    image, env = service.get("image"), env_as_dict(service.get("environment"))
+    if not isinstance(image, str) or not server_hardening.is_java_image(image) or server_hardening.java_variant(image) != "" or not picks_java(env):
+        return False
+    service["image"] = java_image_for(image, env.get("VERSION"))
+    return service["image"] != image
+
+
 def default_java_image(env: dict) -> str:
     """The itzg image a Java server with this environment gets when it has none."""
     version = env.get("VERSION", "")
@@ -1460,6 +1489,8 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
     validate_start_compose(config, path)
     # Servers made before #237 pick up the hardening and their own RCON password here
     if server_hardening.apply_to_compose(config):
+        instance_compose.write_yaml(compose_path, config)
+    if repair_java(config, get_instance_meta(path)):
         instance_compose.write_yaml(compose_path, config)
     # Older servers' CurseForge excludes and Java 8 options stopped them installing or starting (#182)
     if repair_install_settings(config):
@@ -1863,6 +1894,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             snapshot = await asyncio.to_thread(take_pre_update_snapshot, path, reason)
         first_service_name = list(services.keys())[0]
         service = services[first_service_name]
+        old_image = service.get("image")
         mappings = service.get("ports") or []
         old_port = bedrock.host_port(mappings[0]) if mappings else None
         if new_config.port is not None and mappings and new_config.port != bedrock.host_port(mappings[0]):
@@ -1924,6 +1956,8 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             elif hybrids.get(old_env.get("TYPE")) and server_hardening.is_java_image(service.get("image")):
                 # An old Java that only the hybrid's old Minecraft needed
                 service["image"] = default_java_image(env)
+            elif new_software and service.get("image") == old_image and server_hardening.is_java_image(old_image) and picks_java(env):
+                service["image"] = java_image_for(old_image or server_hardening.JAVA_REPO, env.get("VERSION"))
         config['services'][first_service_name]['environment'] = env
 
     def publish() -> None:
@@ -4114,7 +4148,9 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
     if req.loader_version and req.loader_version != "latest":
         env.append(f"{LOADER_VERSION_ENV.get(template, 'LOADER_VERSION')}={req.loader_version}")
 
-    mc_version = req.version if hybrids.get(template) else None
+    # A pack brings its own
+    is_pack = req.modrinth_id or req.cf_id or req.technic_id
+    mc_version = req.version if not is_pack and re.match(r"\d+\.\d", req.version or "") else None
 
     if req.modrinth_id:
         # Resolve Modrinth version metadata for Java version & Minecraft version
