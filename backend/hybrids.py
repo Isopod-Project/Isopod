@@ -125,9 +125,9 @@ class PluginFolder:
                 del copies[name]
 
     @contextmanager
-    def swap(self, files: Dict[str, str], old: Iterable[str]) -> Iterator[None]:
-        """Like add, but the old files go. They're only deleted after what's done with this: if that fails, everything
-        is put back as it was."""
+    def swap(self, files: Dict[str, str], old: Iterable[str]) -> Iterator[Dict[str, str]]:
+        """Like add, but the old files go. Gives the hidden names they have meanwhile. They're only deleted after what's
+        done with this: if that fails, everything is put back as it was."""
         aside: Dict[str, str] = {}
         placed: List[str] = []
         with self._copied(files) as copies:
@@ -143,13 +143,17 @@ class PluginFolder:
                     self.rename(copies[name], name)
                     del copies[name]
                     placed.append(name)
-                yield
+                yield aside
             except BaseException:
                 for name in placed:
                     with suppress(OSError):
                         self.remove(name)
                 for name, hidden in aside.items():
-                    self.rename(hidden, name)
+                    # Someone put a new file there meanwhile, which replaces the old one
+                    if self.taken(name):
+                        self.remove(hidden)
+                    else:
+                        self.rename(hidden, name)
                 raise
         for hidden in aside.values():
             with suppress(OSError):

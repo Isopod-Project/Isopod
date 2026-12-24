@@ -90,6 +90,32 @@ async def _projects(client: httpx.AsyncClient, ids: Iterable[str]) -> Dict[str, 
     return found
 
 
+async def _versions(client: httpx.AsyncClient, ids: Iterable[str]) -> Dict[str, dict]:
+    wanted = sorted(set(ids))
+    found: Dict[str, dict] = {}
+    for start in range(0, len(wanted), IDS_PER_REQUEST):
+        answer = await _ask(client, "GET", "versions", params={"ids": json.dumps(wanted[start:start + IDS_PER_REQUEST])})
+        found.update({v["id"]: v for v in answer if isinstance(v, dict) and v.get("id")})
+    return found
+
+
+def _newer_needed(latest: dict, wanted: Dict[str, dict], new_mods: "_NewMods", known: Dict[str, dict],
+                  find_owner: Callable[[dict], Optional[dict]], outdated: List[tuple]) -> List[dict]:
+    """Installed mods that are older than the version its authors name. They often name the one they happened to have,
+    so that's no reason to refuse it. can_update: one that's new enough is among the updates."""
+    found = []
+    for dependency in _dependencies(latest, "required"):
+        version = wanted.get(dependency.get("version_id") or "")
+        project = new_mods.projects.get(dependency["project_id"])
+        owner = find_owner(project) if version and project else None
+        installed = known.get((owner or {}).get("sha1") or "")
+        date = version.get("date_published") or "" if version else ""
+        if installed and installed["project_id"] == dependency["project_id"] and (installed.get("date_published") or "") < date:
+            found.append({"name": new_mods.title(dependency["project_id"]), "version": version["version_number"], "installed": installed["version_number"],
+                          "can_update": any(m is owner and (new.get("date_published") or "") >= date for m, _, new in outdated)})
+    return found
+
+
 def _dependencies(version: dict, kind: str) -> List[dict]:
     return [d for d in version.get("dependencies") or [] if d.get("dependency_type") == kind and d.get("project_id")]
 
@@ -279,6 +305,8 @@ async def check(client: httpx.AsyncClient, server: Server, mods: List[dict], nam
     new_mods.projects.update(projects)
     await new_mods.look_up(p for _, current, latest in outdated for v in (current, latest) for d in v.get("dependencies") or [] for p in [d.get("project_id")] if p)
 
+    wanted = await _versions(client, {d["version_id"] for _, _, latest in outdated for d in _dependencies(latest, "required") if d.get("version_id")})
+
     updates: List[dict] = []
     for mod, current, latest in outdated:
         project = projects.get(current["project_id"]) or {"id": current["project_id"]}
@@ -303,6 +331,7 @@ async def check(client: httpx.AsyncClient, server: Server, mods: List[dict], nam
         else:
             # Nothing starts because of a mod that's turned off
             needs_later = [new_mods.title(p) for p in added if new_mods.is_missing(p)]
+        owners = [find_owner(new_mods.projects[p]) for p in added if p in new_mods.projects]
         off = [m for p in added if p in new_mods.projects for m in [find_owner(new_mods.projects[p])] if m and not m["enabled"]]
         dropped = [p for p in before if p not in after and p in new_mods.projects and find_owner(new_mods.projects[p])]
         conflicts = [m for d in _dependencies(latest, "incompatible") if d["project_id"] in new_mods.projects
@@ -315,6 +344,9 @@ async def check(client: httpx.AsyncClient, server: Server, mods: List[dict], nam
             "version_type": latest.get("version_type") or "release", "date": latest.get("date_published"),
             "changelog": (latest.get("changelog") or "").strip()[:MAX_CHANGELOG], "url": f"{project_url(project, server)}/version/{latest['id']}",
             "pinned": bool(entry and entry in server.pinned),
+            # What it needs that was there. Without it, this isn't what should be installed.
+            "uses": [m["filename"] for m in owners if m and m["enabled"] and m.get("sha1")] if mod["enabled"] else [],
+            "newer": _newer_needed(latest, wanted, new_mods, known, find_owner, outdated),
             "needs": needs, "needs_later": needs_later, "turned_off": [m["name"] for m in off] if mod["enabled"] else [],
             "dropped": [new_mods.title(p) for p in dropped], "conflicts": [m["name"] for m in conflicts], "blocked": blocked, "install": install,
         })
@@ -325,7 +357,7 @@ async def check(client: httpx.AsyncClient, server: Server, mods: List[dict], nam
             new_mods.found.update(update.pop("new_mods"))
             updates.append({"filename": mod["filename"], "sha1": mod["sha1"], "provider": "curseforge", "project": mod["id"], "entry": mod["id"], "name": mod["name"],
                             "icon_url": mod.get("icon_url"), "enabled": mod["enabled"], "current": mod["version"], "changelog": "", "pinned": False,
-                            "needs_later": [], "turned_off": [], "dropped": [], "conflicts": [], "blocked": None, **update})
+                            "newer": [], "needs_later": [], "turned_off": [], "dropped": [], "conflicts": [], "blocked": None, **update})
         elif reason:
             skip(mod, reason)
 
@@ -339,7 +371,7 @@ async def check(client: httpx.AsyncClient, server: Server, mods: List[dict], nam
     }
 
 
-_PRIVATE = ("install", "sha1", "project", "entry", "version_id", "required")
+_PRIVATE = ("install", "uses", "sha1", "project", "entry", "version_id", "required")
 
 
 def public(plan: dict) -> dict:

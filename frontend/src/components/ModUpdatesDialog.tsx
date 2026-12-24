@@ -59,6 +59,9 @@ function UpdateRow({ update, checked, disabled, onCheck, modText }: { update: Mo
             {update.blocked && <Note warn>{update.blocked}</Note>}
             {update.conflicts.length > 0 && <Note warn>Its authors say it doesn't work with {update.conflicts.join(", ")}, which you have installed.</Note>}
             {update.turned_off.length > 0 && <Note warn>It now needs {update.turned_off.join(", ")}, which is turned off.</Note>}
+            {update.newer.map(n => (
+               <Note key={n.name} warn>Made for {n.name} {n.version}, and you have {n.installed}.{n.can_update ? ` Update ${n.name} too.` : ""}</Note>
+            ))}
             {update.needs.length > 0 && <Note>Also installs {update.needs.map(n => `${n.name} ${n.version}`).join(", ")}, which it now needs.</Note>}
             {update.needs_later.length > 0 && <Note>Before you turn it on again, add {update.needs_later.join(", ")}, which it now needs.</Note>}
             {update.dropped.length > 0 && <Note>{modText`It no longer needs ${update.dropped.join(", ")}. Other mods may.`}</Note>}

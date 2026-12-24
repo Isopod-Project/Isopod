@@ -78,6 +78,8 @@ class Modrinth:
                 newest = {h: self._newest(v["project_id"], body["game_versions"], body.get("loaders"), body["version_types"]) for h, v in found.items()}
                 found = {h: versions[0] for h, versions in newest.items() if versions}
             return httpx.Response(200, json=found)
+        if path == "/v2/versions":
+            return httpx.Response(200, json=[v for v in self.versions if v["id"] in json.loads(params["ids"])])
         if path == "/v2/projects":
             ids = json.loads(params["ids"])
             return httpx.Response(200, json=[p for p in self.projects.values() if p["id"] in ids or p["slug"] in ids])
@@ -294,7 +296,7 @@ class ModUpdatesTest(Case):
         self.assertEqual((job["error"], job["failed"], job["added"]), (None, [], ["New Lib", "Base"]))
         self.assertEqual(self.files(), ["base-3.0.jar", "farm-1.1.jar", "new-lib-2.0.jar", "old-lib-1.0.jar"])
         self.assertEqual(self.env()["MODRINTH_PROJECTS"], "farm,new-lib,base")
-        self.assertEqual(job["environment"], {"MODRINTH_PROJECTS": "farm,new-lib,base"})
+        self.assertEqual(job["settings"], {"pins": {}, "added": {"MODRINTH_PROJECTS": ["new-lib", "base"]}})
         self.assertEqual(main.modrinth_installed_files(self.path)["new-lib"]["project"], "Pnew-lib")
         self.assertEqual(self.check()["updates"], [])
 
@@ -352,7 +354,7 @@ class ModUpdatesTest(Case):
         check = self.check()
         job = self.update(check, "lithium-1.0.jar")
         self.assertEqual(job["updated"], [{"name": "Lithium", "from": "1.0", "to": "1.1"}])
-        self.assertEqual((job["running"], job["error"], job["done"], job["total"], job["environment"]), (False, None, 1, 1, {}))
+        self.assertEqual((job["running"], job["error"], job["done"], job["total"], job["settings"]), (False, None, 1, 1, {"pins": {}, "added": {}}))
         self.assertEqual(self.files(), ["ferrite-1.0.jar", "lithium-1.1.jar"])
         self.assertEqual(self.snapshots, [("Before updating mods", ["ferrite-1.0.jar", "lithium-1.0.jar"])])
         # So that the server image can take it over (#392)
@@ -396,7 +398,8 @@ class ModUpdatesTest(Case):
         self.settings(MODRINTH_PROJECTS="lithium:AAAAAAAA,other")
         check = self.check()
         self.assertTrue(self.one(check)["pinned"])
-        self.assertEqual(self.update(check)["environment"], {"MODRINTH_PROJECTS": "lithium:BBBBBBBB,other"})
+        self.assertEqual(self.update(check)["settings"], {"pins": {"lithium": "BBBBBBBB"}, "added": {}})
+        self.assertEqual(self.env()["MODRINTH_PROJECTS"], "lithium:BBBBBBBB,other")
 
     def test_a_download_that_fails_leaves_the_old_file(self):
         for slug in ("lithium", "ferrite", "farm"):
@@ -427,7 +430,7 @@ class ModUpdatesTest(Case):
         self.modrinth.version("farm", "1.1", "02-01", needs=["lib"])
         before = image_mods.sha1(os.path.join(self.mods, "farm-1.0.jar"))
         check = self.check()
-        for name in ("set_compose_env", "record_files"):
+        for name in ("set_compose_env", "change_instance_meta"):
             real = getattr(main, name)
             calls = []
 
@@ -453,6 +456,92 @@ class ModUpdatesTest(Case):
         job = self.update(check)
         self.assertEqual(job["failed"], [{"name": "Lithium", "reason": "Its file changed since the check."}])
         self.assertEqual(self.files(), ["lithium-1.0.jar"])
+
+    def test_a_file_uploaded_during_the_update_isnt_lost(self):
+        self.install(self.modrinth.version("lithium", "1.0", "01-01"))
+        self.modrinth.version("lithium", "1.1", "02-01")
+        check = self.check()
+        real = main.hybrids.PluginFolder._copied
+
+        def slow_copy(folder, files):
+            # After the old file was looked at, and before it's moved away
+            with open(os.path.join(self.mods, "lithium-1.0.jar"), "wb") as f:
+                f.write(b"uploaded")
+            return real(folder, files)
+        with mock.patch.object(main.hybrids.PluginFolder, "_copied", slow_copy):
+            job = self.update(check)
+        self.assertIn("was replaced meanwhile", job["error"])
+        self.assertEqual(self.files(), ["lithium-1.0.jar"])
+        with open(os.path.join(self.mods, "lithium-1.0.jar"), "rb") as f:
+            self.assertEqual(f.read(), b"uploaded")
+
+    def test_settings_saved_during_the_update_stay(self):
+        self.settings(MODRINTH_PROJECTS="farm")
+        self.install(self.modrinth.version("farm", "1.0", "01-01"))
+        self.modrinth.version("lib", "1.0", "01-01")
+        self.modrinth.version("farm", "1.1", "02-01", needs=["lib"])
+        check = self.check()
+        real = main.hybrids.PluginFolder._copied
+
+        def slow_copy(folder, files):
+            self.settings(MODRINTH_PROJECTS="farm,other")
+            return real(folder, files)
+        with mock.patch.object(main.hybrids.PluginFolder, "_copied", slow_copy):
+            self.update(check)
+        self.assertEqual(self.env()["MODRINTH_PROJECTS"], "farm,other,lib")
+
+    def test_a_mod_turned_on_since_the_check_gets_what_it_needs_first(self):
+        self.install(self.modrinth.version("farm", "1.0", "01-01"), off=True)
+        self.modrinth.version("lib", "1.0", "01-01")
+        self.modrinth.version("farm", "1.1", "02-01", needs=["lib"])
+        check = self.check()
+        os.rename(os.path.join(self.mods, "farm-1.0.jar.disabled"), os.path.join(self.mods, "farm-1.0.jar"))
+        self.assertIn("mods it needs changed", self.update(check)["failed"][0]["reason"])
+        self.assertEqual(self.files(), ["farm-1.0.jar"])
+        self.update(self.check())
+        self.assertEqual(self.files(), ["farm-1.1.jar", "lib-1.0.jar"])
+
+    def test_a_needed_mod_removed_since_the_check(self):
+        self.install(self.modrinth.version("farm", "1.0", "01-01"))
+        self.install(self.modrinth.version("lib", "1.0", "01-01"))
+        self.modrinth.version("lib", "1.1", "01-02")
+        self.modrinth.version("farm", "1.1", "02-01", needs=["lib"])
+        check = self.check()
+        os.rename(os.path.join(self.mods, "lib-1.0.jar"), os.path.join(self.servers, "gone"))
+        self.assertIn("mods it needs changed", self.update(check, "farm-1.0.jar")["failed"][0]["reason"])
+        os.rename(os.path.join(self.servers, "gone"), os.path.join(self.mods, "lib-1.0.jar"))
+        # Updating it is no reason to check again
+        self.update(check, "lib-1.0.jar")
+        self.assertEqual(self.update(check, "farm-1.0.jar")["failed"], [])
+
+    def test_says_when_a_needed_mod_is_older_than_the_authors_name(self):
+        self.install(self.modrinth.version("farm", "1.0", "01-01", needs=["lib"]))
+        self.install(self.modrinth.version("lib", "1.0", "01-01"))
+        self.modrinth.version("lib", "2.0", "01-05")
+        self.modrinth.version("farm", "1.1", "02-01", needs=["lib"])["dependencies"][0]["version_id"] = "Vlib2.0"
+        update = next(u for u in self.check()["updates"] if u["name"] == "Farm")
+        self.assertEqual(update["newer"], [{"name": "Lib", "version": "2.0", "installed": "1.0", "can_update": True}])
+        self.assertEqual((update["blocked"], update["needs"]), (None, []))
+
+    def test_a_server_deleted_or_changed_during_the_downloads(self):
+        self.install(self.modrinth.version("lithium", "1.0", "01-01"))
+        self.modrinth.version("lithium", "1.1", "02-01")
+        real = main.content_limits.stream_download_to_file
+        for change in (lambda: self.settings(VERSION="1.21.4"), lambda: shutil.rmtree(self.path)):
+            self.settings()
+            check = self.check()
+            plan = main._update_plans[self.path]
+
+            async def download(*args, **kwargs):
+                change()
+                return await real(*args, **kwargs)
+            with mock.patch.object(main.content_limits, "stream_download_to_file", download), self.modrinth.patch():
+                job = {"failed": [], "done": 0}
+                asyncio.run(main._run_mod_updates("alpha", self.path, plan, plan["updates"], [], job))
+            self.assertEqual(job["error"], main.UPDATE_SETTINGS_CHANGED)
+            self.assertTrue(check)
+        self.assertEqual(self.snapshots, [])
+        self.assertFalse(os.path.exists(self.path))
 
     def test_a_mod_turned_off_since_the_check_stays_off(self):
         self.install(self.modrinth.version("lithium", "1.0", "01-01"))
@@ -552,13 +641,14 @@ class CurseForgeUpdatesTest(Case):
                 "dependencies": [{"modId": n, "relationType": 3} for n in needs]}
 
     def check(self, key="key"):
-        async def newest(client, project_id, *_):
-            return self.answers.get(project_id)
+        async def files(client, project_id, *_):
+            answer = self.answers.get(project_id)
+            return answer if isinstance(answer, list) else [answer] if answer else []
 
         async def required(client, project_id, *_):
             main.mod_metadata_cache["111"] = {"id": "111", "slug": "lib", "name": "Lib", "url": "https://www.curseforge.com/minecraft/mc-mods/lib"}
-            return [str(d["modId"]) for d in self.answers[project_id]["dependencies"]]
-        with mock.patch.object(main, "cf_newest_file", newest), mock.patch.object(main, "cf_required_dependencies", required), \
+            return [str(d["modId"]) for d in (await files(client, project_id))[0]["dependencies"]]
+        with mock.patch.object(main, "cf_matching_files", files), mock.patch.object(main, "cf_required_dependencies", required), \
                 mock.patch.object(main, "cf_api_key", return_value=key):
             return super().check()
 
@@ -572,13 +662,30 @@ class CurseForgeUpdatesTest(Case):
         self.assertEqual(self.files(), ["jei-2.jar", "lib-1.jar"])
         self.assertEqual(self.env()["CURSEFORGE_FILES"], "238222,111")
         records = main.cf_installed_files(self.path)
-        self.assertEqual(records["238222"], {"slug": "jei", "name": "JEI", "file": "jei-2.jar", "mod_id": "jei"})
-        self.assertEqual(records["111"], {"slug": "lib", "name": "Lib", "file": "lib-1.jar", "mod_id": "lib"})
+        self.assertEqual(records["238222"], {"slug": "jei", "name": "JEI", "file": "jei-2.jar", "mod_id": "jei", "date": "2026-05-01T00:00:00Z"})
+        self.assertEqual(records["111"], {"slug": "lib", "name": "Lib", "file": "lib-1.jar", "mod_id": "lib", "date": "2026-05-01T00:00:00Z"})
         self.assertEqual(self.check()["updates"], [])
 
     def test_needs_nothing_thats_there_from_modrinth(self):
         self.install(self.modrinth.version("lib", "1.0", "01-01"))
         self.assertEqual(self.one(self.check())["needs"], [])
+
+    def test_only_a_newer_file_is_an_update(self):
+        # The installed one was the newest, and was taken down
+        record = main.cf_installed_files(self.path)["238222"]
+        for date, count in (("2026-06-01T00:00:00Z", 0), ("2026-04-01T00:00:00Z", 1)):
+            main.save_instance_meta(self.path, {"curseforge_files": {"238222": {**record, "date": date}}})
+            self.assertEqual(len(self.check()["updates"]), count)
+
+    def test_a_newer_file_with_the_same_name(self):
+        old = self.cf_file(1, "jei-1.jar", jar("jei", "1"))
+        old["fileDate"] = "2026-01-01T00:00:00Z"
+        new = self.cf_file(2, "jei-1.jar", jar("jei", "1b"))
+        self.answers["238222"] = [new, old]
+        check = self.check()
+        self.assertEqual(self.one(check)["latest"], "Jei-1")
+        self.assertEqual(self.update(check)["error"], None)
+        self.assertEqual(self.check()["updates"], [])
 
     def test_why_a_mod_cant_be_checked(self):
         self.assertEqual(self.check(key="")["skipped"][0]["reason"], main.CF_KEY_MISSING)

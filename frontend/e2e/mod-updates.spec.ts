@@ -7,9 +7,9 @@ const mod = (name: string, more = {}) => ({
 const update = (name: string, more = {}) => ({
   filename: `${name.toLowerCase()}-1.0.jar`, name, provider: "modrinth", icon_url: null, enabled: true, current: "1.0", latest: "1.1", version_type: "release",
   date: "2026-10-01T00:00:00Z", changelog: `- **Faster** ${name}`, url: `https://modrinth.com/mod/${name.toLowerCase()}/version/x`, pinned: false,
-  needs: [], needs_later: [], turned_off: [], dropped: [], conflicts: [], blocked: null, ...more,
+  needs: [], newer: [], needs_later: [], turned_off: [], dropped: [], conflicts: [], blocked: null, ...more,
 })
-const finished = { running: false, step: "install", done: 2, total: 2, name: null, updated: [], added: [], failed: [], environment: {}, error: null }
+const finished = { running: false, step: "install", done: 2, total: 2, name: null, updated: [], added: [], failed: [], settings: { pins: {}, added: {} }, error: null }
 
 test.describe("Updating mods", () => {
   let check: { id: string; mc_version: string; checked: number; updates: object[]; skipped: object[] }
@@ -23,7 +23,7 @@ test.describe("Updating mods", () => {
     shown = { check: null, job: null }
     check = {
       id: "c1", mc_version: "1.21.1", checked: 3, skipped: [{ filename: "mine.jar", name: "Mine", reason: "Modrinth doesn't have this file." }],
-      updates: [update("Lithium"), update("Farm", { needs: [{ name: "Lib", version: "2.0", url: null }], version_type: "beta" }), update("Rival", { conflicts: ["Lithium"] }), update("Stuck", { blocked: "It needs X, which has no file for this server." })],
+      updates: [update("Lithium"), update("Farm", { needs: [{ name: "Lib", version: "2.0", url: null }], version_type: "beta", newer: [{ name: "Base", version: "3.0", installed: "2.0", can_update: true }] }), update("Rival", { conflicts: ["Lithium"] }), update("Stuck", { blocked: "It needs X, which has no file for this server." })],
     }
     await page.route("**/api/instances/*/mods", (route) => route.fulfill({ json: [mod("Lithium"), mod("Farm"), mod("Rival"), mod("Stuck"), mod("Mine")] }))
     await page.route("**/api/instances/*/mods/sync", (route) => route.fulfill({ json: { downloaded: [], failed: [], reasons: {} } }))
@@ -61,6 +61,7 @@ test.describe("Updating mods", () => {
     await expect(dialog.getByRole("checkbox", { name: "Update Lithium" })).toBeChecked()
     await expect(dialog.getByText("Also installs Lib 2.0, which it now needs.")).toBeVisible()
     await expect(dialog.getByText("beta", { exact: true })).toBeVisible()
+    await expect(dialog.getByText("Made for Base 3.0, and you have 2.0. Update Base too.")).toBeVisible()
     // One that may break something has to be picked, and one that can't be updated can't
     await expect(dialog.getByRole("checkbox", { name: "Update Rival" })).not.toBeChecked()
     await expect(dialog.getByText("Its authors say it doesn't work with Lithium")).toBeVisible()
@@ -122,6 +123,20 @@ test.describe("Updating mods", () => {
     await expect(dialog.getByRole("checkbox", { name: "Update Farm" })).toBeVisible()
   })
 
+  test("an update that ends while another server is open is reported when its server is opened again", async ({ page }) => {
+    const dialog = await openUpdates(page)
+    jobs = [{ ...finished, running: true }]
+    await dialog.getByRole("button", { name: "Update Selected (2)" }).click()
+    await dialog.getByRole("button", { name: "Hide" }).click()
+    await page.keyboard.press("Escape")
+    await page.getByText("Beta Server").first().click()
+    jobs = [{ ...finished, failed: [{ name: "Farm", reason: "The connection failed during the download." }] }]
+    await page.getByText("Alpha Server").first().click()
+    await page.getByRole("button", { name: "Edit" }).first().click()
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await expect(dialog.getByRole("alert")).toContainText("Farm: The connection failed")
+  })
+
   test("says why an update can't start or a check can't be made", async ({ page, errors }) => {
     errors.expect(/409/, /502/, /Error checking for mod updates/)
     const dialog = await openUpdates(page)
@@ -144,18 +159,22 @@ test.describe("Updating mods", () => {
   })
 
   test("new mods end up in the settings that are open", async ({ page }) => {
-    await page.route("**/api/instances/*/config", (route) => route.request().method() === "GET" ? route.fulfill({ json: { image: "itzg/minecraft-server", environment: { TYPE: "FABRIC", VERSION: "1.21.1", MODRINTH_PROJECTS: "farm" } } }) : route.fulfill({ json: {} }))
-    const dialog = await openUpdates(page)
-    jobs = [{ ...finished, updated: [{ name: "Farm", from: "1.0", to: "1.1" }], added: ["Lib"], environment: { MODRINTH_PROJECTS: "farm,lib" } }]
-    await dialog.getByRole("button", { name: "Update Selected (2)" }).click()
-    await expect(page.getByText("Updated Farm to 1.1.")).toBeVisible()
-    // They're saved already, so there's nothing to save
-    let saved: { environment: Record<string, string> } | null = null
-    await page.route("**/api/instances/*/config", (route) => { saved = route.request().postDataJSON(); return route.fulfill({ json: {} }) })
+    await page.route("**/api/instances/*/config", (route) => route.request().method() === "GET" ? route.fulfill({ json: { image: "itzg/minecraft-server", environment: { TYPE: "FABRIC", VERSION: "1.21.1", MODRINTH_PROJECTS: "farm:AAAAAAAA" } } }) : route.fulfill({ json: {} }))
+    // An unsaved change stays
+    await openMods(page)
     await page.getByRole("button", { name: "World", exact: true }).click()
     await page.getByText("Structures", { exact: true }).locator("..").getByRole("button").click()
+    await page.getByRole("button", { name: "Mods", exact: true }).click()
+    await page.getByRole("button", { name: "Check for Updates" }).click()
+    const dialog = page.getByRole("dialog", { name: "Mod Updates" })
+    jobs = [{ ...finished, updated: [{ name: "Farm", from: "1.0", to: "1.1" }], added: ["Lib"], settings: { pins: { farm: "BBBBBBBB" }, added: { MODRINTH_PROJECTS: ["lib"] } } }]
+    await dialog.getByRole("button", { name: "Update Selected (2)" }).click()
+    await expect(page.getByText("Updated Farm to 1.1.")).toBeVisible()
+    let saved: { environment: Record<string, string> } | null = null
+    await page.route("**/api/instances/*/config", (route) => { saved = route.request().postDataJSON(); return route.fulfill({ json: {} }) })
     await page.getByRole("button", { name: "Save Changes" }).click()
     await page.getByRole("alertdialog").getByRole("button", { name: "Save" }).click()
-    await expect.poll(() => saved?.environment.MODRINTH_PROJECTS).toBe("farm,lib")
+    await expect.poll(() => saved?.environment.MODRINTH_PROJECTS).toBe("farm:BBBBBBBB,lib")
+    expect(saved!.environment.GENERATE_STRUCTURES).toBe("false")
   })
 })

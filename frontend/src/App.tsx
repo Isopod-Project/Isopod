@@ -43,7 +43,7 @@ import { CrashBadge, CrashReportPanel } from "./components/CrashReport";
 import { NotesPanel } from "./components/NotesPanel";
 import { moveNotes, unsavedNotes } from "./lib/notes";
 import { ModUpdatesDialog } from "./components/ModUpdatesDialog";
-import { updateKey, useModUpdates, type UpdateJob } from "./components/useModUpdates";
+import { updateKey, useModUpdates, withModUpdates, type UpdateJob } from "./components/useModUpdates";
 import { ModpackPanel, ModpackUpdateBadge, type ModpackUpdate, type ModpackUpdateResult } from "./components/ModpackPanel";
 import { ServerProgressBar } from "./components/ServerProgressBar";
 import JavaOptions from "./components/JavaOptions";
@@ -2582,7 +2582,7 @@ export default function App() {
    };
 
    const modUpdates = useModUpdates(selectedId, (id: string, job: UpdateJob) => {
-      if (Object.keys(job.environment).length > 0) applySavedEnv(id, env => ({ ...env, ...job.environment }));
+      applySavedEnv(id, env => withModUpdates(env, job.settings));
       fetchStatus(id);
       fetchInstanceMods(id);
       if (job.error || job.failed.length > 0) setModUpdatesOpen(true);
