@@ -1,3 +1,4 @@
+import { movedPorts } from "../lib/ports";
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, Check, Copy, History, Power, RefreshCw, RotateCcw, Skull } from "lucide-react";
 import { HelpButton } from "./HelpButton";
@@ -128,7 +129,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(snap.name)}/restore`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         showToast(`Restored ${snap.name}.`);
+         showToast(`Restored ${snap.name}.${movedPorts((await res.json()).moved_ports)}`);
          onDone();
       } catch (e) {
          await showAlert((e as Error).message, "Restore Error");

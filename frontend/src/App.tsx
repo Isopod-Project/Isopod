@@ -38,6 +38,8 @@ import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { isCurseForgeKeyError } from "./lib/curseforge";
 import { SchedulesPanel } from "./components/SchedulesPanel";
 import { DiscordSettings } from "./components/DiscordSettings";
+import { movedPorts } from "./lib/ports";
+import { HostnameSettings, ServerHostnameField } from "./components/HostnameSettings";
 import { BackupFailedBadge, BackupsPanel, type BackupFailure } from "./components/BackupsPanel";
 import { ConsoleLogo, IsopodLogo } from "./components/IsopodLogo";
 import { BedrockAddonsPanel } from "./components/BedrockAddons";
@@ -131,6 +133,8 @@ interface InstanceStatus {
    // Null if they couldn't be looked up, left out until they are
    bedrock_address?: string | null;
    public_ip?: string | null;
+   // What Java players can enter instead, with the port only if it isn't the standard one
+   hostname?: string;
    // When it last ran, null if never
    last_online?: number | null;
    // How long it has been running (null if it isn't) and in all, and the most players seen at once
@@ -459,6 +463,8 @@ export default function App() {
    selectedIdRef.current = selectedId;
    const originalConfigRef = useRef<any>(null);
    originalConfigRef.current = originalConfig;
+   // Settled once the last save of the settings is over. Until then the saved settings aren't known.
+   const configSave = useRef<Promise<void>>(Promise.resolve());
    const changesAfterRename = useRef<{ id: string; apply: (loaded: any) => any } | null>(null);
    // Goes up when a server is deleted. A new one can get the same id, and must not get what was meant for the old one.
    const deletions = useRef<Record<string, number>>({});
@@ -1964,6 +1970,8 @@ export default function App() {
       if (!proceed) return;
 
       setIsSaving(true);
+      let saveOver = () => {};
+      configSave.current = new Promise(resolve => { saveOver = resolve; });
       try {
          const res = await fetch(`/api/instances/${selectedId}/config`, {
             method: "PUT",
@@ -1981,8 +1989,10 @@ export default function App() {
                else now.environment[key] = value;
             }
             setOriginalConfig(JSON.stringify(now));
+            originalConfigRef.current = JSON.stringify(now);
             setConfig(now); // Also update live state
          }
+         saveOver();
          await fetchInstanceMods(selectedId, true);
          void refreshFiles();
 
@@ -2004,6 +2014,7 @@ export default function App() {
          }
 
       } catch (e: any) {
+         saveOver();
          await showAlert("Save Error: " + e.message, "Save Failed");
       } finally {
          setIsSaving(false);
@@ -2026,7 +2037,7 @@ export default function App() {
          }
          const res = await fetch(`/api/instances/${id}/backups/${encodeURIComponent(snapshot.name)}/restore`, { method: "POST" });
          if (!res.ok) throw await responseError(res, "Restore failed");
-         toastFor(id)("Restored the previous state. Start the server when you're ready.");
+         toastFor(id)(`Restored the previous state.${movedPorts((await res.json()).moved_ports)} Start the server when you're ready.`);
       } catch (e) {
          console.error("Snapshot restore failed", e);
          await showAlert(errorMessage(e), "Restore Failed");
@@ -3267,6 +3278,7 @@ export default function App() {
          return [...rows, ...prev];
       });
       const loadSaved = async () => {
+         await configSave.current;
          if (configForRef.current === id) return JSON.parse(originalConfigRef.current);
          const res = await fetch(`/api/instances/${id}/config`);
          if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
@@ -3919,6 +3931,7 @@ export default function App() {
    const addressInfo: ServerAddressInfo | null = selectedStatus && {
       port: selectedStatus.port,
       publicIp: selectedStatus.public_ip,
+      hostname: selectedStatus.hostname,
       bedrockAddress: selectedStatus.bedrock_address,
       bedrockPort: selectedStatus.bedrock_port,
       isBedrock: isBedrockType(selectedStatus.type),
@@ -8697,6 +8710,7 @@ export default function App() {
                                           onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
                                     </label>}
                                     {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
+                                    {!editingBedrock && selectedId && <ServerHostnameField key={`hostname-${selectedId}`} instanceId={selectedId} covered={isSettingsModalOpen} onOpenSettings={isAdmin ? () => openSettings("hostnames") : undefined} />}
                                     {!editingBedrock && (
                                        <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-start justify-between gap-4">
                                           <div>
@@ -9158,6 +9172,7 @@ export default function App() {
                            { id: "defaults", name: "Server Defaults", icon: Database },
                            { id: "updates", name: "Updates", icon: RefreshCw },
                            { id: "curseforge", name: "CurseForge", icon: Flame },
+                           { id: "hostnames", name: "Hostnames", icon: Globe },
                            { id: "notifications", name: "Notifications", icon: BellRing },
                            { id: "account", name: "Account", icon: CircleUser },
                            { id: "users", name: "Users", icon: Users },
@@ -9529,6 +9544,7 @@ export default function App() {
                         {settingsTab === "api" && <ApiTokens confirm={showConfirm} />}
                         {settingsTab === "curseforge" && <CurseForgeSettings />}
                         {settingsTab === "notifications" && <DiscordSettings confirm={showConfirm} />}
+                        {settingsTab === "hostnames" && <HostnameSettings />}
                         {settingsTab === "deleted" && <DeletedServers confirm={showConfirm} showAlert={showAlert} showToast={showToast} onRestored={() => { fetchInstances(); fetchGroups(); }} />}
 
                         {settingsTab === "diagnostics" && <DiagnosticsPanel />}

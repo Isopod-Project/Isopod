@@ -9,6 +9,7 @@ const WIKI_URL = "https://isopod-project.github.io/Isopod-Website/#/wiki";
 const HELP_TOPICS = {
    dashboard: "dashboard-guide/manage-instances",
    networking: "port-forwarding",
+   hostnames: "port-forwarding/hostnames",
    layout: "console-rcon/layouts",
 
    // New Instance modal tabs
@@ -69,6 +70,7 @@ const HELP_TOPICS = {
    "settings-updates": "app-settings/updates",
    "settings-curseforge": "app-settings/curseforge",
    "settings-notifications": "notifications",
+   "settings-hostnames": "port-forwarding/hostnames",
    "settings-account": "dashboard-users",
    "settings-users": "dashboard-users",
    "settings-api": "api-tokens",

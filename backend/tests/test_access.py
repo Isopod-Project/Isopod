@@ -34,6 +34,7 @@ ADMIN_ONLY = {
     ("GET", "/api/trash"), ("DELETE", "/api/trash/{token}"), ("POST", "/api/trash/{token}/restore"),
     ("PUT", "/api/settings"),
     ("GET", "/api/settings/curseforge"), ("PUT", "/api/settings/curseforge"), ("DELETE", "/api/settings/curseforge"),
+    ("GET", "/api/settings/hostnames"), ("PUT", "/api/settings/hostnames"),
     ("GET", "/api/settings/discord"), ("PUT", "/api/settings/discord"), ("DELETE", "/api/settings/discord"), ("POST", "/api/settings/discord/test"),
     ("GET", "/api/schedules"), ("POST", "/api/schedules"), ("PUT", "/api/schedules/{schedule_id}"), ("DELETE", "/api/schedules/{schedule_id}"),
     ("GET", "/api/files"), ("GET", "/api/file/content"), ("GET", "/api/files/download"),

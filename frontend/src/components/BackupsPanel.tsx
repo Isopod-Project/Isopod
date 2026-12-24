@@ -1,3 +1,4 @@
+import { movedPorts } from "../lib/ports";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Download, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { Disk } from "./ResourceUsage";
@@ -250,7 +251,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}/restore`, { method: "POST" });
          if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         showToast(`Restored ${name}.`);
+         showToast(`Restored ${name}.${movedPorts((await res.json()).moved_ports)}`);
       } catch (e) {
          await showAlert((e as Error).message, "Restore Error");
       } finally {

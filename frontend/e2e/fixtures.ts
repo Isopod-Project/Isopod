@@ -69,6 +69,9 @@ function jsonFor(path: string, query: URLSearchParams): unknown {
     return { backups: [], snapshots: [], worlds: [], settings: {}, deleted_with_server: { backups: 0, snapshots: 0 } }
   if (path.endsWith("/discord"))
     return { mode: "inherit", name: "", avatar_url: "", events: ["starting", "online", "offline", "crashed"], show_address: true, show_log: true, webhook: null, last: null, shared: false }
+  if (path === "/api/settings/hostnames")
+    return { enabled: false, port: 25565, min: 25565, max: 25585, status: "off", problem: null, default_server: null, servers: [] }
+  if (path.endsWith("/hostname")) return { on: false, hostname: "", status: "off", port: 25565 }
   if (path.endsWith("/worlds")) return { worlds: [], bedrock: false, snapshots: true }
   if (path.endsWith("/datapacks")) return { packs: [], state: "stopped" }
   if (path.endsWith("/schedules")) return { server: [], all: [] }

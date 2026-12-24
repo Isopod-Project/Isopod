@@ -3,6 +3,7 @@ export interface ServerAddressInfo {
    port?: number | string | null
    // Null: the lookup failed. Left out: it isn't done yet.
    publicIp?: string | null
+   hostname?: string | null
    bedrockAddress?: string | null
    bedrockPort?: number | null
    isBedrock: boolean
@@ -10,7 +11,7 @@ export interface ServerAddressInfo {
 }
 
 export interface ServerAddress {
-   id: "lan" | "public" | "bedrock"
+   id: "hostname" | "lan" | "public" | "bedrock"
    label: string
    // Null: unavailable. Undefined: not known yet.
    address: string | null | undefined
@@ -31,7 +32,7 @@ export function lanAddressFrom(hostname: string): string | null {
    return host && host !== "localhost" && LAN_NAME.test(host) ? host : null
 }
 
-export function serverAddresses({ port, publicIp, bedrockAddress, bedrockPort, isBedrock, lan }: ServerAddressInfo): ServerAddress[] {
+export function serverAddresses({ port, publicIp, hostname, bedrockAddress, bedrockPort, isBedrock, lan }: ServerAddressInfo): ServerAddress[] {
    const at = (host: string | null | undefined, onPort: number | string) => host && withPort(host, onPort)
    const bedrockHint = "Bedrock players join with this address and port (TCP and UDP). The Bedrock Address setting changes it."
    // Bedrock servers tell players one address to connect to, so no other one works
@@ -40,6 +41,7 @@ export function serverAddresses({ port, publicIp, bedrockAddress, bedrockPort, i
       { id: "lan", label: "LAN", address: at(lan, port || 25565), hint: "For players on the same network as the server" },
       { id: "public", label: "Internet", address: at(publicIp, port || 25565), hint: "For players anywhere else. The port has to be forwarded on your router." },
    ]
+   if (hostname) list.unshift({ id: "hostname", label: "Hostname", address: hostname, hint: "For Java players anywhere, once the hostname points to this computer" })
    if (bedrockPort) list.push({ id: "bedrock", label: "Bedrock", address: at(bedrockAddress, bedrockPort), hint: bedrockHint })
    return list
 }

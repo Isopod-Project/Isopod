@@ -172,6 +172,8 @@ _ONE_SERVER: Dict[Tuple[str, ...], List[Tuple[str, str]]] = {
         ("GET", "/memory"),
         ("POST", "/icon"),
         ("DELETE", "/icon"),
+        ("GET", "/hostname"),
+        ("PUT", "/hostname"),
         ("GET", "/notes"),
         ("PUT", "/notes"),
         ("GET", "/discord"),
