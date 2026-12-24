@@ -42,7 +42,7 @@ class CurseForge:
     def __init__(self, files, client_mods=2, project="77", slug="my-pack"):
         self.client_files, self.client_mods, self.project, self.slug = files, client_mods, project, slug
         self.requests, self.down, self.broken_downloads, self.no_link = [], None, 0, False
-        self.corrupt, self.blocked_mods, self.missing_mods = False, [], []
+        self.corrupt, self.missing_mods = False, []
 
     def _file(self, file_id):
         client = {str(k): v for k, v in self.client_files.items()}
@@ -64,7 +64,7 @@ class CurseForge:
             if path.endswith("/mods/files"):
                 # File 1 is tagged Client, 2 both, and the others nothing
                 tags = {1: ["Client"], 2: ["Client", "Server"]}
-                return httpx.Response(200, json={"data": [{"id": n, "modId": n + 100, "gameVersions": ["1.20.1", *tags.get(n, [])], "downloadUrl": None if n in self.blocked_mods else "x"}
+                return httpx.Response(200, json={"data": [{"id": n, "modId": n + 100, "gameVersions": ["1.20.1", *tags.get(n, [])]}
                                                           for n in json.loads(request.content)["fileIds"] if n not in self.missing_mods]})
             if "/files/" in path:
                 try:
@@ -505,12 +505,10 @@ class ServerPackTests(unittest.TestCase):
         self.cf = lambda request: httpx.Response(200, json={"data": files})
         self.assertEqual([v["id"] for v in asyncio.run(main.get_curseforge_project_versions("77"))], ["1"])
 
-    def test_list_with_mods_that_cannot_be_downloaded(self):
-        for problem in ("blocked_mods", "missing_mods"):
-            with self.subTest(problem=problem):
-                self.cf = CurseForge({1: make_zip({"manifest.json": manifest(3)})})
-                setattr(self.cf, problem, [3])
-                self.assertEqual(self.check(), {"source": "client", "reason": server_packs.BLOCKED_MODS, "size": None})
+    def test_list_with_mods_that_are_gone(self):
+        self.cf = CurseForge({1: make_zip({"manifest.json": manifest(3)})})
+        self.cf.missing_mods = [3]
+        self.assertEqual(self.check(), {"source": "client", "reason": server_packs.MISSING_MODS, "size": None})
 
     def test_start_that_was_cut_off_is_done_again(self):
         self.cf = CurseForge({1: make_zip({"mods/a.jar": "", "mods/b.jar": ""})})

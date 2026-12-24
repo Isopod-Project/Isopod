@@ -53,7 +53,7 @@ UNREADABLE = "This pack's server pack can't be read."
 UNCHECKED = "Isopod couldn't check this pack's server pack."
 OTHER_KIND = "This version's server pack is made differently from the one before."
 NOT_INSTALLED = "This pack's server pack couldn't be installed."
-BLOCKED_MODS = "Some mods of this pack's server pack can't be downloaded."
+MISSING_MODS = "CurseForge no longer has some mods of this pack's server pack."
 DOWNLOAD_FAILED = "This pack's server pack couldn't be downloaded."
 
 # In the pack's top folder: the image has its own of these, and Isopod manages the player lists
@@ -172,8 +172,9 @@ async def find(client: httpx.AsyncClient, api: str, headers: dict, project: int,
         forced = set()
         for start in range(0, len(found.listed), FILES_PER_REQUEST):
             files = await _data(client, f"{api}/mods/files", headers, post={"fileIds": found.listed[start:start + FILES_PER_REQUEST]}) or []
-            if len(files) < len(set(found.listed[start:start + FILES_PER_REQUEST])) or not all(f.get("downloadUrl") for f in files):
-                raise Unusable(BLOCKED_MODS)
+            # Not those without a downloadUrl: the image gets them anyway
+            if len(files) < len(set(found.listed[start:start + FILES_PER_REQUEST])):
+                raise Unusable(MISSING_MODS)
             forced |= {int(f["modId"]) for f in files if "Client" in f["gameVersions"] and "Server" not in f["gameVersions"]}
     except (httpx.HTTPError, KeyError, TypeError, AttributeError) as e:
         print(f"Couldn't look up the server pack of CurseForge file {file_id}: {e!r}")
