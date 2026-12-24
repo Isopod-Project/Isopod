@@ -1341,8 +1341,8 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
 
 async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, version: str, operation: server_operations.Operation,
                               raise_if_changed: Callable[[], None], unpack_files: Optional[Callable[..., List[str]]] = None,
-                              add_files: Optional[Callable[[str, List[str]], Awaitable[None]]] = None) -> None:
-    """add_files can put more into the folder of unpacked files, and their names into the list."""
+                              add_files: Optional[Callable[[str, List[str]], Awaitable[None]]] = None, done: bool = True) -> None:
+    """add_files can put more into the folder of unpacked files, and their names into the list. For `done`, see server_packs.place()."""
     size = int(file.get("fileLength") or 0)
 
     def on_progress(total: int) -> None:
@@ -1358,7 +1358,7 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
     def place(folder: str, files: List[str]) -> None:
         raise_if_changed()
         reason[0] = server_packs.NOT_INSTALLED
-        server_packs.place(folder, files, os.path.join(path, "data"), version, operation.raise_if_cancelled)
+        server_packs.place(folder, files, os.path.join(path, "data"), version, operation.raise_if_cancelled, done)
 
     reason = [server_packs.UNREADABLE]
     work = await server_operations.in_thread(server_packs.work_folder, path)
@@ -1370,7 +1370,7 @@ async def _unpack_server_pack(client: httpx.AsyncClient, file: dict, path: str, 
             if add_files:
                 await add_files(folder, files)
             await server_operations.run_start(operation, place, folder, files)
-        except (HTTPException, disk_space.NotEnoughSpace):
+        except (HTTPException, disk_space.NotEnoughSpace, technic.TechnicError):
             raise
         except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError, httpx.HTTPError) as e:
             print(f"Couldn't install server pack {file.get('id')} for {os.path.basename(path)}: {e!r}")
@@ -1391,21 +1391,29 @@ async def _install_technic_pack(path: str, operation: server_operations.Operatio
         if any(now.get(key) != env.get(key) for key in ("TYPE", technic.PACK, technic.VERSION)):
             raise HTTPException(status_code=409, detail="The server's modpack was changed while it was starting. Start it again.")
     operation.detail = "Finding server pack..."
+    before = get_instance_meta(path).get(technic.SOURCE)
+    before = before if isinstance(before, dict) else {}
     try:
         # The address its version was at, or what Technic has now if that's the version it's set to
-        source = get_instance_meta(path).get(technic.SOURCE)
-        if not isinstance(source, dict) or source.get("version") != version or not source.get("url"):
+        source = before
+        if (source.get("slug"), source.get("version")) != (slug, version) or not source.get("url"):
             async with httpx.AsyncClient(timeout=20.0) as client:
-                source = technic.source_of(await technic.pack(client, slug))
+                source = technic.source_of(slug, await technic.pack(client, slug))
             if source["version"] != version:
                 raise HTTPException(status_code=409, detail=f"Technic only has version {source['version']} of this modpack, not {version}. To install that one, set "
                                                             f"{technic.VERSION} to {source['version']} in Edit → Configuration.")
-        found = await technic.look(str(source["url"]), str(source.get("minecraft") or ""))
+        minecraft = str(source.get("minecraft") or "")
+        found = await technic.look(str(source["url"]), minecraft, again=True)
+
+        def unpack(archive: str, folder: str, check: Callable[[], None]) -> List[str]:
+            nonlocal found
+            found, files = technic.unpack(archive, folder, check, minecraft)
+            return files
         async with httpx.AsyncClient(timeout=30.0, headers=technic.HEADERS, transport=public_http.AsyncPublicTransport()) as client:
             await _unpack_server_pack(client, {"id": f"{slug} {version}", "downloadUrl": source["url"], "fileLength": found.size,
                                                "published": PublishedFile("Technic", found.size, {})}, path, technic.key_of(env),
-                                      operation, raise_if_changed, technic.unpack,
-                                      lambda folder, files: technic.add_libraries(folder, found.mc_version, files, operation.raise_if_cancelled))
+                                      operation, raise_if_changed, unpack,
+                                      lambda folder, files: technic.add_libraries(folder, found.mc_version, files, operation.raise_if_cancelled), done=False)
     except technic.TechnicError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     except server_packs.Unusable as e:
@@ -1417,9 +1425,18 @@ async def _install_technic_pack(path: str, operation: server_operations.Operatio
         operation.detail = None
     operation.raise_if_cancelled()
     raise_if_changed()
-    save_instance_meta(path, {technic.SOURCE: source})
-    # Another version can have another jar
-    set_compose_env(path, {**technic.settings(slug, version, found)})
+    # Another version can have another jar, Minecraft version and Java options. Until the end of this, the version counts as not installed.
+    values = technic.settings(slug, version, found)
+    now = read_compose_env(path)
+    options = technic.java_options(now.get("JVM_OPTS") or "", before.get("java_options") or [], found.java_options)
+    image = None
+    if found.mc_version != now.get("VERSION"):
+        image = image_for_mc_version(compose_image(path) or server_hardening.JAVA_REPO, found.mc_version)
+        if not curseforge_installs.is_java8(server_hardening.java_variant(image)) and curseforge_installs.ADD_OPENS not in options:
+            options = f"{curseforge_installs.ADD_OPENS} {options}".strip()
+    set_compose_env(path, {**values, "JVM_OPTS": options or None}, image)
+    save_instance_meta(path, {technic.SOURCE: {**source, "java_options": list(found.java_options)}})
+    server_packs.mark_done(data_dir, technic.key_of(env))
 
 async def _start_instance(instance_id: str, path: str, operation: server_operations.Operation):
     compose_path = os.path.join(path, "docker-compose.yml")
@@ -3996,6 +4013,9 @@ async def _create_instance(req):
     # Validate before creating files or making any outbound request.
     if not req.eula_accepted:
         raise HTTPException(status_code=400, detail=EULA_REQUIRED)
+    if req.technic_id:
+        # The pack decides these. The form can still have what was chosen on its Custom tab.
+        req.template, req.version, req.loader_version = "VANILLA", None, None
     if req.memory:
         req.memory = creation_memory(req.memory)
     try:
@@ -4256,8 +4276,8 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
             raise HTTPException(status_code=e.status_code, detail=str(e)) from e
         mc_version, technic_java_options = server_pack.mc_version, server_pack.java_options
         values = technic.settings(req.technic_id, pack_version, server_pack)
-        env = [item for item in env if item.split("=", 1)[0] not in values] + [f"{key}={value}" for key, value in values.items()]
-        save_instance_meta(path, {technic.SOURCE: technic.source_of(found)})
+        env = [item for item in env if item.split("=", 1)[0] not in values] + [f"{key}={value}" for key, value in values.items() if value is not None]
+        save_instance_meta(path, {technic.SOURCE: {**technic.source_of(req.technic_id, found), "java_options": list(server_pack.java_options)}})
 
     # Set correct java version and Minecraft version based on resolved version
     if mc_version:
@@ -6849,8 +6869,9 @@ def apply_env_overrides(env: list, values: dict) -> list:
     kept = [item for item in env if str(item).split("=", 1)[0] not in values]
     return kept + [f"{k}={v}" for k, v in values.items()]
 
-def set_compose_env(instance_path: str, values: dict) -> None:
-    """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form. None removes one."""
+def set_compose_env(instance_path: str, values: dict, image: Optional[str] = None) -> None:
+    """Set variables on the mc service in docker-compose.yml, keeping its list or mapping form. None removes one.
+    Also sets its image if there is one."""
     compose_path = os.path.join(instance_path, "docker-compose.yml")
     with open(compose_path, "r") as f:
         cdata = instance_compose.read_yaml(f) or {}
@@ -6866,6 +6887,8 @@ def set_compose_env(instance_path: str, values: dict) -> None:
         env = [item for item in env if str(item).split("=", 1)[0] not in values]
         env += [f"{k}={v}" for k, v in kept.items()]
     service["environment"] = env
+    if image:
+        service["image"] = image
     instance_compose.write_yaml(compose_path, cdata)
 
 def read_compose_env(instance_path: str) -> dict:

@@ -15,7 +15,7 @@ import os
 import re
 import time
 import zipfile
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import httpx
 
@@ -39,6 +39,9 @@ OFFICIAL = ("tekkit-2", "tekkit-smp", "hexxit-ii", "tekkitmain", "tekkit", "tekk
 PACK, VERSION, SOURCE = "ISOPOD_TECHNIC", "ISOPOD_TECHNIC_VERSION", "technic_pack"
 MAX_JAR_BYTES = 48 * 1024 * 1024
 MAX_SCRIPT_BYTES = 64 * 1024
+MAX_SCRIPTS = 50
+MAX_DIRECTORY_BYTES = 16 * 1024 * 1024
+MAX_JAR_DIRECTORY_BYTES = 4 * 1024 * 1024
 MAX_READ_BYTES = 64 * 1024 * 1024
 
 NO_ANSWER = "Technic didn't answer. Try again later."
@@ -203,7 +206,7 @@ def _properties(z: zipfile.ZipFile, name: str) -> Dict[str, str]:
 
 def _inside(jar: bytes) -> Tuple[str, str]:
     """The Minecraft version and loader a server jar says it's for."""
-    with zipfile.ZipFile(io.BytesIO(jar)) as z:
+    with content_limits.open_zip(io.BytesIO(jar), max_directory_bytes=MAX_JAR_DIRECTORY_BYTES, label="Server jar") as z:
         fabric = _properties(z, "install.properties")
         if "fabric-loader-version" in fabric:
             return fabric.get("game-version", ""), "FABRIC"
@@ -215,13 +218,23 @@ def _inside(jar: bytes) -> Tuple[str, str]:
         return version, "FORGE" if is_forge else ""
 
 
+def _started(z: zipfile.ZipFile, scripts: Iterable[str], jars: Dict[str, str]) -> Tuple[str, str]:
+    """The jar that a start script runs, and the script. One script is in memory at a time."""
+    for name in scripts:
+        if z.getinfo(name).file_size <= MAX_SCRIPT_BYTES:
+            script = _read(z, name, MAX_SCRIPT_BYTES).decode("utf-8", "replace")
+            for match in _STARTED_JAR.finditer(script):
+                if match[1].lower() in jars:
+                    return jars[match[1].lower()], script
+    return "", ""
+
+
 def layout(data, fallback_version: str = "") -> ServerPack:
     """What's in a server pack. fallback_version is what Technic says, which is wrong for many old packs."""
-    z = zipfile.ZipFile(data)
     budget = content_limits.ArchiveBudget(
         max_members=content_limits.IMPORT_MAX_MEMBERS, max_member_bytes=content_limits.IMPORT_MAX_MEMBER_BYTES,
         max_total_bytes=content_limits.IMPORT_MAX_EXPANDED_BYTES, deadline_seconds=content_limits.DEFAULT_METADATA_DEADLINE, label="Server pack")
-    with z:
+    with content_limits.open_zip(data, max_directory_bytes=MAX_DIRECTORY_BYTES, label="Server pack") as z:
         # By the name to use, as some zips have backslashes
         members: Dict[str, str] = {}
         for info in z.infolist():
@@ -232,14 +245,16 @@ def layout(data, fallback_version: str = "") -> ServerPack:
         if not found:
             raise TechnicError(NO_MODS, 422)
         base = min((match[1] for match in found), key=lambda folder: folder.count("/"))
-        mods = sum(name.startswith(f"{base}mods/") and name.lower().endswith((".jar", ".zip", ".litemod")) for name in members)
+        mods = sum(name.startswith(f"{base}mods/") and name.lower().endswith(server_packs.MOD_TYPES) for name in members)
+        if not mods:
+            raise TechnicError(NO_MODS, 422)
         top = [name[len(base):] for name in members if name.startswith(base) and "/" not in name[len(base):]]
-        jars = {name.lower(): name for name in top if name.lower().endswith(".jar")}
-        scripts = [_read(z, members[base + name], MAX_SCRIPT_BYTES).decode("utf-8", "replace") for name in sorted(top, key=lambda n: not n.lower().endswith(".sh"))
-                   if name.lower().endswith(_SCRIPTS) and z.getinfo(members[base + name]).file_size <= MAX_SCRIPT_BYTES]
-        started = [(jars[match[1].lower()], script) for script in scripts for match in _STARTED_JAR.finditer(script) if match[1].lower() in jars]
-        others = [name for name in jars.values() if not _VANILLA_JAR.fullmatch(name) and name.lower() != "minecraft_server.jar" and "installer" not in name.lower()]
-        jar, script = started[0] if started else (others[0], "") if len(others) == 1 else ("", "")
+        jars = {name.lower(): name for name in top if name.lower().endswith(".jar") and "installer" not in name.lower()}
+        scripts = [members[base + name] for name in sorted(top, key=lambda n: not n.lower().endswith(".sh")) if name.lower().endswith(_SCRIPTS)]
+        others = [name for name in jars.values() if not _VANILLA_JAR.fullmatch(name) and name.lower() != "minecraft_server.jar"]
+        jar, script = _started(z, scripts[:MAX_SCRIPTS], jars)
+        if not jar and len(others) == 1:
+            jar = others[0]
         # It goes into the server's settings
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,150}\.jar", jar, re.IGNORECASE):
             raise TechnicError(NO_JAR, 422)
@@ -260,9 +275,10 @@ def _look(url: str, fallback_version: str) -> ServerPack:
     return result._replace(size=sizes[0] if sizes and sizes[0] else None)
 
 
-async def look(url: str, fallback_version: str = "") -> ServerPack:
-    """layout() of the server pack at url, without downloading all of it if its host allows that."""
-    if (saved := _remembered(_server_packs, url)) is not None:
+async def look(url: str, fallback_version: str = "", again: bool = False) -> ServerPack:
+    """layout() of the server pack at url, without downloading all of it if its host allows that. `again` if the
+    author may have replaced it."""
+    if not again and (saved := _remembered(_server_packs, url)) is not None:
         return saved
     try:
         result = await asyncio.to_thread(_look, url, fallback_version)
@@ -283,22 +299,30 @@ async def newest(slug: str) -> Tuple[dict, str, ServerPack]:
     url = _server_pack_url(found)
     if not url:
         raise TechnicError(NO_SERVER_PACK, 422)
-    return found, source_of(found)["version"], await look(url, str(found.get("minecraft") or ""))
+    return found, source_of(slug, found)["version"], await look(url, str(found.get("minecraft") or ""))
 
 
-def source_of(found: dict) -> dict:
+def source_of(slug: str, found: dict) -> dict:
     """What the server's metadata keeps about where its pack is from."""
     version = re.sub(r"[^A-Za-z0-9 ._+()-]", "", str(found.get("version") or ""))[:60].strip()
-    return {"version": version or "unknown", "url": _server_pack_url(found), "minecraft": str(found.get("minecraft") or "")}
+    return {"slug": slug, "version": version or "unknown", "url": _server_pack_url(found), "minecraft": str(found.get("minecraft") or "")}
 
 
-def settings(slug: str, version: str, pack_: ServerPack) -> Dict[str, str]:
-    """The server's environment for a pack, besides JVM_OPTS."""
-    values = {"TYPE": "CUSTOM", "CUSTOM_SERVER": f"/data/{pack_.jar}", "VERSION": pack_.mc_version, PACK: slug, VERSION: version}
-    if pack_.loader:
-        # For mods that are added. The image can't tell what a custom server runs.
-        values.update({"ISOPOD_MODPACK_LOADER": pack_.loader, "MODRINTH_LOADER": pack_.loader.lower(), "HYBRIDTYPE": pack_.loader.lower()})
+def settings(slug: str, version: str, pack_: ServerPack) -> Dict[str, Optional[str]]:
+    """The server's environment for a pack, besides JVM_OPTS. None removes a variable."""
+    values: Dict[str, Optional[str]] = {"TYPE": "CUSTOM", "CUSTOM_SERVER": f"/data/{pack_.jar}", "VERSION": pack_.mc_version, PACK: slug, VERSION: version}
+    # For mods that are added. The image can't tell what a custom server runs.
+    values.update({"ISOPOD_MODPACK_LOADER": pack_.loader or None, "MODRINTH_LOADER": pack_.loader.lower() or None, "HYBRIDTYPE": pack_.loader.lower() or None})
     return values
+
+
+def java_options(jvm_opts: str, before: Iterable[str], after: Iterable[str]) -> str:
+    """JVM_OPTS with the options that one version's start script had swapped for another's."""
+    before, after = list(before), list(after)
+    if before == after:
+        return jvm_opts
+    kept = [option for option in jvm_opts.split() if option not in before]
+    return " ".join([*kept, *(option for option in after if option not in kept)])
 
 
 def is_pack(env: dict) -> bool:
@@ -317,8 +341,10 @@ def _wanted(rel: str) -> bool:
     return server_packs.wanted_file(top, allow_jars=True)
 
 
-def unpack(archive: str, folder: str, check: Callable[[], None]) -> List[str]:
-    return server_packs.unpack(archive, folder, check, base=layout(archive, "1.7.10").base, wanted=_wanted)
+def unpack(archive: str, folder: str, check: Callable[[], None], fallback_version: str) -> Tuple[ServerPack, List[str]]:
+    """Unpack a downloaded server pack. Its settings have to come from this file: its author can replace it at any time."""
+    found = layout(archive, fallback_version)
+    return found, server_packs.unpack(archive, folder, check, base=found.base, wanted=_wanted)
 
 
 async def add_libraries(folder: str, mc_version: str, files: List[str], check: Callable[[], None]) -> None:

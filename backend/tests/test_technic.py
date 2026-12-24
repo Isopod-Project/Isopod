@@ -96,12 +96,33 @@ class LayoutTests(unittest.TestCase):
     def test_what_cannot_be_started(self):
         for reason, files in [
             (technic.NO_MODS, {"F.jar": forge("1.5.2")}), (technic.NO_JAR, {"mods/a.jar": "", "run.sh": "java @libraries/args.txt"}),
-            (technic.NO_JAR, {"mods/a.jar": "", "a.jar": forge("1.5.2"), "b.jar": forge("1.5.2")}),
+            (technic.NO_JAR, {"mods/a.jar": "", "a.jar": forge("1.5.2"), "b.jar": forge("1.5.2")}), (technic.NO_MODS, {"F.jar": forge("1.5.2"), "mods/readme.txt": ""}),
+            (technic.NO_JAR, {"mods/a.jar": "", "forge-1.7.10-installer.jar": forge("1.7.10"), "run.sh": "java -jar forge-1.7.10-installer.jar --installServer"}),
             (technic.NO_JAR, {"mods/a.jar": "", "x$(reboot).jar": forge("1.5.2")}), (technic.NO_JAR, {"mods/a.jar": "", "a.jar": make_zip({"x": ""})}),
         ]:
             with self.subTest(files=list(files)), self.assertRaises(technic.TechnicError) as e:
                 self.layout(files)
             self.assertEqual(str(e.exception), reason)
+
+
+    def test_a_script_can_run_the_installer_first(self):
+        found = self.layout({"mods/a.jar": "", "forge-installer.jar": "x", "F.jar": forge("1.7.10"), "other.jar": "",
+                             "run.sh": "java -jar forge-installer.jar --installServer\njava -jar F.jar nogui"})
+        self.assertEqual(found.jar, "F.jar")
+
+    def test_reads_only_so_many_scripts(self):
+        with patch.object(technic, "MAX_SCRIPTS", 2), patch.object(technic, "_read", wraps=technic._read) as read, self.assertRaises(technic.TechnicError):
+            self.layout({"mods/a.jar": "", "F.jar": forge("1.7.10"), "G.jar": "", **{f"{n}.sh": "" for n in range(9)}})
+        self.assertEqual(read.call_count, 2)
+
+    def test_a_list_of_too_many_files_is_not_read(self):
+        many = make_zip({f"{n:0200}": "" for n in range(50)})
+        with patch.object(technic, "MAX_DIRECTORY_BYTES", 5000), self.assertRaises(ValueError) as e:
+            self.layout({"mods/a.jar": "", "F.jar": forge("1.7.10"), **{f"config/{n:0200}": "" for n in range(50)}})
+        self.assertIn("too many files", str(e.exception))
+        with patch.object(technic, "MAX_JAR_DIRECTORY_BYTES", 5000), self.assertRaises(ValueError) as e:
+            self.layout({"mods/a.jar": "", "F.jar": many}, "1.7.10")
+        self.assertIn("too many files", str(e.exception))
 
 
 class PublicHttpTests(unittest.TestCase):
@@ -189,8 +210,8 @@ class TechnicServerTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def create(self, slug="tekkit", **more):
-        asyncio.run(main.create_instance(main.CreateInstanceRequest(name="Pack", template="VANILLA", port=25565, version=None, technic_id=slug, modpack_version="1.0",
-                                                                    eula_accepted=True, **more)))
+        asyncio.run(main.create_instance(main.CreateInstanceRequest(**{"name": "Pack", "template": "VANILLA", "port": 25565, "version": None, "technic_id": slug,
+                                                                       "modpack_version": "1.0", "eula_accepted": True, **more})))
         self.path = Path(self.servers, "pack")
         self.data = self.path / "data"
         return self.env()
@@ -255,6 +276,12 @@ class TechnicServerTests(unittest.TestCase):
                           "ISOPOD_MODPACK_LOADER": "FORGE", "MODRINTH_LOADER": "forge", "JVM_OPTS": "-Djava.security.properties=legacy.security"})
         self.assertIn("-java8", (self.path / "docker-compose.yml").read_text())
         self.assertEqual(main.instance_mod_loader(env), "FORGE")
+
+    def test_what_was_chosen_on_the_custom_tab_is_ignored(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        env = self.create(template="SPIGOT", version="1.18", loader_version="5")
+        self.assertEqual((env["TYPE"], env["VERSION"]), ("CUSTOM", "1.6.4"))
+        self.assertNotIn("5", env.values())
 
     def test_newer_minecraft_keeps_the_other_java_options(self):
         self.technic.packs = {"tekkit": pack({"F.jar": make_zip({"fabric-server-launch.properties": ""}), "mods/a.jar": "", "minecraft_server.1.19.2.jar": "",
@@ -325,14 +352,111 @@ class TechnicServerTests(unittest.TestCase):
         self.assertEqual((self.env()["CUSTOM_SERVER"], self.env()["VERSION"]), ("/data/New.jar", "1.7.10"))
         self.assertEqual(main.describe_update({"ISOPOD_TECHNIC_VERSION": "1"}, {"ISOPOD_TECHNIC_VERSION": "2"}), "Before changing modpack version")
 
+    def change_to(self, files, version="2.0", slug="tekkit"):
+        technic._packs.clear()
+        self.technic.packs[slug] = pack(files, version, f"{HOST}/{slug}-{version}.zip")
+        main.set_compose_env(str(self.path), {"ISOPOD_TECHNIC": slug, "ISOPOD_TECHNIC_VERSION": version})
+
+    def test_another_minecraft_version_gets_its_java_and_options(self):
+        self.technic.packs = {"tekkit": pack({**OLD, "launch.sh": "java -Djava.security.properties=legacy.security -jar Tekkit.jar"})}
+        self.create()
+        self.start()
+        main.set_compose_env(str(self.path), {"JVM_OPTS": "-Djava.security.properties=legacy.security -Dmine=1"})
+        self.change_to({"New.jar": make_zip({"x": ""}), "minecraft_server.1.20.1.jar": "", "mods/a.jar": "a2", "run.sh": "java -Dfml.queryResult=confirm -jar New.jar"})
+        self.start()
+        env = self.env()
+        self.assertIn("-java17", (self.path / "docker-compose.yml").read_text())
+        self.assertEqual(env["JVM_OPTS"], "--add-opens java.base/sun.misc=ALL-UNNAMED -Dmine=1 -Dfml.queryResult=confirm")
+        # This one has no loader that Isopod knows
+        self.assertEqual([key for key in ("ISOPOD_MODPACK_LOADER", "MODRINTH_LOADER", "HYBRIDTYPE") if key in env], [])
+        self.change_to(OLD, "3.0")
+        self.start()
+        self.assertIn("-java8", (self.path / "docker-compose.yml").read_text())
+        self.assertEqual((self.env()["JVM_OPTS"], self.env()["HYBRIDTYPE"]), ("-Dmine=1", "forge"))
+
+    def test_a_java_the_owner_chose_stays_when_mods_come_back(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        self.create()
+        main.set_compose_image(str(self.path), "itzg/minecraft-server:java11")
+        self.start()
+        self.assertIn("java11", (self.path / "docker-compose.yml").read_text())
+
+    def test_cancelled_after_the_files_were_placed(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        self.create()
+        self.start()
+        self.change_to({"New.jar": forge("1.7.10"), "mods/a.jar": "a2"})
+        place = main.server_packs.place
+
+        def cancel(*args, **kwargs):
+            place(*args, **kwargs)
+            raise main.HTTPException(status_code=409, detail="Cancelled")
+        with patch.object(main.server_packs, "place", cancel):
+            self.assertEqual(self.failure(self.start)[0], 409)
+        self.assertEqual((self.data / "mods" / "a.jar").read_text(), "a2")
+        self.start()
+        self.assertEqual((self.env()["CUSTOM_SERVER"], self.env()["VERSION"]), ("/data/New.jar", "1.7.10"))
+        self.technic.requests.clear()
+        self.start()
+        self.assertEqual(self.technic.requests, [])
+
+    def test_going_back_after_a_cancelled_change(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        self.create()
+        self.start()
+        self.technic.packs["still there"] = self.technic.packs["tekkit"]
+        self.change_to({"New.jar": forge("1.7.10"), "mods/a.jar": "a2"})
+        with patch.object(main, "set_compose_env", side_effect=main.HTTPException(status_code=409, detail="Cancelled")):
+            self.failure(self.start)
+        main.set_compose_env(str(self.path), {"ISOPOD_TECHNIC_VERSION": "1.0"})
+        self.start()
+        self.assertEqual((self.data / "mods" / "a.jar").read_text(), "a1")
+        self.assertTrue((self.data / "Tekkit.jar").exists())
+
+    def test_another_pack_with_the_same_version(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        self.create()
+        self.start()
+        self.change_to({**OLD, "mods/a.jar": "the other pack's"}, "1.0", "hexxit")
+        self.start()
+        self.assertEqual((self.data / "mods" / "a.jar").read_text(), "the other pack's")
+
+    def test_the_author_replaced_the_file(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        self.create()
+        new = {"P/New.jar": forge("1.7.10"), "P/mods/a.jar": "a2"}
+        self.technic.packs["tekkit"] = pack(new)
+        self.start()
+        self.assertEqual((self.env()["CUSTOM_SERVER"], self.env()["VERSION"]), ("/data/New.jar", "1.7.10"))
+        self.assertTrue((self.data / "New.jar").exists())
+
+    def test_the_downloaded_file_decides(self):
+        self.technic.packs = {"tekkit": pack(OLD)}
+        self.create()
+        looked = asyncio.run(technic.look(f"{HOST}/pack.zip", "1.4.7"))
+        self.technic.packs["tekkit"] = pack({"New.jar": forge("1.7.10"), "mods/a.jar": "a2"})
+
+        async def look(*args, **kwargs):
+            return looked._replace(size=None)
+        with patch.object(technic, "look", look):
+            self.start()
+        self.assertEqual(self.env()["CUSTOM_SERVER"], "/data/New.jar")
+
+    def test_a_pack_with_only_zip_mods_is_installed_once(self):
+        self.technic.packs = {"tekkit": pack({"Tekkit.jar": forge("1.6.4"), "mods/a.zip": "a", "mods/b.litemod": "b"})}
+        self.create()
+        self.start()
+        self.technic.down = True
+        self.technic.requests.clear()
+        self.assertEqual(self.start()["message"], "Started")
+        self.assertEqual(self.technic.requests, [])
+
     def test_a_failed_download_says_so_and_can_be_tried_again(self):
         self.technic.packs = {"tekkit": pack(OLD)}
         self.create()
         data = self.technic.packs["tekkit"][1]
         self.technic.packs["tekkit"] = self.technic.packs["tekkit"][0], None
-        status, detail = self.failure(self.start)
-        self.assertEqual(status, 502)
-        self.assertNotIn("client pack", detail)
+        self.assertEqual(self.failure(self.start), (422, technic.UNREADABLE))
         self.technic.packs["tekkit"] = self.technic.packs["tekkit"][0], data
         self.start()
         self.assertIn("Tekkit.jar", self.files())

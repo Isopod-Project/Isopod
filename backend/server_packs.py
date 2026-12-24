@@ -65,6 +65,7 @@ _SKIPPED_FOLDERS = {"libraries", "versions", "logs", "crash-reports", "__macosx"
 # Settings in the pack's server.properties that belong to the server or to Isopod
 _OWN_PROPERTIES = re.compile(r"(server-ip|server-port|query\.port|enable-query|enable-rcon|rcon\..*|management-server.*|level-name|online-mode|white-list"
                              r"|enforce-whitelist|motd|resource-pack.*)")
+MOD_TYPES = (".jar", ".zip", ".litemod")
 _MODS = re.compile(r"((?:[^/]+/){0,2})mods/.+\.(?i:jar)")
 
 
@@ -251,9 +252,9 @@ def is_missing(pack: str, data_dir: str) -> bool:
 
 
 def _has_mods(data_dir: str) -> bool:
-    """Whether there are any. An export without them still has the state file."""
+    """Whether there are any. An export without them still has the state file. Old packs have zips too."""
     try:
-        return any(name.endswith((".jar", ".jar.disabled")) or os.path.isdir(os.path.join(data_dir, "mods", name))
+        return any(name.lower().removesuffix(".disabled").endswith(MOD_TYPES) or os.path.isdir(os.path.join(data_dir, "mods", name))
                    for name in os.listdir(os.path.join(data_dir, "mods")))
     except OSError:
         return False
@@ -396,8 +397,9 @@ class _Moves:
                 print(f"Couldn't put {rel} back: {e!r}")
 
 
-def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Callable[[], None]) -> None:
+def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Callable[[], None], done: bool = True) -> None:
     """Move unpacked files into the server's folder, and take away those of the version before.
+    Without `done`, a new version only counts as installed after mark_done().
     An error puts everything back. If Isopod itself is cut off, the next start does it again."""
     os.makedirs(data_dir, exist_ok=True)
     state = _state(data_dir)
@@ -431,11 +433,16 @@ def place(unpacked: str, files: List[str], data_dir: str, pack: str, check: Call
         for rel in files:
             check()
             moves.put(os.path.join(unpacked, *rel.split("/")), names.get(rel, rel))
-        safe_files.write_json(state_path, {"pack": pack, "files": sorted({*old, *replaceable} if is_repair else replaceable)})
+        safe_files.write_json(state_path, {"pack": pack if done or is_repair else None, "files": sorted({*old, *replaceable} if is_repair else replaceable)})
     except BaseException:
         moves.undo()
         safe_files.write_json(state_path, state)
         raise
+
+
+def mark_done(data_dir: str, pack: str) -> None:
+    """The server's settings are for the pack version that place() put there."""
+    safe_files.write_json(os.path.join(data_dir, STATE_FILE), {**_state(data_dir), "pack": pack})
 
 
 def remove(data_dir: str) -> None:
