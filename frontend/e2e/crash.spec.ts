@@ -78,6 +78,51 @@ test.describe("Crash detection", () => {
     await expect(page.getByText("java.lang.OutOfMemoryError: Java heap space")).toBeVisible()
   })
 
+  test("mods that have to be downloaded by hand are listed and can be added", async ({ page }) => {
+    const url = "https://www.curseforge.com/minecraft/mc-mods/not-enough-patterns/download/10043153"
+    const mods = [
+      { name: "Not Enough Patterns", file: "nep-1.21.1-0.9.0.jar", url, added: false },
+      { name: "Other Mod", file: "other.jar", url: "https://www.curseforge.com/minecraft/mc-mods/other/download/1", added: true },
+    ]
+    let uploaded = ""
+    const crash = { state: "halted", exit_code: 1, count: 3, failed_starts: true, time: 1792756800, manual_downloads: 1 }
+    await mockStatus(page, { is_running: false, is_ready: false, crash })
+    await page.route("**/api/instances/alpha/crash-report", (route) =>
+      route.fulfill({ json: { report: null, log_tail: "Some mod authors disallow automated downloads.", manual_downloads: mods } }),
+    )
+    await page.route("**/api/instances/alpha/files/upload", (route) => {
+      uploaded = route.request().postDataBuffer()!.toString()
+      mods[0].added = true
+      crash.manual_downloads = 0
+      return route.fulfill({ json: { success: true, uploaded: ["nep-1.21.1-0.9.0.jar"] } })
+    })
+    await page.goto("/")
+    await page.getByRole("main").getByText("Alpha Server").click()
+    await expect(page.getByRole("region", { name: "Crash" })).toContainText("1 mod of this pack must be downloaded by hand")
+    await page.getByRole("button", { name: "View Crash Report" }).click()
+
+    const list = page.getByRole("region", { name: "Mods to download by hand" })
+    await expect(list.getByRole("link", { name: "Download page of Not Enough Patterns" })).toHaveAttribute("href", url)
+    await expect(list.getByText("nep-1.21.1-0.9.0.jar")).toBeVisible()
+    await expect(list.getByText("1 still missing")).toBeVisible()
+    await expect(page.getByText(/No crash report found/)).toBeHidden()
+
+    // A file with another name wouldn't be found by the installer
+    const file = (name: string) => ({ name, mimeType: "application/java-archive", buffer: Buffer.from("jar") })
+    await list.getByLabel("Downloaded files").setInputFiles([file("nep-1.21.1-0.9.0 (1).jar")])
+    const alert = page.getByRole("alertdialog", { name: "Other Files" })
+    await expect(alert).toContainText("nep-1.21.1-0.9.0 (1).jar")
+    await alert.getByRole("button", { name: "OK" }).click()
+    expect(uploaded).toBe("")
+
+    await list.getByLabel("Downloaded files").setInputFiles([file("nep-1.21.1-0.9.0.jar")])
+    await expect(list.getByText("All files are here. Start the server to go on.")).toBeVisible()
+    expect(uploaded).toContain('filename="nep-1.21.1-0.9.0.jar"')
+    expect(uploaded).toContain("data/downloads")
+    // The side panel agrees
+    await expect(page.getByText("The mods you downloaded by hand are in place.")).toBeAttached({ timeout: 15_000 })
+  })
+
   for (const secure of [true, false]) {
     test(`Copy logs copies the report and the last log lines ${secure ? "on localhost" : "over plain HTTP"}`, async ({ page, context, errors }) => {
       if (secure) await context.grantPermissions(["clipboard-read", "clipboard-write"])
