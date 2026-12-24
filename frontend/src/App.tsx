@@ -4205,7 +4205,7 @@ export default function App() {
             )}
          </div>
 
-         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 phone:absolute phone:inset-0 phone:w-full phone:z-40 phone:overflow-y-auto ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
+         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 overflow-y-auto phone:absolute phone:inset-0 phone:w-full phone:z-40 ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
             {panelCovers && <CoveringLayer of={panelRef} onEscape={() => selectServer(null)} />}
             {selectedInstance ? (
                <>
@@ -4402,7 +4402,7 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-4 flex flex-col gap-1.5 flex-1 overflow-auto phone:shrink-0 phone:overflow-visible">
+                  <div className="p-4 flex flex-col gap-1.5 flex-1 shrink-0">
                      {selectedStatus?.is_running ? (
                         <div data-tour="server-power" className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">

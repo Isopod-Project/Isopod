@@ -60,3 +60,18 @@ test("the times follow the server while it runs, stops, and can't be reached", a
   await expect(value("Total Uptime")).toHaveText("3h 0m")
   await expect(value("Running For")).toHaveCount(0)
 })
+
+test("the side panel's buttons keep their room in a short window", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await page.route("**/api/instances", (route) => route.fulfill({ json: [{ ...MOCK_INSTANCES[0], has_compose: true }] }))
+  await page.route("**/api/instances/alpha/status", (route) => route.fulfill({ json: status({ session_seconds: 60, total_seconds: 60, peak_players: 2 }) }))
+  await page.goto("/")
+  await page.getByRole("main").getByText("Alpha Server").click()
+  const panel = page.getByRole("complementary")
+  await expect(panel.getByText("Most Players")).toBeVisible()
+  // The panel scrolls as a whole, so no part of it has a scroll area of its own that hides buttons
+  await expect.poll(() => panel.evaluate((aside) => {
+    const cut = (el: Element) => el.scrollHeight > el.clientHeight + 1 && getComputedStyle(el).overflowY !== "visible"
+    return [cut(aside), [...aside.querySelectorAll(":scope > div")].some(cut)]
+  })).toEqual([true, false])
+})
