@@ -463,6 +463,8 @@ export default function App() {
    selectedIdRef.current = selectedId;
    const originalConfigRef = useRef<any>(null);
    originalConfigRef.current = originalConfig;
+   // Settled once the last save of the settings is over. Until then the saved settings aren't known.
+   const configSave = useRef<Promise<void>>(Promise.resolve());
    const changesAfterRename = useRef<{ id: string; apply: (loaded: any) => any } | null>(null);
    // Goes up when a server is deleted. A new one can get the same id, and must not get what was meant for the old one.
    const deletions = useRef<Record<string, number>>({});
@@ -1968,6 +1970,8 @@ export default function App() {
       if (!proceed) return;
 
       setIsSaving(true);
+      let saveOver = () => {};
+      configSave.current = new Promise(resolve => { saveOver = resolve; });
       try {
          const res = await fetch(`/api/instances/${selectedId}/config`, {
             method: "PUT",
@@ -1985,8 +1989,10 @@ export default function App() {
                else now.environment[key] = value;
             }
             setOriginalConfig(JSON.stringify(now));
+            originalConfigRef.current = JSON.stringify(now);
             setConfig(now); // Also update live state
          }
+         saveOver();
          await fetchInstanceMods(selectedId, true);
          void refreshFiles();
 
@@ -2008,6 +2014,7 @@ export default function App() {
          }
 
       } catch (e: any) {
+         saveOver();
          await showAlert("Save Error: " + e.message, "Save Failed");
       } finally {
          setIsSaving(false);
@@ -3271,6 +3278,7 @@ export default function App() {
          return [...rows, ...prev];
       });
       const loadSaved = async () => {
+         await configSave.current;
          if (configForRef.current === id) return JSON.parse(originalConfigRef.current);
          const res = await fetch(`/api/instances/${id}/config`);
          if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
@@ -8702,7 +8710,7 @@ export default function App() {
                                           onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
                                     </label>}
                                     {config.port != null && <PortRangeWarning port={config.port} bedrock={editingBedrock} />}
-                                    {!editingBedrock && selectedId && <ServerHostnameField key={selectedId} instanceId={selectedId} covered={isSettingsModalOpen} onOpenSettings={isAdmin ? () => openSettings("hostnames") : undefined} />}
+                                    {!editingBedrock && selectedId && <ServerHostnameField key={`hostname-${selectedId}`} instanceId={selectedId} covered={isSettingsModalOpen} onOpenSettings={isAdmin ? () => openSettings("hostnames") : undefined} />}
                                     {!editingBedrock && (
                                        <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-start justify-between gap-4">
                                           <div>

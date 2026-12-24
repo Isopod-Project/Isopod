@@ -16,14 +16,17 @@ const VERSIONS = [
 const ENV = { TYPE: "FABRIC", VERSION: "1.20.4", MOTD: "Hi", SEED: "", MODRINTH_PROJECTS: "sodium" }
 
 let configPuts: { environment: Record<string, string> }[]
+let saveAnswer: Promise<void> | undefined // Holds back the answers to saves
 
 async function openEdit(page: Page, env: Record<string, string> = ENV) {
   configPuts = []
+  saveAnswer = undefined
   let saved = { image: "itzg/minecraft-server", environment: env }
-  await page.route("**/api/instances/alpha/config", (route) => {
+  await page.route("**/api/instances/alpha/config", async (route) => {
     if (route.request().method() === "PUT") {
       saved = route.request().postDataJSON()
       configPuts.push(saved)
+      await saveAnswer
       return route.fulfill({ json: { message: "Config updated", snapshot: null } })
     }
     return route.fulfill({ json: saved })
@@ -683,8 +686,16 @@ test.describe("Resource Packs tab", () => {
       await addWith(page, "Add", { json: { compatible: [{ id: "worldedit" }], incompatible: [], unchecked: [], mc_version: "26.3" } }, held)
       await page.getByRole("button", { name: "Loaders", exact: true }).click()
       await page.getByText("Purpur", { exact: true }).click()
+      // As while the save downloads mods: it's still running when the check is done
+      let answerSave = () => {}
+      saveAnswer = new Promise((resolve) => { answerSave = resolve })
       expect((await saveAndConfirm(page)).TYPE).toBe("PURPUR")
+      const checked = page.waitForResponse("**/api/mods/check-compatibility")
       release()
+      await checked
+      await page.waitForTimeout(300)
+      expect(configPuts).toHaveLength(1)
+      answerSave()
       await expect.poll(() => configPuts.length).toBe(2)
       expect(checks.map((c) => c.loader)).toEqual(["PAPER", "PURPUR"])
       expect(configPuts[1].environment).toMatchObject({ TYPE: "PURPUR", MODRINTH_PROJECTS: "worldedit" })
