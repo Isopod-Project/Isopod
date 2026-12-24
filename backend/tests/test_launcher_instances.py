@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -36,7 +37,7 @@ def jar(**files):
 
 
 def fabric(mod, environment="*", depends=(), **more):
-    return jar(**{"fabric.mod.json": json.dumps({"id": mod, "version": "1", "environment": environment, "depends": {d: "*" for d in depends}, **more})})
+    return jar(**{"fabric.mod.json": json.dumps({"schemaVersion": 1, "id": mod, "version": "1", "environment": environment, "depends": {d: "*" for d in depends}, **more})})
 
 
 def png():
@@ -143,18 +144,84 @@ class LauncherImportTests(unittest.TestCase):
             # Needed only by one that's off
             "searchables.jar": fabric("searchables"),
             "controlling.jar": fabric("controlling", depends=["searchables"]),
+            # Both the list and the launcher say it's for the game, but this pack can't start without it
+            "iris-1.jar": fabric("iris"),
+            "shaders-api.jar": fabric("shaders-api", depends=["iris"]),
+            "old.jar": jar(**{"fabric.mod.json": '{"id": "old", "version": "1", "side": "client"}'}),
+            "odd.jar": jar(**{"fabric.mod.json": '{"schemaVersion": 1, "id": "odd", "version": "1", "provides": 5}'}),
             "damaged.jar": b"nothing",
         }
         result = self.import_zip({
             "mmc-pack.json": pack(FABRIC), "instance.cfg": "", **{f"minecraft/mods/{n}": data for n, data in mods.items()},
             "minecraft/mods/.index/listed.pw.toml": 'filename = "listed.jar"\nside = "client"\n',
+            "minecraft/mods/.index/iris.pw.toml": 'filename = "iris-1.jar"\nside = "client"\n',
             "minecraft/mods/.index/server.pw.toml": 'filename = "server.jar"\nside = "both"\n',
             "minecraft/mods/.index/broken.pw.toml": 'side = "client',
         })
         on = [n for n in self.files(result["id"]) if n.endswith(".jar")]
-        self.assertEqual(on, ["mods/damaged.jar", "mods/konkrete.jar", "mods/server.jar"])
+        self.assertEqual(on, ["mods/damaged.jar", "mods/iris-1.jar", "mods/konkrete.jar", "mods/odd.jar", "mods/server.jar", "mods/shaders-api.jar"])
         self.assertEqual(len(self.files(result["id"])), len(mods))
-        self.assertIn("8 mods that only work in the game are turned off: OptiFine_1.20.1, controlling, listed, neo, quilt and 3 more.", result["note"])
+        self.assertIn("9 mods that only work in the game are turned off: OptiFine_1.20.1, controlling, listed, neo, old and 4 more.", result["note"])
+
+    def test_a_mod_that_is_already_off_in_another_version_is_kept(self):
+        mods = {"sodium.jar": fabric("sodium"), "sodium.jar.disabled": b"older", "sodium-2.jar.disabled": b"oldest"}
+        slug = self.import_zip({"mmc-pack.json": pack(FABRIC), **{f"minecraft/mods/{n}": data for n, data in mods.items()}})["id"]
+        self.assertEqual(self.files(slug), ["mods/sodium-2.jar.disabled", "mods/sodium-3.jar.disabled", "mods/sodium.jar.disabled"])
+        with open(os.path.join(self.folder, slug, "data/mods/sodium.jar.disabled"), "rb") as f:
+            self.assertEqual(f.read(), b"older")
+
+    def test_folders_named_like_the_servers_files(self):
+        slug = self.import_zip({
+            "mmc-pack.json": pack(), "minecraft/server.properties/a.txt": "x", "minecraft/Eula.txt/a.txt": "x", "minecraft/config/a.txt": "x",
+            "minecraft/saves/a/level.dat": level("a", LastPlayed=5), "minecraft/saves/ops.json/level.dat": level("ops.json", LastPlayed=2),
+        })["id"]
+        self.assertEqual(self.files(slug), ["config/a.txt", "ops.json-2/level.dat", "world/level.dat"])
+
+    def test_a_file_name_without_letters_an_id_can_have(self):
+        def upload(name, entries):
+            file = zip_upload(entries)
+            file.filename = name
+            with patch(f"{__name__}.zip_upload", return_value=file):
+                slug = self.import_zip({})["id"]
+            return slug, main.get_instance_meta(os.path.join(self.folder, slug))["name"]
+        launcher = {"mmc-pack.json": pack(), "instance.cfg": "name=Friends"}
+        self.assertEqual(upload("世界.zip", launcher), ("imported-server", "Friends"))
+        self.assertEqual(upload("世界.zip", {"w/level.dat": level()}), ("imported-server-1", "世界 1"))
+
+    def test_only_ports_that_players_can_reach(self):
+        self.import_zip({"mmc-pack.json": pack()}, name="a", port="25585")
+        for entries in ({"mmc-pack.json": pack()}, {"w/level.dat": level()}, {"docker-compose.yml": export(JAVA)}):
+            self.assertIn(self.service(self.import_zip(entries, name="b", port="25585")["id"])[0]["ports"][0],
+                          ("25565:25565", "25566:25565", "25567:25565"))
+        with patch.object(main, "used_host_ports", return_value=set(range(25565, 25586))), self.assertRaises(HTTPException) as e:
+            self.import_zip({"mmc-pack.json": pack()}, name="c")
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertNotIn("c", os.listdir(self.folder))
+
+    def test_a_cancelled_import_leaves_nothing(self):
+        started, go_on = threading.Event(), threading.Event()
+        take = launcher_instances.take
+
+        def slow(*args):
+            started.set()
+            go_on.wait(10)
+            return take(*args)
+
+        async def cancel():
+            task = asyncio.ensure_future(main.import_instance(
+                file=zip_upload({"mmc-pack.json": pack(), "minecraft/config/a.txt": "x"}), eula_accepted="true", **{k: None for k in (
+                    "name", "port", "difficulty", "gamemode", "seed", "level_type", "generate_structures", "memory", "group")}))
+            await asyncio.to_thread(started.wait, 10)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            # It's still working in the folder, so the name isn't free yet
+            self.assertEqual(len(os.listdir(self.folder)), 1)
+            go_on.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        with patch.object(launcher_instances, "take", slow):
+            asyncio.run(cancel())
+        self.assertEqual(os.listdir(self.folder), [])
 
     def test_several_worlds(self):
         result = self.import_zip({
@@ -182,6 +249,12 @@ class LauncherImportTests(unittest.TestCase):
         self.assertEqual(self.service(result["id"])[1]["TYPE"], "PAPER")
         result = self.import_zip({"mmc-pack.json": pack(), ".minecraft/config/x/docker-compose.yml": export(JAVA)})
         self.assertEqual(self.service(result["id"])[1]["TYPE"], "VANILLA")
+
+    def test_a_world_with_an_instance_in_it_is_a_world(self):
+        for inner in ({"World/config/instance.cfg": "name=x"}, {"World/config/mmc-pack.json": pack(FABRIC)}):
+            result = self.import_zip({"World/level.dat": level(), "World/datapacks/x/level.dat": "x", **inner})
+            self.assertEqual(self.service(result["id"])[1]["TYPE"], "VANILLA")
+            self.assertIn("world/level.dat", self.files(result["id"]))
 
     def test_config_files(self):
         for text, name in (("name=Plain", "Plain"), ("name=a \\\"b\\\" c", 'a "b" c'), ('name="x = y; z"', "x = y; z"),

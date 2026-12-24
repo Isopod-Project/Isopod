@@ -156,7 +156,9 @@ def _says_client(z: zipfile.ZipFile) -> bool:
         with z.open(name) as f:
             return f.read(content_limits.JAR_MAX_METADATA_BYTES).decode("utf-8", "ignore")
     if "fabric.mod.json" in names:
-        return json.loads(member("fabric.mod.json"), strict=False).get("environment") == "client"
+        meta = json.loads(member("fabric.mod.json"), strict=False)
+        # "side" is from before the file had a version
+        return meta.get("environment" if meta.get("schemaVersion") else "side") == "client"
     if "quilt.mod.json" in names:
         return (json.loads(member("quilt.mod.json"), strict=False).get("minecraft") or {}).get("environment") == "client"
     for name in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
@@ -178,16 +180,13 @@ def client_mods(mods: str) -> List[str]:
                 with zipfile.ZipFile(f) as z:
                     if _says_client(z):
                         says.add(name)
-                f.seek(0)
-                info[name] = rollback.read_jar(f.read(), name)
-        except (OSError, ValueError, AttributeError, KeyError, RuntimeError, NotImplementedError, RecursionError, zipfile.BadZipFile):
+                info[name] = rollback.read_jar(f, name)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, NotImplementedError, RecursionError, zipfile.BadZipFile):
             continue
-    guessed = {name for name in jars if modpacks.is_client_only_mod(name)}
-    out = says | (listed & set(jars)) | guessed
+    out = says | {name for name in jars if name in listed or modpacks.is_client_only_mod(name)}
     while True:
         needed = {mod for name, found in info.items() if name not in out for mod in found["depends"]}
-        # The list of names and the launcher can each be wrong, but hardly about the same mod
-        back = {name for name in out - says - (guessed & listed) if name in info and needed & {info[name]["id"], *info[name]["provides"]}}
+        back = {name for name in out - says if name in info and needed & {info[name]["id"], *info[name]["provides"]}}
         if not back:
             return [name for name in jars if name in out]
         out -= back
@@ -232,7 +231,11 @@ def take(folder: str, data: str) -> Taken:
     if os.path.isdir(mods):
         turned_off = client_mods(mods)
         for name in turned_off:
-            os.replace(os.path.join(mods, name), os.path.join(mods, f"{name}.disabled"))
+            off, n = f"{name}.disabled", 2
+            # The instance can have another version that's already off
+            while os.path.lexists(os.path.join(mods, off)):
+                off, n = f"{name[:-4]}-{n}.jar.disabled", n + 1
+            os.rename(os.path.join(mods, name), os.path.join(mods, off))
         # The launcher's and mod loaders' notes
         for name in os.listdir(mods):
             if name.startswith("."):
@@ -240,7 +243,7 @@ def take(folder: str, data: str) -> Taken:
                 shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
     for name in os.listdir(game):
         path = os.path.join(game, name)
-        if os.path.isdir(path) and not name.startswith(".") and name.lower() not in SKIPPED_FOLDERS:
+        if os.path.isdir(path) and not name.startswith(".") and name.lower() not in SKIPPED_FOLDERS | worlds.SERVER_FILES:
             shutil.move(path, os.path.join(data, name))
     moved = []
     for name, path in _saves(game):

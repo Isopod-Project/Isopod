@@ -4945,14 +4945,18 @@ def check_import_port(port: Optional[int], bedrock_server: bool) -> None:
 
 def find_import_entry(folder: str) -> Tuple[Optional[str], Optional[str]]:
     """The docker-compose.yml of a server export, and the level.dat of a world, in an extracted import."""
-    level_dat = None
+    compose, level_dat = [], []
     for root, _dirs, files in os.walk(folder):
         for file in files:
             if file.lower() in ('docker-compose.yml', 'docker-compose.yaml'):
-                return os.path.join(root, file), level_dat
+                compose.append(os.path.join(root, file))
             if file.lower() == 'level.dat':
-                level_dat = os.path.join(root, file)
-    return None, level_dat
+                level_dat.append(os.path.join(root, file))
+
+    # The outer one is what was exported. A server or a world can have any file somewhere in it.
+    def outer(found: List[str]) -> Optional[str]:
+        return min(found, key=lambda path: (path.count(os.sep), path), default=None)
+    return outer(compose), outer(level_dat)
 
 @app.post("/api/instances/import")
 async def import_instance(
@@ -5007,15 +5011,20 @@ async def import_instance(
 
         # Generate a unique slug for the new instance
         typed_name = typed_server_name(name) if isinstance(name, str) else ""
-        base_name = typed_name or clean_server_name(file.filename.rsplit('.', 1)[0])[:MAX_SERVER_NAME]
+        base_name = typed_name or clean_server_name(file.filename.rsplit('.', 1)[0])[:MAX_SERVER_NAME] or "Imported server"
+        # An ID only has a-z and 0-9, which a file's name may have none of
+        id_name = base_name if typed_name or generate_slug(base_name) else "imported-server"
 
-        def reserve_name() -> Tuple[str, str]:
+        def reserve_name() -> str:
+            nonlocal target_path
             with _publishing:
-                slug, path = new_instance_dir(base_name)
+                slug, path = new_instance_dir(id_name)
                 os.makedirs(path)
-                return slug, path
-        new_slug, target_path = await asyncio.to_thread(reserve_name)
-        new_name = numbered_name(base_name, generate_slug(base_name), new_slug)
+                # Set here, so it's removed if the request is cancelled now
+                target_path = path
+                return slug
+        new_slug = await server_operations.in_thread(reserve_name)
+        new_name = numbered_name(base_name, generate_slug(id_name), new_slug)
 
         port_val = None
         if isinstance(port, str) and port:
@@ -5053,12 +5062,15 @@ async def import_instance(
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail="Invalid or corrupted .zip archive.")
                         
+        def free_ports(service: dict) -> None:
+            """Ports no other server has, among those that players can reach. Hold _publishing."""
+            try:
+                bedrock.reassign_ports(service, used_host_ports(new_slug), port_val, port_limits)
+            except ValueError as e:
+                raise HTTPException(status_code=409, detail=str(e)) from e
+
         def write_import_compose(shown_name: str, java_env: Dict[str, str]) -> None:
             """The docker-compose.yml of a new Java server, with what was chosen in the import form. Hold _publishing."""
-            used_ports = used_host_ports(new_slug)
-            new_port = port_val if port_val else 25565
-            while new_port in used_ports or new_port < 1024:
-                new_port += 1
             # The names come from the uploaded file, which whoever shared it chose
             env = {
                 "EULA": "TRUE",
@@ -5076,20 +5088,22 @@ async def import_instance(
                 props = server_properties.validate(requested_properties, False)
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
-            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), {"services": {"mc": {
+            service = {
                 "image": default_java_image(java_env),
                 "container_name": f"isopod_{new_slug}",
-                "ports": [f"{new_port}:25565"],
+                "ports": ["25565:25565"],
                 "environment": apply_env_overrides([f"{k}={v}" for k, v in env.items()], props),
                 "volumes": ["./data:/data"],
                 "restart": "unless-stopped",
-            }}})
+            }
+            free_ports(service)
+            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), {"services": {"mc": service}})
 
         compose_file_found, level_dat_found = await asyncio.to_thread(find_import_entry, temp_extract_dir)
         launcher_found = await asyncio.to_thread(launcher_instances.find, temp_extract_dir)
         # The outer one is what was exported. A pack can have any file somewhere in it.
-        if launcher_found and compose_file_found and \
-                os.path.dirname(compose_file_found).count(os.sep) <= launcher_found.count(os.sep):
+        if launcher_found and any(os.path.dirname(other).count(os.sep) <= launcher_found.count(os.sep)
+                                  for other in (compose_file_found, level_dat_found) if other):
             launcher_found = None
 
         if not compose_file_found and not level_dat_found and not launcher_found:
@@ -5117,7 +5131,7 @@ async def import_instance(
                 shutil.rmtree(temp_extract_dir)
                 return instance, taken
             try:
-                instance, taken = await asyncio.to_thread(take)
+                instance, taken = await server_operations.in_thread(take)
             except launcher_instances.LauncherError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
             instance_name = clean_server_name(instance.name)[:MAX_SERVER_NAME]
@@ -5132,7 +5146,7 @@ async def import_instance(
                     shown = unused_name(instance_name) if instance_name and not typed_name else new_name
                     save_instance_meta(target_path, {"name": shown, "group": "No group", LAST_ACTIVE: 0})
                     write_import_compose(shown, java_env)
-            await asyncio.to_thread(publish)
+            await server_operations.in_thread(publish)
             note = launcher_instances.describe(instance, taken)
         elif compose_file_found:
             # The export's compose file is untrusted: rebuild it from what an Isopod server can have (#259)
@@ -5153,7 +5167,7 @@ async def import_instance(
                     dropped.append(f"file {item}")
 
             if os.path.exists(temp_extract_dir):
-                await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
+                await server_operations.in_thread(shutil.rmtree, temp_extract_dir)
 
             # Without a typed name, an export keeps its own
             exported_name = clean_server_name(get_instance_meta(target_path).get("name"))[:MAX_SERVER_NAME]
@@ -5162,7 +5176,7 @@ async def import_instance(
             check_import_port(port_val, service.get("image") == bedrock.BEDROCK_IMAGE)
             def publish() -> None:
                 with _publishing:
-                    bedrock.reassign_ports(service, used_host_ports(new_slug), port_val)
+                    free_ports(service)
                     sync_bedrock_port_env(service)
 
                     env = env_as_dict(service["environment"])
@@ -5190,7 +5204,7 @@ async def import_instance(
                         **uptime.NEW})
                     change_instance_meta(target_path, schedules.turned_off)
                     instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), config)
-            await asyncio.to_thread(publish)
+            await server_operations.in_thread(publish)
             warning = exported_compose.describe(dropped)
         else:
             src_dir = os.path.dirname(level_dat_found)
@@ -5202,7 +5216,7 @@ async def import_instance(
                 shutil.move(src_item, dst_item)
                 
             if os.path.exists(temp_extract_dir):
-                await asyncio.to_thread(shutil.rmtree, temp_extract_dir)
+                await server_operations.in_thread(shutil.rmtree, temp_extract_dir)
                                 
             save_instance_meta(target_path, {"name": new_name, "group": "No group", LAST_ACTIVE: 0})
             # Generate the default docker-compose.yml for this single player world
@@ -5210,7 +5224,7 @@ async def import_instance(
             def publish() -> None:
                 with _publishing:
                     write_import_compose(new_name, {"TYPE": "VANILLA", "VERSION": "latest", "MEMORY": memory or "2G"})
-            await asyncio.to_thread(publish)
+            await server_operations.in_thread(publish)
 
         # Server exports bring their own meta; an explicit group from the import form wins
         if group and group != "No group":
@@ -5225,7 +5239,7 @@ async def import_instance(
         return result
     except BaseException as e:
         if target_path:
-            await asyncio.to_thread(shutil.rmtree, target_path, ignore_errors=True)
+            await server_operations.in_thread(shutil.rmtree, target_path, ignore_errors=True)
         if isinstance(e, HTTPException):
             raise e
         if isinstance(e, asyncio.CancelledError):
