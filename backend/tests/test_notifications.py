@@ -198,8 +198,9 @@ class ServerTests(ExportCase):
         # Saving other settings keeps it
         self.save(url="", name="Bot")
         self.assertEqual(notifications.load(file)["url"], URL)
-        copy = main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))["id"]
-        self.assertFalse(os.path.exists(os.path.join(self.servers, copy, "discord.json")))
+        main.duplicate_instance("one", main.DuplicateInstanceRequest(name="Two"))
+        with_settings = [folder for folder, _, files in os.walk(self.servers) if "discord.json" in files]
+        self.assertEqual((len(main.list_instances()), with_settings), (2, [self.path]))
         os.link(file, os.path.join(self.path, "data", "other.json"))
         export = asyncio.run(main.prepare_export(mock.Mock(is_disconnected=mock.AsyncMock(return_value=False)), self.path, exports.Parts()))
         with zipfile.ZipFile(io.BytesIO(export.read())) as archive:
