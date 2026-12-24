@@ -111,11 +111,13 @@ def cf_api_key() -> str:
     return cf_key_store.current()
 
 
-def cf_status_error(status: int, context: str = "") -> HTTPException:
+def cf_status_error(res: httpx.Response, context: str = "") -> HTTPException:
     """The error for a non-200 CurseForge reply; a key problem points to the setting."""
-    if status in (401, 403):
+    if curseforge_key.is_blocked(res):
+        return HTTPException(status_code=502, detail=curseforge_key.BLOCKED)
+    if res.status_code in (401, 403):
         return HTTPException(status_code=502, detail=CF_KEY_REJECTED)
-    return HTTPException(status_code=502, detail=f"CurseForge API returned {status}{context}")
+    return HTTPException(status_code=502, detail=f"CurseForge API returned {res.status_code}{context}")
 
 def cf_numeric_id(value: str, label: str) -> int:
     """Only ASCII decimal IDs may occupy CurseForge URL path segments."""
@@ -1316,8 +1318,9 @@ async def _install_server_pack(path: str, operation: server_operations.Operation
                         raise server_packs.Unusable(server_packs.OTHER_KIND)
                     await _unpack_server_pack(client, found["file"], path, str(found["client_id"]), operation, raise_if_changed)
             except server_packs.Unavailable as e:
-                raise HTTPException(status_code=502, detail="CurseForge didn't answer, or refused the API key, so the modpack can't be "
-                                                            "installed. Try again later, or check the key in Settings → CurseForge.") from e
+                raise HTTPException(status_code=502, detail=curseforge_key.BLOCKED if str(e) == curseforge_key.BLOCKED else
+                                    "CurseForge didn't answer, or refused the API key, so the modpack can't be "
+                                    "installed. Try again later, or check the key in Settings → CurseForge.") from e
             except server_packs.Unusable as e:
                 found, problem = None, str(e)
     except disk_space.NotEnoughSpace as e:
@@ -3590,7 +3593,7 @@ async def get_curseforge_project_versions(project_id: str):
                 return results
             else:
                 if res.status_code in (401, 403):
-                    raise cf_status_error(res.status_code)
+                    raise cf_status_error(res)
                 raise HTTPException(status_code=res.status_code, detail="Failed to fetch CurseForge versions")
     except HTTPException:
         raise
@@ -3783,7 +3786,7 @@ async def cf_matching_files(client: httpx.AsyncClient, project_id: str, mc_versi
             params["modLoaderType"] = loader_type
         res = await client.get(f"{CF_API_BASE}/mods/{project_id}/files", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
-            raise cf_status_error(res.status_code, f" for project {project_id}")
+            raise cf_status_error(res, f" for project {project_id}")
         listed = res.json().get("data")
         if not isinstance(listed, list):
             raise HTTPException(status_code=502, detail=f"CurseForge sent an unreadable answer for project {project_id}")
@@ -3859,7 +3862,7 @@ async def search_curseforge(q: Optional[str] = None, mc_version: Optional[str] =
         async with httpx.AsyncClient() as client:
             res = await client.get(f"{CF_API_BASE}/mods/search", params=params, headers=cf_api_headers(), timeout=20.0)
         if res.status_code != 200:
-            raise cf_status_error(res.status_code)
+            raise cf_status_error(res)
         data = res.json()
     except HTTPException:
         raise
@@ -4119,7 +4122,7 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
                 # itzg's CF_SLUG needs the slug, but the frontend sends the numeric project ID
                 res = await client.get(f"{CF_API_BASE}/mods/{cf_project_id}", headers=cf_api_headers(), timeout=20.0)
                 if res.status_code != 200:
-                    raise cf_status_error(res.status_code, f" while resolving modpack {cf_project_id}")
+                    raise cf_status_error(res, f" while resolving modpack {cf_project_id}")
                 cf_slug = res.json().get("data", {}).get("slug") or cf_slug
                 if req.modpack_version:
                     file_id = cf_file_id
@@ -8863,7 +8866,7 @@ async def sync_instance_mods_to_disk(instance_id: str, env: Optional[dict] = Non
             try:
                 res = await client.get(f"{CF_API_BASE}/mods/{cid}", headers=cf_api_headers())
                 if res.status_code != 200:
-                    raise cf_status_error(res.status_code)
+                    raise cf_status_error(res)
                 project = cf_project_meta(res.json().get("data") or {})
                 label = project["name"]
                 # A jar the user uploaded themselves

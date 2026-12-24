@@ -58,7 +58,8 @@ class CurseForge:
         self.requests.append((request.method, path))
         if request.url.host == "api.curseforge.com":
             if self.down:
-                return httpx.Response(self.down)
+                status, text = self.down if isinstance(self.down, tuple) else (self.down, "")
+                return httpx.Response(status, text=text)
             if path.endswith("/download-url"):
                 return httpx.Response(200, json={"data": f"{CDN}/client.zip"})
             if path.endswith("/mods/files"):
@@ -353,6 +354,11 @@ class ServerPackTests(unittest.TestCase):
             with self.subTest(status=status), self.assertRaises(main.HTTPException) as e:
                 self.start()
             self.assertEqual(e.exception.status_code, 502)
+            self.assertIn("refused the API key", e.exception.detail)
+        self.cf.down = 403, "<H1>403 ERROR</H1> Request blocked."
+        with self.assertRaises(main.HTTPException) as e:
+            self.start()
+        self.assertEqual(e.exception.detail, main.curseforge_key.BLOCKED)
         with patch.object(main, "cf_api_key", return_value=""), self.assertRaises(main.HTTPException) as e:
             self.start()
         self.assertEqual(e.exception.status_code, 503)

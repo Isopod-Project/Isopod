@@ -383,7 +383,7 @@ On macOS, use the same `.env` that holds `COMPOSE_FILE`. On CasaOS, add `CURSEFO
 The Minecraft version, loader, and Java version all come from the pack. [What a Modpack Installs](#-what-a-modpack-installs) has the details.
 
 **Good to know**
-- If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. The **Open CurseForge settings** button under the message takes you there.
+- If the CurseForge tab shows **Couldn't load modpacks**, read the message under it. **Add your CurseForge API key in Settings → CurseForge** means Isopod has no key yet. **CurseForge rejected the API key** means the key is wrong or was deleted; paste it again, or make a new one in the CurseForge console. **CurseForge is blocking requests from your network for now** means its firewall stopped answering, which can happen after installing several big modpacks in a row. Your key is fine; wait, for example half an hour, and try again. The **Open CurseForge settings** button under the first two takes you there.
 - Some pack authors block downloads outside the CurseForge app. Isopod can't install those packs, and the server log names the mod that failed. If only the server pack is blocked, Isopod uses the client pack.
 - Keep the key private. Isopod only sends it to `api.curseforge.com` and passes it to your server's container as an environment variable. Settings never shows it again after you save it, and it isn't written to the instance's `docker-compose.yml`.
 
