@@ -142,6 +142,23 @@ test.describe("What the dashboard shows", () => {
     expect(refused).toBe(before)
   })
 
+  test("the Edit window closes when nothing in it is allowed anymore", async ({ page, errors }) => {
+    errors.expect(FORBIDDEN, /Failed to fetch files/)
+    await as(page, "operator", { alpha: ["files"] })
+    await page.goto("/")
+    await panel(page).getByRole("button", { name: "Edit", exact: true }).click()
+    const window = page.getByRole("dialog", { name: "Editing: Alpha Server" })
+    await window.waitFor()
+    await as(page, "viewer", { alpha: [] })
+    await page.route("**/api/instances/alpha/files**", (route) => route.fulfill({ status: 403, json: { detail: "No" } }))
+    await window.getByTitle("Refresh", { exact: false }).first().click()
+    await expect(window).toHaveCount(0)
+    // Nor is there an empty strip where the actions were
+    const details = panel(page).getByText("Version", { exact: true })
+    const above = panel(page).getByRole("heading", { name: "Alpha Server" })
+    expect((await details.boundingBox())!.y - (await above.boundingBox())!.y).toBeLessThan(330)
+  })
+
   test("without Start and stop, saving doesn't restart and a rollback that must stop the server is off", async ({ page }) => {
     await running(page, { pending_snapshot: { name: "a.zip", reason: "Before an update", created: 1 } })
     await page.route("**/api/instances/*/config", (route) => route.fulfill({ json: { image: "itzg/minecraft-server", environment: { VERSION: "1.21.4" }, restart_policy: "always" } }))

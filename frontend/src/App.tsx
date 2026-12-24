@@ -3668,6 +3668,8 @@ export default function App() {
             setIsEditModalOpen(false);
          }
       }
+      // The Edit window would have no tabs left
+      if (selectedId && !firstTab(selectedId)) setIsEditModalOpen(false);
       setContextMenu(null);
       fetchGroups();
       void fetchInstances().then(shown => {
@@ -4618,7 +4620,7 @@ export default function App() {
                      )}
                   </div>
 
-                  <div className="p-4 flex flex-col gap-1.5 flex-1 shrink-0">
+                  {hasMenu(selectedInstance.id) && <div className="p-4 flex flex-col gap-1.5 flex-1 shrink-0">
                      {!can(selectedInstance.id, "control") ? null : selectedStatus?.is_running ? (
                         <div data-tour="server-power" className="flex flex-col gap-1.5">
                            <div className="flex gap-1.5">
@@ -4692,9 +4694,9 @@ export default function App() {
                      >
                         <Trash2 className="w-4 h-4" /> Delete
                      </button>}
-                  </div>
+                  </div>}
 
-                  <div className="mt-auto p-4 bg-raised border-t border-line space-y-3">
+                  <div className={`p-4 bg-raised border-line space-y-3 ${hasMenu(selectedInstance.id) ? "mt-auto border-t" : "border-b"}`}>
                      {addressInfo && <ServerAddresses variant="lines" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={isAdmin ? setLanAddress : undefined} />}
                      <div className="flex items-center justify-between text-[11px]">
                         <span className="text-faint uppercase font-bold tracking-wider">Version</span>
