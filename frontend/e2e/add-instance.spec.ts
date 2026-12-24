@@ -21,6 +21,17 @@ test.describe("Add Instance modal", () => {
     await expect(page.locator('input[type="file"]').first()).toBeAttached()
   })
 
+  test("a launcher instance says what came of it", async ({ page }) => {
+    await page.route("**/api/instances/import", (route) => route.fulfill({ json: { id: "alpha", note: "It runs Fabric 0.15.7 for Minecraft 1.20.1." } }))
+    await page.getByRole("button", { name: "Import", exact: true }).click()
+    await expect(page.getByText("a Prism Launcher or MultiMC instance")).toBeVisible()
+    await page.locator('input[type="file"][accept=".zip"]').setInputFiles({ name: "pack.zip", mimeType: "application/zip", buffer: Buffer.from("PK") })
+    await page.getByRole("button", { name: /Next/ }).click()
+    await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+    await page.getByRole("button", { name: "Create Instance" }).click()
+    await expect(page.getByRole("alertdialog", { name: "Instance Imported" })).toContainText("It runs Fabric 0.15.7")
+  })
+
   test("Modrinth tab loads the modpack search", async ({ page, errors }) => {
     await page.getByRole("button", { name: "Modrinth", exact: true }).click()
     await expect(page.getByRole("button", { name: "Modrinth", exact: true })).toBeVisible()

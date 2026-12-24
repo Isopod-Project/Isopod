@@ -53,6 +53,7 @@ from . import bedrock
 from . import bedrock_users
 from . import bedrock_addons
 from . import datapacks
+from . import launcher_instances
 from . import level_dat
 from . import worlds
 from . import user_sync
@@ -5052,15 +5053,88 @@ async def import_instance(
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail="Invalid or corrupted .zip archive.")
                         
+        def write_import_compose(shown_name: str, java_env: Dict[str, str]) -> None:
+            """The docker-compose.yml of a new Java server, with what was chosen in the import form. Hold _publishing."""
+            used_ports = used_host_ports(new_slug)
+            new_port = port_val if port_val else 25565
+            while new_port in used_ports or new_port < 1024:
+                new_port += 1
+            # The names come from the uploaded file, which whoever shared it chose
+            env = {
+                "EULA": "TRUE",
+                **java_env,
+                "MOTD": f"{shown_name}{MOTD_SUFFIX}",
+                "ENABLE_RCON": "true",
+                "SEED": seed or "",
+                "LEVEL_TYPE": level_type or "DEFAULT",
+                "DIFFICULTY": difficulty or "easy",
+                "MODE": gamemode or "survival",
+                "GENERATE_STRUCTURES": "true" if gen_struct_bool else "false",
+                "JVM_OPTS": "--add-opens java.base/sun.misc=ALL-UNNAMED",
+            }
+            try:
+                props = server_properties.validate(requested_properties, False)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), {"services": {"mc": {
+                "image": default_java_image(java_env),
+                "container_name": f"isopod_{new_slug}",
+                "ports": [f"{new_port}:25565"],
+                "environment": apply_env_overrides([f"{k}={v}" for k, v in env.items()], props),
+                "volumes": ["./data:/data"],
+                "restart": "unless-stopped",
+            }}})
+
         compose_file_found, level_dat_found = await asyncio.to_thread(find_import_entry, temp_extract_dir)
-                
-        if not compose_file_found and not level_dat_found:
+        launcher_found = await asyncio.to_thread(launcher_instances.find, temp_extract_dir)
+        # The outer one is what was exported. A pack can have any file somewhere in it.
+        if launcher_found and compose_file_found and \
+                os.path.dirname(compose_file_found).count(os.sep) <= launcher_found.count(os.sep):
+            launcher_found = None
+
+        if not compose_file_found and not level_dat_found and not launcher_found:
             raise HTTPException(
-                status_code=400, 
-                detail="Invalid zip structure. Must contain a docker-compose.yml (for server exports) or level.dat (for single-player worlds)."
+                status_code=400,
+                detail="Isopod can't import this .zip. It needs to be an export of an Isopod server, a Prism Launcher or "
+                       "MultiMC instance, or a singleplayer world with its level.dat."
             )
-            
-        if compose_file_found:
+
+        warning = note = ""
+        dropped: List[str] = []
+        if launcher_found:
+            check_import_port(port_val, False)
+            data_dir = os.path.join(target_path, "data")
+
+            def take() -> Tuple[launcher_instances.Instance, launcher_instances.Taken]:
+                instance = launcher_instances.read(launcher_found)
+                taken = launcher_instances.take(launcher_found, data_dir)
+                if instance.icon:
+                    try:
+                        with safe_files.open_inside(launcher_found, instance.icon) as f:
+                            write_instance_icons(target_path, canonicalize_icon_png(f.read(content_limits.MAX_IMAGE_BYTES + 1)))
+                    except (OSError, ValueError, HTTPException, content_limits.ContentLimitError) as e:
+                        print(f"Left out the icon of an import: {e}")
+                shutil.rmtree(temp_extract_dir)
+                return instance, taken
+            try:
+                instance, taken = await asyncio.to_thread(take)
+            except launcher_instances.LauncherError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+            instance_name = clean_server_name(instance.name)[:MAX_SERVER_NAME]
+            suggested = memory_advice.suggest(taken.mods, None, await asyncio.to_thread(docker_host_memory))["memory"]
+            java_env = {"TYPE": instance.type, "VERSION": instance.mc_version, "MEMORY": memory or suggested,
+                        "MODRINTH_ALLOWED_VERSION_TYPE": "alpha"}
+            if instance.loader_version:
+                java_env[LOADER_VERSION_ENV[instance.type]] = instance.loader_version
+
+            def publish() -> None:
+                with _publishing:
+                    shown = unused_name(instance_name) if instance_name and not typed_name else new_name
+                    save_instance_meta(target_path, {"name": shown, "group": "No group", LAST_ACTIVE: 0})
+                    write_import_compose(shown, java_env)
+            await asyncio.to_thread(publish)
+            note = launcher_instances.describe(instance, taken)
+        elif compose_file_found:
             # The export's compose file is untrusted: rebuild it from what an Isopod server can have (#259)
             try:
                 with open(compose_file_found, "r") as f:
@@ -5135,45 +5209,7 @@ async def import_instance(
             check_import_port(port_val, False)
             def publish() -> None:
                 with _publishing:
-                    used_ports = used_host_ports(new_slug)
-            
-                    new_port = port_val if port_val else 25565
-                    while new_port in used_ports or new_port < 1024:
-                        new_port += 1
-                
-                    compose_content = {
-                        "services": {
-                            "mc": {
-                                "image": server_hardening.java_image("latest"),
-                                "container_name": f"isopod_{new_slug}",
-                                "ports": [f"{new_port}:25565"],
-                                "environment": [
-                                    "EULA=TRUE",
-                                    "TYPE=VANILLA",
-                                    "VERSION=latest",
-                                    f"MEMORY={memory or '2G'}",
-                                    f"MOTD={new_name}{MOTD_SUFFIX}",
-                                    "ENABLE_RCON=true",
-                                            f"SEED={seed or ''}",
-                                    f"LEVEL_TYPE={level_type or 'DEFAULT'}",
-                                    f"DIFFICULTY={difficulty or 'easy'}",
-                                    f"MODE={gamemode or 'survival'}",
-                                    f"GENERATE_STRUCTURES={'true' if gen_struct_bool else 'false'}",
-                                    "JVM_OPTS=--add-opens java.base/sun.misc=ALL-UNNAMED"
-                                ],
-                                "volumes": ["./data:/data"],
-                                "restart": "unless-stopped"
-                            }
-                        }
-                    }
-                    # The MOTD comes from the uploaded file's name, which whoever shared it chose
-                    service = compose_content["services"]["mc"]
-                    try:
-                        props = server_properties.validate(requested_properties, False)
-                    except ValueError as e:
-                        raise HTTPException(status_code=400, detail=str(e))
-                    service["environment"] = apply_env_overrides(service["environment"], props)
-                    instance_compose.write_yaml(os.path.join(target_path, "docker-compose.yml"), compose_content)
+                    write_import_compose(new_name, {"TYPE": "VANILLA", "VERSION": "latest", "MEMORY": memory or "2G"})
             await asyncio.to_thread(publish)
 
         # Server exports bring their own meta; an explicit group from the import form wins
@@ -5181,7 +5217,9 @@ async def import_instance(
             save_instance_meta(target_path, {"group": group})
 
         result = {"id": new_slug, "message": "Instance imported successfully"}
-        if compose_file_found and warning:
+        if note:
+            result["note"] = note
+        if warning:
             result["warning"] = warning
             result["dropped"] = dropped
         return result

@@ -1211,10 +1211,12 @@ export default function App() {
             setImportProgress(null);
             setImportStatus("");
             if (iconError) {
-               const baseMsg = data?.warning ? `Instance imported. ${data.warning}` : "Instance imported.";
+               const baseMsg = ["Instance imported.", data?.note, data?.warning].filter(Boolean).join(" ");
                await showAlert(`${baseMsg} However, the custom icon was rejected: ${iconError}`, "Icon Upload Failed", "warning");
             } else if (data?.warning) {
                await showAlert(`Instance imported. ${data.warning}`, "Imported with changes", "warning");
+            } else if (data?.note) {
+               await showAlert(data.note, "Instance Imported", "info");
             } else {
                showToast("Instance imported.");
             }
@@ -5102,7 +5104,7 @@ export default function App() {
                                                 {importFile.name}
                                              </span>
                                           ) : (
-                                             "Upload an Isopod server export (.zip) or a Minecraft singleplayer world (.zip containing level.dat) to create a new server instance."
+                                             "Choose the .zip of an Isopod server export, a Prism Launcher or MultiMC instance, or a singleplayer world."
                                           )}
                                        </p>
                                     </div>

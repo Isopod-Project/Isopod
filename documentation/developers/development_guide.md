@@ -524,6 +524,13 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 - The export is a temporary file without a name (`backend/exports.py`), so the system removes it when the download ends or Isopod stops. Closing the connection while it's being prepared calls it off.
 - Don't add a `BaseHTTPMiddleware`: `Request.is_disconnected()` never returns true behind one. Write a plain ASGI middleware, like those in `backend/security.py`.
 
+## 📥 Launcher instances
+
+- `backend/launcher_instances.py` reads Prism Launcher and MultiMC exports (#54): `mmc-pack.json` for the versions, `instance.cfg` for the name and icon, and the `minecraft` or `.minecraft` folder.
+- An import is what's furthest out in the `.zip`: a pack can have a `docker-compose.yml` or `mmc-pack.json` somewhere in its own files.
+- A mod is only for the game if its jar says so. Otherwise it's a guess, from Prism's notes in `mods/.index` or from `modpacks.is_client_only_mod`, and a mod that another one needs stays on.
+- Everything in it comes from someone else: versions go into the environment, so they have to match `VERSION_RE`, and only folders are taken, never files next to them.
+
 ## 📝 Notes
 
 - A server's notes are `notes.md` in its folder, next to `docker-compose.yml`, where the server can't reach them (#53). `GET /api/instances/{id}/notes` returns `text` and `revision`, a hash of the text. `PUT` needs the revision the change is based on, and answers 409 if the notes have changed since.
