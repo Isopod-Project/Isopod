@@ -15,7 +15,7 @@ class CrashReportTests(unittest.TestCase):
             with mock.patch.object(main, "get_instance_path", return_value=path), \
                     mock.patch.object(main, "get_instance_mods_dir", return_value=os.path.join(path, "data", "mods")), \
                     mock.patch.object(main.subprocess, "run", return_value=logs):
-                self.assertEqual(main.get_crash_report("srv"), {"report": None, "log_tail": "[main/ERROR]: boom [1m]\n", "rollback": None})
+                self.assertEqual(main.get_crash_report("srv"), {"report": None, "log_tail": "[main/ERROR]: boom [1m]\n", "rollback": None, "manual_downloads": []})
 
 
 if __name__ == "__main__":
