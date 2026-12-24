@@ -25,7 +25,7 @@ from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import httpx
 
-from . import content_limits, curseforge_installs, disk_space, memory_advice, rollback, safe_files
+from . import content_limits, curseforge_installs, curseforge_key, disk_space, memory_advice, rollback, safe_files
 from .published_files import MismatchError, PublishedFile
 
 FLAG = "ISOPOD_SERVER_PACK"
@@ -139,6 +139,8 @@ async def _data(client: httpx.AsyncClient, url: str, headers: dict, post: Option
         raise Unavailable(UNCHECKED) from e
     if res.status_code != 200:
         print(f"CurseForge answered {res.status_code} about a server pack")
+        if curseforge_key.is_blocked(res):
+            raise Unavailable(curseforge_key.BLOCKED)
         raise (Unusable if res.status_code == 404 else Unavailable)(UNCHECKED)
     return res.json().get("data")
 

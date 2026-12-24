@@ -23,6 +23,9 @@ CHECK_URL = f"{API_BASE}/games/432"
 # Keys are short; anything this long is a paste of the wrong thing
 MAX_KEY_LENGTH = 200
 
+# Its firewall blocks a network for a while after many downloads (#417). Doesn't name the setting, as that offers to open it.
+BLOCKED = "CurseForge is blocking requests from your network for now, probably because of many downloads. This isn't about your API key. Try again later."
+
 QUOTES = ("'", '"', "`")
 
 
@@ -49,6 +52,11 @@ def validate_format(key: str) -> None:
         raise CurseForgeKeyError("That doesn't look like a CurseForge API key. Copy it again from the CurseForge console.")
 
 
+def is_blocked(res: httpx.Response) -> bool:
+    """Whether a 403 is the firewall's page. The answer to a wrong key has no text."""
+    return res.status_code == 403 and "request blocked" in res.text.lower()
+
+
 async def check(key: str, transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
     """Raise CurseForgeKeyError unless CurseForge accepts the key."""
     headers = {"User-Agent": "Isopod/1.0", "Accept": "application/json", "x-api-key": key}
@@ -57,6 +65,8 @@ async def check(key: str, transport: Optional[httpx.AsyncBaseTransport] = None) 
             res = await client.get(CHECK_URL, headers=headers)
     except httpx.HTTPError:
         raise CurseForgeKeyError("Couldn't reach CurseForge to check the key. Check Isopod's internet connection and try again.", 502)
+    if is_blocked(res):
+        raise CurseForgeKeyError(BLOCKED, 502)
     if res.status_code in (401, 403):
         raise CurseForgeKeyError("CurseForge rejected this key. Copy it again from the CurseForge console; "
                         "if it still fails, generate a new key there.")
