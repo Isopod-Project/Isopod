@@ -188,7 +188,7 @@ def _run(instance_path: str, commands: List[str]) -> str:
         try:
             answers = [pumpkin.run_command(instance_path, command) for command in commands]
         except TimeoutError as e:
-            raise DatapackError(str(e), 504) from e
+            raise DatapackError(pumpkin.NOT_ANSWERED, 504) from e
         if not all(ok and answer for ok, answer in answers):
             raise DatapackError("The server doesn't take commands yet. Try again when it's online.", 409)
         return "\n".join(answer for _, answer in answers)

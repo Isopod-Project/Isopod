@@ -5669,8 +5669,8 @@ def execute_command(instance_id: str, req: CommandRequest):
     if pumpkin.runs_in(path):
         try:
             ok, output = pumpkin.run_command(path, req.command)
-        except TimeoutError as e:
-            ok, output = False, str(e)
+        except TimeoutError:
+            ok, output = False, pumpkin.NOT_ANSWERED
         return {"output": output, "success": ok}
     # Using 'docker compose exec mc rcon-cli -- [command]'. Without the --, a command could be an option
     # like --host, which sends the RCON password elsewhere.

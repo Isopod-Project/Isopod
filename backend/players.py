@@ -96,8 +96,8 @@ def rcon(path: str, command: str, timeout: int = 5) -> Tuple[bool, str]:
 def _pumpkin_command(path: str, command: str) -> Tuple[bool, str]:
     try:
         ok, output = pumpkin.run_command(path, command)
-    except TimeoutError as e:
-        return False, str(e)
+    except TimeoutError:
+        return False, pumpkin.NOT_ANSWERED
     output = FORMATTING.sub("", output).strip()
     if ok and not output and not command.startswith("tell "):
         # It answers every other one. A private message is only written to the log.
