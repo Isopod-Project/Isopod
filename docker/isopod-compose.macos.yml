@@ -1,7 +1,8 @@
-# macOS (Docker Desktop) overlay for isopod-compose.yml. The base file's /DATA/AppData paths are
+# Overlay for older macOS (Docker Desktop) installs, which run Docker-in-Docker. New ones use compose.yml,
+# see "Running on macOS" in documentation/everyone/getting-started.md. The base file's /DATA/AppData paths are
 # CasaOS-only, and Docker Desktop only bind-mounts shared paths (your home folder by default).
-# One-time setup from the repo root, then use plain `docker compose up -d --build` (no -f flags):
-#   echo "COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml" > .env
+# These installs have this line in .env and use plain `docker compose up -d --build` (no -f flags):
+#   COMPOSE_FILE=isopod-compose.yml:docker/isopod-compose.macos.yml
 services:
   isopod:
     volumes:

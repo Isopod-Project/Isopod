@@ -4698,7 +4698,8 @@ export default function App() {
                         <button
                            onClick={(e: React.MouseEvent) => handleStart(selectedInstance.id, e)}
                            data-tour="server-power"
-                           className="flex items-center gap-3 px-3 py-2.5 rounded bg-ok-solid hover:bg-ok-solid-hover border border-ok-solid text-on-solid transition-colors"
+                           disabled={connectionLost}
+                           className="flex items-center gap-3 px-3 py-2.5 rounded bg-ok-solid hover:bg-ok-solid-hover border border-ok-solid text-on-solid transition-colors disabled:opacity-40 disabled:pointer-events-none"
                         >
                            <Play className="w-4 h-4 fill-current" />
                            <span className="font-semibold">Start</span>
@@ -6174,13 +6175,13 @@ export default function App() {
                               <div className="flex items-center bg-inset p-3 gap-3 border-t border-line-soft">
                                  {!commandsAccepted && (
                                     <span className="text-xs font-medium text-warn whitespace-nowrap" role="note" data-testid="command-unavailable">
-                                       {!selectedStatus?.is_running ? "Server offline" : serverStopping ? "Server stopping" : "Server starting"}
+                                       {connectionLost ? "No connection" : !selectedStatus?.is_running ? "Server offline" : serverStopping ? "Server stopping" : "Server starting"}
                                     </span>
                                  )}
                                  <input
                                     type="text"
                                     aria-label="Console command"
-                                    placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : (selectedStatus?.is_running ? "Commands open once the server is up" : "Start the server to send commands")}
+                                    placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : connectionLost ? "Commands open once Isopod is back" : (selectedStatus?.is_running ? "Commands open once the server is up" : "Start the server to send commands")}
                                     className="flex-1 min-w-0 bg-sunken border border-line px-3 py-2 rounded text-ok font-mono text-sm focus:outline-none focus:border-accent-line"
                                     value={consoleCommand}
                                     onChange={(e) => setConsoleCommand(e.target.value)}
@@ -8945,7 +8946,7 @@ export default function App() {
                                           }`} />
                                     </span>
                                     <span>
-                                       {!isRunning
+                                       {connectionLost ? 'UNKNOWN' : !isRunning
                                           ? (isStopping ? 'STOPPING...' : (showsCrash(status?.crash) ? crashLabel(status.crash).toUpperCase() : 'OFFLINE'))
                                           : (isPaused ? 'SLEEPING' : isReady ? 'ONLINE' : (status?.startup_status || 'STARTING...'))}
                                     </span>
@@ -8976,7 +8977,8 @@ export default function App() {
                                  {!can(selectedInstance.id, "control") ? null : !isRunning ? (
                                     <button
                                        onClick={(e) => handleStart(selectedInstance.id, e)}
-                                       className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-ok-solid hover:bg-ok-solid-hover text-on-solid font-bold text-xs shadow-md shadow-ok/20 transition-all"
+                                       disabled={connectionLost}
+                                       className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-ok-solid hover:bg-ok-solid-hover text-on-solid font-bold text-xs shadow-md shadow-ok/20 transition-all disabled:opacity-40 disabled:pointer-events-none"
                                     >
                                        <Play className="w-3.5 h-3.5 fill-current" />
                                        <span>Start</span>

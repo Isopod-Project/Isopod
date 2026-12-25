@@ -43,4 +43,23 @@ test.describe("Lost connection to the backend", () => {
     await expect(page.getByText(/Lost connection to Isopod/)).toHaveCount(0, { timeout: 15_000 })
     await expect(page.locator("aside").getByText("Online", { exact: true })).toBeVisible()
   })
+
+  test("the open Edit window doesn't call a server offline that may still run", async ({ page }) => {
+    test.setTimeout(60_000)
+    await page.goto("/")
+    await page.getByRole("main").getByText("Alpha Server").click()
+    await page.getByRole("complementary").getByRole("button", { name: "Edit", exact: true }).click()
+    const edit = page.getByRole("dialog", { name: /Editing/ })
+    const start = edit.getByRole("button", { name: "Start", exact: true })
+    await expect(edit.getByText("OFFLINE", { exact: true })).toBeVisible()
+    await expect(start).toBeEnabled()
+
+    await page.route("**/api/health", (route) => route.abort())
+    await expect(edit.getByText("UNKNOWN", { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(edit.getByTestId("command-unavailable")).toHaveText("No connection")
+    await expect(start).toBeDisabled()
+
+    await page.unroute("**/api/health")
+    await expect(start).toBeEnabled({ timeout: 15_000 })
+  })
 })
