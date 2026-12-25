@@ -86,11 +86,11 @@ test.describe("What the dashboard shows", () => {
     await expect(page.getByRole("toolbar", { name: "Selected servers" }).getByRole("button")).toHaveText(["Start", "Stop", "Restart", ""])
   })
 
-  test("Settings only has the account", async ({ page }) => {
+  test("Settings only has the language and the account", async ({ page }) => {
     await as(page, "operator", { "*": ["control"] })
     await page.goto("/")
     await page.getByRole("button", { name: "Settings", exact: true }).click()
-    await expect(page.getByTestId("settings-tabs").getByRole("button")).toHaveText(["Account"])
+    await expect(page.getByTestId("settings-tabs").getByRole("button")).toHaveText(["Language", "Account"])
     await expect(page.getByText("Logged in as kim")).toBeVisible()
     await expect(page.getByRole("button", { name: "Save Settings" })).toHaveCount(0)
   })

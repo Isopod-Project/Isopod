@@ -1,30 +1,31 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { decimal, locale, t } from "./i18n.ts";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
 export function formatBytes(bytes: number) {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  if (bytes >= 1024 ** 3) return `${decimal(bytes / 1024 ** 3)} GB`
   return `${Math.round(bytes / 1024 ** 2)} MB`
 }
 
 /** How long something took, in its two largest units: "45m", "3h 42m", "12d 5h". */
 export function formatDuration(seconds: number) {
   const minutes = Math.floor(seconds / 60)
-  if (minutes < 1) return "Under 1m"
+  if (minutes < 1) return t("Under 1m")
   if (minutes < 60) return `${minutes}m`
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ${minutes % 60}m`
-  return `${Math.floor(hours / 24).toLocaleString()}d ${hours % 24}h`
+  return `${Math.floor(hours / 24).toLocaleString(locale())}d ${hours % 24}h`
 }
 
 /** A day and time, with the year if it isn't this one. */
 export function lastRan(seconds: number) {
   const date = new Date(seconds * 1000)
   const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric"
-  return date.toLocaleString([], { year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+  return date.toLocaleString(locale(), { year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
 }
 
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i

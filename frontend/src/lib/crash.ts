@@ -1,3 +1,6 @@
+import { locale, msg, t, tn } from "./i18n.ts";
+
+
 // Crash status as reported by the backend's /status endpoint.
 export interface CrashInfo {
    /** "isopod": it stopped because Isopod did, which isn't a crash */
@@ -19,41 +22,47 @@ export const showsCrash = (crash?: CrashInfo | null): crash is CrashInfo => !!cr
 
 /** Short status text for a crash, e.g. "Crashed (Code: 1)". */
 export const crashLabel = (crash: CrashInfo) => {
-   if (crash.state === "halted") return crash.oom_killed ? "Out of memory · Crash loop stopped" : "Crash loop stopped";
-   if (crash.state === "restarting") return "Restarting after crash";
-   if (crash.state === "recovered") return "Recovered from crash";
-   if (crash.state === "isopod") return "Stopped with Isopod";
-   if (crash.failed_start && !crash.exit_code && !crash.oom_killed) return "Failed to start";
-   return crash.oom_killed ? "Out of memory" : `Crashed (Code: ${crash.exit_code ?? "?"})`;
+   if (crash.state === "halted") return crash.oom_killed ? t("Out of memory · Crash loop stopped") : t("Crash loop stopped");
+   if (crash.state === "restarting") return t("Restarting after crash");
+   if (crash.state === "recovered") return t("Recovered from crash");
+   if (crash.state === "isopod") return t("Stopped with Isopod");
+   if (crash.failed_start && !crash.exit_code && !crash.oom_killed) return t("Failed to start");
+   return crash.oom_killed ? t("Out of memory") : t("Crashed (Code: {code})", { code: crash.exit_code ?? "?" });
 };
 
 // Where the RAM setting lives, for crashes caused by running out of memory (#284)
-const RAM_HINT = " Give it more RAM under Edit → Configuration or run fewer servers at once.";
+const RAM_HINT = msg("Give it more RAM under Edit → Configuration or run fewer servers at once.");
 
 /** What happened, in a sentence, for the sidebar banner. */
 export const crashSummary = (crash: CrashInfo) => {
-   const cause = crash.oom_killed ? "ran out of memory" : crash.failed_start ? `failed to start (exit code ${crash.exit_code})` : `stopped unexpectedly (exit code ${crash.exit_code ?? "unknown"})`;
-   const when = crash.time ? ` at ${new Date(crash.time * 1000).toLocaleTimeString()}` : "";
-   const hint = crash.oom_killed ? RAM_HINT : "";
+   const time = crash.time ? new Date(crash.time * 1000).toLocaleTimeString(locale()) : "";
+   const code = crash.exit_code ?? t("unknown");
+   const happened = crash.oom_killed ? time ? t("The server ran out of memory at {time}.", { time }) : t("The server ran out of memory.")
+      : crash.failed_start ? time ? t("The server failed to start (exit code {code}) at {time}.", { code, time }) : t("The server failed to start (exit code {code}).", { code })
+      : time ? t("The server stopped unexpectedly (exit code {code}) at {time}.", { code, time }) : t("The server stopped unexpectedly (exit code {code}).", { code });
+   const sentences = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" ");
+   const hint = crash.oom_killed && t(RAM_HINT);
    if (crash.state === "isopod") {
-      return `The server stopped${when} because Isopod restarted. To have it start again by itself, set Restart automatically to Always under Edit → Configuration.`;
+      return sentences(time ? t("The server stopped at {time} because Isopod restarted.", { time }) : t("The server stopped because Isopod restarted."),
+         t("To have it start again by itself, set Restart automatically to Always under Edit → Configuration."));
    }
-   if (crash.manual_downloads === 0) return "The mods you downloaded by hand are in place. Start the server to go on with the install.";
+   if (crash.manual_downloads === 0) return t("The mods you downloaded by hand are in place. Start the server to go on with the install.");
    if (crash.manual_downloads) {
-      const mods = crash.manual_downloads === 1 ? "1 mod" : `${crash.manual_downloads} mods`;
-      return `The server can't start yet: ${mods} of this pack must be downloaded by hand, because the author doesn't allow automated downloads. Open the crash report for the links and to add the files.`;
+      return tn(crash.manual_downloads,
+         "The server can't start yet: {n} mod of this pack must be downloaded by hand, because the author doesn't allow automated downloads. Open the crash report for the links and to add the files.",
+         "The server can't start yet: {n} mods of this pack must be downloaded by hand, because the author doesn't allow automated downloads. Open the crash report for the links and to add the files.");
    }
    if (crash.state === "halted") {
-      const often = crash.failed_starts ? "in a row" : "within 2 minutes";
+      const count = crash.count ?? t("several");
       if (crash.oom_killed) {
-         return `The server ran out of memory. Isopod stopped restarting it after ${crash.count ?? "several"} crashes ${often}.${RAM_HINT}`;
+         return sentences(t("The server ran out of memory."), crash.failed_starts
+            ? t("Isopod stopped restarting it after {count} crashes in a row.", { count })
+            : t("Isopod stopped restarting it after {count} crashes within 2 minutes.", { count }), hint);
       }
-      if (crash.failed_starts) {
-         return `The server failed to start ${crash.count ?? "several"} times in a row, so Isopod stopped restarting it. Check the crash report, then start it again when it's fixed.`;
-      }
-      return `The server crashed ${crash.count ?? "several"} times within 2 minutes, so Isopod stopped restarting it. Check the crash report, then start it again when it's fixed.`;
+      return sentences(crash.failed_starts
+         ? t("The server failed to start {count} times in a row, so Isopod stopped restarting it.", { count })
+         : t("The server crashed {count} times within 2 minutes, so Isopod stopped restarting it.", { count }),
+         t("Check the crash report, then start it again when it's fixed."));
    }
-   if (crash.state === "recovered") return `The server ${cause}${when} and was restarted automatically.${hint}`;
-   if (crash.state === "restarting") return `The server ${cause}${when}. Docker is restarting it.${hint}`;
-   return `The server ${cause}${when}.${hint}`;
+   return sentences(happened, crash.state === "recovered" && t("It was restarted automatically."), crash.state === "restarting" && t("Docker is restarting it."), hint);
 };

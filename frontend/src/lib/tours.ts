@@ -1,3 +1,5 @@
+import { msg, type Msg } from "./i18n.ts";
+
 // Dashboard spotlight tours (#302): the first-time walkthrough and per-release "What's New" tours.
 // Steps point at elements by their data-tour attribute, so restyling a control doesn't break a tour.
 // The backend (/api/tours) only stores which tours this install has seen and the last version the
@@ -6,15 +8,15 @@
 export type TourStep = {
    /** Matches a data-tour="..." attribute on the element to highlight. */
    target: string;
-   title: string;
-   body: string;
+   title: Msg;
+   body: Msg;
    /** Sets up the dashboard so the target shows, e.g. opens a modal. Runs before every visit. */
    prepare?: (actions: TourActions) => void;
    /** Leaves the step out of this run when false, e.g. server controls when there are no servers. */
    when?: (context: TourContext) => boolean;
 };
 
-export type Tour = { id: string; title: string; steps: TourStep[] };
+export type Tour = { id: string; title: Msg; steps: TourStep[] };
 
 /** A release's "What's New" tour, shown once to installs that upgrade to that version or later. */
 export type UpdateTour = Tour & { version: string };
@@ -33,44 +35,44 @@ export type TourState = { seen: string[]; last_version: string | null; current_v
 /** The first-time walkthrough. Also replayable from Settings > General. */
 export const WELCOME_TOUR: Tour = {
    id: "welcome",
-   title: "Dashboard walkthrough",
+   title: msg("Dashboard walkthrough"),
    steps: [
       {
          target: "add-instance",
-         title: "Add a server",
-         body: "Start here. Create a Java or Bedrock server, import a Modrinth or CurseForge modpack, or bring in an existing server.",
+         title: msg("Add a server"),
+         body: msg("Start here. Create a Java or Bedrock server, import a Modrinth or CurseForge modpack, or bring in an existing server."),
          prepare: (a) => a.closeOverlays(),
       },
       {
          target: "server-list",
-         title: "Your servers",
-         body: "Every server shows up here with its status light. Click one to select it, or right-click it for quick actions like moving it into a group.",
+         title: msg("Your servers"),
+         body: msg("Every server shows up here with its status light. Click one to select it, or right-click it for quick actions like moving it into a group."),
          prepare: (a) => a.closeOverlays(),
       },
       {
          target: "server-power",
-         title: "Start and stop",
-         body: "The selected server's controls. Start it, stop it safely, or restart it. The address players join with is listed below.",
+         title: msg("Start and stop"),
+         body: msg("The selected server's controls. Start it, stop it safely, or restart it. The address players join with is listed below."),
          prepare: (a) => { a.closeOverlays(); a.selectFirstServer(); },
          when: (c) => c.serverCount > 0,
       },
       {
          target: "server-edit",
-         title: "Edit a server",
-         body: "Edit opens the console, players, version and loader, files, world, server settings, backups and mods, each in its own tab.",
+         title: msg("Edit a server"),
+         body: msg("Edit opens the console, players, version and loader, files, world, server settings, backups and mods, each in its own tab."),
          prepare: (a) => { a.closeOverlays(); a.selectFirstServer(); },
          when: (c) => c.serverCount > 0,
       },
       {
          target: "settings-button",
-         title: "Settings",
-         body: "Defaults for new servers, theme, Isopod updates, your CurseForge API key and your account. You can replay this walkthrough from Settings > General.",
+         title: msg("Settings"),
+         body: msg("Defaults for new servers, theme, Isopod updates, your CurseForge API key and your account. You can replay this walkthrough from Settings > General."),
          prepare: (a) => a.closeOverlays(),
       },
       {
          target: "help-button",
-         title: "Help",
-         body: "Opens the Isopod wiki. Most panels have their own ? button that jumps to the matching wiki section.",
+         title: msg("Help"),
+         body: msg("Opens the Isopod wiki. Most panels have their own ? button that jumps to the matching wiki section."),
          prepare: (a) => a.closeOverlays(),
       },
    ],
@@ -84,18 +86,18 @@ export const UPDATE_TOURS: UpdateTour[] = [
    {
       id: "whats-new-v0.6.0",
       version: "v0.6.0",
-      title: "What's new in v0.6.0",
+      title: msg("What's new in v0.6.0"),
       steps: [
          {
             target: "settings-button",
-            title: "Dashboard walkthrough",
-            body: "Isopod now has a guided walkthrough of the dashboard. It lives in Settings.",
+            title: msg("Dashboard walkthrough"),
+            body: msg("Isopod now has a guided walkthrough of the dashboard. It lives in Settings."),
             prepare: (a) => a.closeOverlays(),
          },
          {
             target: "replay-walkthrough",
-            title: "Replay it any time",
-            body: "Settings > General has a Replay button that runs the walkthrough again.",
+            title: msg("Replay it any time"),
+            body: msg("Settings > General has a Replay button that runs the walkthrough again."),
             prepare: (a) => a.openSettings("general"),
          },
       ],

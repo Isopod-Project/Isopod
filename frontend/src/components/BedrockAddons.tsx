@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import { AlertCircle, Box, FlaskConical, Image as ImageIcon, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { BEDROCK_ADDON_EXTENSIONS, BEDROCK_ADDONS_NOTE, BEDROCK_RESOURCE_PACK_EXTENSIONS, BEDROCK_RESOURCE_PACKS_NOTE } from "../lib/bedrock";
 import type { ShowAlert, ShowConfirm } from "../lib/dialogs";
+import { msg, t, tn } from "../lib/i18n";
 
 // Matches bedrock_addons.list_addons in backend/bedrock_addons.py
 interface Addon {
@@ -41,24 +42,32 @@ const errorDetail = async (res: Response, fallback: string) => {
    }
 };
 
-const TYPE_LABELS = { behavior: "Behavior pack", resource: "Resource pack" };
+const TYPE_LABELS = { behavior: msg("Behavior pack"), resource: msg("Resource pack") };
 
 const TAB_TEXT = {
    behavior: {
-      title: "Add-ons",
+      title: msg("Add-ons"),
+      installed: msg("Add-ons ({n} installed)"),
+      error: msg("Add-on Error"),
+      notChanged: msg("Couldn't change the add-on"),
+      notRemoved: msg("Couldn't remove the add-on"),
+      restart: msg("Restart the server to apply your add-on changes."),
       testId: "bedrock-addons",
       extensions: BEDROCK_ADDON_EXTENSIONS,
       note: BEDROCK_ADDONS_NOTE,
-      empty: 'No add-ons installed. Click "Add File" to install a .mcpack or .mcaddon.',
-      thing: "add-on",
+      empty: msg("No add-ons installed. Click \"Add File\" to install a .mcpack or .mcaddon."),
    },
    resource: {
-      title: "Resource Packs",
+      title: msg("Resource Packs"),
+      installed: msg("Resource Packs ({n} installed)"),
+      error: msg("Resource Pack Error"),
+      notChanged: msg("Couldn't change the resource pack"),
+      notRemoved: msg("Couldn't remove the resource pack"),
+      restart: msg("Restart the server to apply your resource pack changes."),
       testId: "bedrock-resource-packs",
       extensions: BEDROCK_RESOURCE_PACK_EXTENSIONS,
       note: BEDROCK_RESOURCE_PACKS_NOTE,
-      empty: 'No resource packs installed. Click "Add File" to install a .mcpack.',
-      thing: "resource pack",
+      empty: msg("No resource packs installed. Click \"Add File\" to install a .mcpack."),
    },
 };
 
@@ -82,7 +91,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
    const fetchAddons = useCallback(async () => {
       try {
          const res = await fetch(`/api/instances/${instanceId}/addons`);
-         if (!res.ok) throw new Error(await errorDetail(res, "Failed to load add-ons"));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Failed to load add-ons")));
          const data = await res.json();
          setAllAddons(Array.isArray(data.addons) ? data.addons : []);
          setWorld(data.world || "");
@@ -112,7 +121,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
             if (kind === "resource") form.append("type", "resource");
             const res = await fetch(`/api/instances/${instanceId}/addons/upload`, { method: "POST", body: form });
             if (!res.ok) {
-               await showAlert(await errorDetail(res, `${file.name} wasn't installed.`), kind === "resource" ? "Resource Pack Not Installed" : "Add-on Not Installed");
+               await showAlert(await errorDetail(res, t("{name} wasn't installed.", { name: file.name })), kind === "resource" ? t("Resource Pack Not Installed") : t("Add-on Not Installed"));
                continue;
             }
             setChanged(true);
@@ -132,11 +141,11 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ uuid: addon.uuid, enabled: !addon.enabled }),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, `Couldn't change the ${text.thing}`));
+         if (!res.ok) throw new Error(await errorDetail(res, t(text.notChanged)));
          setChanged(true);
          await fetchAddons();
       } catch (e) {
-         await showAlert((e as Error).message, `${text.title} Error`);
+         await showAlert((e as Error).message, t(text.error));
       } finally {
          setBusyId(null);
       }
@@ -144,7 +153,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
 
    const remove = async (addon: Addon) => {
       if (!addon.uuid) return;
-      const confirmed = await showConfirm(`Remove ${addon.name}? Its files are deleted and the world stops using it.`, kind === "resource" ? "Remove Resource Pack" : "Remove Add-on", { confirmLabel: "Remove", destructive: true });
+      const confirmed = await showConfirm(t("Remove {name}? Its files are deleted and the world stops using it.", { name: addon.name }), kind === "resource" ? t("Remove Resource Pack") : t("Remove Add-on"), { confirmLabel: t("Remove"), destructive: true });
       if (!confirmed) return;
       setBusyId(addon.uuid);
       try {
@@ -153,11 +162,11 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ uuid: addon.uuid }),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, `Couldn't remove the ${text.thing}`));
+         if (!res.ok) throw new Error(await errorDetail(res, t(text.notRemoved)));
          setChanged(true);
          await fetchAddons();
       } catch (e) {
-         await showAlert((e as Error).message, `${text.title} Error`);
+         await showAlert((e as Error).message, t(text.error));
       } finally {
          setBusyId(null);
       }
@@ -177,9 +186,9 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
 
          <div className="px-5 py-3 border-b border-line-soft bg-surface flex items-center justify-between gap-4">
             <h3 className="text-base font-bold text-strong flex items-center gap-2">
-               {text.title} ({addons.length} installed)
+               {t(text.installed, { n: addons.length })}
                {isLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" />}
-               {world && <span className="text-[11px] font-normal text-faint">World: {world}</span>}
+               {world && <span className="text-[11px] font-normal text-faint">{t("World: {world}", { world })}</span>}
             </h3>
             <button
                type="button"
@@ -188,25 +197,25 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                className="flex items-center gap-2 px-3 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid text-xs font-bold transition-all disabled:opacity-50"
             >
                {isUploading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-               {isUploading ? "Installing..." : "Add File"}
+               {isUploading ? t("Installing...") : t("Add File")}
             </button>
          </div>
 
          <div className="flex-1 overflow-auto scrollbar-custom p-4 space-y-3">
             <div role="note" className="bg-surface border border-line p-3 rounded flex items-start gap-2 text-[11px] text-muted">
                <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0 text-accent-text" />
-               <span>{text.note}</span>
+               <span>{t(text.note)}</span>
             </div>
 
             {kind === "resource" && onPackRequiredChange && (
                <div className="bg-surface border border-line p-3 rounded flex items-center justify-between gap-4">
                   <div>
-                     <div className="text-xs font-bold text-body">Require pack</div>
+                     <div className="text-xs font-bold text-body">{t("Require pack")}</div>
                      <div className="text-[11px] text-faint">
-                        Players must accept the server's resource packs to join. When it's off they're asked and can decline. Saved with Save Changes.
+                        {t("Players must accept the server's resource packs to join. When it's off they're asked and can decline. Saved with Save Changes.")}
                      </div>
                   </div>
-                  <Switch small label="Require pack" checked={!!packRequired} onChange={onPackRequiredChange} />
+                  <Switch small label={t("Require pack")} checked={!!packRequired} onChange={onPackRequiredChange} />
                </div>
             )}
 
@@ -220,19 +229,19 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
             {changed && isRunning && (
                <div role="status" className="bg-warn/10 border border-warn/30 p-3 rounded flex items-start gap-2 text-[11px] text-warn">
                   <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
-                  <span>Restart the server to apply your {text.thing} changes.</span>
+                  <span>{t(text.restart)}</span>
                </div>
             )}
 
             {!isLoading && !loadError && addons.length === 0 ? (
                <div className="py-16 text-center text-faint italic text-xs">
-                  {text.empty}
+                  {t(text.empty)}
                </div>
             ) : (
                <div className="bg-panel border border-line-soft rounded divide-y divide-line-soft">
                   {addons.map((addon) => (
                      <div key={`${addon.type}/${addon.folder}`} className="px-4 py-3 flex items-center gap-4" data-testid="addon-row">
-                        <Switch small label={`Enable ${addon.name}`} checked={addon.enabled} onChange={() => toggle(addon)} disabled={!addon.uuid || busyId === addon.uuid} />
+                        <Switch small label={t("Enable {name}", { name: addon.name })} checked={addon.enabled} onChange={() => toggle(addon)} disabled={!addon.uuid || busyId === addon.uuid} />
                         {addon.type === "behavior"
                            ? <Box className="w-4 h-4 text-faint flex-shrink-0" />
                            : <ImageIcon className="w-4 h-4 text-faint flex-shrink-0" />}
@@ -242,14 +251,14 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                               {addon.version && <span className="text-[11px] font-mono text-faint">{addon.version}</span>}
                            </div>
                            <div className="text-[11px] text-faint truncate">
-                              {TYPE_LABELS[addon.type]}{addon.description ? ` · ${addon.description}` : ""}
+                              {t(TYPE_LABELS[addon.type])}{addon.description ? ` · ${addon.description}` : ""}
                            </div>
                            {addon.error && <div className="text-[11px] text-danger">{addon.error}</div>}
                            {addon.beta_apis.length > 0 && (
                               <div className="mt-1 flex items-start gap-1.5 text-[11px] text-warn">
                                  <FlaskConical className="w-3.5 h-3.5 mt-px flex-shrink-0" />
                                  <span>
-                                    Uses experimental Beta APIs. It only works if the world has the Beta APIs experiment on, which is set when the world is created in the game.
+                                    {t("Uses experimental Beta APIs. It only works if the world has the Beta APIs experiment on, which is set when the world is created in the game.")}
                                  </span>
                               </div>
                            )}
@@ -257,7 +266,7 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                               <div className="mt-1 flex items-start gap-1.5 text-[11px] text-warn">
                                  <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
                                  <span>
-                                    Needs {addon.missing_dependencies.length === 1 ? "a pack that isn't" : `${addon.missing_dependencies.length} packs that aren't`} installed. Upload the add-on's other .mcpack, or the whole .mcaddon.
+                                    {tn(addon.missing_dependencies.length, "Needs a pack that isn't installed.", "Needs {n} packs that aren't installed.")} {t("Upload the add-on's other .mcpack, or the whole .mcaddon.")}
                                  </span>
                               </div>
                            )}
@@ -267,8 +276,8 @@ export function BedrockAddonsPanel({ instanceId, kind, isRunning, showAlert, sho
                            onClick={() => remove(addon)}
                            disabled={!addon.uuid || busyId === addon.uuid}
                            className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"
-                           title={`Remove ${addon.name}`}
-                           aria-label={`Remove ${addon.name}`}
+                           title={t("Remove {name}", { name: addon.name })}
+                           aria-label={t("Remove {name}", { name: addon.name })}
                         >
                            <Trash2 className="w-3.5 h-3.5" />
                         </button>

@@ -29,7 +29,9 @@ import { SpotlightTour, TourOfferCard } from "./components/SpotlightTour";
 import { useTours } from "./components/useTours";
 import { WELCOME_TOUR, type TourActions } from "./lib/tours";
 import { AccountSettings } from "./components/AuthGate";
+import { LanguageSettings } from "./components/LanguageSettings";
 import { UsersPanel } from "./components/UsersPanel";
+import { modTextFor, type ModText } from "./lib/modText";
 import { recheckAccess, useAuth, type Permission } from "./lib/auth";
 import { CurseForgeSettings } from "./components/CurseForgeSettings";
 import { DeleteServerDialog } from "./components/DeleteServerDialog";
@@ -61,7 +63,8 @@ import MemoryPicker, { asAdvice, isValidMemory, type MemoryAdvice } from "./comp
 import { resourcePackEnv } from "./lib/resourcePackEnv";
 import { runForEach, summarize, useServerSelection, type BatchResult } from "./lib/serverSelection";
 import { useCollapsedGroups } from "./lib/collapsedGroups";
-import { COPY_FAILED, copyText } from "./lib/clipboard";
+import { copyFailed, copyText } from "./lib/clipboard";
+import { fromBackend, midSentence } from "./lib/backendTexts";
 import { ApiTokens } from "./components/ApiTokens";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "./lib/crash";
 import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type ResourceUsage } from "./components/ResourceUsage";
@@ -75,13 +78,14 @@ import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./
 import { formatBytes, formatDuration, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
+import { decimal, locale, msg, type Msg, rich, t, tn, useLanguage } from "./lib/i18n";
 
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
 function VersionsError({ message, retry }: { message: string; retry: () => void }) {
    return (
       <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted" role="alert">
          <p>{message}</p>
-         <button type="button" onClick={retry} className="px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body text-xs font-bold">Try again</button>
+         <button type="button" onClick={retry} className="px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body text-xs font-bold">{t("Try again")}</button>
       </div>
    );
 }
@@ -177,14 +181,17 @@ const BEDROCK_HIDDEN_TABS = ["loader"];
 // Matches DEFAULT_TIMEOUT_SECONDS in backend/autopause.py
 const AUTO_PAUSE_DEFAULT_MINUTES = 10;
 
-const FOLIA_WARNING = "Folia runs each region of the world on its own thread and is meant for large servers on machines with many CPU cores. Most Paper plugins don't work on it: only install plugins marked as Folia-compatible. All Folia builds are experimental.";
+const VERSION_TYPES: Record<string, Msg> = { release: msg("Release"), snapshot: msg("Snapshot"), old_beta: msg("Beta"), old_alpha: msg("Alpha") };
+const versionType = (type: string) => VERSION_TYPES[type] ? t(VERSION_TYPES[type]) : type;
+const FOLIA_WARNING = msg("Folia runs each region of the world on its own thread and is meant for large servers on machines with many CPU cores. Most Paper plugins don't work on it: only install plugins marked as Folia-compatible. All Folia builds are experimental.");
 
 /** missing: Spigot doesn't have this Minecraft version. */
 function SpigotNote({ version, missing }: { version: string; missing: boolean }) {
    return (
       <>
-         <p>Spigot can't be downloaded, so the server builds it at its first start and after each version change. That takes a few minutes, longer on a slow computer, and about 3 GB of free memory. Paper runs the same plugins, is faster, and starts right away.</p>
-         {missing && <p className="text-warn font-medium">Isopod can't build Spigot for {version === "latest" ? "the newest Minecraft version yet" : `Minecraft ${version}`}. Pick another version. Those from 1.17 to 1.19.4 and snapshots don't work.</p>}
+         <p>{t("Spigot can't be downloaded, so the server builds it at its first start and after each version change. That takes a few minutes, longer on a slow computer, and about 3 GB of free memory. Paper runs the same plugins, is faster, and starts right away.")}</p>
+         {missing && <p className="text-warn font-medium">{version === "latest" ? t("Isopod can't build Spigot for the newest Minecraft version yet. Pick another version. Those from 1.17 to 1.19.4 and snapshots don't work.")
+            : t("Isopod can't build Spigot for Minecraft {version}. Pick another version. Those from 1.17 to 1.19.4 and snapshots don't work.", { version })}</p>}
       </>
    );
 }
@@ -227,26 +234,20 @@ interface PendingSnapshot {
 const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
 
 const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
-/** For texts about mods: on a plugin server, says plugins instead. Leaves the ${values} alone. */
-const modTextFor = (isPluginServer: boolean) => (strings: TemplateStringsArray, ...values: (string | number)[]) =>
-   String.raw({ raw: isPluginServer ? strings.map(s => s.replace(/\bmod(s?)\b/g, "plugin$1").replace(/\bMod(s?)\b/g, "Plugin$1")) : strings }, ...values);
-type ModText = ReturnType<typeof modTextFor>;
 
 /** The mods a sync couldn't download and why, one per line. Empty if there were none. */
 const failedDownloads = (sync: { failed?: string[]; reasons?: Record<string, string> }, modText: ModText) => sync.failed?.length
-   ? ["Couldn't download:", ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || "no reason given"}`),
-      modText`The server tries to download missing mods that are enabled itself when it starts.`].join("\n")
+   ? [t("Couldn't download:"), ...sync.failed.map(name => `${name}: ${sync.reasons?.[name] || t("no reason given")}`),
+      modText("The server tries to download missing mods that are enabled itself when it starts.")].join("\n")
    : "";
 const NOTHING_CHECKED = { compatible: [], incompatible: [], unchecked: [] };
-const NEW_GROUP_OPTION = "+ New Group...";
 
 function PortRangeWarning({ port, bedrock }: { port: number, bedrock: boolean }) {
    const first = bedrock ? 19132 : 25565;
    const last = first + 20;
    if (!port || (port >= first && port <= last)) return null;
    return <p role="status" className="text-xs text-warn mt-1">
-      Port {port} is outside {first}–{last}, the {bedrock ? "Bedrock" : "TCP"} range published by the standard Docker-in-Docker install.
-      Host Docker can publish this port directly.
+      {t("Port {port} is outside {first}–{last}, the {kind} range published by the standard Docker-in-Docker install. Host Docker can publish this port directly.", { port, first, last, kind: bedrock ? "Bedrock" : "TCP" })}
    </p>;
 }
 
@@ -255,6 +256,7 @@ const own = <T,>(kept: Record<string, T>, id: string): T | undefined => Object.h
 
 export default function App() {
    const { username, isAdmin, can } = useAuth();
+   useLanguage();
    const tabOpen = (id: string | null | undefined, tab: string) =>
       !(id && PUMPKIN_HIDDEN_TABS.includes(tab) && isPumpkinType(own(statuses, id)?.type)) && can(id, ...(TAB_PERMISSIONS[tab] ?? ["configure"]));
    const firstTab = (id: string | null | undefined) => FIRST_TABS.find(tab => tabOpen(id, tab));
@@ -335,7 +337,7 @@ export default function App() {
       onResult: (result: any) => void;
    } | null>(null);
 
-   const showAlert: ShowAlert = (message, title = "Alert", kind = "error") => {
+   const showAlert: ShowAlert = (message, title = t("Alert"), kind = "error") => {
       return new Promise<void>((resolve) => {
          setDialog({ title, message, type: "alert", kind, onResult: () => { setDialog(null); setTimeout(resolve, 50); } });
       });
@@ -355,19 +357,19 @@ export default function App() {
    const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
    const deletingServer = useRef(false);
 
-   const showConfirm: ShowConfirm = (message, title = "Confirm", buttons = {}) => {
+   const showConfirm: ShowConfirm = (message, title = t("Confirm"), buttons = {}) => {
       return new Promise<boolean>((resolve) => {
          setDialog({ title, message, type: "confirm", ...buttons, onResult: (res) => { setDialog(null); setTimeout(() => resolve(!!res), 50); } });
       });
    };
 
-   const showPrompt: ShowPrompt = (message, defaultValue = "", title = "Prompt", buttons = {}) => {
+   const showPrompt: ShowPrompt = (message, defaultValue = "", title = t("Prompt"), buttons = {}) => {
       return new Promise<string | null>((resolve) => {
          setDialog({ title, message, type: "prompt", defaultValue, ...buttons, onResult: (res) => { setDialog(null); setTimeout(() => resolve(res), 50); } });
       });
    };
 
-   const showSelect = (message: string, options: string[], title = "Select Option", defaultValue = "") => {
+   const showSelect = (message: string, options: string[], title = t("Select Option"), defaultValue = "") => {
       return new Promise<string | null>((resolve) => {
          setDialog({ title, message, type: "select", options, defaultValue, onResult: (res) => { setDialog(null); setTimeout(() => resolve(res), 50); } });
       });
@@ -630,7 +632,6 @@ export default function App() {
    const tours = useTours(!loading && isAdmin);
    const [settingsTab, setSettingsTab] = useState("general");
    const [globalSettings, setGlobalSettings] = useState({
-      language: 'English',
       theme: savedTheme(),
       defaultPort: '25565',
       defaultLoader: 'VANILLA',
@@ -786,10 +787,10 @@ export default function App() {
    const handleRename = async (id: string) => {
       const inst = instances.find(i => i.id === id);
       if (statuses[id]?.is_running) {
-         await showAlert("Stop the server before renaming it.", "Rename Instance", "info");
+         await showAlert(t("Stop the server before renaming it."), t("Rename Instance"), "info");
          return;
       }
-      const newName = await showPrompt("Enter new name for instance:", inst?.name, "Rename Instance");
+      const newName = await showPrompt(t("Enter new name for instance:"), inst?.name, t("Rename Instance"));
       if (newName && newName !== inst?.name) {
          try {
             const res = await fetch(`/api/instances/${id}/rename`, {
@@ -808,10 +809,10 @@ export default function App() {
                   setSelectedId(data.id);
                }
             } else {
-               throw await responseError(res, "Failed to rename instance");
+               throw await responseError(res, t("Failed to rename instance"));
             }
          } catch (e) {
-            await showAlert(errorMessage(e), "Rename Failed");
+            await showAlert(errorMessage(e), t("Rename Failed"));
          }
       }
    };
@@ -820,7 +821,7 @@ export default function App() {
       let shown: string[] | null = null;
       try {
          const res = await fetch("/api/instances");
-         if (!res.ok) throw new Error("Backend error");
+         if (!res.ok) throw new Error(t("Backend error"));
          const data = await res.json();
          setInstances(data as Instance[]);
          shown = data.map((inst: Instance) => inst.id);
@@ -934,14 +935,14 @@ export default function App() {
          if (wasInterrupted(res)) return;
          if (!res.ok) {
             const data = await res.json();
-            throw new Error(data.detail || "Failed to start container");
+            throw new Error(data.detail || t("Failed to start container"));
          }
          setTimeout(() => fetchStatus(id), 2000);
          const { warning } = await res.json().catch(() => ({}));
-         if (warning) await showAlert(warning, "Started with a Warning", "warning");
+         if (warning) await showAlert(warning, t("Started with a Warning"), "warning");
       } catch (e) {
          console.error(e);
-         await showAlert(`Start Error: ${e instanceof Error ? e.message : String(e)}`, "Start Failed");
+         await showAlert(t("Start Error: {error}", { error: errorMessage(e) }), t("Start Failed"));
          fetchStatus(id);
       }
    };
@@ -957,19 +958,19 @@ export default function App() {
          if (wasInterrupted(res)) return;
          if (!res.ok) {
             const data = await res.json();
-            throw new Error(data.detail || "Failed to stop container");
+            throw new Error(data.detail || t("Failed to stop container"));
          }
          setTimeout(() => fetchStatus(id), 2000);
       } catch (e) {
          console.error(e);
-         await showAlert(`Stop Error: ${e instanceof Error ? e.message : String(e)}`, "Stop Failed");
+         await showAlert(t("Stop Error: {error}", { error: errorMessage(e) }), t("Stop Failed"));
          fetchStatus(id);
       }
    };
 
    const handleKill = async (id: string, e: React.MouseEvent) => {
       e.stopPropagation();
-      const confirmed = await showConfirm("Stopping the server is better, only use if it's hung. Are you sure you want to forcefully kill this server?", "Force Kill Server", { confirmLabel: "Force kill", destructive: true });
+      const confirmed = await showConfirm(t("Stopping the server is better, only use if it's hung. Are you sure you want to forcefully kill this server?"), t("Force Kill Server"), { confirmLabel: t("Force kill"), destructive: true });
       if (!confirmed) return;
       try {
          setStatuses((prev: Record<string, InstanceStatus>) => ({
@@ -980,12 +981,12 @@ export default function App() {
          if (wasInterrupted(res)) return;
          if (!res.ok) {
             const data = await res.json();
-            throw new Error(data.detail || "Failed to kill container");
+            throw new Error(data.detail || t("Failed to kill container"));
          }
          setTimeout(() => fetchStatus(id), 1000);
       } catch (e) {
          console.error(e);
-         await showAlert(`Force Kill Error: ${e instanceof Error ? e.message : String(e)}`, "Force Kill Failed");
+         await showAlert(t("Force Kill Error: {error}", { error: errorMessage(e) }), t("Force Kill Failed"));
          fetchStatus(id);
       }
    };
@@ -1005,7 +1006,7 @@ export default function App() {
          // Use a stable latest version if mcVersion is still "latest"
          const finalMcVersion = mcVersion === "latest" ? "" : mcVersion;
          const res = await fetch(`/api/meta/loaders/${loader}?mc_version=${finalMcVersion}`);
-         if (!res.ok) throw new Error("Loader fetch failed");
+         if (!res.ok) throw new Error(t("Loader fetch failed"));
          const data = await res.json();
          if (lookup !== loaderLookup.current) return;
          console.log(`DEBUG: Loader versions data:`, data);
@@ -1090,7 +1091,7 @@ export default function App() {
       setModpackVersionsError("");
       try {
          const res = await fetch(`/api/mods/${provider}/${packId}/versions`);
-         if (!res.ok) throw await responseError(res, "Failed to load this pack's versions");
+         if (!res.ok) throw await responseError(res, t("Failed to load this pack's versions"));
          const data = await res.json();
          if (request !== modpackVersionsRequest.current) return;
          setModpackVersions(data);
@@ -1131,18 +1132,18 @@ export default function App() {
       let active = true;
       setNewPort("");
       setPortBounds({ min: 1, max: 65535 });
-      setPortHint("Checking available ports…");
+      setPortHint(t("Checking available ports…"));
       fetch(`/api/game-ports?bedrock_server=${addingBedrock}`)
          .then(async res => {
-            if (!res.ok) throw await responseError(res, "Could not check available ports");
+            if (!res.ok) throw await responseError(res, t("Could not check available ports"));
             const data = await res.json();
             if (!active) return;
             setPortBounds({ min: data.min, max: data.max });
             setNewPort(data.port?.toString() || "");
-            setPortHint(data.port === null ? "No free ports remain." :
-               data.max < 65535 ? `The dashboard publishes ports ${data.min}–${data.max}.` : "");
+            setPortHint(data.port === null ? t("No free ports remain.") :
+               data.max < 65535 ? t("The dashboard publishes ports {min}–{max}.", { min: data.min, max: data.max }) : "");
          })
-         .catch(() => { if (active) setPortHint("Could not check available ports. Enter a port manually."); });
+         .catch(() => { if (active) setPortHint(t("Could not check available ports. Enter a port manually.")); });
       return () => { active = false; };
    }, [isAddModalOpen, addingBedrock]);
 
@@ -1166,14 +1167,14 @@ export default function App() {
       try {
          if (addTab === 'import') {
             if (!importFile) {
-               await showAlert("Please select a ZIP file first.", "Error");
+               await showAlert(t("Please select a ZIP file first."), t("Error"));
                setIsCreating(false);
                return;
             }
             // Checked before the upload, which can take long. The unpacked size is checked after it.
             const space = await fetchDiskSpace();
             if (space && importFile.size > space.max_upload) {
-               await showAlert(`This file is ${formatBytes(importFile.size)}, and Isopod has room to import up to ${formatBytes(space.max_upload)}. Free up some disk space and try again.`, "Not Enough Disk Space");
+               await showAlert(t("This file is {size}, and Isopod has room to import up to {max_upload}. Free up some disk space and try again.", { size: formatBytes(importFile.size), max_upload: formatBytes(space.max_upload) }), t("Not Enough Disk Space"));
                setIsCreating(false);
                return;
             }
@@ -1192,7 +1193,7 @@ export default function App() {
             formData.append("properties", JSON.stringify(filledNewProperties()));
 
             setImportProgress(0);
-            setImportStatus("Uploading ZIP file...");
+            setImportStatus(t("Uploading ZIP file..."));
 
             const xhr = new XMLHttpRequest();
 
@@ -1202,7 +1203,7 @@ export default function App() {
                      const percentage = Math.round((event.loaded / event.total) * 100);
                      setImportProgress(percentage);
                      if (percentage === 100) {
-                        setImportStatus("Extracting ZIP on server...");
+                        setImportStatus(t("Extracting ZIP on server..."));
                      }
                   }
                });
@@ -1212,20 +1213,20 @@ export default function App() {
                      try {
                         resolve(JSON.parse(xhr.responseText));
                      } catch (e) {
-                        resolve({ message: "Import completed" });
+                        resolve({ message: t("Import completed") });
                      }
                   } else {
                      try {
                         const err = JSON.parse(xhr.responseText);
-                        reject(new Error(err.detail || "Failed to import instance"));
+                        reject(new Error(err.detail || t("Failed to import instance")));
                      } catch (e) {
-                        reject(new Error("Failed to import instance"));
+                        reject(new Error(t("Failed to import instance")));
                      }
                   }
                });
 
                xhr.addEventListener("error", () => {
-                  reject(new Error("Network upload error"));
+                  reject(new Error(t("Network upload error")));
                });
 
                xhr.open("POST", "/api/instances/import");
@@ -1243,14 +1244,14 @@ export default function App() {
             setImportProgress(null);
             setImportStatus("");
             if (iconError) {
-               const baseMsg = ["Instance imported.", data?.note, data?.warning].filter(Boolean).join(" ");
-               await showAlert(`${baseMsg} However, the custom icon was rejected: ${iconError}`, "Icon Upload Failed", "warning");
+               const baseMsg = [t("Instance imported."), data?.note, data?.warning].filter(Boolean).join(" ");
+               await showAlert(`${baseMsg} ${t("However, the custom icon was rejected: {error}", { error: iconError })}`, t("Icon Upload Failed"), "warning");
             } else if (data?.warning) {
-               await showAlert(`Instance imported. ${data.warning}`, "Imported with changes", "warning");
+               await showAlert(t("Instance imported. {warning}", { warning: data.warning }), t("Imported with changes"), "warning");
             } else if (data?.note) {
-               await showAlert(data.note, "Instance Imported", "info");
+               await showAlert(data.note, t("Instance Imported"), "info");
             } else {
-               showToast("Instance imported.");
+               showToast(t("Instance imported."));
             }
             setIsCreating(false);
             return;
@@ -1286,7 +1287,7 @@ export default function App() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body)
          });
-         if (!res.ok) throw await responseError(res, "Failed to create instance");
+         if (!res.ok) throw await responseError(res, t("Failed to create instance"));
          const data = await res.json();
          const iconError = await uploadNewInstanceIcon(data.id);
 
@@ -1319,11 +1320,11 @@ export default function App() {
 
          await fetchInstances();
          if (iconError) {
-            await showAlert(`Instance created, but its custom icon was rejected: ${iconError}`, "Icon Upload Failed", "warning");
+            await showAlert(t("Instance created, but its custom icon was rejected: {error}", { error: iconError }), t("Icon Upload Failed"), "warning");
          }
       } catch (e) {
          console.error(e);
-         await showCurseForgeError(`Failed to create instance: ${errorMessage(e)}`, "Creation Failed");
+         await showCurseForgeError(t("Failed to create instance: {error}", { error: errorMessage(e) }), t("Creation Failed"));
       } finally {
          setIsCreating(false);
          setImportProgress(null);
@@ -1344,25 +1345,26 @@ export default function App() {
 
    const chooseGroup = async (question: string) => {
       const current = groups.filter(g => g !== "No group");
-      const sel = await showSelect(question, ["No group", ...current, NEW_GROUP_OPTION], "Change Group");
-      return sel === NEW_GROUP_OPTION ? await showPrompt("Enter a name for the new group:", "", "New Group") : sel;
+      const newGroupOption = t("+ New Group...");
+      const sel = await showSelect(question, ["No group", ...current, newGroupOption], t("Change Group"));
+      return sel === newGroupOption ? await showPrompt(t("Enter a name for the new group:"), "", t("New Group")) : sel;
    };
 
    const moveToGroup = async (id: string, group: string) => {
       const res = await fetch(`/api/instances/${id}/group`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ group }) });
-      if (!res.ok) throw await responseError(res, "Failed to move server");
+      if (!res.ok) throw await responseError(res, t("Failed to move server"));
    };
 
    // Everything the picked servers can do together. One that fails doesn't keep the others from it.
    const runBatch = async (action: BatchAction) => {
       const servers = instances.filter(i => picked.ids.includes(i.id));
-      const each = async (doing: string, did: string, act: (server: Instance) => Promise<string | void>, skip?: (server: Instance) => string | false | Promise<string | false>) => {
+      const each = async (doing: (servers: number) => string, did: (servers: number) => string, act: (server: Instance) => Promise<string | void>, skip?: (server: Instance) => string | false | Promise<string | false>) => {
          let left = servers.length;
-         const progress = () => setBatchBusy(`${doing} ${servers.length} servers, ${left} to go...`);
+         const progress = () => setBatchBusy(`${doing(servers.length)}, ${t("{left} to go...", { left })}`);
          progress();
          const results = await runForEach(servers, async (server): Promise<BatchResult> => {
             try {
-               const reason = !latest.current.instances.some(i => i.id === server.id) ? "deleted meanwhile" : await skip?.(server);
+               const reason = !latest.current.instances.some(i => i.id === server.id) ? t("deleted meanwhile") : await skip?.(server);
                if (reason) return { name: server.name, outcome: "skipped", reason };
                // Something to know about, though it worked
                const note = await act(server);
@@ -1377,8 +1379,8 @@ export default function App() {
          });
          setBatchBusy(null);
          const { message, failed, notes } = summarize(did, results);
-         if (failed) await showAlert(message, "It Didn't Work for Every Server");
-         else if (notes) await showAlert(message, "Done with a Warning", "warning");
+         if (failed) await showAlert(message, t("It Didn't Work for Every Server"));
+         else if (notes) await showAlert(message, t("Done with a Warning"), "warning");
          else showToast(message);
       };
       const power = (step: "start" | "stop" | "restart", startup_status: string) => async ({ id }: Instance) => {
@@ -1388,8 +1390,8 @@ export default function App() {
          }));
          try {
             const res = await fetch(`/api/instances/${id}/${step}`, { method: "POST" });
-            if (wasInterrupted(res)) throw new Error("It was called off by a newer request.");
-            if (!res.ok) throw await responseError(res, `Failed to ${step} the server`);
+            if (wasInterrupted(res)) throw new Error(t("It was called off by a newer request."));
+            if (!res.ok) throw await responseError(res, step === "start" ? t("Failed to start the server") : step === "stop" ? t("Failed to stop the server") : t("Failed to restart the server"));
             const { warning } = await res.json().catch(() => ({}));
             return warning as string | undefined;
          } finally {
@@ -1402,24 +1404,24 @@ export default function App() {
          const status = res?.ok ? await res.json().catch(() => null) : null;
          return !!(status ?? latest.current.statuses[id])?.is_running;
       };
-      if (action === "start") return each("Starting", "Started", power("start", "Starting..."), async s => await isRunning(s) && "already running");
-      if (action === "stop") return each("Stopping", "Stopped", power("stop", "Stopping..."), async s => !(await isRunning(s)) && "not running");
-      if (action === "restart") return each("Restarting", "Restarted", power("restart", "Restarting..."), async s => !(await isRunning(s)) && "not running");
+      if (action === "start") return each(n => tn(n, "Starting {n} server", "Starting {n} servers"), n => n ? tn(n, "Started {n} server.", "Started {n} servers.") : t("Started no servers."), power("start", "Starting..."), async s => await isRunning(s) && t("already running"));
+      if (action === "stop") return each(n => tn(n, "Stopping {n} server", "Stopping {n} servers"), n => n ? tn(n, "Stopped {n} server.", "Stopped {n} servers.") : t("Stopped no servers."), power("stop", "Stopping..."), async s => !(await isRunning(s)) && t("not running"));
+      if (action === "restart") return each(n => tn(n, "Restarting {n} server", "Restarting {n} servers"), n => n ? tn(n, "Restarted {n} server.", "Restarted {n} servers.") : t("Restarted no servers."), power("restart", "Restarting..."), async s => !(await isRunning(s)) && t("not running"));
       if (action === "move") {
-         const group = await chooseGroup(`Select a group for these ${servers.length} servers:`);
+         const group = await chooseGroup(t("Select a group for these {n} servers:", { n: servers.length }));
          if (!group) return;
-         await each("Moving", "Moved", ({ id }) => moveToGroup(id, group), s => (s.group || "No group") === group && "already there");
+         await each(n => tn(n, "Moving {n} server", "Moving {n} servers"), n => n ? tn(n, "Moved {n} server.", "Moved {n} servers.") : t("Moved no servers."), ({ id }) => moveToGroup(id, group), s => (s.group || "No group") === group && t("already there"));
          fetchInstances(); fetchGroups();
          return;
       }
       const names = servers.map(s => `• ${s.name.length > 60 ? `${s.name.slice(0, 60)}…` : s.name}`);
       const confirmed = await showConfirm(
-         `This stops these servers and removes their worlds, files and backups. You can restore them for 7 days under Settings > Deleted Servers.\n\n${names.join("\n")}`,
-         `Delete ${servers.length} Servers?`, { confirmLabel: `Delete ${servers.length} servers`, destructive: true });
+         t("This stops these servers and removes their worlds, files and backups. You can restore them for 7 days under Settings > Deleted Servers.\n\n{names}", { names: names.join("\n") }),
+         t("Delete {n} Servers?", { n: servers.length }), { confirmLabel: t("Delete {n} servers", { n: servers.length }), destructive: true });
       if (!confirmed) return;
-      await each("Deleting", "Deleted", async ({ id }) => {
+      await each(n => tn(n, "Deleting {n} server", "Deleting {n} servers"), n => n ? tn(n, "Deleted {n} server.", "Deleted {n} servers.") : t("Deleted no servers."), async ({ id }) => {
          const res = await fetch(`/api/instances/${id}`, { method: "DELETE" });
-         const error = res.ok ? null : await responseError(res, "Failed to delete the server");
+         const error = res.ok ? null : await responseError(res, t("Failed to delete the server"));
          // It can be gone with something to say about it
          if (!error || error.message.startsWith("The server is deleted")) {
             forgetDeleted(id);
@@ -1432,13 +1434,13 @@ export default function App() {
    };
 
    const handleChangeGroup = async (id: string) => {
-      const finalGroup = await chooseGroup("Select a group for this server:");
+      const finalGroup = await chooseGroup(t("Select a group for this server:"));
       if (finalGroup) {
          try {
             await moveToGroup(id, finalGroup);
             fetchInstances(); fetchGroups();
          } catch (e) {
-            await showAlert(`Could not move server to "${finalGroup}": ${errorMessage(e)}`, "Move Failed");
+            await showAlert(t("Could not move server to \"{group}\": {error}", { group: finalGroup, error: errorMessage(e) }), t("Move Failed"));
          }
       }
    };
@@ -1446,15 +1448,15 @@ export default function App() {
    const handleDuplicate = async (id: string) => {
       const originalInstance = instances.find(i => i.id === id);
       const originalName = originalInstance ? originalInstance.name : id;
-      const defaultName = `Copy of ${originalName}`;
-      const name = await showPrompt("Name for duplicate:", defaultName, "Duplicate Server");
+      const defaultName = t("Copy of {name}", { name: originalName });
+      const name = await showPrompt(t("Name for duplicate:"), defaultName, t("Duplicate Server"));
       if (name) {
          try {
             const res = await fetch(`/api/instances/${id}/duplicate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-            if (!res.ok) throw await responseError(res, "Failed to duplicate server");
+            if (!res.ok) throw await responseError(res, t("Failed to duplicate server"));
             fetchInstances();
          } catch (e) {
-            await showAlert(`Could not duplicate "${originalName}": ${errorMessage(e)}`, "Duplicate Failed");
+            await showAlert(t("Could not duplicate \"{name}\": {error}", { name: originalName, error: errorMessage(e) }), t("Duplicate Failed"));
          }
       }
    };
@@ -1472,13 +1474,13 @@ export default function App() {
    };
 
    const handleRemoveIcon = async (id: string) => {
-      if (!await showConfirm("Remove this server's icon? It goes back to Minecraft's default.", "Remove Icon", { confirmLabel: "Remove", destructive: true })) return;
+      if (!await showConfirm(t("Remove this server's icon? It goes back to Minecraft's default."), t("Remove Icon"), { confirmLabel: t("Remove"), destructive: true })) return;
       try {
          const res = await fetch(`/api/instances/${id}/icon`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to remove the icon");
+         if (!res.ok) throw await responseError(res, t("Failed to remove the icon"));
          await fetchInstances();
       } catch (e) {
-         await showAlert(errorMessage(e), "Remove Icon Failed");
+         await showAlert(errorMessage(e), t("Remove Icon Failed"));
       }
    };
 
@@ -1499,11 +1501,11 @@ export default function App() {
             await fetchInstances();
          } else {
             const data = await res.json().catch(() => null);
-            await showAlert(data?.detail || "Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.", "Upload Error");
+            await showAlert(data?.detail || t("Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image."), t("Upload Error"));
          }
       } catch (err) {
          console.error(err);
-         await showAlert("Error uploading icon to server.", "Network Error");
+         await showAlert(t("Error uploading icon to server."), t("Network Error"));
       }
    };
 
@@ -1518,10 +1520,10 @@ export default function App() {
             return null;
          }
          const data = await res.json().catch(() => null);
-         return data?.detail || "Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.";
+         return data?.detail || t("Failed to upload icon. Ensure it is a valid PNG, JPEG, WebP, GIF, BMP, or ICO image.");
       } catch (err) {
          console.error("Failed to upload instance icon", err);
-         return "Error uploading icon to server.";
+         return t("Error uploading icon to server.");
       }
    };
 
@@ -1555,7 +1557,7 @@ export default function App() {
       try {
          const res = await fetch(`/api/instances/${exportInstanceId}/export?${params.toString()}`, { method: "POST", signal: request.signal });
          const data = await res.json().catch(() => ({}));
-         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't export the server.");
+         if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : t("Couldn't export the server."));
          const link = document.createElement("a");
          link.href = data.download;
          link.download = `${instances.find(i => i.id === exportInstanceId)?.name || exportInstanceId}.zip`;
@@ -1564,7 +1566,7 @@ export default function App() {
          link.remove();
          setIsExportModalOpen(false);
       } catch (e) {
-         if (!request.signal.aborted) await showAlert(errorMessage(e), "Export Failed");
+         if (!request.signal.aborted) await showAlert(errorMessage(e), t("Export Failed"));
       } finally {
          if (exportRequest.current === request) {
             exportRequest.current = null;
@@ -1575,32 +1577,32 @@ export default function App() {
 
    const handleRenameGroup = async (groupName: string) => {
       if (groupName === "No group") return;
-      const newName = await showPrompt(`Enter new name for group "${groupName}":`, groupName, "Rename Group");
+      const newName = await showPrompt(t("Enter new name for group \"{group}\":", { group: groupName }), groupName, t("Rename Group"));
       if (newName && newName !== groupName) {
          try {
             const res = await fetch(`/api/groups/${encodeURIComponent(groupName)}/rename`, {
                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ new_name: newName })
             });
-            if (!res.ok) throw await responseError(res, "Failed to rename group");
+            if (!res.ok) throw await responseError(res, t("Failed to rename group"));
             collapsedGroups.rename(groupName, newName);
             await fetchInstances(); await fetchGroups();
          } catch (e) {
-            await showAlert(`Could not rename group "${groupName}": ${errorMessage(e)}`, "Rename Failed");
+            await showAlert(t("Could not rename group \"{group}\": {error}", { group: groupName, error: errorMessage(e) }), t("Rename Failed"));
          }
       }
    };
 
    const handleDeleteGroup = async (groupName: string) => {
       if (groupName === "No group") return;
-      const confirmed = await showConfirm(`Ungroup the servers in "${groupName}"? The group goes away, and its servers stay.`, "Ungroup", { confirmLabel: "Ungroup" });
+      const confirmed = await showConfirm(t("Ungroup the servers in \"{group}\"? The group goes away, and its servers stay.", { group: groupName }), t("Ungroup"), { confirmLabel: t("Ungroup") });
       if (!confirmed) return;
       try {
          const res = await fetch(`/api/groups/${encodeURIComponent(groupName)}`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to ungroup");
+         if (!res.ok) throw await responseError(res, t("Failed to ungroup"));
          collapsedGroups.expand(groupName);
          await fetchInstances(); await fetchGroups();
       } catch (e) {
-         await showAlert(`Could not ungroup "${groupName}": ${errorMessage(e)}`, "Ungroup Failed");
+         await showAlert(t("Could not ungroup \"{group}\": {error}", { group: groupName, error: errorMessage(e) }), t("Ungroup Failed"));
       }
    };
 
@@ -1608,7 +1610,7 @@ export default function App() {
       deletingServer.current = true;
       try {
          const res = await fetch(`/api/instances/${id}${permanent ? "?permanent=true" : ""}`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to delete instance");
+         if (!res.ok) throw await responseError(res, t("Failed to delete instance"));
          forgetDeleted(id);
          setSelectedId(null);
       } catch (err) {
@@ -1622,7 +1624,7 @@ export default function App() {
             setSelectedId(null);
             fetchInstances();
          }
-         await showAlert(gone ? reason : `The instance was not deleted: ${reason}`, "Delete Error");
+         await showAlert(gone ? reason : t("The instance was not deleted: {reason}", { reason }), t("Delete Error"));
       } finally {
          deletingServer.current = false;
          setDeleteTarget(null);
@@ -1700,7 +1702,7 @@ export default function App() {
       if (!can(id, "configure")) return null;
       try {
          const res = await fetch(`/api/instances/${id}/config`);
-         if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
+         if (!res.ok) throw await responseError(res, t("Failed to load the server's settings"));
          const answer = await res.json();
          const data = { ...answer, environment: answer.environment || {} };
          if (request !== latestConfigRequest.current) return selectedIdRef.current === id ? data : null;
@@ -1781,11 +1783,11 @@ export default function App() {
    };
 
    const permissionSyncAlertTitle = (sync: UserPermissionSync | null | undefined) => {
-      if (!sync) return "Saved";
-      if (sync.status === "pending_retry") return "Saved — Live Sync Failed";
-      if (sync.status === "restart_required") return "Saved — Restart Required";
-      if (sync.status === "applied") return "Saved and Applied Live";
-      return "Saved";
+      if (!sync) return t("Saved");
+      if (sync.status === "pending_retry") return t("Saved — Live Sync Failed");
+      if (sync.status === "restart_required") return t("Saved — Restart Required");
+      if (sync.status === "applied") return t("Saved and Applied Live");
+      return t("Saved");
    };
 
    // For what can take a while: says which server it's about if another one is open by then
@@ -1821,16 +1823,16 @@ export default function App() {
             applySavedEnv(id, env => data.environment ? { ...env, ...data.environment } : { ...env, ENABLE_WHITELIST: isWlOn ? "true" : "false" });
             const sync: UserPermissionSync | null = data.live_sync || null;
             if (selectedIdRef.current === id) setUserPermissionSync(sync);
-            const message = sync?.summary || data.message || (isBedrockType(config.environment?.["TYPE"])
-               ? (data.restart_required ? "Allowlist and operators saved. Restart the server to apply the allowlist on/off change." : "Allowlist and operators saved.")
-               : "Users and whitelist saved.");
+            const message = fromBackend(sync?.summary || data.message) || (isBedrockType(config.environment?.["TYPE"])
+               ? (data.restart_required ? t("Allowlist and operators saved. Restart the server to apply the allowlist on/off change.") : t("Allowlist and operators saved."))
+               : t("Users and whitelist saved."));
             await showSyncResult(id, message, sync);
          } else {
             const data = await res.json().catch(() => null);
-            throw new Error(data?.detail || "Failed to save user configuration");
+            throw new Error(data?.detail || t("Failed to save user configuration"));
          }
       } catch (e: any) {
-         await showAlert("Error saving users: " + e.message, "Save Failed");
+         await showAlert(t("Error saving users: {error}", { error: e.message }), t("Save Failed"));
       } finally {
          setIsUsersSaving(false);
       }
@@ -1843,13 +1845,13 @@ export default function App() {
          const res = await fetch(`/api/instances/${id}/users/sync`, { method: "POST" });
          const data = await res.json().catch(() => ({}));
          if (!res.ok) {
-            throw new Error(data?.detail || "Failed to retry live permission sync");
+            throw new Error(data?.detail || t("Failed to retry live permission sync"));
          }
          const sync: UserPermissionSync | null = data.live_sync || null;
          if (selectedIdRef.current === id) setUserPermissionSync(sync);
-         await showSyncResult(id, sync?.summary || data.message || "Permission sync updated.", sync);
+         await showSyncResult(id, fromBackend(sync?.summary || data.message) || t("Permission sync updated."), sync);
       } catch (e: any) {
-         await showAlert("Error retrying live permission sync: " + e.message, "Sync Retry Failed");
+         await showAlert(t("Error retrying live permission sync: {error}", { error: e.message }), t("Sync Retry Failed"));
       } finally {
          setIsUsersSyncRetrying(false);
       }
@@ -1899,7 +1901,7 @@ export default function App() {
       setVersionsError("");
       try {
          const res = await fetch("/api/meta/versions");
-         if (!res.ok) throw await responseError(res, "Couldn't load the list of Minecraft versions.");
+         if (!res.ok) throw await responseError(res, t("Couldn't load the list of Minecraft versions."));
          const data = await res.json();
          const versions = data.versions || [];
          setMcVersions(versions);
@@ -1932,7 +1934,7 @@ export default function App() {
          const res = await fetch(url);
          if (!res.ok) {
             const body = await res.json().catch(() => null);
-            throw new Error(typeof body?.detail === "string" ? body.detail : `${provider} search failed`);
+            throw new Error(typeof body?.detail === "string" ? body.detail : t("{provider} search failed", { provider }));
          }
          const data = await res.json();
          if (search !== modpackSearch.current) return;
@@ -1940,7 +1942,7 @@ export default function App() {
       } catch (e) {
          if (search !== modpackSearch.current) return;
          console.error("Search error:", e);
-         setModpackSearchError(e instanceof Error ? e.message : `${provider} search failed`);
+         setModpackSearchError(e instanceof Error ? e.message : t("{provider} search failed", { provider }));
          setModpackResults([]);
       } finally {
          if (search === modpackSearch.current) setIsModpackLoading(false);
@@ -1974,7 +1976,7 @@ export default function App() {
       const updatedConfig = { ...config, environment: finalEnv };
 
       if (JSON.stringify(updatedConfig) === originalConfig) {
-         await showAlert("No changes to save.", "Settings", "info");
+         await showAlert(t("No changes to save."), t("Settings"), "info");
          return;
       }
 
@@ -1985,15 +1987,15 @@ export default function App() {
       let shouldRestartAfter = false;
 
       if (isRunning && !can(selectedId, "control")) {
-         proceed = await showConfirm("Save the changes? They apply the next time the server starts. You don't have permission to restart it.", "Save Configuration", { confirmLabel: "Save" });
+         proceed = await showConfirm(t("Save the changes? They apply the next time the server starts. You don't have permission to restart it."), t("Save Configuration"), { confirmLabel: t("Save") });
       } else if (isRunning) {
-         const confirmed = await showConfirm("Apply changes and restart the server now?", "Apply Configuration", { confirmLabel: "Save and restart" });
+         const confirmed = await showConfirm(t("Apply changes and restart the server now?"), t("Apply Configuration"), { confirmLabel: t("Save and restart") });
          if (confirmed) {
             proceed = true;
             shouldRestartAfter = true;
          }
       } else {
-         const confirmed = await showConfirm("Save changes to instance configuration?", "Save Configuration", { confirmLabel: "Save" });
+         const confirmed = await showConfirm(t("Save changes to instance configuration?"), t("Save Configuration"), { confirmLabel: t("Save") });
          if (confirmed) {
             proceed = true;
          }
@@ -2011,7 +2013,7 @@ export default function App() {
             body: JSON.stringify(updatedConfig)
          });
          setIsSaving(false);
-         if (!res.ok) throw await responseError(res, "Failed to save config");
+         if (!res.ok) throw await responseError(res, t("Failed to save config"));
          const saved = await res.json().catch(() => ({}));
          if (configForRef.current === selectedId) {
             // The server type and version can decide the image
@@ -2031,23 +2033,23 @@ export default function App() {
          const notDownloaded = failedDownloads(saved, modText);
          if (shouldRestartAfter) {
             setIsEditModalOpen(false); // Exit to main screen
-            toastFor(selectedId)("Changes saved. Restarting the server.");
+            toastFor(selectedId)(t("Changes saved. Restarting the server."));
             // The restart can show a message too, and there's only room for one at a time
             await handleRestart(selectedId);
-            if (notDownloaded) await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`, "warning");
+            if (notDownloaded) await showAlert(`${t("Changes saved.")}\n${notDownloaded}`, modText("Some Mods Weren't Downloaded"), "warning");
          } else if (notDownloaded) {
-            await showAlert(`Changes saved.\n${notDownloaded}`, modText`Some Mods Weren't Downloaded`, "warning");
+            await showAlert(`${t("Changes saved.")}\n${notDownloaded}`, modText("Some Mods Weren't Downloaded"), "warning");
             fetchStatus(selectedId);
          } else {
             toastFor(selectedId)(saved.snapshot
-               ? "Saved. Changes apply on next launch. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab."
-               : "Saved. Changes apply on next launch.");
+               ? t("Saved. Changes apply on next launch. A snapshot was taken first, so you can roll back from the sidebar or the Backups tab.")
+               : t("Saved. Changes apply on next launch."));
             fetchStatus(selectedId);
          }
 
       } catch (e: any) {
          saveOver();
-         await showAlert("Save Error: " + e.message, "Save Failed");
+         await showAlert(t("Save Error: {error}", { error: e.message }), t("Save Failed"));
       } finally {
          setIsSaving(false);
       }
@@ -2056,23 +2058,23 @@ export default function App() {
    const handleRestoreSnapshot = async (id: string, snapshot: PendingSnapshot) => {
       const isRunning = statuses[id]?.is_running;
       const confirmed = await showConfirm(
-         `Roll back to ${snapshot.reason.replace(/^Before/, "before")}? This puts the world, mods, config, and server settings back to how they were then. Everything since is lost.` +
-            (isRunning ? " The server will be stopped first." : ""),
-         "Restore Previous State",
-         { confirmLabel: "Restore", destructive: true },
+         t("Roll back to {reason}? This puts the world, mods, config, and server settings back to how they were then. Everything since is lost.", { reason: midSentence(fromBackend(snapshot.reason)) }) +
+            (isRunning ? ` ${t("The server will be stopped first.")}` : ""),
+         t("Restore Previous State"),
+         { confirmLabel: t("Restore"), destructive: true },
       );
       if (!confirmed) return;
       try {
          if (isRunning) {
             const stopRes = await fetch(`/api/instances/${id}/stop`, { method: "POST" });
-            if (!stopRes.ok) throw await responseError(stopRes, "Failed to stop the server");
+            if (!stopRes.ok) throw await responseError(stopRes, t("Failed to stop the server"));
          }
          const res = await fetch(`/api/instances/${id}/backups/${encodeURIComponent(snapshot.name)}/restore`, { method: "POST" });
-         if (!res.ok) throw await responseError(res, "Restore failed");
-         toastFor(id)(`Restored the previous state.${movedPorts((await res.json()).moved_ports)} Start the server when you're ready.`);
+         if (!res.ok) throw await responseError(res, t("Restore failed"));
+         toastFor(id)(`${t("Restored the previous state.")}${movedPorts((await res.json()).moved_ports)} ${t("Start the server when you're ready.")}`);
       } catch (e) {
          console.error("Snapshot restore failed", e);
-         await showAlert(errorMessage(e), "Restore Failed");
+         await showAlert(errorMessage(e), t("Restore Failed"));
       } finally {
          fetchStatus(id);
       }
@@ -2081,10 +2083,10 @@ export default function App() {
    const handleDismissSnapshot = async (id: string) => {
       try {
          const res = await fetch(`/api/instances/${id}/snapshots/pending`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to dismiss");
+         if (!res.ok) throw await responseError(res, t("Failed to dismiss"));
       } catch (e) {
          console.error("Dismiss snapshot failed", e);
-         await showAlert(errorMessage(e), "Error");
+         await showAlert(errorMessage(e), t("Error"));
       } finally {
          fetchStatus(id);
       }
@@ -2098,7 +2100,7 @@ export default function App() {
          }));
          const res = await fetch(`/api/instances/${id}/restart`, { method: "POST" });
          if (wasInterrupted(res)) return;
-         if (!res.ok) throw await responseError(res, "Failed to restart the server");
+         if (!res.ok) throw await responseError(res, t("Failed to restart the server"));
 
          // Modal closure already handled by handleSaveConfig if coming from there
 
@@ -2106,11 +2108,11 @@ export default function App() {
             fetchStatus(id);
          }, 2000);
          const { warning } = await res.json().catch(() => ({}));
-         if (warning) await showAlert(warning, "Started with a Warning", "warning");
+         if (warning) await showAlert(warning, t("Started with a Warning"), "warning");
       } catch (e) {
          console.error("Restart failed", e);
          fetchStatus(id);
-         await showAlert(`Restart Error: ${errorMessage(e)}`, "Restart Failed");
+         await showAlert(t("Restart Error: {error}", { error: errorMessage(e) }), t("Restart Failed"));
       }
    };
 
@@ -2125,7 +2127,7 @@ export default function App() {
             ? `/api/instances/${id}/files?path=${encodeURIComponent(path)}`
             : `/api/files?path=${encodeURIComponent(path)}`;
          const res = await fetch(url);
-         if (!res.ok) throw await responseError(res, "Failed to list files");
+         if (!res.ok) throw await responseError(res, t("Failed to list files"));
          const data = await res.json();
          if (request !== latestFileListRef.current) return;
          setFileList(data.items || []);
@@ -2169,9 +2171,9 @@ export default function App() {
                curseforge_ids: curseforgeIds
             })
          });
-         if (!res.ok) throw await responseError(res, `The server answered ${res.status}`);
+         if (!res.ok) throw await responseError(res, t("The server answered {status}", { status: res.status }));
          const data = await res.json();
-         if (!Array.isArray(data?.compatible) || !Array.isArray(data?.incompatible)) throw new Error("The answer couldn't be read");
+         if (!Array.isArray(data?.compatible) || !Array.isArray(data?.incompatible)) throw new Error(t("The answer couldn't be read"));
          if (request === latestCompatibilityRef.current) setCompatibility({ ...NOTHING_CHECKED, ...data });
       } catch (e) {
          console.error("Compatibility check failed", e);
@@ -2235,11 +2237,11 @@ export default function App() {
             ? `/api/instances/${id}/file/content?path=${encodeURIComponent(path)}`
             : `/api/file/content?path=${encodeURIComponent(path)}`;
          const res = await fetch(url);
-         if (!res.ok) throw new Error("Could not read file");
+         if (!res.ok) throw new Error(t("Could not read file"));
          const data = await res.json();
          setViewingFile({ name, instanceId: id, path, content: data.content, original: data.content, saving: false });
       } catch (e: any) {
-         await showAlert(e.message, "File Error");
+         await showAlert(e.message, t("File Error"));
       }
    };
 
@@ -2254,10 +2256,10 @@ export default function App() {
             body: JSON.stringify({ path: file.path, content: file.content }),
          });
          const data = await res.json();
-         if (!res.ok) throw new Error(data.detail || "Could not save file");
+         if (!res.ok) throw new Error(data.detail || t("Could not save file"));
          const notice = [
-            data.restart_required ? "Saved. Restart the server to apply this change." : "Saved.",
-            data.synced_env?.length > 0 && `Also updated in the server's settings: ${data.synced_env.join(", ")}`,
+            data.restart_required ? t("Saved. Restart the server to apply this change.") : t("Saved."),
+            data.synced_env?.length > 0 && t("Also updated in the server's settings: {settings}", { settings: data.synced_env.join(", ") }),
          ].filter(Boolean).join(" ");
          setViewingFile(current => current?.saving && current.path === file.path && current.instanceId === file.instanceId
             ? { ...current, original: file.content, saving: false }
@@ -2267,7 +2269,7 @@ export default function App() {
          toastFor(file.instanceId)(notice);
       } catch (error) {
          setViewingFile(current => current?.path === file.path && current.instanceId === file.instanceId ? { ...current, saving: false } : current);
-         await showAlert(error instanceof Error ? error.message : "Could not save file", "File Error");
+         await showAlert(error instanceof Error ? error.message : t("Could not save file"), t("File Error"));
       }
    };
 
@@ -2298,14 +2300,14 @@ export default function App() {
             body: JSON.stringify({ path: currentFilePath, name: name.trim(), is_dir })
          });
          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: "Failed to create" }));
-            throw new Error(err.detail || "Failed to create");
+            const err = await res.json().catch(() => ({ detail: t("Failed to create") }));
+            throw new Error(err.detail || t("Failed to create"));
          }
          setInlineEditing(null);
-         toastFor(fileServer)(`Created ${name.trim()}.`);
+         toastFor(fileServer)(t("Created {name}.", { name: name.trim() }));
          await refreshFiles();
       } catch (err: any) {
-         await showAlert(err.message, "Create Error");
+         await showAlert(err.message, t("Create Error"));
       }
    };
 
@@ -2323,32 +2325,40 @@ export default function App() {
             body: JSON.stringify({ path: oldPath, new_name: newName.trim() })
          });
          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: "Failed to rename" }));
-            throw new Error(err.detail || "Failed to rename");
+            const err = await res.json().catch(() => ({ detail: t("Failed to rename") }));
+            throw new Error(err.detail || t("Failed to rename"));
          }
          setInlineEditing(null);
-         toastFor(fileServer)(`Renamed ${oldName} to ${newName.trim()}.`);
+         toastFor(fileServer)(t("Renamed {from} to {to}.", { from: oldName, to: newName.trim() }));
          await refreshFiles();
       } catch (err: any) {
-         await showAlert(err.message, "Rename Error");
+         await showAlert(err.message, t("Rename Error"));
       }
    };
 
    // The backend leaves out what's gone, or a folder that would go into itself
    const showFileResult = async (action: "Deleted" | "Moved" | "Copied", done: unknown, names: string[]) => {
       if (Array.isArray(done) && done.length < names.length) {
-         await showAlert(`${action} ${done.length} of ${names.length} item${names.length === 1 ? "" : "s"}. The rest is gone already, or is a folder that can't go into itself.`, `Not Everything Was ${action}`, "warning");
-      } else toastFor(fileServer)(`${action} ${countFiles(names)}.`);
+         const vars = { done: done.length };
+         const all = names.length;
+         const [message, title] = action === "Deleted" ? [tn(all, "Deleted {done} of {n} item.", "Deleted {done} of {n} items.", vars), t("Not Everything Was Deleted")]
+            : action === "Moved" ? [tn(all, "Moved {done} of {n} item.", "Moved {done} of {n} items.", vars), t("Not Everything Was Moved")]
+               : [tn(all, "Copied {done} of {n} item.", "Copied {done} of {n} items.", vars), t("Not Everything Was Copied")];
+         await showAlert(`${message} ${t("The rest is gone already, or is a folder that can't go into itself.")}`, title, "warning");
+      } else {
+         const what = { what: countFiles(names) };
+         toastFor(fileServer)(action === "Deleted" ? t("Deleted {what}.", what) : action === "Moved" ? t("Moved {what}.", what) : t("Copied {what}.", what));
+      }
    };
 
-   const countFiles = (names: string[]) => names.length === 1 ? names[0].split("/").pop() : `${names.length} items`;
+   const countFiles = (names: string[]) => names.length === 1 ? names[0].split("/").pop() : t("{count} items", { count: names.length });
 
    const handleDeleteFilesOrFolders = async (names: string[]) => {
       if (!names || names.length === 0) return;
       const msg = names.length === 1 
-         ? `Are you sure you want to delete "${names[0]}"?`
-         : `Are you sure you want to delete ${names.length} items?`;
-      const confirmed = await showConfirm(msg, "Delete", { confirmLabel: "Delete", destructive: true });
+         ? t("Are you sure you want to delete \"{name}\"?", { name: names[0] })
+         : t("Are you sure you want to delete {n} items?", { n: names.length });
+      const confirmed = await showConfirm(msg, t("Delete"), { confirmLabel: t("Delete"), destructive: true });
       if (!confirmed) return;
 
       const base = getFileApiBase();
@@ -2360,15 +2370,15 @@ export default function App() {
             body: JSON.stringify({ paths })
          });
          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: "Failed to delete" }));
-            throw new Error(err.detail || "Failed to delete");
+            const err = await res.json().catch(() => ({ detail: t("Failed to delete") }));
+            throw new Error(err.detail || t("Failed to delete"));
          }
          const { deleted } = await res.json();
          setSelectedFileNames([]);
          await refreshFiles();
          await showFileResult("Deleted", deleted, names);
       } catch (err: any) {
-         await showAlert(err.message, "Delete Error");
+         await showAlert(err.message, t("Delete Error"));
       }
    };
 
@@ -2404,10 +2414,10 @@ export default function App() {
          });
 
          if (res.status === 409) {
-            const data = await res.json().catch(() => ({ detail: "Conflict detected" }));
+            const data = await res.json().catch(() => ({ detail: t("Conflict detected") }));
             setFileConflictModal({
-               title: "File Conflict",
-               message: `One or more files already exist in destination:\n${data.detail}`,
+               title: t("File Conflict"),
+               message: t("One or more files already exist in destination:\n{files}", { files: data.detail }),
                conflicts: sourceRelPaths,
                onResolve: async (resolvedStrategy) => {
                   setFileConflictModal(null);
@@ -2419,8 +2429,8 @@ export default function App() {
          }
 
          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: "Operation failed" }));
-            throw new Error(err.detail || "Operation failed");
+            const err = await res.json().catch(() => ({ detail: t("Operation failed") }));
+            throw new Error(err.detail || t("Operation failed"));
          }
 
          const { moved, copied } = await res.json();
@@ -2431,7 +2441,7 @@ export default function App() {
          await refreshFiles();
          await showFileResult(action === "cut" ? "Moved" : "Copied", action === "cut" ? moved : copied, sourceRelPaths);
       } catch (err: any) {
-         await showAlert(err.message, `${action === "cut" ? "Move" : "Copy"} Error`);
+         await showAlert(err.message, action === "cut" ? t("Move Error") : t("Copy Error"));
       }
    };
 
@@ -2460,13 +2470,13 @@ export default function App() {
             body: formData
          });
          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: "Upload failed" }));
-            throw new Error(err.detail || "Upload failed");
+            const err = await res.json().catch(() => ({ detail: t("Upload failed") }));
+            throw new Error(err.detail || t("Upload failed"));
          }
-         toastFor(fileServer)(`Uploaded ${countFiles(Array.from(files, f => f.name))}.`);
+         toastFor(fileServer)(t("Uploaded {what}.", { what: countFiles(Array.from(files, f => f.name)) }));
          await refreshFiles();
       } catch (err: any) {
-         await showAlert(err.message, "Upload Error");
+         await showAlert(err.message, t("Upload Error"));
       } finally {
          // A list asked for since then is still loading, or has already said it's done
          if (latestFileListRef.current === listBefore) setIsFilesLoading(false);
@@ -2569,7 +2579,7 @@ export default function App() {
       setModSearchFailed(false);
       try {
          const res = await fetch(`/api/mods/search/${modSearchProvider}?q=${encodeURIComponent(modSearchQuery)}&mc_version=${encodeURIComponent(modSearchVersion)}&loader=${encodeURIComponent(modSearchLoader)}`);
-         if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
+         if (!res.ok) throw await responseError(res, t("Server returned {status}", { status: res.status }));
          const data = await res.json();
          if (searchId !== latestModSearchRef.current) return;
          setModSearchResults(data);
@@ -2595,7 +2605,7 @@ export default function App() {
          setModSearchResults([]);
          modResultsForRef.current = "";
          setModSearchFailed(true);
-         await showCurseForgeError("Search Error: " + e.message, "Search Failed");
+         await showCurseForgeError(t("Search Error: {error}", { error: e.message }), t("Search Failed"));
       } finally {
          if (searchId === latestModSearchRef.current) setIsModSearching(false);
       }
@@ -2679,7 +2689,7 @@ export default function App() {
       if (job.error || job.failed.length > 0) setModUpdatesOpen(true);
       else {
          const count = job.updated.length;
-         toastFor(id)(count === 1 ? `Updated ${job.updated[0].name} to ${job.updated[0].to}.` : modText`Updated ${count} mods.`);
+         toastFor(id)(count === 1 ? t("Updated {name} to {version}.", { name: job.updated[0].name, version: job.updated[0].to }) : modText("Updated {count} mods.", { count }));
          setModUpdatesOpen(false);
       }
    });
@@ -2690,21 +2700,21 @@ export default function App() {
    const syncMods = async (id: string) => {
       try {
          const res = await fetch(`/api/instances/${id}/mods/sync`, { method: "POST" });
-         if (!res.ok) throw await responseError(res, modText`Failed to sync mods`);
+         if (!res.ok) throw await responseError(res, modText("Failed to sync mods"));
          const data = await res.json();
          fetchStatus(id);
          await fetchInstanceMods(id);
          const downloaded: string[] = data.downloaded || [];
          const failed = failedDownloads(data, modText);
          const lines = [];
-         if (downloaded.length) lines.push(`Downloaded ${downloaded.length} missing ${downloaded.length === 1 ? modText`mod` : modText`mods`}: ${downloaded.join(", ")}.`);
+         if (downloaded.length) lines.push(downloaded.length === 1 ? modText("Downloaded 1 missing mod: {names}.", { names: downloaded[0] }) : modText("Downloaded {count} missing mods: {names}.", { count: downloaded.length, names: downloaded.join(", ") }));
          if (failed) lines.push(failed);
-         if (failed) await showAlert(lines.join("\n"), modText`Mod Sync Incomplete`, "warning");
-         else if (downloaded.length) toastFor(id)(downloaded.length > 3 ? modText`Downloaded ${downloaded.length} missing mods.` : lines[0]);
+         if (failed) await showAlert(lines.join("\n"), modText("Mod Sync Incomplete"), "warning");
+         else if (downloaded.length) toastFor(id)(downloaded.length > 3 ? modText("Downloaded {count} missing mods.", { count: downloaded.length }) : lines[0]);
          return true;
       } catch (e) {
          console.error("Error syncing mods", e);
-         await showAlert(modText`Could not check mods: ${errorMessage(e)}`, modText`Mod Sync Failed`);
+         await showAlert(modText("Could not check mods: {error}", { error: errorMessage(e) }), modText("Mod Sync Failed"));
          return false;
       }
    };
@@ -2719,10 +2729,10 @@ export default function App() {
          const found = await modUpdates.runCheck(id);
          if (selectedIdRef.current !== id) return;
          if (found.updates.length > 0 || found.skipped.length > 0) setModUpdatesOpen(true);
-         else toastFor(id)(found.checked > 0 ? modText`All mods are up to date.` : modText`There are no installed mods to check.`);
+         else toastFor(id)(found.checked > 0 ? modText("All mods are up to date.") : modText("There are no installed mods to check."));
       } catch (e) {
          console.error("Error checking for mod updates", e);
-         await showAlert(errorMessage(e), modText`Couldn't Check for Updates`);
+         await showAlert(errorMessage(e), modText("Couldn't Check for Updates"));
       } finally {
          if (selectedIdRef.current === id) setIsInstanceModsLoading(false);
       }
@@ -2828,7 +2838,7 @@ export default function App() {
                   enabled: targetEnabled
                })
             });
-            if (!res.ok) throw new Error("Failed to toggle mod");
+            if (!res.ok) throw new Error(t("Failed to toggle mod"));
             packSettings = { ...packSettings, ...(await res.json().catch(() => ({}))).environment };
             toggled.push(mod);
          } catch (e) {
@@ -2844,15 +2854,15 @@ export default function App() {
 
       fetchInstanceMods(selectedId);
       if (failed.length > 0) {
-         await showAlert(`Failed to ${targetEnabled ? "enable" : "disable"}: ${failed.join(", ")}`, "Error");
+         await showAlert(targetEnabled ? t("Failed to enable: {mods}", { mods: failed.join(", ") }) : t("Failed to disable: {mods}", { mods: failed.join(", ") }), t("Error"));
       }
    };
 
    const deleteMods = async (mods: InstanceModItem[]) => {
       if (!selectedId || mods.length === 0) return;
       const confirmed = mods.length === 1
-         ? await showConfirm(modText`Are you sure you want to remove "${mods[0].name}"? This will delete the mod file.`, modText`Remove Mod`, { confirmLabel: "Remove", destructive: true })
-         : await showConfirm(modText`Are you sure you want to remove ${mods.length} mods? This will delete their mod files.`, modText`Remove Mods`, { confirmLabel: "Remove", destructive: true });
+         ? await showConfirm(modText("Are you sure you want to remove \"{name}\"? This will delete the mod file.", { name: mods[0].name }), modText("Remove Mod"), { confirmLabel: t("Remove"), destructive: true })
+         : await showConfirm(modText("Are you sure you want to remove {count} mods? This will delete their mod files.", { count: mods.length }), modText("Remove Mods"), { confirmLabel: t("Remove"), destructive: true });
       if (!confirmed) return;
 
       const removed: InstanceModItem[] = [];
@@ -2869,7 +2879,7 @@ export default function App() {
                   mod_id: mod.id
                })
             });
-            if (!res.ok) throw new Error("Failed to delete mod");
+            if (!res.ok) throw new Error(t("Failed to delete mod"));
             packSettings = { ...packSettings, ...(await res.json().catch(() => ({}))).environment };
             removed.push(mod);
          } catch (e) {
@@ -2889,7 +2899,7 @@ export default function App() {
          fetchInstanceMods(selectedId);
       }
       if (failed.length > 0) {
-         await showAlert(`Failed to remove: ${failed.join(", ")}`, "Error");
+         await showAlert(t("Failed to remove: {mods}", { mods: failed.join(", ") }), t("Error"));
       }
    };
 
@@ -2906,14 +2916,14 @@ export default function App() {
          });
          if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
-            throw new Error(errData.detail || "Upload failed");
+            throw new Error(errData.detail || t("Upload failed"));
          }
          fetchStatus(selectedId);
          await fetchInstanceMods(selectedId);
-         toastFor(selectedId)(modText`Mod "${file.name}" uploaded.`);
+         toastFor(selectedId)(modText("Mod \"{name}\" uploaded.", { name: file.name }));
       } catch (e: any) {
          console.error("Upload error", e);
-         await showAlert(modText`Failed to upload mod: ${e.message}`, "Upload Error");
+         await showAlert(modText("Failed to upload mod: {error}", { error: e.message }), t("Upload Error"));
       } finally {
          if (modFileInputRef.current) {
             modFileInputRef.current.value = "";
@@ -2923,20 +2933,20 @@ export default function App() {
 
    const exportModsList = async () => {
       if (instanceMods.length === 0) {
-         showAlert(modText`No mods installed to export.`, "Export List", "info");
+         showAlert(modText("No mods installed to export."), t("Export List"), "info");
          return;
       }
       const text = instanceMods
-         .map(m => `${m.name} (${m.version || 'unknown'}) [${m.enabled ? 'Enabled' : 'Disabled'}]`)
+         .map(m => `${m.name} (${m.version || t("unknown")}) [${m.enabled ? t("Enabled") : t("Disabled")}]`)
          .join('\n');
       try {
          await copyText(text);
       } catch (err) {
          console.error("Failed to copy the mods list:", err);
-         showAlert(COPY_FAILED, "Couldn't Copy");
+         showAlert(copyFailed(), t("Couldn't Copy"));
          return;
       }
-      showToast(instanceMods.length === 1 ? modText`Copied a list of 1 mod to the clipboard.` : modText`Copied a list of ${instanceMods.length} mods to the clipboard.`);
+      showToast(instanceMods.length === 1 ? modText("Copied a list of 1 mod to the clipboard.") : modText("Copied a list of {count} mods to the clipboard.", { count: instanceMods.length }));
    };
 
    const filteredInstanceMods = useMemo(() => {
@@ -3027,7 +3037,7 @@ export default function App() {
       if (mc_version === null) return; // it searches by itself once that's known
       try {
          const res = await fetch(`/api/mods/search/${provider}?q=${encodeURIComponent(query)}&class_type=resourcepack&mc_version=${encodeURIComponent(mc_version)}`);
-         if (!res.ok) throw await responseError(res, `Server returned ${res.status}`);
+         if (!res.ok) throw await responseError(res, t("Server returned {status}", { status: res.status }));
          const data = await res.json();
          if (request === latestResourcePackSearchRef.current) setResourcePackResults(Array.isArray(data) ? data : []);
       } catch (e: any) {
@@ -3110,27 +3120,27 @@ export default function App() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ command: cmd })
          });
-         if (!res.ok) throw await responseError(res, "Failed to send command");
+         if (!res.ok) throw await responseError(res, t("Failed to send command"));
          const data = await res.json();
          const output = (data.output || "").trim();
 
          if (data.success === false) {
             // Keep the command in the box so it can be retried
-            appendToConsole(`\n> ${cmd}\n${output ? output + "\n" : ""}[Isopod] Command failed.`);
+            appendToConsole(`\n> ${cmd}\n${output ? output + "\n" : ""}[Isopod] ${t("Command failed.")}`);
             return;
          }
          appendToConsole(`\n> ${cmd}\n${output}`);
          setConsoleCommand("");
       } catch (e) {
          console.error("Failed to send command", e);
-         appendToConsole(`\n> ${cmd}\n[Isopod] Command failed: ${errorMessage(e)}`);
+         appendToConsole(`\n> ${cmd}\n[Isopod] ${t("Command failed: {error}", { error: errorMessage(e) })}`);
       } finally {
          setIsExecuting(false);
       }
    };
 
    const performSystemUpdate = async () => {
-      const confirmed = await showConfirm("This downloads the latest release and restarts Isopod. Servers on host Docker stay online. With Docker-in-Docker, running servers save and stop first, and servers set to restart come back afterwards. Proceed?", "Update Isopod", { confirmLabel: "Update" });
+      const confirmed = await showConfirm(t("This downloads the latest release and restarts Isopod. Servers on host Docker stay online. With Docker-in-Docker, running servers save and stop first, and servers set to restart come back afterwards. Proceed?"), t("Update Isopod"), { confirmLabel: t("Update") });
       if (!confirmed) return;
 
       setIsSettingsModalOpen(false);
@@ -3138,20 +3148,20 @@ export default function App() {
       setUpdateProgressState({
          stage: "initiating",
          progress: 15,
-         message: "Downloading and checking the update..."
+         message: t("Downloading and checking the update...")
       });
 
       try {
          const res = await fetch("/api/system/update", { method: "POST" });
          if (!res.ok) {
-            const errData = await res.json().catch(() => ({ detail: "Failed to trigger update" }));
-            throw new Error(errData.detail || "Failed to trigger update");
+            const errData = await res.json().catch(() => ({ detail: t("Failed to trigger update") }));
+            throw new Error(errData.detail || t("Failed to trigger update"));
          }
 
          setUpdateProgressState({
             stage: "rebuilding",
             progress: 35,
-            message: "Pulling latest changes and rebuilding container..."
+            message: t("Pulling latest changes and rebuilding container...")
          });
 
          // Record update flag in localStorage so when page reloads, it checks version & shows success toast
@@ -3177,7 +3187,7 @@ export default function App() {
             ...prev,
             stage: "waiting_reconnect",
             progress: 55,
-            message: "Container restarting. Waiting for application to come back online..."
+            message: t("Container restarting. Waiting for application to come back online...")
          } : null);
 
          const pollInterval = setInterval(async () => {
@@ -3199,7 +3209,7 @@ export default function App() {
                      setUpdateProgressState({
                         stage: "success",
                         progress: 100,
-                        message: `Update complete! Running ${info.version || 'latest version'}. Refreshing...`
+                        message: t("Update complete! Running {version}. Refreshing...", { version: info.version || t("the latest version") })
                      });
 
                      setTimeout(() => {
@@ -3212,7 +3222,7 @@ export default function App() {
                setUpdateProgressState(prev => prev ? {
                   ...prev,
                   progress: Math.max(prev.progress, 70),
-                  message: "Rebuilding and starting updated container..."
+                  message: t("Rebuilding and starting updated container...")
                } : null);
             }
 
@@ -3223,8 +3233,8 @@ export default function App() {
                   ...prev,
                   stage: "error",
                   progress: 85,
-                  message: `Isopod didn't come back on ${updateInfo?.latest_version || "the new version"}.`,
-                  errorDetails: "The container may still be compiling or starting. You can manually reload the page or check your docker logs."
+                  message: t("Isopod didn't come back on {latest_version}.", { latest_version: updateInfo?.latest_version || t("the new version") }),
+                  errorDetails: t("The container may still be compiling or starting. You can manually reload the page or check your docker logs.")
                } : null);
             }
          }, 1500);
@@ -3233,8 +3243,8 @@ export default function App() {
          setUpdateProgressState({
             stage: "error",
             progress: 0,
-            message: "Failed to initiate update",
-            errorDetails: e.message || "Could not connect to the update service."
+            message: t("Failed to initiate update"),
+            errorDetails: e.message || t("Could not connect to the update service.")
          });
          setIsUpdatingSystem(false);
       }
@@ -3263,7 +3273,7 @@ export default function App() {
          enabled: true,
          size: 0,
          modified: Date.now() / 1000,
-         modified_str: "Installing...",
+         modified_str: t("Installing..."),
          icon_url: isMain ? (res.icon_url || null) : null,
          summary: isMain ? (res.summary || null) : null,
          url: isMain ? (res.url || (provider === 'modrinth' ? `https://modrinth.com/mod/${id}` : null)) : null,
@@ -3283,7 +3293,7 @@ export default function App() {
       if (!Array.isArray(data?.incompatible) || !data.incompatible.length) return null;
       return {
          ids: data.incompatible.map((m: { id: string }) => m.id) as string[],
-         server: `${loader === "VANILLA" ? "this server" : loader[0] + loader.slice(1).toLowerCase()}${data.mc_version ? ` ${data.mc_version}` : ""}`,
+         server: `${loader === "VANILLA" ? t("this server") : loader[0] + loader.slice(1).toLowerCase()}${data.mc_version ? ` ${data.mc_version}` : ""}`,
       };
    };
 
@@ -3314,7 +3324,7 @@ export default function App() {
          await configSave.current;
          if (configForRef.current === id) return JSON.parse(originalConfigRef.current);
          const res = await fetch(`/api/instances/${id}/config`);
-         if (!res.ok) throw await responseError(res, "Failed to load the server's settings");
+         if (!res.ok) throw await responseError(res, t("Failed to load the server's settings"));
          return res.json();
       };
       const runs = (env: Record<string, string> = {}) => JSON.stringify([env["VERSION"], getInstanceModLoader(env)]);
@@ -3328,7 +3338,7 @@ export default function App() {
          }
          if (unfit) {
             const names = unfit.ids.map(x => x === res.id ? res.name || x : modMetaCache[x.toLowerCase()]?.name || x);
-            await showAlert(`${names.join(", ")} ${names.length === 1 ? "has" : "have"} no file for ${unfit.server}, and the server can't start without one. Nothing was added.`, modText`Mod Doesn't Fit`, "warning");
+            await showAlert(tn(names.length, "{names} has no file for {server}, and the server can't start without one. Nothing was added.", "{names} have no file for {server}, and the server can't start without one. Nothing was added.", { names: names.join(", "), server: unfit.server }), modText("Mod Doesn't Fit"), "warning");
             return;
          }
          if (deletionsOf(id) !== deleted) return;
@@ -3337,15 +3347,15 @@ export default function App() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ...saved, environment: addIds(saved.environment || {}) })
          });
-         if (!putRes.ok) throw await responseError(putRes, modText`Failed to install mod`);
+         if (!putRes.ok) throw await responseError(putRes, modText("Failed to install mod"));
          const data = await putRes.json().catch(() => ({}));
          applySavedEnv(id, addIds);
          fetchStatus(id);
          const failed = failedDownloads(data, modText);
-         if (failed) await showAlert(`Added to the server.\n${failed}`, modText`Mod Download Incomplete`, "warning");
+         if (failed) await showAlert(`${t("Added to the server.")}\n${failed}`, modText("Mod Download Incomplete"), "warning");
       } catch (e) {
          console.error("Error installing mod", e);
-         await showAlert(`Could not install ${res.name || res.id}: ${errorMessage(e)}`, "Install Failed");
+         await showAlert(t("Could not install {name}: {error}", { name: res.name || res.id, error: errorMessage(e) }), t("Install Failed"));
       } finally {
          await fetchInstanceMods(id, true);
       }
@@ -3369,12 +3379,12 @@ export default function App() {
             loader: getInstanceModLoader(config.environment || {}),
          });
          const depRes = await fetch(`/api/mods/dependencies?${params}`);
-         if (!depRes.ok) throw await responseError(depRes, "Failed to fetch dependencies");
+         if (!depRes.ok) throw await responseError(depRes, t("Failed to fetch dependencies"));
          const depIds: string[] = await depRes.json();
          toAdd = [...new Set([res.id, ...depIds])];
       } catch (e) {
          console.error("Failed to fetch dependencies", e);
-         const install = await showConfirm(`Couldn't look up what ${res.name || res.id} needs: ${errorMessage(e)}\n\nInstall it without its dependencies?`, "Dependencies Unavailable", { confirmLabel: "Install" });
+         const install = await showConfirm(t("Couldn't look up what {name} needs: {error}\n\nInstall it without its dependencies?", { name: res.name || res.id, error: errorMessage(e) }), t("Dependencies Unavailable"), { confirmLabel: t("Install") });
          if (!install) return;
       }
       return installModsNow(toAdd, res, provider, deleted);
@@ -3415,9 +3425,9 @@ export default function App() {
       const unsaved = countUnsavedChanges();
       if (unsaved > 0) {
          const discard = await showConfirm(
-            `Discard ${unsaved} unsaved change${unsaved === 1 ? "" : "s"}?`,
-            "Unsaved Changes",
-            { confirmLabel: "Discard", cancelLabel: "Keep editing", destructive: true },
+            tn(unsaved, "Discard {n} unsaved change?", "Discard {n} unsaved changes?"),
+            t("Unsaved Changes"),
+            { confirmLabel: t("Discard"), cancelLabel: t("Keep editing"), destructive: true },
          );
          if (!discard) return;
       }
@@ -3508,10 +3518,10 @@ export default function App() {
    const handleDismissCrash = async (id: string) => {
       try {
          const res = await fetch(`/api/instances/${id}/crash`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to dismiss");
+         if (!res.ok) throw await responseError(res, t("Failed to dismiss"));
       } catch (e) {
          console.error("Dismiss crash failed", e);
-         await showAlert(errorMessage(e), "Error");
+         await showAlert(errorMessage(e), t("Error"));
       } finally {
          fetchStatus(id);
       }
@@ -3520,10 +3530,10 @@ export default function App() {
    const handleDismissModsChanged = async (id: string) => {
       try {
          const res = await fetch(`/api/instances/${id}/mods/changed`, { method: "DELETE" });
-         if (!res.ok) throw await responseError(res, "Failed to dismiss");
+         if (!res.ok) throw await responseError(res, t("Failed to dismiss"));
       } catch (e) {
          console.error("Dismiss mod changes failed", e);
-         await showAlert(errorMessage(e), "Error");
+         await showAlert(errorMessage(e), t("Error"));
       } finally {
          fetchStatus(id);
       }
@@ -3548,7 +3558,7 @@ export default function App() {
          await showAlert(message, title);
          return;
       }
-      if (await showConfirm(message, title, { confirmLabel: "Open CurseForge settings", cancelLabel: "Close" })) openSettings("curseforge");
+      if (await showConfirm(message, title, { confirmLabel: t("Open CurseForge settings"), cancelLabel: t("Close") })) openSettings("curseforge");
    };
 
    const fetchGlobalSettings = async () => {
@@ -3605,7 +3615,7 @@ export default function App() {
          });
          if (!res.ok) {
             const data = await res.json().catch(() => ({}));
-            throw new Error(data.detail || "Failed to save global settings");
+            throw new Error(data.detail || t("Failed to save global settings"));
          }
          setOriginalGlobalSettings(JSON.stringify(updatedSettings));
          rememberTheme(updatedSettings.theme);
@@ -3617,14 +3627,14 @@ export default function App() {
          if (updatedSettings.defaultLoader) setSelectedAddLoader(updatedSettings.defaultLoader.toUpperCase());
          if (updatedSettings.defaultWhitelistEnabled !== undefined) setModalWhitelistEnabled(updatedSettings.defaultWhitelistEnabled);
          if (updatedSettings.defaultWhitelistUsers) setModalWhitelistUsers(updatedSettings.defaultWhitelistUsers);
-         showToast("Settings saved.");
+         showToast(t("Settings saved."));
       } catch (e) {
          console.error(e);
          if (closedWhileSaving.current) {
             setGlobalSettings(JSON.parse(savedBefore));
             setOriginalGlobalSettings(savedBefore);
          }
-         await showAlert((e as Error).message, "Error");
+         await showAlert((e as Error).message, t("Error"));
       } finally {
          closedWhileSaving.current = false;
          setIsSavingGlobal(false);
@@ -3652,7 +3662,7 @@ export default function App() {
          remember("isopod_just_updated", null);
          const targetVer = remembered("isopod_target_version") || "";
          remember("isopod_target_version", null);
-         showToast(targetVer ? `Isopod was updated to ${targetVer}.` : "Isopod was updated to the latest version.");
+         showToast(targetVer ? t("Isopod was updated to {version}.", { version: targetVer }) : t("Isopod was updated to the latest version."));
          checkSystemUpdates(true);
       } else {
          checkSystemUpdates();
@@ -3663,7 +3673,7 @@ export default function App() {
    useEffect(() => {
       notesOf(username ?? "");
       const ids = unsavedNotes();
-      if (ids.length) void showAlert(`Your last changes to the notes of ${ids.join(", ")} aren't saved. Open the Notes tab there to save them.`, "Notes Not Saved");
+      if (ids.length) void showAlert(t("Your last changes to the notes of {servers} aren't saved. Open the Notes tab there to save them.", { servers: ids.join(", ") }), t("Notes Not Saved"));
       // eslint-disable-next-line react-hooks/exhaustive-deps
    }, []);
 
@@ -3940,20 +3950,20 @@ export default function App() {
          <AlertCircle className="w-4 h-4 flex-shrink-0" />
          <span className="flex-1 min-w-48">
             {hybridOf(serverType)
-               ? "Restart to apply your changes. The server is still running with the mods and plugins it started with."
-               : modText`Restart to apply mod changes. The server is still running with the mods it started with.`}
+               ? t("Restart to apply your changes. The server is still running with the mods and plugins it started with.")
+               : modText("Restart to apply mod changes. The server is still running with the mods it started with.")}
          </span>
          {can(selectedId, "control") && <button
             onClick={() => handleRestart(selectedId)}
             className="px-2.5 py-1 rounded border border-warn/40 font-bold hover:bg-warn/10 transition-colors"
          >
-            Restart
+            {t("Restart")}
          </button>}
          <button
             onClick={() => handleDismissModsChanged(selectedId)}
             className="px-2.5 py-1 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-colors"
          >
-            Dismiss
+            {t("Dismiss")}
          </button>
       </div>
    );
@@ -4099,9 +4109,9 @@ export default function App() {
       const unsaved = countUnsavedChanges();
       if (unsaved === 0) return true;
       const discard = await showConfirm(
-         `Discard ${unsaved} unsaved change${unsaved === 1 ? "" : "s"}?`,
-         "Unsaved Changes",
-         { confirmLabel: "Discard", cancelLabel: "Keep editing", destructive: true },
+         tn(unsaved, "Discard {n} unsaved change?", "Discard {n} unsaved changes?"),
+         t("Unsaved Changes"),
+         { confirmLabel: t("Discard"), cancelLabel: t("Keep editing"), destructive: true },
       );
       // Or they'd be back when this server is opened again
       if (discard) discardChanges();
@@ -4140,7 +4150,7 @@ export default function App() {
          setTimeout(() => setLogCopied(false), 2000);
       } catch (err) {
          console.error("Failed to copy logs:", err);
-         showAlert(COPY_FAILED, "Couldn't Copy");
+         showAlert(copyFailed(), t("Couldn't Copy"));
       }
    };
 
@@ -4179,7 +4189,7 @@ export default function App() {
          }
       }).catch(err => {
          console.error('Failed to copy: ', err);
-         showAlert(COPY_FAILED, "Couldn't Copy");
+         showAlert(copyFailed(), t("Couldn't Copy"));
       });
    };
 
@@ -4248,22 +4258,22 @@ export default function App() {
             <header className={`@container ${catMode ? "bg-transparent" : "bg-bar"} border-b border-line-soft flex-shrink-0 shadow-sm z-10`}>
             <div className="min-h-[52px] flex flex-wrap items-center px-2 @min-[600px]:px-4 gap-x-1 @min-[960px]:gap-x-2 whitespace-nowrap">
                <div className="flex items-center gap-2 border-r border-line-strong pr-2 mr-1 @min-[600px]:pr-4 py-1">
-                  <img src="/logo.png" className="w-8 h-8 rounded" alt="Isopod Logo" />
-                  <span className="hidden @min-[600px]:inline text-xl font-bold tracking-tight text-strong">Isopod</span>
+                  <img src="/logo.png" className="w-8 h-8 rounded" alt={t("Isopod Logo")} />
+                  <span className="hidden @min-[600px]:inline text-xl font-bold tracking-tight text-strong">{t("Isopod")}</span>
                </div>
                {isAdmin && <button
-                  title="Add Instance"
-                  aria-label="Add Instance"
+                  title={t("Add Instance")}
+                  aria-label={t("Add Instance")}
                   onClick={openAddInstance}
                   data-tour="add-instance"
                   className="flex items-center gap-2 hover:bg-hover-strong px-2.5 @min-[960px]:px-3 py-2 @min-[960px]:py-1.5 rounded transition-colors text-sm font-medium"
                >
                   <Plus className="w-4 h-4 text-ok" />
-                  <span className="hidden @min-[960px]:inline">Add Instance</span>
+                  <span className="hidden @min-[960px]:inline">{t("Add Instance")}</span>
                </button>}
                {isAdmin && <button
-                  title="All Files"
-                  aria-label="All Files"
+                  title={t("All Files")}
+                  aria-label={t("All Files")}
                   onClick={() => {
                      setIsGlobalBrowser(true);
                      setEditTab("files");
@@ -4273,17 +4283,17 @@ export default function App() {
                   className="flex items-center gap-2 hover:bg-hover-strong px-2.5 @min-[960px]:px-3 py-2 @min-[960px]:py-1.5 rounded transition-colors text-sm font-medium"
                >
                   <Folder className="w-4 h-4 text-warn" />
-                  <span className="hidden @min-[960px]:inline">All Files</span>
+                  <span className="hidden @min-[960px]:inline">{t("All Files")}</span>
                </button>}
                <button
-                  title="Settings"
-                  aria-label="Settings"
+                  title={t("Settings")}
+                  aria-label={t("Settings")}
                   onClick={() => openSettings()}
                   data-tour="settings-button"
                   className="flex items-center gap-2 hover:bg-hover-strong px-2.5 @min-[960px]:px-3 py-2 @min-[960px]:py-1.5 rounded transition-colors text-sm font-medium relative"
                >
                   <Settings className="w-4 h-4 text-soft" />
-                  <span className="hidden @min-[960px]:inline">Settings</span>
+                  <span className="hidden @min-[960px]:inline">{t("Settings")}</span>
                   {updateInfo?.has_update && (
                      <span className="absolute -top-1 -right-1 flex h-2 w-2">
                         <span className="anim-ping-once absolute inline-flex h-full w-full rounded-full bg-ok-mark"></span>
@@ -4293,7 +4303,7 @@ export default function App() {
                </button>
                <HelpButton
                   topic="dashboard"
-                  label="Help"
+                  label={t("Help")}
                   compact
                   dataTour="help-button"
                   className="text-strong hover:bg-hover-strong px-2.5 @min-[960px]:px-3 py-2 @min-[960px]:py-1.5 rounded text-sm font-medium"
@@ -4306,25 +4316,25 @@ export default function App() {
                </div>
                <div className="flex items-center gap-1 @min-[960px]:gap-3">
                   <div className="hidden @min-[640px]:flex flex-col items-end">
-                     <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5">Version</span>
+                     <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5">{t("Version")}</span>
                      <span className="text-[11px] font-mono font-bold text-muted leading-none">{updateInfo?.current_version || "..."}</span>
                   </div>
                   <button
                      onClick={() => setCatMode(prev => !prev)}
-                     title="Meow"
+                     title={t("Meow")}
                      aria-pressed={catMode}
                      className={`hover:bg-hover-strong p-1.5 rounded transition-colors ${catMode ? "bg-control-strong" : ""}`}
                   >
                      <Cat className="w-4 h-4 text-warn" />
                   </button>
                   <button
-                     title="Refresh"
-                     aria-label="Refresh"
+                     title={t("Refresh")}
+                     aria-label={t("Refresh")}
                      onClick={fetchInstances}
                      className="flex items-center gap-2 hover:bg-hover-strong px-2.5 @min-[960px]:px-3 py-2 @min-[960px]:py-1.5 rounded transition-colors text-sm font-medium"
                   >
                      <RefreshCw className="w-4 h-4 text-info" />
-                     <span className="hidden @min-[960px]:inline">Refresh</span>
+                     <span className="hidden @min-[960px]:inline">{t("Refresh")}</span>
                   </button>
                </div>
             </div>
@@ -4333,12 +4343,12 @@ export default function App() {
             {consoleLayout && selectedInstance ? (
             /* Console view (#210): the selected server's console and tabs, with a server list to switch */
             <main className={`flex-1 min-h-0 flex max-lg:flex-col gap-3 p-3 phone:p-0 phone:gap-0 ${catMode ? "bg-transparent" : "bg-page"}`}>
-               <nav aria-label="Servers" data-tour="server-list" className="lg:w-48 shrink-0 flex lg:flex-col gap-1 max-lg:overflow-x-auto phone:p-2 lg:overflow-y-auto">
+               <nav aria-label={t("Servers")} data-tour="server-list" className="lg:w-48 shrink-0 flex lg:flex-col gap-1 max-lg:overflow-x-auto phone:p-2 lg:overflow-y-auto">
                   <button
                      onClick={() => selectServer(null)}
                      className="flex items-center gap-2 px-2 py-1.5 lg:mb-1 max-lg:shrink-0 rounded text-xs font-medium text-muted hover:text-strong hover:bg-hover-strong transition-colors"
                   >
-                     <ArrowLeft className="w-3.5 h-3.5" /> All servers
+                     <ArrowLeft className="w-3.5 h-3.5" /> {t("All servers")}
                   </button>
                   {instances.map(inst => {
                      const st = statuses[inst.id];
@@ -4360,8 +4370,8 @@ export default function App() {
                   {hasMenu(selectedInstance.id) && <button
                      type="button"
                      onClick={(e) => openServerMenuBelow(e, selectedInstance.id)}
-                     title="Actions"
-                     aria-label={`Actions for ${selectedInstance.name}`}
+                     title={t("Actions")}
+                     aria-label={t("Actions for {name}", { name: selectedInstance.name })}
                      aria-haspopup="menu"
                      className="not-phone:hidden sticky right-0 ml-auto shrink-0 p-2 rounded bg-control text-body"
                   >
@@ -4376,35 +4386,35 @@ export default function App() {
                onClick={(e) => { if (!batchBusy && !(e.target as Element).closest("button, a, [role=toolbar]")) picked.clear(); }}
                className={`flex-1 overflow-auto p-3 md:p-6 ${catMode ? "bg-transparent" : "bg-page"}`}>
                {resourceUsage?.memory_check?.overcommitted && (
-                  <div role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{resourceUsage.memory_check.message}</div>
+                  <div role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{fromBackend(resourceUsage.memory_check.message)}</div>
                )}
                {diskSpace?.disks.filter(d => d.low).map(d => (
-                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{d.message}</div>
+                  <div key={d.name} role="status" className="mb-4 rounded-lg bg-warn/10 p-3 text-sm text-warn text-warn">{fromBackend(d.message)}</div>
                ))}
                {connectionLost && instances.length > 0 && (
                   <div role="alert" className="mb-6 flex items-center gap-3 px-4 py-3 rounded-lg border border-warn/40 bg-warn/10 text-warn text-warn text-sm">
                      <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                     <span className="flex-1">Lost connection to Isopod. Server statuses are unknown until it's back. Retrying automatically…</span>
-                     <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-warn/10 hover:bg-warn/20 font-bold text-xs">Retry</button>
+                     <span className="flex-1">{t("Lost connection to Isopod. Server statuses are unknown until it's back. Retrying automatically…")}</span>
+                     <button onClick={() => reconnectRef.current()} className="px-3 py-1 rounded bg-warn/10 hover:bg-warn/20 font-bold text-xs">{t("Retry")}</button>
                   </div>
                )}
                {loading ? (
                   <div className="text-muted flex items-center gap-2">
-                     <RefreshCw className="w-5 h-5 animate-spin" /> Loading Instances...
+                     <RefreshCw className="w-5 h-5 animate-spin" /> {t("Loading Instances...")}
                   </div>
                ) : instances.length === 0 && connectionLost ? (
                   <div role="alert" className="flex flex-col items-center justify-center h-full text-muted gap-3">
                      <AlertCircle className="w-12 h-12 opacity-50" />
-                     <p className="font-bold text-body">Can't reach Isopod</p>
-                     <p className="text-sm">The dashboard can't connect to the Isopod backend. Check that it's running. This page retries automatically.</p>
-                     <button onClick={() => reconnectRef.current()} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Retry</button>
+                     <p className="font-bold text-body">{t("Can't reach Isopod")}</p>
+                     <p className="text-sm">{t("The dashboard can't connect to the Isopod backend. Check that it's running. This page retries automatically.")}</p>
+                     <button onClick={() => reconnectRef.current()} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">{t("Retry")}</button>
                   </div>
                ) : instances.length === 0 ? (
                   <div data-tour="server-list" className="flex flex-col items-center justify-center h-full text-faint">
                      <div className="mb-4"><IsopodLogo /></div>
-                     <p className="font-bold text-body">No servers yet</p>
-                     <p className="text-sm text-muted mt-1 mb-4">{isAdmin ? "Create a server or import a world to get started." : "An admin of this Isopod hasn't given you access to a server yet."}</p>
-                     {isAdmin && <button onClick={openAddInstance} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Add Instance</button>}
+                     <p className="font-bold text-body">{t("No servers yet")}</p>
+                     <p className="text-sm text-muted mt-1 mb-4">{isAdmin ? t("Create a server or import a world to get started.") : t("An admin of this Isopod hasn't given you access to a server yet.")}</p>
+                     {isAdmin && <button onClick={openAddInstance} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">{t("Add Instance")}</button>}
                   </div>
                ) : (
                   <div data-tour="server-list" className="space-y-8">
@@ -4415,7 +4425,7 @@ export default function App() {
                         return (
                            <ServerGroup
                               key={groupName}
-                              name={ungrouped ? "Servers" : groupName}
+                              name={ungrouped ? t("Servers") : groupName}
                               plain={ungrouped}
                               count={members.length}
                               running={connectionLost ? 0 : members.filter(inst => statuses[inst.id]?.is_running).length}
@@ -4427,16 +4437,16 @@ export default function App() {
                                     <button
                                        onClick={() => handleRenameGroup(groupName)}
                                        className="p-1 hover:bg-accent-line/20 rounded text-muted hover:text-info text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                                       title="Rename Group"
+                                       title={t("Rename Group")}
                                     >
-                                       <Edit className="w-3.5 h-3.5" /> Rename
+                                       <Edit className="w-3.5 h-3.5" /> {t("Rename")}
                                     </button>
                                     <button
                                        onClick={() => handleDeleteGroup(groupName)}
                                        className="p-1 hover:bg-danger/20 rounded text-muted hover:text-danger text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-                                       title="Ungroup"
+                                       title={t("Ungroup")}
                                     >
-                                       <Trash2 className="w-3.5 h-3.5" /> Ungroup
+                                       <Trash2 className="w-3.5 h-3.5" /> {t("Ungroup")}
                                     </button>
                                  </>
                               )}
@@ -4478,8 +4488,8 @@ export default function App() {
                      {hasMenu(selectedInstance.id) && <button
                         type="button"
                         onClick={(e) => openServerMenuBelow(e, selectedInstance.id)}
-                        title="More actions"
-                        aria-label={`More actions for ${selectedInstance.name}`}
+                        title={t("More actions")}
+                        aria-label={t("More actions for {name}", { name: selectedInstance.name })}
                         aria-haspopup="menu"
                         aria-expanded={contextMenu?.instanceId === selectedInstance.id}
                         className="absolute top-4 left-4 p-1 rounded-full bg-panel border border-line text-muted hover:text-strong hover:bg-hover transition phone:p-2.5 shadow-lg"
@@ -4488,21 +4498,21 @@ export default function App() {
                      </button>}
                      <button
                         onClick={() => selectServer(null)}
-                        title="Close"
+                        title={t("Close")}
                         className="absolute top-4 right-4 p-1 rounded-full bg-panel border border-line text-faint hover:text-strong hover:bg-hover transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 phone:opacity-100 phone:p-2.5 shadow-lg"
                      >
                         <X className="w-3.5 h-3.5" />
                      </button>
                      <button
                         type="button"
-                        aria-label="Change icon"
+                        aria-label={t("Change icon")}
                         disabled={!can(selectedInstance.id, "configure")}
                         onClick={() => {
                            setPendingIconId(selectedInstance.id);
                            iconInputRef.current?.click();
                         }}
                         className="w-24 h-24 bg-bar rounded-lg shadow-inner flex flex-col items-center justify-center mb-4 relative cursor-pointer disabled:cursor-default group/icon overflow-hidden border border-line-strong enabled:hover:border-info transition-all duration-300"
-                        title={can(selectedInstance.id, "configure") ? "Click to change icon" : undefined}
+                        title={can(selectedInstance.id, "configure") ? t("Click to change icon") : undefined}
                      >
                         {selectedInstance.icon_url ? (
                            <img
@@ -4530,10 +4540,10 @@ export default function App() {
                      </button>
                      <h2 className="w-full min-w-0 text-lg font-bold text-center leading-tight mb-1 [overflow-wrap:anywhere]" title={selectedInstance.name}>{selectedInstance.name}</h2>
                      <p className="text-xs text-muted text-center">
-                        {connectionLost ? 'Unknown' : !selectedStatus?.is_running
-                           ? (selectedStatus?.startup_status === "Stopping..." ? 'Stopping...'
-                              : (showsCrash(selectedStatus?.crash) ? crashLabel(selectedStatus.crash) : 'Offline'))
-                           : (selectedStatus?.is_paused ? 'Sleeping' : selectedStatus?.is_ready ? 'Online' : (selectedStatus?.startup_status || 'Starting...'))}
+                        {connectionLost ? t("Unknown") : !selectedStatus?.is_running
+                           ? (selectedStatus?.startup_status === "Stopping..." ? t("Stopping...")
+                              : (showsCrash(selectedStatus?.crash) ? crashLabel(selectedStatus.crash) : t("Offline")))
+                           : (selectedStatus?.is_paused ? t("Sleeping") : selectedStatus?.is_ready ? t("Online") : fromBackend(selectedStatus?.startup_status || "Starting..."))}
                      </p>
 
                      {/* Progress Bar */}
@@ -4550,7 +4560,7 @@ export default function App() {
                               <div className="w-full mt-3 px-4">
                                  <div className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-1.5 shadow-inner">
                                     <div className="flex justify-between text-[11px] text-muted font-mono">
-                                       <span className="truncate max-w-[150px]">{selectedStatus.startup_status || "Starting..."}</span>
+                                       <span className="truncate max-w-[150px]">{fromBackend(selectedStatus.startup_status || "Starting...")}</span>
                                        {!!pct && <span>{pct}%</span>}
                                     </div>
                                     <ServerProgressBar
@@ -4565,7 +4575,7 @@ export default function App() {
                      )}
 
                      {!connectionLost && selectedStatus?.crash && (
-                        <div role="region" aria-label="Crash" className="w-full mt-3 px-4">
+                        <div role="region" aria-label={t("Crash")} className="w-full mt-3 px-4">
                            <div className={`w-full p-3 rounded flex flex-col gap-2 border ${["recovered", "isopod"].includes(selectedStatus.crash.state) ? "bg-warn/5 border-warn/30" : "bg-danger/5 border-danger/30"}`}>
                               <div className={`flex items-start gap-2 text-xs ${["recovered", "isopod"].includes(selectedStatus.crash.state) ? "text-warn" : "text-danger"}`}>
                                  {selectedStatus.crash.state === "isopod" ? <Power className="w-4 h-4 shrink-0 mt-px" /> : <Skull className="w-4 h-4 shrink-0 mt-px" />}
@@ -4579,14 +4589,14 @@ export default function App() {
                                     className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-xs"
                                  >
                                     <FileText className="w-3.5 h-3.5" />
-                                    View Crash Report
+                                    {t("View Crash Report")}
                                  </button>}
                                  {can(selectedInstance.id, "console") && <button
                                     type="button"
                                     onClick={() => handleDismissCrash(selectedInstance.id)}
                                     className="px-2 py-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all text-xs"
                                  >
-                                    Dismiss
+                                    {t("Dismiss")}
                                  </button>}
                               </div>
                            </div>
@@ -4594,17 +4604,16 @@ export default function App() {
                      )}
 
                      {!connectionLost && can(selectedInstance.id, "backups") && selectedStatus?.pending_snapshot && (
-                        <div role="region" aria-label="Previous state" className="w-full mt-3 px-4">
+                        <div role="region" aria-label={t("Previous state")} className="w-full mt-3 px-4">
                            <div className="w-full bg-info/5 border border-info/30 p-3 rounded flex flex-col gap-2">
                               <div className="flex items-start gap-2 text-xs text-info">
                                  <History className="w-4 h-4 shrink-0 mt-px" />
                                  <span className="flex-1">
-                                    A snapshot was taken {selectedStatus.pending_snapshot.reason.replace(/^Before/, "before")}.
-                                    {" "}If the change causes problems, you can roll back.
+                                    {t("A snapshot was taken {reason}. If the change causes problems, you can roll back.", { reason: midSentence(fromBackend(selectedStatus.pending_snapshot.reason)) })}
                                  </span>
                                  <HelpButton topic="snapshot" iconClassName="w-3.5 h-3.5" />
                               </div>
-                              {rollbackNeedsStop && <p id="rollback-needs-stop" className="text-xs text-muted">The server has to be stopped first, and you don't have permission to do that.</p>}
+                              {rollbackNeedsStop && <p id="rollback-needs-stop" className="text-xs text-muted">{t("The server has to be stopped first, and you don't have permission to do that.")}</p>}
                               <div className="flex gap-1.5">
                                  <button
                                     type="button"
@@ -4614,15 +4623,15 @@ export default function App() {
                                     className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-info/10 hover:bg-info/20 border border-info/30 text-info transition-all font-bold text-xs disabled:opacity-50 disabled:pointer-events-none"
                                  >
                                     <RotateCcw className="w-3.5 h-3.5" />
-                                    Restore previous state
+                                    {t("Restore previous state")}
                                  </button>
                                  <button
                                     type="button"
                                     onClick={() => handleDismissSnapshot(selectedInstance.id)}
                                     className="px-2 py-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all text-xs"
-                                    title="Hide this. The snapshot stays in the Backups tab."
+                                    title={t("Hide this. The snapshot stays in the Backups tab.")}
                                  >
-                                    Dismiss
+                                    {t("Dismiss")}
                                  </button>
                               </div>
                            </div>
@@ -4630,12 +4639,12 @@ export default function App() {
                      )}
 
                      {!connectionLost && can(selectedInstance.id, "configure") && selectedStatus?.modpack_update && (
-                        <div role="region" aria-label="Modpack update" className="w-full mt-3 px-4">
+                        <div role="region" aria-label={t("Modpack update")} className="w-full mt-3 px-4">
                            <div className="w-full bg-ok/5 border border-ok/30 p-3 rounded flex flex-col gap-2">
                               <div className="flex items-start gap-2 text-xs text-ok">
                                  <Package className="w-4 h-4 shrink-0 mt-px" />
                                  <span className="flex-1 break-words min-w-0">
-                                    Update available: modpack version {selectedStatus.modpack_update.latest}. This server is on {selectedStatus.modpack_update.current}.
+                                    {t("Update available: modpack version {latest}. This server is on {current}.", { latest: selectedStatus.modpack_update.latest, current: selectedStatus.modpack_update.current })}
                                  </span>
                                  <HelpButton topic="modpack" iconClassName="w-3.5 h-3.5" />
                               </div>
@@ -4645,7 +4654,7 @@ export default function App() {
                                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded bg-ok/10 hover:bg-ok/20 border border-ok/30 text-ok transition-all font-bold text-xs"
                               >
                                  <Package className="w-3.5 h-3.5" />
-                                 View Update
+                                 {t("View Update")}
                               </button>
                            </div>
                         </div>
@@ -4679,27 +4688,27 @@ export default function App() {
                               <button
                                  onClick={() => handleRestart(selectedInstance.id)}
                                  className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded bg-raised hover:bg-hover border border-line text-body transition-all font-bold text-sm"
-                                 title="Stops the server safely, then starts it again"
+                                 title={t("Stops the server safely, then starts it again")}
                               >
                                  <RotateCcw className="w-3.5 h-3.5" />
-                                 Restart
+                                 {t("Restart")}
                               </button>
                               <button
                                  onClick={(e: React.MouseEvent) => handleStop(selectedInstance.id, e)}
                                  className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded bg-warn/10 hover:bg-warn/20 border border-warn/30 text-warn transition-all font-bold text-sm"
-                                 title="Saves the world, then stops the server"
+                                 title={t("Saves the world, then stops the server")}
                               >
                                  <Square className="w-3.5 h-3.5 fill-current" />
-                                 Stop
+                                 {t("Stop")}
                               </button>
                            </div>
                            <button
                               onClick={(e: React.MouseEvent) => handleKill(selectedInstance.id, e)}
                               className="flex items-center justify-center gap-2 px-3 py-2 phone:py-2.5 rounded bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger transition-all font-bold text-sm"
-                              title="Powers the server off at once without saving. Use only if it's stuck"
+                              title={t("Powers the server off at once without saving. Use only if it's stuck")}
                            >
                               <Skull className="w-3.5 h-3.5" />
-                              Force Kill
+                              {t("Force Kill")}
                            </button>
                         </div>
                      ) : (
@@ -4710,7 +4719,7 @@ export default function App() {
                            className="flex items-center gap-3 px-3 py-2.5 rounded bg-ok-solid hover:bg-ok-solid-hover border border-ok-solid text-on-solid transition-colors disabled:opacity-40 disabled:pointer-events-none"
                         >
                            <Play className="w-4 h-4 fill-current" />
-                           <span className="font-semibold">Start</span>
+                           <span className="font-semibold">{t("Start")}</span>
                         </button>
                      )}
 
@@ -4721,7 +4730,7 @@ export default function App() {
                         data-tour="server-edit"
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
-                        <Edit className="w-4 h-4" /> Edit
+                        <Edit className="w-4 h-4" /> {t("Edit")}
                      </button>}
                      {can(selectedInstance.id, "files") && <button
                         onClick={() => {
@@ -4732,52 +4741,52 @@ export default function App() {
                         }}
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
-                        <Folder className="w-4 h-4" /> Files
+                        <Folder className="w-4 h-4" /> {t("Files")}
                      </button>}
                      {isAdmin && <button
                         onClick={() => handleExport(selectedInstance.id)}
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-hover text-soft transition-colors"
                      >
-                        <Share className="w-4 h-4 text-info" /> Export
+                        <Share className="w-4 h-4 text-info" /> {t("Export")}
                      </button>}
                      {isAdmin && <div className="h-px bg-control my-2"></div>}
                      {isAdmin && <button
                         onClick={() => setDeleteTarget(selectedInstance.id)}
                         className="flex items-center gap-3 px-3 py-1.5 phone:py-3 rounded hover:bg-danger/15 text-danger transition-colors"
                      >
-                        <Trash2 className="w-4 h-4" /> Delete
+                        <Trash2 className="w-4 h-4" /> {t("Delete")}
                      </button>}
                   </div>}
 
                   <div className={`p-4 bg-raised border-line space-y-3 ${hasMenu(selectedInstance.id) ? "mt-auto border-t" : "border-b"}`}>
                      {addressInfo && <ServerAddresses variant="lines" info={addressInfo} copiedId={copiedId} onCopy={copyToClipboard} onSetLan={isAdmin ? setLanAddress : undefined} />}
                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-faint uppercase font-bold tracking-wider">Version</span>
+                        <span className="text-faint uppercase font-bold tracking-wider">{t("Version")}</span>
                         <span className="text-accent-text font-mono font-bold bg-accent-line/10 px-2 py-0.5 rounded border border-accent-line/20">
-                           {selectedStatus?.version || "Unknown"}
+                           {selectedStatus?.version || t("Unknown")}
                         </span>
                      </div>
                      {can(selectedInstance.id, "configure") && isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && !isPumpkinType(selectedStatus?.type) && !hasOwnVersion(selectedStatus?.type) && (
                         <button
                            onClick={openVersionUpdate}
                            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-ok/10 text-ok border border-ok/20 hover:bg-ok/20 transition-colors"
-                           title={`Update this world to Minecraft ${latestRelease.id}`}
+                           title={t("Update this world to Minecraft {id}", { id: latestRelease.id })}
                         >
-                           <RefreshCw className="w-3 h-3" /> Update to {latestRelease.id}
+                           <RefreshCw className="w-3 h-3" /> {t("Update to {id}", { id: latestRelease.id })}
                         </button>
                      )}
                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-faint uppercase font-bold tracking-wider">Last Activity</span>
+                        <span className="text-faint uppercase font-bold tracking-wider">{t("Last Activity")}</span>
                         <span className="text-muted">
-                           {!selectedStatus || connectionLost ? "Unknown" : selectedStatus.containers?.some(c => c.state === "running") ? "Now" : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : "Never"}
+                           {!selectedStatus || connectionLost ? t("Unknown") : selectedStatus.containers?.some(c => c.state === "running") ? t("Now") : selectedStatus.last_online ? lastRan(selectedStatus.last_online) : t("Never")}
                         </span>
                      </div>
                      {selectedStatus?.uptime && (() => {
                         const { session_seconds, total_seconds, peak_players } = selectedStatus.uptime;
                         return [
-                           ["Running For", session_seconds !== null && formatDuration(session_seconds), "Since the server's last start"],
-                           ["Total Uptime", total_seconds > 0 && formatDuration(total_seconds), "All the time this server has run, as far as Isopod has counted it"],
-                           ["Most Players", peak_players > 0 && peak_players.toLocaleString(), "The most players seen online at once"],
+                           [t("Running For"), session_seconds !== null && formatDuration(session_seconds), t("Since the server's last start")],
+                           [t("Total Uptime"), total_seconds > 0 && formatDuration(total_seconds), t("All the time this server has run, as far as Isopod has counted it")],
+                           [t("Most Players"), peak_players > 0 && peak_players.toLocaleString(locale()), t("The most players seen online at once")],
                         ].map(([name, value, title]) => value && (
                            <div key={name as string} title={title as string} className="flex items-center justify-between text-[11px]">
                               <span className="text-faint uppercase font-bold tracking-wider">{name}</span>
@@ -4790,22 +4799,22 @@ export default function App() {
             ) : (
                <div className="flex flex-col items-center justify-center p-4 md:p-8 h-full text-center text-faint">
                   <Layers className="w-12 h-12 mb-4 opacity-30" />
-                  <p className="text-sm">Select an instance to view actions and details.</p>
+                  <p className="text-sm">{t("Select an instance to view actions and details.")}</p>
                </div>
             )}
          </aside>
 
          {isAddModalOpen && (
             <div className="absolute inset-0 z-[100] flex items-center justify-center bg-overlay p-6 phone:p-0">
-               <DialogPanel label="Add Instance" className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
+               <DialogPanel label={t("Add Instance")} className="bg-surface border border-line rounded-lg shadow-2xl w-full max-w-5xl h-[80vh] phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
 
                   {/* Top Bar: Name, Icon, Group, Port */}
                   <div className="px-6 phone:px-3 py-5 phone:py-3 border-b border-line bg-raised flex items-center phone:items-start gap-6 phone:gap-3">
                      <button
                         type="button"
-                        aria-label="Choose an icon"
+                        aria-label={t("Choose an icon")}
                         onClick={() => newIconInputRef.current?.click()}
-                        title="Click to choose an icon"
+                        title={t("Click to choose an icon")}
                         className="w-16 h-16 bg-bar rounded flex items-center justify-center shadow-inner relative group border border-line-strong cursor-pointer"
                      >
                         {(newIconPreview || selectedModpack?.icon_url) ? <img src={newIconPreview || selectedModpack.icon_url} className="w-full h-full object-cover rounded" /> : <Gamepad2 className="w-8 h-8 text-faint" />}
@@ -4816,8 +4825,8 @@ export default function App() {
                      <div className="flex-1 min-w-0 space-y-3">
                         <div className="flex phone:flex-wrap items-center gap-4 phone:gap-2">
                            <div className="flex-1 phone:min-w-48">
-                              <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Instance Name</label>
-                              <input aria-label="Instance Name"
+                              <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("Instance Name")}</label>
+                              <input aria-label={t("Instance Name")}
                                  autoFocus
                                  required={!nameOptional}
                                  maxLength={100}
@@ -4825,11 +4834,11 @@ export default function App() {
                                  value={newName}
                                  onChange={(e) => setNewName(e.target.value)}
                                  className="w-full bg-inset border border-line px-3 py-1.5 rounded text-lg font-bold text-strong focus:outline-none focus:border-accent-line"
-                                 placeholder={nameOptional ? "Leave empty to keep the name it has" : "e.g. My Modded World"}
+                                 placeholder={nameOptional ? t("Leave empty to keep the name it has") : t("e.g. My Modded World")}
                               />
                            </div>
                            <div className="w-32">
-                              <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Server Port</label>
+                              <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("Server Port")}</label>
                               <input
                                  required
                                  type="number"
@@ -4838,7 +4847,7 @@ export default function App() {
                                  max={portBounds.max}
                                  onChange={(e) => setNewPort(e.target.value)}
                                  className="w-full bg-inset border border-line px-3 py-1.5 rounded text-lg font-mono text-ok focus:outline-none focus:border-accent-line"
-                                 placeholder="Port"
+                                 placeholder={t("Port")}
                               />
                               <p className="text-xs text-muted">{portHint}</p>
                               <PortRangeWarning port={Number(newPort)} bedrock={addingBedrock} />
@@ -4846,25 +4855,25 @@ export default function App() {
                         </div>
                         <div className="flex phone:flex-wrap items-start gap-4 phone:gap-2">
                         <div className="flex-1 phone:min-w-32">
-                           <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Group</label>
+                           <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("Group")}</label>
                            <select
-                              aria-label="Group"
+                              aria-label={t("Group")}
                               value={newGroup}
                               onChange={async (e) => {
                                  const sel = e.target.value;
-                                 if (sel !== NEW_GROUP_OPTION) { setNewGroup(sel); return; }
-                                 const name = (await showPrompt("Enter a name for the new group:", "", "New Group"))?.trim();
+                                 if (sel) { setNewGroup(sel); return; }
+                                 const name = (await showPrompt(t("Enter a name for the new group:"), "", t("New Group")))?.trim();
                                  if (name) setNewGroup(name);
                               }}
                               className="w-full bg-inset border border-line px-3 py-1 text-xs text-muted rounded focus:outline-none focus:border-accent-line"
                            >
-                              {Array.from(new Set(["No group", ...groups, newGroup])).map(g => <option key={g} value={g}>{g}</option>)}
-                              <option value={NEW_GROUP_OPTION}>{NEW_GROUP_OPTION}</option>
+                              {Array.from(new Set(["No group", ...groups, newGroup])).map(g => <option key={g} value={g}>{g === "No group" ? t("No group") : g}</option>)}
+                              <option value="">{t("+ New Group...")}</option>
                            </select>
                         </div>
                         {!addingBedrock && addTab !== "import" && (
                            <div className="max-w-sm">
-                              <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">RAM</label>
+                              <label className="block text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("RAM")}</label>
                               <MemoryPicker
                                  value={newMemory}
                                  onChange={(m) => { memoryTouched.current = true; setNewMemory(m); }}
@@ -4881,13 +4890,13 @@ export default function App() {
                      {/* Sidebar - Only show in Step 1 */}
                      {addStep === 1 && (
                         <div className="modal-nav w-48 max-lg:w-40 bg-panel border-r border-line p-2 flex flex-col gap-1">
-                           <div className="px-3 py-2 text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Server Type</div>
+                           <div className="px-3 py-2 text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("Server Type")}</div>
                            {[
-                              { id: "custom", name: "Custom", icon: Gamepad2 },
-                              { id: "import", name: "Import", icon: Database },
+                              { id: "custom", name: t("Custom"), icon: Gamepad2 },
+                              { id: "import", name: t("Import"), icon: Database },
                               { id: "modrinth", name: "Modrinth", icon: RefreshCw },
                               { id: "curseforge", name: "CurseForge", icon: Flame },
-                              { id: "technic", name: "Technic", icon: Package }
+                              { id: "technic", name: t("Technic"), icon: Package }
                            ].map((tab) => (
                               <button
                                  key={tab.id}
@@ -4917,14 +4926,14 @@ export default function App() {
                      {/* Step Indicator Sidebar for Step 2 */}
                      {addStep === 2 && (
                         <div className="modal-nav w-48 max-lg:w-40 bg-panel border-r border-line p-2 flex flex-col gap-1">
-                           <div className="px-3 py-2 text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Configuration</div>
+                           <div className="px-3 py-2 text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("Configuration")}</div>
                            <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium text-faint">
                               <Check className="w-4 h-4 text-ok" />
-                              Server Type
+                              {t("Server Type")}
                            </div>
                            <div className="flex items-center gap-3 px-3 py-2 rounded text-sm font-medium bg-accent text-on-solid shadow-lg">
                               <Globe className="w-4 h-4" />
-                              World Settings
+                              {t("World Settings")}
                            </div>
                         </div>
                      )}
@@ -4940,7 +4949,7 @@ export default function App() {
                                     <div className="flex-1 min-h-60 flex flex-col p-4 overflow-auto border-b border-line">
                                        <h4 className="text-sm font-bold text-soft flex items-center gap-2 mb-3">
                                           <Layers className="w-4 h-4 text-accent-text" />
-                                          Bedrock Version
+                                          {t("Bedrock Version")}
                                        </h4>
                                        <BedrockVersionOptions
                                           value={selectedAddVersion === "latest" ? "LATEST" : selectedAddVersion}
@@ -4951,7 +4960,7 @@ export default function App() {
                                     <div className="flex-1 min-h-60 flex flex-col p-4 overflow-auto border-b border-line">
                                        <h4 className="text-sm font-bold text-soft flex items-center gap-2 mb-3">
                                           <Layers className="w-4 h-4 text-accent-text" />
-                                          Pumpkin Version
+                                          {t("Pumpkin Version")}
                                        </h4>
                                        <PumpkinVersionOptions value={selectedAddVersion} onChange={setSelectedAddVersion} />
                                     </div>
@@ -4960,7 +4969,7 @@ export default function App() {
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Layers className="w-4 h-4 text-accent-text" />
-                                             Minecraft Version
+                                             {t("Minecraft Version")}
                                           </h4>
                                           <div className="flex flex-wrap items-center gap-2">
                                              <div className="flex flex-wrap items-center gap-3">
@@ -4972,7 +4981,7 @@ export default function App() {
                                                          onChange={(e) => setVersionFilters(prev => ({ ...prev, [f]: e.target.checked }))}
                                                          className="rounded bg-sunken border-line accent-accent-line"
                                                       />
-                                                      {f}
+                                                      {{ Releases: t("Releases"), Snapshots: t("Snapshots"), Betas: t("Betas"), Alphas: t("Alphas") }[f]}
                                                    </label>
                                                 ))}
                                              </div>
@@ -4980,13 +4989,13 @@ export default function App() {
                                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-faint" />
                                                 <input
                                                    type="text"
-                                                   placeholder="Search..."
+                                                   placeholder={t("Search...")}
                                                    className="w-full bg-sunken border border-line pl-9 pr-4 py-1.5 rounded text-xs focus:outline-none focus:border-accent-line"
                                                    value={versionSearch}
                                                    onChange={(e) => setVersionSearch(e.target.value)}
                                                 />
                                              </div>
-                                             <button onClick={fetchMcVersions} aria-label="Refresh versions" className="p-1.5 bg-control hover:bg-hover-strong rounded text-muted transition-colors">
+                                             <button onClick={fetchMcVersions} aria-label={t("Refresh versions")} className="p-1.5 bg-control hover:bg-hover-strong rounded text-muted transition-colors">
                                                 <RefreshCw className={`w-3.5 h-3.5 ${isVersionsLoading ? 'animate-spin' : ''}`} />
                                              </button>
                                           </div>
@@ -4994,16 +5003,16 @@ export default function App() {
 
                                        <div className="flex-1 border border-line bg-sunken rounded overflow-hidden flex flex-col shadow-inner">
                                           <div className="grid grid-cols-3 px-4 py-2 border-b border-line bg-surface text-[11px] font-bold text-faint uppercase tracking-widest">
-                                             <div>Version</div>
-                                             <div className="text-right">Released</div>
-                                             <div className="text-right">Type</div>
+                                             <div>{t("Version")}</div>
+                                             <div className="text-right">{t("Released")}</div>
+                                             <div className="text-right">{t("Type")}</div>
                                           </div>
-                                          <Choices label="Minecraft version" className="flex-1 overflow-auto relative">
+                                          <Choices label={t("Minecraft version")} className="flex-1 overflow-auto relative">
                                              {isVersionsLoading ? (
                                                 <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                    <div className="flex flex-col items-center gap-3">
                                                       <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
-                                                      <span className="text-xs font-medium text-faint tracking-wide">Fetching versions...</span>
+                                                      <span className="text-xs font-medium text-faint tracking-wide">{t("Fetching versions...")}</span>
                                                    </div>
                                                 </div>
                                              ) : mcVersions.length === 0 && versionsError ? (
@@ -5018,7 +5027,7 @@ export default function App() {
                                              }).length === 0 ? (
                                                 <div className="flex flex-col items-center justify-center h-full gap-2 text-faint">
                                                    <Search className="w-6 h-6" />
-                                                   <p className="text-xs">No versions match your filters</p>
+                                                   <p className="text-xs">{t("No versions match your filters")}</p>
                                                 </div>
                                              ) : (
                                                 mcVersions
@@ -5040,8 +5049,8 @@ export default function App() {
                                                             {v.type === 'release' && <Check className={`w-3 h-3 ${selectedAddVersion === v.id ? 'text-accent-text' : 'text-ok'}`} />}
                                                             <span>{v.id}</span>
                                                          </div>
-                                                         <div className="text-right">{new Date(v.releaseTime).toLocaleDateString()}</div>
-                                                         <div className="text-right capitalize text-[11px] font-bold">{v.type}</div>
+                                                         <div className="text-right">{new Date(v.releaseTime).toLocaleDateString(locale())}</div>
+                                                         <div className="text-right capitalize text-[11px] font-bold">{versionType(v.type)}</div>
                                                       </div>
                                                    ))
                                              )}
@@ -5055,7 +5064,7 @@ export default function App() {
                                        <div className="flex items-center justify-between mb-3">
                                           <h4 className="text-sm font-bold text-soft flex items-center gap-2">
                                              <Cpu className="w-4 h-4 text-accent-text" />
-                                             Mod Loader
+                                             {t("Mod Loader")}
                                           </h4>
                                           <div className="flex flex-wrap bg-panel rounded p-1 border border-line max-w-full">
                                              {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'MOHIST', 'YOUER', 'KETTING', 'BEDROCK', 'PUMPKIN'].map(l => (
@@ -5065,7 +5074,7 @@ export default function App() {
                                                    aria-pressed={(selectedAddLoader || '').toUpperCase() === l}
                                                    className={`px-3 py-1 rounded text-[11px] font-bold transition-all flex-shrink-0 ${(selectedAddLoader || '').toUpperCase() === l ? 'bg-accent text-on-solid shadow-md' : 'text-faint hover:text-strong'}`}
                                                 >
-                                                   {l === 'PUMPKIN' ? 'PUMPKIN (EXPERIMENTAL)' : l}
+                                                   {l === 'PUMPKIN' ? t("PUMPKIN (EXPERIMENTAL)") : l}
                                                 </button>
                                              ))}
                                           </div>
@@ -5075,8 +5084,8 @@ export default function App() {
                                           <div role="note" className="mb-3 bg-warn/10 border border-warn/30 p-2.5 rounded flex items-start gap-2 text-[11px] text-warn">
                                              <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
                                              <span>
-                                                {FOLIA_WARNING}
-                                                {!isLoaderLoading && loaderVersions.length === 0 && ` Folia has no builds for Minecraft ${selectedAddVersion}; pick a version it supports (1.19.4 or newer).`}
+                                                {t(FOLIA_WARNING)}
+                                                {!isLoaderLoading && loaderVersions.length === 0 && ` ${t("Folia has no builds for Minecraft {version}; pick a version it supports (1.19.4 or newer).", { version: selectedAddVersion })}`}
                                              </span>
                                           </div>
                                        )}
@@ -5094,7 +5103,7 @@ export default function App() {
                                                 <div className="w-12 h-12 rounded-full border border-line-strong flex items-center justify-center">
                                                    <Box className="w-6 h-6" />
                                                 </div>
-                                                <p>Vanilla does not require a mod loader.</p>
+                                                <p>{t("Vanilla does not require a mod loader.")}</p>
                                              </div>
                                           ) : selectedAddLoader === "SPIGOT" ? (
                                              <div role="note" className="flex flex-col items-center justify-center h-full text-muted text-xs gap-3 p-4 md:p-8 text-center overflow-auto">
@@ -5103,32 +5112,32 @@ export default function App() {
                                           ) : isBedrockType(selectedAddLoader) ? (
                                              <div role="note" className="flex flex-col items-center justify-center h-full text-muted text-xs gap-3 p-4 md:p-8 text-center">
                                                 <Gamepad2 className="w-6 h-6 text-accent-text" />
-                                                {BEDROCK_SERVER_NOTE}
+                                                {t(BEDROCK_SERVER_NOTE)}
                                              </div>
                                           ) : addingPumpkin ? (
                                              <div className="h-full p-4 overflow-auto"><PumpkinNote /></div>
                                           ) : (
                                              <>
                                                 <div className="grid grid-cols-2 px-4 py-2 border-b border-line bg-surface text-[11px] font-bold text-faint uppercase tracking-widest">
-                                                   <div>Loader Version</div>
-                                                   <div className="text-right">Status</div>
+                                                   <div>{t("Loader Version")}</div>
+                                                   <div className="text-right">{t("Status")}</div>
                                                 </div>
                                                 <div className="flex-1 overflow-auto relative">
                                                    {isLoaderLoading ? (
                                                       <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                          <div className="flex flex-col items-center gap-3">
                                                             <RefreshCw className="w-6 h-6 text-accent-text animate-spin" />
-                                                            <span className="text-[11px] text-faint">Scanning versions...</span>
+                                                            <span className="text-[11px] text-faint">{t("Scanning versions...")}</span>
                                                          </div>
                                                       </div>
                                                    ) : (
-                                                      <Choices label="Loader version" className="divide-y divide-line-soft">
+                                                      <Choices label={t("Loader version")} className="divide-y divide-line-soft">
                                                          <div
                                                             {...choice(selectedAddLoaderVersion === 'latest', () => setSelectedAddLoaderVersion("latest"))}
                                                             className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${selectedAddLoaderVersion === 'latest' ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                          >
-                                                            <div className="font-bold italic">Latest Recommended</div>
-                                                            <div className="text-right text-[11px]">AUTO</div>
+                                                            <div className="font-bold italic">{t("Latest Recommended")}</div>
+                                                            <div className="text-right text-[11px]">{t("AUTO")}</div>
                                                          </div>
                                                          {loaderVersions.filter(lv => lv.id !== "latest").map((lv) => (
                                                             <div
@@ -5139,7 +5148,7 @@ export default function App() {
                                                                <div>{lv.id}</div>
                                                                <div className="text-right">
                                                                   <span className={`text-[11px] px-1.5 py-0.5 rounded ${lv.stable ? 'bg-ok/10 text-ok border border-ok/20' : 'bg-warn/10 text-warn border border-warn/20'}`}>
-                                                                     {lv.stable ? 'STABLE' : 'UNSTABLE'}
+                                                                     {lv.stable ? t("STABLE") : t("UNSTABLE")}
                                                                   </span>
                                                                </div>
                                                             </div>
@@ -5161,7 +5170,7 @@ export default function App() {
                                     </div>
                                     <div className="space-y-2">
                                        <h3 className="text-xl font-bold text-strong">
-                                          {importFile ? "File Selected" : "Import Server / World"}
+                                          {importFile ? t("File Selected") : t("Import Server / World")}
                                        </h3>
                                        <p className="text-sm text-muted max-w-sm">
                                           {importFile ? (
@@ -5169,13 +5178,13 @@ export default function App() {
                                                 {importFile.name}
                                              </span>
                                           ) : (
-                                             "Choose the .zip of an Isopod server export, a Prism Launcher or MultiMC instance, or a singleplayer world."
+                                             t("Choose the .zip of an Isopod server export, a Prism Launcher or MultiMC instance, or a singleplayer world.")
                                           )}
                                        </p>
                                     </div>
                                     <div className="flex gap-2">
                                        <label className="px-6 py-2.5 bg-accent hover:bg-accent-hover rounded-lg font-bold text-on-solid transition-all cursor-pointer shadow-lg shadow-accent-line/15 text-sm">
-                                          {importFile ? "Change Zip File" : "Browse Zip File"}
+                                          {importFile ? t("Change Zip File") : t("Browse Zip File")}
                                           <input type="file" className="hidden" accept=".zip" onChange={handleImport} />
                                        </label>
                                        {importFile && (
@@ -5186,7 +5195,7 @@ export default function App() {
                                              }}
                                              className="px-6 py-2.5 bg-danger/10 hover:bg-danger/20 border border-danger/30 text-danger rounded-lg font-bold transition-all text-sm"
                                           >
-                                             Clear
+                                             {t("Clear")}
                                           </button>
                                        )}
                                     </div>
@@ -5199,9 +5208,9 @@ export default function App() {
                                        <div className="flex gap-3 w-full">
                                           <div className="flex-1 relative">
                                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint" />
-                                             <input aria-label="Search modpacks"
+                                             <input aria-label={t("Search modpacks")}
                                                 type="text"
-                                                placeholder={`Search ${PACK_PROVIDERS[packTab]} modpacks...`}
+                                                placeholder={t("Search {provider} modpacks...", { provider: PACK_PROVIDERS[packTab] })}
                                                 value={searchModpacks}
                                                 onChange={(e) => setSearchModpacks(e.target.value)}
                                                 onKeyDown={(e) => e.key === 'Enter' && handleModpackSearch(searchModpacks, addTab)}
@@ -5212,11 +5221,11 @@ export default function App() {
                                              onClick={() => handleModpackSearch(searchModpacks, addTab)}
                                              className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid font-bold rounded text-sm transition-all shadow-lg shadow-accent-line/15"
                                           >
-                                             Search
+                                             {t("Search")}
                                           </button>
                                        </div>
                                        {addTab === "technic" && (
-                                          <p className="text-xs text-muted">Only packs with a server pack are listed. Technic has just the newest version of each.</p>
+                                          <p className="text-xs text-muted">{t("Only packs with a server pack are listed. Technic has just the newest version of each.")}</p>
                                        )}
                                        {addTab === "modrinth" && (
                                           <label className="flex items-center gap-2 cursor-pointer self-start">
@@ -5226,7 +5235,7 @@ export default function App() {
                                                 onChange={(e) => setOnlyServerSideModpacks(e.target.checked)}
                                                 className="rounded border-line bg-sunken text-accent-text focus:ring-accent-line"
                                              />
-                                             <span className="text-xs text-muted select-none">Show only server-side compatible modpacks</span>
+                                             <span className="text-xs text-muted select-none">{t("Show only server-side compatible modpacks")}</span>
                                           </label>
                                        )}
                                     </div>
@@ -5234,12 +5243,12 @@ export default function App() {
                                        {isModpackLoading ? (
                                           <div className="flex flex-col items-center justify-center h-64 text-faint gap-3">
                                              <RefreshCw className="w-8 h-8 animate-spin" />
-                                             <span className="text-sm font-medium">Fetching modpacks...</span>
+                                             <span className="text-sm font-medium">{t("Fetching modpacks...")}</span>
                                           </div>
                                        ) : modpackSearchError ? (
                                           <div role="alert" className="flex flex-col items-center justify-center h-64 text-danger gap-2 px-6 text-center">
                                              <AlertCircle className="w-10 h-10" />
-                                             <p className="text-sm font-medium">Couldn't load modpacks</p>
+                                             <p className="text-sm font-medium">{t("Couldn't load modpacks")}</p>
                                              <p className="text-xs text-danger break-words max-w-md">{modpackSearchError}</p>
                                              {isCurseForgeKeyError(modpackSearchError) && (
                                                 <button
@@ -5247,14 +5256,14 @@ export default function App() {
                                                    onClick={() => openSettings("curseforge")}
                                                    className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                                 >
-                                                   Open CurseForge settings
+                                                   {t("Open CurseForge settings")}
                                                 </button>
                                              )}
                                           </div>
                                        ) : modpackResults.length === 0 ? (
                                           <div className="flex flex-col items-center justify-center h-64 text-faint">
                                              <Box className="w-12 h-12 mb-3" />
-                                             <p className="text-sm">Enter keywords to find modpacks</p>
+                                             <p className="text-sm">{t("Enter keywords to find modpacks")}</p>
                                           </div>
                                        ) : (
                                           modpackResults.map((pack) => (
@@ -5275,21 +5284,21 @@ export default function App() {
                                                    <div className="flex items-center justify-between mb-0.5">
                                                       <h5 className="min-w-0 text-sm">
                                                                {/* The click goes on to the card */}
-                                                               <button type="button" aria-pressed={selectedModpack?.id === pack.id} className="block max-w-full font-bold text-body truncate text-left">{pack.name || 'Unknown'}</button>
+                                                               <button type="button" aria-pressed={selectedModpack?.id === pack.id} className="block max-w-full font-bold text-body truncate text-left">{pack.name || t("Unknown")}</button>
                                                             </h5>
-                                                      <span className="text-[11px] font-mono text-faint bg-sunken px-1.5 py-0.5 rounded italic">By {pack.author || 'Unknown'}</span>
+                                                      <span className="text-[11px] font-mono text-faint bg-sunken px-1.5 py-0.5 rounded italic">{rich("By {author}", [], { author: pack.author || t("Unknown") })}</span>
                                                    </div>
-                                                   <p className="text-[11px] text-muted line-clamp-1 leading-relaxed">{pack.summary || 'No description provided.'}</p>
+                                                   <p className="text-[11px] text-muted line-clamp-1 leading-relaxed">{pack.summary || t("No description provided.")}</p>
                                                    <div className="flex items-center gap-4 mt-1">
-                                                      <span className="text-[11px] font-bold text-faint uppercase flex items-center gap-1"><RefreshCw className="w-2.5 h-2.5" /> {(pack.downloads || 0).toLocaleString()} DL</span>
+                                                      <span className="text-[11px] font-bold text-faint uppercase flex items-center gap-1"><RefreshCw className="w-2.5 h-2.5" /> {rich("<0/> DL", [(pack.downloads || 0).toLocaleString(locale())])}</span>
                                                    </div>
                                                    {selectedModpack?.id === pack.id && (
                                                       <div className="mt-3 pt-3 border-t border-accent-line/20 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
-                                                         <label className="text-[11px] font-bold text-muted uppercase tracking-wider">Select Version</label>
+                                                         <label className="text-[11px] font-bold text-muted uppercase tracking-wider">{t("Select Version")}</label>
                                                          {isModpackVersionsLoading ? (
                                                             <div className="flex items-center gap-2 text-xs text-faint">
                                                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                                               <span>Loading versions...</span>
+                                                               <span>{t("Loading versions...")}</span>
                                                             </div>
                                                          ) : modpackVersionsError ? (
                                                             <p role="alert" className="flex items-start gap-1.5 text-xs text-danger">
@@ -5297,14 +5306,14 @@ export default function App() {
                                                             </p>
                                                          ) : (
                                                             <div className="flex flex-col gap-1.5">
-                                                               <select aria-label="Modpack version"
+                                                               <select aria-label={t("Modpack version")}
                                                                   value={selectedModpackVersion}
                                                                   onChange={(e) => setSelectedModpackVersion(e.target.value)}
                                                                   className="w-full bg-sunken border border-accent-line/40 rounded p-1.5 text-xs text-body focus:outline-none focus:border-accent-line font-medium"
                                                                >
                                                                   {modpackVersions.map((v: any) => (
                                                                      <option key={v.id} value={v.id}>
-                                                                        {v.name} ({v.game_versions?.join(', ') || 'unknown MC'})
+                                                                        {v.name} ({v.game_versions?.join(', ') || t("unknown MC")})
                                                                      </option>
                                                                   ))}
                                                                </select>
@@ -5314,13 +5323,13 @@ export default function App() {
                                                                   return (
                                                                      <div className="flex flex-wrap gap-x-3 gap-y-1 mt-0.5 text-[11px] text-faint">
                                                                         <span className="flex items-center gap-1">
-                                                                           <span className="font-semibold text-muted">Minecraft:</span> {activeVer.game_versions?.join(', ') || 'N/A'}
+                                                                           <span className="font-semibold text-muted">{t("Minecraft:")}</span> {activeVer.game_versions?.join(', ') || 'N/A'}
                                                                         </span>
                                                                         <span className="flex items-center gap-1">
-                                                                           <span className="font-semibold text-muted">Loader:</span> {activeVer.loaders?.join(', ') || 'N/A'}
+                                                                           <span className="font-semibold text-muted">{t("Loader:")}</span> {activeVer.loaders?.join(', ') || 'N/A'}
                                                                         </span>
                                                                         <span className="flex items-center gap-1">
-                                                                           <span className="font-semibold text-muted">Type:</span>
+                                                                           <span className="font-semibold text-muted">{t("Type:")}</span>
                                                                            <span className={`px-1 rounded text-[11px] uppercase font-bold ${activeVer.version_type === 'release' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
                                                                               {activeVer.version_type || 'N/A'}
                                                                            </span>
@@ -5349,86 +5358,86 @@ export default function App() {
                                        <Globe className="w-8 h-8" />
                                     </div>
                                     <div>
-                                       <h3 className="text-2xl font-bold text-strong">World configuration</h3>
-                                       <p className="text-faint text-sm">Fine-tune your world generation and gameplay rules.</p>
+                                       <h3 className="text-2xl font-bold text-strong">{t("World configuration")}</h3>
+                                       <p className="text-faint text-sm">{t("Fine-tune your world generation and gameplay rules.")}</p>
                                     </div>
                                  </div>
 
                                  <div className="space-y-6">
                                     <div className="space-y-3">
-                                       <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">World Seed</label>
+                                       <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("World Seed")}</label>
                                        <input
                                           type="text"
                                           value={newSeed}
                                           onChange={(e) => setNewSeed(e.target.value)}
-                                          placeholder="Leave empty for random seed..."
+                                          placeholder={t("Leave empty for random seed...")}
                                           className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all hover:border-line-strong"
                                        />
-                                       <p className="text-[11px] text-faint italic px-1">Supports text and numbers. Minecraft will hash text seeds.</p>
+                                       <p className="text-[11px] text-faint italic px-1">{t("Supports text and numbers. Minecraft will hash text seeds.")}</p>
                                     </div>
 
                                     <div className="grid sm:grid-cols-2 gap-8">
                                        {!addingPumpkin && <div className="space-y-3">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
-                                          <select aria-label="Level Type"
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Level Type")}</label>
+                                          <select aria-label={t("Level Type")}
                                              value={newLevelType}
                                              onChange={(e) => setNewLevelType(e.target.value)}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
                                              {addingBedrock ? (
-                                                BEDROCK_LEVEL_TYPES.map(t => <option key={t.id} value={t.id}>{t.name}</option>)
+                                                BEDROCK_LEVEL_TYPES.map(type => <option key={type.id} value={type.id}>{t(type.name)}</option>)
                                              ) : (
                                                 <>
-                                                   <option value="DEFAULT">Default</option>
-                                                   <option value="FLAT">Flat</option>
-                                                   <option value="LARGEBIOMES">Large Biomes</option>
-                                                   <option value="AMPLIFIED">Amplified</option>
-                                                   <option value="BUFFET">Buffet</option>
+                                                   <option value="DEFAULT">{t("Default")}</option>
+                                                   <option value="FLAT">{t("Flat")}</option>
+                                                   <option value="LARGEBIOMES">{t("Large Biomes")}</option>
+                                                   <option value="AMPLIFIED">{t("Amplified")}</option>
+                                                   <option value="BUFFET">{t("Buffet")}</option>
                                                 </>
                                              )}
                                           </select>
                                        </div>}
                                        <div className="space-y-3">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Difficulty</label>
-                                          <select aria-label="Difficulty"
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Difficulty")}</label>
+                                          <select aria-label={t("Difficulty")}
                                              value={newDifficulty}
                                              onChange={(e) => setNewDifficulty(e.target.value)}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
-                                             <option value="peaceful">Peaceful</option>
-                                             <option value="easy">Easy</option>
-                                             <option value="normal">Normal</option>
-                                             <option value="hard">Hard</option>
+                                             <option value="peaceful">{t("Peaceful")}</option>
+                                             <option value="easy">{t("Easy")}</option>
+                                             <option value="normal">{t("Normal")}</option>
+                                             <option value="hard">{t("Hard")}</option>
                                           </select>
                                        </div>
                                     </div>
 
                                     <div className="grid sm:grid-cols-2 gap-8">
                                        <div className="space-y-3">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Game Mode</label>
-                                          <select aria-label="Game Mode"
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Game Mode")}</label>
+                                          <select aria-label={t("Game Mode")}
                                              value={newGamemode}
                                              onChange={(e) => setNewGamemode(e.target.value)}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
-                                             <option value="survival">Survival</option>
-                                             <option value="creative">Creative</option>
-                                             <option value="adventure">Adventure</option>
-                                             {!addingBedrock && <option value="spectator">Spectator</option>}
+                                             <option value="survival">{t("Survival")}</option>
+                                             <option value="creative">{t("Creative")}</option>
+                                             <option value="adventure">{t("Adventure")}</option>
+                                             {!addingBedrock && <option value="spectator">{t("Spectator")}</option>}
                                           </select>
                                        </div>
                                        {!addingBedrock && !addingPumpkin && (
                                        <div className="space-y-3">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Structures")}</label>
                                           <button
                                              type="button"
                                  role="switch"
                                  aria-checked={newGenerateStructures}
-                                 aria-label="Generate Structures"
+                                 aria-label={t("Generate Structures")}
                                  onClick={() => setNewGenerateStructures(!newGenerateStructures)}
                                              className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${newGenerateStructures ? 'bg-ok/5 border-ok/20 text-ok' : 'bg-danger/5 border-danger/20 text-danger'}`}
                                           >
-                                             <span className="text-sm font-bold uppercase tracking-wider">{newGenerateStructures ? 'Enabled' : 'Disabled'}</span>
+                                             <span className="text-sm font-bold uppercase tracking-wider">{newGenerateStructures ? t("Enabled") : t("Disabled")}</span>
                                              {newGenerateStructures ? <Check className="w-5 h-5" /> : <X className="w-5 h-5" />}
                                           </button>
                                        </div>
@@ -5445,8 +5454,8 @@ export default function App() {
                                        className="w-full flex items-center justify-between p-5 text-left"
                                     >
                                        <div>
-                                          <h4 className="font-bold text-strong text-base">Advanced: server settings</h4>
-                                          <p className="text-xs text-muted">Max players, view distance, PvP, {addingBedrock ? "server name" : "MOTD"} and more. Blank fields use Minecraft's defaults.</p>
+                                          <h4 className="font-bold text-strong text-base">{t("Advanced: server settings")}</h4>
+                                          <p className="text-xs text-muted">{addingBedrock ? t("Max players, view distance, server name and more. Blank fields use Minecraft's defaults.") : t("Max players, view distance, PvP, MOTD and more. Blank fields use Minecraft's defaults.")}</p>
                                        </div>
                                        <ChevronRight className={`w-5 h-5 text-muted transition-transform ${showNewProperties ? "rotate-90" : ""}`} />
                                     </button>
@@ -5459,10 +5468,10 @@ export default function App() {
                                              allowBlank
                                              exclude={["DIFFICULTY", "MODE", "GAMEMODE"]}
                                              motd={{
-                                                name: newName.trim() || "Minecraft Server",
+                                                name: newName.trim() || t("Minecraft Server"),
                                                 iconUrl: newIconPreview || selectedModpack?.icon_url || undefined,
                                                 defaultText: newServerMotd(newName.trim() || "Minecraft Server"),
-                                                placeholder: addTab === "import" ? "Default: what the import has, or the server's name" : undefined,
+                                                placeholder: addTab === "import" ? t("Default: what the import has, or the server's name") : undefined,
                                                 hex: addTab === "custom" && hasHexColours(selectedAddLoader, selectedAddVersion),
                                              }}
                                              onChange={(env, value) => setNewProperties(prev => ({ ...prev, [env]: value }))}
@@ -5479,24 +5488,24 @@ export default function App() {
                                              <Shield className="w-5 h-5" />
                                           </div>
                                           <div>
-                                             <h4 className="font-bold text-strong text-base">Server Whitelist</h4>
-                                             <p className="text-xs text-muted">{addingBedrock ? "Restrict access to specified Xbox gamertags." : "Restrict access to specified Minecraft usernames."}</p>
+                                             <h4 className="font-bold text-strong text-base">{t("Server Whitelist")}</h4>
+                                             <p className="text-xs text-muted">{addingBedrock ? t("Restrict access to specified Xbox gamertags.") : t("Restrict access to specified Minecraft usernames.")}</p>
                                           </div>
                                        </div>
-                                       <Switch label={addingBedrock ? "Allowlist" : "Server Whitelist"} checked={modalWhitelistEnabled} onChange={setModalWhitelistEnabled} color="bg-warn-solid" />
+                                       <Switch label={addingBedrock ? t("Allowlist") : t("Server Whitelist")} checked={modalWhitelistEnabled} onChange={setModalWhitelistEnabled} color="bg-warn-solid" />
                                     </div>
 
                                     <div className="space-y-3 pt-2 border-t border-line">
                                        <div className="flex items-center justify-between">
                                           <label className="text-[11px] font-bold text-muted uppercase tracking-widest block">
-                                             Allowed Players ({modalWhitelistUsers.length})
+                                             {t("Allowed Players ({n})", { n: modalWhitelistUsers.length })}
                                           </label>
                                           <span className="text-[11px] text-faint font-medium">
-                                             {modalWhitelistEnabled ? "Whitelist active" : "Whitelist inactive (players saved to server roster)"}
+                                             {modalWhitelistEnabled ? t("Whitelist active") : t("Whitelist inactive (players saved to server roster)")}
                                           </span>
                                        </div>
                                           <div className="flex gap-2">
-                                             <input aria-label="Player to add"
+                                             <input aria-label={t("Player to add")}
                                                 type="text"
                                                 value={modalWhitelistUserDraft}
                                                 onChange={(e) => setModalWhitelistUserDraft(e.target.value)}
@@ -5510,7 +5519,7 @@ export default function App() {
                                                       }
                                                    }
                                                 }}
-                                                placeholder={addingBedrock ? "Enter Xbox gamertag..." : "Enter Minecraft username..."}
+                                                placeholder={addingBedrock ? t("Enter Xbox gamertag...") : t("Enter Minecraft username...")}
                                                 className="flex-1 bg-sunken border border-line px-3 py-2 rounded-lg text-sm text-strong focus:outline-none focus:border-warn/50"
                                              />
                                              <button
@@ -5524,7 +5533,7 @@ export default function App() {
                                                 }}
                                                 className="px-4 py-2 bg-warn/10 hover:bg-warn/20 text-warn font-bold text-xs rounded-lg border border-warn/30 transition-colors"
                                              >
-                                                Add Player
+                                                {t("Add Player")}
                                              </button>
                                           </div>
 
@@ -5546,7 +5555,7 @@ export default function App() {
                                                       <span>{u}</span>
                                                       <button
                                                          type="button"
-                                                         aria-label={`Remove ${u}`}
+                                                         aria-label={t("Remove {name}", { name: u })}
                                                          onClick={() => setModalWhitelistUsers(modalWhitelistUsers.filter(x => x !== u))}
                                                          className="text-faint hover:text-danger ml-0.5"
                                                       >
@@ -5558,8 +5567,8 @@ export default function App() {
                                           ) : (
                                              <p className="text-xs text-faint italic">
                                                 {modalWhitelistEnabled
-                                                   ? "No players added yet. Everyone will be blocked until added to the whitelist."
-                                                   : "No players added yet. The whitelist is off, so anyone can join."}
+                                                   ? t("No players added yet. Everyone will be blocked until added to the whitelist.")
+                                                   : t("No players added yet. The whitelist is off, so anyone can join.")}
                                              </p>
                                           )}
                                        </div>
@@ -5570,10 +5579,9 @@ export default function App() {
                                        <AlertCircle className="w-6 h-6" />
                                     </div>
                                     <div className="space-y-2">
-                                       <h4 className="font-bold text-body">World Management Info</h4>
+                                       <h4 className="font-bold text-body">{t("World Management Info")}</h4>
                                        <p className="text-xs text-faint leading-relaxed">
-                                          These settings apply to the world created when the server first starts.
-                                          If you change them later, they may only affect newly generated chunks or require a world reset.
+                                          {t("These settings apply to the world created when the server first starts. If you change them later, they may only affect newly generated chunks or require a world reset.")}
                                        </p>
                                     </div>
                                  </div>
@@ -5596,17 +5604,11 @@ export default function App() {
                            />
                            {addingBedrock ? (
                               <span className="text-xs text-soft select-none">
-                                 I accept the{" "}
-                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">Minecraft EULA</a>
-                                 {" "}and the{" "}
-                                 <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">Microsoft Privacy Policy</a>
-                                 , which the Bedrock Dedicated Server is licensed under.
+                                 {rich("I accept the <0>Minecraft EULA</0> and the <1>Microsoft Privacy Policy</1>, which the Bedrock Dedicated Server is licensed under.", [<a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline" />, <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline" />])}
                               </span>
                            ) : (
                               <span className="text-xs text-soft select-none">
-                                 I accept the{" "}
-                                 <a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">Minecraft EULA</a>
-                                 . Running a Minecraft server requires it.
+                                 {rich("I accept the <0>Minecraft EULA</0>. Running a Minecraft server requires it.", [<a href="https://aka.ms/MinecraftEULA" target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline" />])}
                               </span>
                            )}
                         </label>
@@ -5616,12 +5618,12 @@ export default function App() {
                   {/* Bottom Actions */}
                   <div className="p-4 phone:px-3 bg-raised border-t border-line flex phone:flex-wrap justify-between items-center gap-2 px-6 [&_button]:whitespace-nowrap phone:[&_button]:px-3">
                      <div className="flex items-center gap-4">
-                        <HelpButton topic={`new-${addTab}`} label="Help" className="text-xs font-medium phone:[&>span]:hidden" />
+                        <HelpButton topic={`new-${addTab}`} label={t("Help")} className="text-xs font-medium phone:[&>span]:hidden" />
                         {addStep === 2 && <ServerPropertyErrorSummary errors={newPropertyErrors} />}
                         {isCreating && addTab === 'import' && (
                            <div className="flex flex-col gap-1.5 w-64 md:w-80">
                               <div className="flex justify-between text-xs font-semibold text-soft">
-                                 <span className="text-warn anim-pulse-stepped">{importStatus || "Uploading & extracting..."}</span>
+                                 <span className="text-warn anim-pulse-stepped">{importStatus || t("Uploading & extracting...")}</span>
                                  {importProgress !== null && <span>{importProgress}%</span>}
                               </div>
                               <div className="w-full h-2 bg-track rounded-full overflow-hidden border border-line">
@@ -5639,14 +5641,14 @@ export default function App() {
                               onClick={() => setAddStep(1)}
                               className="px-6 py-2 rounded bg-transparent hover:bg-hover-strong text-muted hover:text-strong font-bold transition-all text-sm border border-line-strong"
                            >
-                              Back
+                              {t("Back")}
                            </button>
                         )}
                         <button
                            onClick={() => setIsAddModalOpen(false)}
                            className="px-6 py-2 rounded bg-transparent hover:bg-hover-strong text-muted hover:text-strong font-bold transition-all text-sm"
                         >
-                           Cancel
+                           {t("Cancel")}
                         </button>
                         {addStep === 1 ? (
                            <button
@@ -5655,17 +5657,17 @@ export default function App() {
                               className={`flex items-center gap-2 px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${nameMissing || !portValid || (!addingBedrock && addTab !== 'import' && !isValidMemory(newMemory)) || (addTab === 'import' && !importFile) || (addTab !== 'custom' && addTab !== 'import' && (!selectedModpack || !selectedModpackVersion)) ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-accent hover:bg-accent-hover text-on-solid shadow-accent-line/10'
                                  }`}
                            >
-                              Next <ChevronRight className="w-4 h-4" />
+                              {t("Next")} <ChevronRight className="w-4 h-4" />
                            </button>
                         ) : (
                            <button
                               onClick={handleAddInstance}
                               disabled={isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid || serverPack === "loading"}
-                              title={eulaAccepted ? undefined : "Accept the Minecraft EULA to create the server"}
+                              title={eulaAccepted ? undefined : t("Accept the Minecraft EULA to create the server")}
                               className={`px-8 py-2 rounded font-bold text-sm shadow-xl transition-all ${isCreating || nameMissing || !eulaAccepted || newPropertiesInvalid || serverPack === "loading" ? 'bg-control text-faint cursor-not-allowed border border-line' : 'bg-ok-solid hover:bg-ok-solid-hover text-on-solid shadow-ok/10'
                                  }`}
                            >
-                              {isCreating ? "Creating..." : "Create Instance"}
+                              {isCreating ? t("Creating...") : t("Create Instance")}
                            </button>
                         )}
                      </div>
@@ -5681,18 +5683,18 @@ export default function App() {
                className={embeddedEditor ? "h-full flex flex-col min-h-0" : "absolute inset-0 z-50 flex items-center justify-center bg-overlay p-6 phone:p-0"}
                data-testid={embeddedEditor ? "console-view" : undefined}
             >
-               <EditorFrame {...(embeddedEditor ? {} : { label: isGlobalBrowser ? "All Files" : `Editing: ${selectedInstance?.name}` })} className={embeddedEditor
+               <EditorFrame {...(embeddedEditor ? {} : { label: isGlobalBrowser ? t("All Files") : t("Editing: {name}", { name: selectedInstance?.name }) })} className={embeddedEditor
                   ? "bg-surface border border-line rounded-lg w-full h-full flex flex-col overflow-hidden"
                   : "bg-surface border border-line rounded-lg shadow-2xl w-full max-w-6xl h-[85vh] phone:h-full phone:max-h-none phone:max-w-none phone:rounded-none phone:border-0 flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200"}>
                   {embeddedEditor ? (
                      /* Console view: the tabs that live on the main page */
-                     <div role="tablist" aria-label="Server" className="flex items-center gap-1 px-3 pt-2 border-b border-line bg-raised overflow-x-auto overflow-y-hidden">
+                     <div role="tablist" aria-label={t("Server")} className="flex items-center gap-1 px-3 pt-2 border-b border-line bg-raised overflow-x-auto overflow-y-hidden">
                         {[
-                           { tab: "logs", label: "Console", Icon: Terminal },
-                           { tab: "mods", label: editingBedrock ? "Add-ons" : modText`Mods`, Icon: Box },
-                           { tab: "files", label: "Files", Icon: Folder },
-                           { tab: "properties", label: "Server Settings", Icon: Settings },
-                           { tab: "backups", label: "Backups", Icon: Archive },
+                           { tab: "logs", label: t("Console"), Icon: Terminal },
+                           { tab: "mods", label: editingBedrock ? t("Add-ons") : modText("Mods"), Icon: Box },
+                           { tab: "files", label: t("Files"), Icon: Folder },
+                           { tab: "properties", label: t("Server Settings"), Icon: Settings },
+                           { tab: "backups", label: t("Backups"), Icon: Archive },
                         ].filter(({ tab }) => tabOpen(selectedId, tab)).map(({ tab, label, Icon }) => (
                            <button
                               key={tab}
@@ -5713,14 +5715,14 @@ export default function App() {
                            {configChanged && (
                               <>
                                  <ServerPropertyErrorSummary errors={editPropertyErrors} />
-                                 <span className="text-[11px] text-warn font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Unsaved Changes</span>
+                                 <span className="text-[11px] text-warn font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> {t("Unsaved Changes")}</span>
                                  <button
                                     onClick={handleSaveConfig}
                                     disabled={isSaving || editPropertiesInvalid}
                                     className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-solid text-xs font-bold"
                                  >
                                     {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                                    Save Changes
+                                    {t("Save Changes")}
                                  </button>
                               </>
                            )}
@@ -5736,8 +5738,8 @@ export default function App() {
                         </div>
                         <div className="flex flex-col gap-1 min-w-0">
                            <div className="flex items-center gap-3 min-w-0">
-                              <h2 className="text-xl font-bold text-body truncate min-w-0" title={isGlobalBrowser ? "All Files" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}>
-                                 {isGlobalBrowser ? "All Files" : (selectedInstance ? `Editing: ${selectedInstance.name}` : "Editing")}
+                              <h2 className="text-xl font-bold text-body truncate min-w-0" title={isGlobalBrowser ? t("All Files") : (selectedInstance ? t("Editing: {name}", { name: selectedInstance.name }) : t("Editing"))}>
+                                 {isGlobalBrowser ? t("All Files") : (selectedInstance ? t("Editing: {name}", { name: selectedInstance.name }) : t("Editing"))}
                               </h2>
                               {!isGlobalBrowser && selectedInstance && (
                                  <div className="flex phone:hidden items-center gap-2 bg-inset border border-line px-2.5 py-0.5 rounded-full shrink-0">
@@ -5748,12 +5750,12 @@ export default function App() {
                                        <span className={`relative inline-flex rounded-full h-2 w-2 ${statuses[selectedInstance.id]?.is_running ? (statuses[selectedInstance.id]?.is_paused ? 'bg-info-mark' : statuses[selectedInstance.id]?.is_ready ? 'bg-ok-mark' : 'bg-warn-mark anim-pulse-stepped') : 'bg-faint'}`}></span>
                                     </span>
                                     <span className="text-[11px] font-medium text-soft">
-                                       {connectionLost ? 'Unknown' : !statuses[selectedInstance.id]?.is_running
-                                          ? (statuses[selectedInstance.id]?.startup_status === "Stopping..." ? 'Stopping' : 'Offline')
-                                          : (statuses[selectedInstance.id]?.is_paused ? 'Sleeping' : statuses[selectedInstance.id]?.is_ready ? 'Online' : (statuses[selectedInstance.id]?.startup_status || 'Starting...'))}
+                                       {connectionLost ? t("Unknown") : !statuses[selectedInstance.id]?.is_running
+                                          ? (statuses[selectedInstance.id]?.startup_status === "Stopping..." ? t("Stopping") : t("Offline"))
+                                          : (statuses[selectedInstance.id]?.is_paused ? t("Sleeping") : statuses[selectedInstance.id]?.is_ready ? t("Online") : fromBackend(statuses[selectedInstance.id]?.startup_status || "Starting..."))}
                                     </span>
                                     {statuses[selectedInstance.id]?.is_ready && playerLists[selectedInstance.id]?.available && (
-                                       <span className="text-[11px] font-mono text-faint border-l border-line pl-2 flex items-center gap-1" title={playerLists[selectedInstance.id].players.join(", ") || "No players online"} data-testid="edit-player-count">
+                                       <span className="text-[11px] font-mono text-faint border-l border-line pl-2 flex items-center gap-1" title={playerLists[selectedInstance.id].players.join(", ") || t("No players online")} data-testid="edit-player-count">
                                           <Users className="w-3 h-3" /> {playerLists[selectedInstance.id].online}/{playerLists[selectedInstance.id].max}
                                        </span>
                                     )}
@@ -5766,7 +5768,7 @@ export default function App() {
                      </div>
                      <div className="flex items-center gap-2 shrink-0">
                         <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editingPumpkin && editTab === "version" ? "pumpkin" : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-5 h-5" />
-                        <button onClick={closeEditModal} className="p-1 hover:bg-hover-strong rounded-full text-muted hover:text-strong transition" title="Close">
+                        <button onClick={closeEditModal} className="p-1 hover:bg-hover-strong rounded-full text-muted hover:text-strong transition" title={t("Close")}>
                            <X className="w-6 h-6" />
                         </button>
                      </div>
@@ -5787,7 +5789,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "logs" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Terminal className="w-4 h-4" />
-                              Console
+                              {t("Console")}
                            </button>}
                            {tabOpen(selectedId, "version") && <button
                               onClick={() => setEditTab("version")}
@@ -5795,7 +5797,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "version" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Database className="w-4 h-4" />
-                              Versions
+                              {t("Versions")}
                            </button>}
                            {!editingBedrock && tabOpen(selectedId, "loader") && (
                            <button
@@ -5804,7 +5806,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "loader" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Cpu className="w-4 h-4" />
-                              Loaders
+                              {t("Loaders")}
                            </button>
                            )}
                            </>)}
@@ -5817,7 +5819,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "files" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Folder className="w-4 h-4" />
-                              Files
+                              {t("Files")}
                            </button>}
                            {!isGlobalBrowser && (<>
                            {tabOpen(selectedId, "world") && <button
@@ -5826,7 +5828,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "world" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Globe className="w-4 h-4" />
-                              World
+                              {t("World")}
                            </button>}
                            {tabOpen(selectedId, "properties") && <button
                               onClick={() => setEditTab("properties")}
@@ -5834,7 +5836,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "properties" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
-                              Server Settings
+                              {t("Server Settings")}
                            </button>}
                            {tabOpen(selectedId, "backups") && <button
                               onClick={() => setEditTab("backups")}
@@ -5842,7 +5844,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "backups" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Archive className="w-4 h-4" />
-                              Backups
+                              {t("Backups")}
                            </button>}
                            {tabOpen(selectedId, "schedules") && <button
                               onClick={() => setEditTab("schedules")}
@@ -5850,7 +5852,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "schedules" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <CalendarClock className="w-4 h-4" />
-                              Schedules
+                              {t("Schedules")}
                            </button>}
                            {tabOpen(selectedId, "notifications") && <button
                               onClick={() => setEditTab("notifications")}
@@ -5858,7 +5860,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "notifications" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <BellRing className="w-4 h-4" />
-                              Notifications
+                              {t("Notifications")}
                            </button>}
                            {tabOpen(selectedId, "mods") && <button
                               onClick={() => setEditTab("mods")}
@@ -5866,7 +5868,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "mods" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Box className="w-4 h-4" />
-                              {editingBedrock ? "Add-ons" : modText`Mods`}
+                              {editingBedrock ? t("Add-ons") : modText("Mods")}
                            </button>}
                            {!!config.environment?.["MODRINTH_MODPACK"] && tabOpen(selectedId, "modpack") && (
                            <button
@@ -5875,7 +5877,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "modpack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Package className="w-4 h-4" />
-                              Modpack
+                              {t("Modpack")}
                            </button>
                            )}
                            {tabOpen(selectedId, "resource-pack") && <button
@@ -5884,7 +5886,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "resource-pack" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Layers className="w-4 h-4" />
-                              Resource Packs
+                              {t("Resource Packs")}
                            </button>}
                            {tabOpen(selectedId, "config") && <button
                               onClick={() => setEditTab("config")}
@@ -5892,7 +5894,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "config" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Settings className="w-4 h-4" />
-                              Configuration
+                              {t("Configuration")}
                            </button>}
                            {tabOpen(selectedId, "users") && <button
                               onClick={() => {
@@ -5904,7 +5906,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "users" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <Users className="w-4 h-4" />
-                              User Management
+                              {t("User Management")}
                            </button>}
                            {tabOpen(selectedId, "notes") && <button
                               onClick={() => setEditTab("notes")}
@@ -5912,7 +5914,7 @@ export default function App() {
                               className={`flex items-center gap-3 px-3 py-2.5 rounded text-left font-medium transition-all ${editTab === "notes" ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
                               <NotebookPen className="w-4 h-4" />
-                              Notes
+                              {t("Notes")}
                            </button>}
                            </>)}
                         </div>
@@ -5920,7 +5922,7 @@ export default function App() {
                         <div className={`mt-auto pt-4 phone:pt-2 flex flex-col gap-2 shrink-0 ${configChanged ? "" : "phone:hidden"}`}>
                            {!isGlobalBrowser && configChanged && (
                               <div className="text-[11px] text-warn font-bold mb-1 flex items-center gap-1">
-                                 <AlertCircle className="w-3 h-3" /> Unsaved Changes
+                                 <AlertCircle className="w-3 h-3" /> {t("Unsaved Changes")}
                               </div>
                            )}
                            {!isGlobalBrowser && <ServerPropertyErrorSummary errors={editPropertyErrors} className="mb-1" />}
@@ -5934,7 +5936,7 @@ export default function App() {
                                     }`}
                               >
                                  {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                                 Save Changes
+                                 {t("Save Changes")}
                               </button>
                            )}
                         </div>
@@ -5948,13 +5950,13 @@ export default function App() {
                               {configError ? (
                                  <>
                                     <AlertCircle className="w-6 h-6 text-danger" />
-                                    <p>Couldn't load this server's settings: {configError}</p>
-                                    <button onClick={() => selectedId && fetchConfig(selectedId)} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold">Try again</button>
+                                    <p>{t("Couldn't load this server's settings: {configError}", { configError })}</p>
+                                    <button onClick={() => selectedId && fetchConfig(selectedId)} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold">{t("Try again")}</button>
                                  </>
                               ) : (
                                  <>
                                     <RefreshCw className="w-6 h-6 animate-spin" />
-                                    <p>Loading this server's settings...</p>
+                                    <p>{t("Loading this server's settings...")}</p>
                                  </>
                               )}
                            </div>
@@ -5972,13 +5974,13 @@ export default function App() {
                                  <div className="flex flex-wrap items-center gap-5 phone:gap-x-3 phone:gap-y-2">
                                     <div className="flex items-center gap-2">
                                        <Terminal className="w-5 h-5 text-accent-text" />
-                                       <span className="text-base font-bold text-strong">Console</span>
+                                       <span className="text-base font-bold text-strong">{t("Console")}</span>
                                        <button
                                           type="button"
                                           onClick={() => setLogView("crash")}
                                           className="ml-2 flex items-center gap-1.5 px-2 py-1 rounded border border-line text-xs text-muted hover:text-strong hover:bg-hover transition-colors"
                                        >
-                                          <Skull className="w-3.5 h-3.5" /> Crash Report
+                                          <Skull className="w-3.5 h-3.5" /> {t("Crash Report")}
                                        </button>
                                     </div>
                                     <div className="flex items-center gap-4 text-xs select-none">
@@ -5989,7 +5991,7 @@ export default function App() {
                                              onChange={(e) => setLogWrapLines(e.target.checked)}
                                              className="w-4 h-4 rounded border-line bg-inset text-accent-text accent-accent-line cursor-pointer"
                                           />
-                                          <span>Wrap lines</span>
+                                          <span>{t("Wrap lines")}</span>
                                        </label>
                                        <label className="flex items-center gap-1.5 cursor-pointer text-soft hover:text-strong transition-colors">
                                           <input
@@ -5998,7 +6000,7 @@ export default function App() {
                                              onChange={(e) => setLogColorLines(e.target.checked)}
                                              className="w-4 h-4 rounded border-line bg-inset text-accent-text accent-accent-line cursor-pointer"
                                           />
-                                          <span>Color lines</span>
+                                          <span>{t("Color lines")}</span>
                                        </label>
                                     </div>
                                  </div>
@@ -6009,30 +6011,30 @@ export default function App() {
                                           onClick={() => setIsVerbose(false)}
                                           className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${!isVerbose ? 'bg-accent text-on-solid shadow-sm' : 'text-muted hover:text-body'}`}
                                        >
-                                          Simplified
+                                          {t("Simplified")}
                                        </button>
                                        <button
                                           onClick={() => setIsVerbose(true)}
                                           className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${isVerbose ? 'bg-accent text-on-solid shadow-sm' : 'text-muted hover:text-body'}`}
                                        >
-                                          Verbose
+                                          {t("Verbose")}
                                        </button>
                                     </div>
                                     <button
                                        onClick={handleCopyLogs}
                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors cursor-pointer"
-                                       title="Copy log output to clipboard"
+                                       title={t("Copy log output to clipboard")}
                                     >
                                        {logCopied ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-                                       <span className="phone:sr-only">{logCopied ? "Copied" : "Copy"}</span>
+                                       <span className="phone:sr-only">{logCopied ? t("Copied") : t("Copy")}</span>
                                     </button>
                                     <button
                                        onClick={handleClearLogs}
                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors cursor-pointer"
-                                       title="Clear console view"
+                                       title={t("Clear console view")}
                                     >
                                        <Trash2 className="w-3.5 h-3.5" />
-                                       <span className="phone:sr-only">Clear</span>
+                                       <span className="phone:sr-only">{t("Clear")}</span>
                                     </button>
                                     <button
                                        onClick={() => {
@@ -6041,10 +6043,10 @@ export default function App() {
                                           setConsoleStreamKey(k => k + 1);
                                        }}
                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors cursor-pointer"
-                                       title="Reconnect to the server's live output"
+                                       title={t("Reconnect to the server's live output")}
                                     >
                                        <RefreshCw className={`w-3.5 h-3.5 ${isLogsLoading ? 'animate-spin text-accent-text' : ''}`} />
-                                       <span className="phone:sr-only">Refresh</span>
+                                       <span className="phone:sr-only">{t("Refresh")}</span>
                                     </button>
                                  </div>
                               </div>
@@ -6064,7 +6066,7 @@ export default function App() {
                               >
                                  {displayLogLines.length === 0 ? (
                                     <span className="text-faint italic">
-                                       {logs ? "No logs match current filter." : (isLogsLoading ? "Connecting..." : "Waiting for output...")}
+                                       {logs ? t("No logs match current filter.") : (isLogsLoading ? t("Connecting...") : t("Waiting for output..."))}
                                     </span>
                                  ) : (
                                     displayLogLines.map((line, idx) => {
@@ -6147,7 +6149,7 @@ export default function App() {
                                     onClick={handleJumpToLatest}
                                     className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent hover:bg-accent-hover text-on-solid text-xs font-bold shadow-lg"
                                  >
-                                    <ArrowDown className="w-3.5 h-3.5" /> Jump to latest
+                                    <ArrowDown className="w-3.5 h-3.5" /> {t("Jump to latest")}
                                  </button>
                               )}
                               </div>
@@ -6158,7 +6160,7 @@ export default function App() {
                                     <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
                                     <input
                                        type="text"
-                                       placeholder="Search"
+                                       placeholder={t("Search")}
                                        value={logSearchQuery}
                                        onChange={(e) => {
                                           setLogSearchQuery(e.target.value);
@@ -6175,8 +6177,8 @@ export default function App() {
                                     {logSearchQuery.trim() && (
                                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-muted font-mono select-none">
                                           {matchingLineIndices.length > 0
-                                             ? `${currentMatchIndex + 1} of ${matchingLineIndices.length}`
-                                             : "No match"}
+                                             ? t("{currentMatchIndex} of {n}", { currentMatchIndex: currentMatchIndex + 1, n: matchingLineIndices.length })
+                                             : t("No match")}
                                        </span>
                                     )}
                                  </div>
@@ -6185,7 +6187,7 @@ export default function App() {
                                     disabled={matchingLineIndices.length === 0}
                                     className="px-4 py-1.5 bg-raised hover:bg-hover-strong disabled:opacity-40 disabled:hover:bg-hover-soft text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors select-none cursor-pointer"
                                  >
-                                    Find
+                                    {t("Find")}
                                  </button>
                               </div>
 
@@ -6193,13 +6195,13 @@ export default function App() {
                               <div className="flex items-center bg-inset p-3 gap-3 border-t border-line-soft">
                                  {!commandsAccepted && (
                                     <span className="text-xs font-medium text-warn whitespace-nowrap" role="note" data-testid="command-unavailable">
-                                       {connectionLost ? "No connection" : !selectedStatus?.is_running ? "Server offline" : serverStopping ? "Server stopping" : "Server starting"}
+                                       {connectionLost ? t("No connection") : !selectedStatus?.is_running ? t("Server offline") : serverStopping ? t("Server stopping") : t("Server starting")}
                                     </span>
                                  )}
                                  <input
                                     type="text"
-                                    aria-label="Console command"
-                                    placeholder={commandsAccepted ? "Type a command (whitelist, op, kick...)" : connectionLost ? "Commands open once Isopod is back" : (selectedStatus?.is_running ? "Commands open once the server is up" : "Start the server to send commands")}
+                                    aria-label={t("Console command")}
+                                    placeholder={commandsAccepted ? t("Type a command (whitelist, op, kick...)") : connectionLost ? t("Commands open once Isopod is back") : (selectedStatus?.is_running ? t("Commands open once the server is up") : t("Start the server to send commands"))}
                                     className="flex-1 min-w-0 bg-sunken border border-line px-3 py-2 rounded text-ok font-mono text-sm focus:outline-none focus:border-accent-line"
                                     value={consoleCommand}
                                     onChange={(e) => setConsoleCommand(e.target.value)}
@@ -6241,7 +6243,7 @@ export default function App() {
                                     className="px-4 py-2 bg-raised hover:bg-hover-strong disabled:opacity-50 disabled:cursor-not-allowed rounded text-xs font-bold text-soft hover:text-strong transition-colors flex items-center gap-2 border border-line cursor-pointer"
                                  >
                                     {isExecuting ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" /> : <Terminal className="w-3.5 h-3.5" />}
-                                    Send
+                                    {t("Send")}
                                  </button>
                               </div>
                            </div>
@@ -6257,8 +6259,8 @@ export default function App() {
                                           <Users className="w-6 h-6" />
                                        </div>
                                        <div>
-                                          <h3 className="text-xl font-bold tracking-tight">User Management</h3>
-                                          <p className="text-xs text-muted">{editingBedrock ? "Manage the allowlist and operators by Xbox gamertag." : "Manage player access, whitelist gating, and operator permissions."}</p>
+                                          <h3 className="text-xl font-bold tracking-tight">{t("User Management")}</h3>
+                                          <p className="text-xs text-muted">{editingBedrock ? t("Manage the allowlist and operators by Xbox gamertag.") : t("Manage player access, whitelist gating, and operator permissions.")}</p>
                                        </div>
                                     </div>
 
@@ -6267,16 +6269,16 @@ export default function App() {
                                        <div className="flex items-center gap-2">
                                           <Shield className={`w-4 h-4 transition-colors ${usersWhitelistOn ? 'text-warn' : 'text-faint'}`} />
                                           <div className="flex flex-col">
-                                             <span className="text-xs font-bold text-body uppercase tracking-wider">{editingBedrock ? "Allowlist" : "Whitelist"}</span>
-                                             <span className="text-[11px] text-faint font-medium">Access Restriction</span>
+                                             <span className="text-xs font-bold text-body uppercase tracking-wider">{editingBedrock ? t("Allowlist") : t("Whitelist")}</span>
+                                             <span className="text-[11px] text-faint font-medium">{t("Access Restriction")}</span>
                                           </div>
                                        </div>
-                                       <Switch label={editingBedrock ? "Allowlist" : "Whitelist"} checked={usersWhitelistOn} onChange={setUsersWhitelistOn} color="bg-warn-solid" />
+                                       <Switch label={editingBedrock ? t("Allowlist") : t("Whitelist")} checked={usersWhitelistOn} onChange={setUsersWhitelistOn} color="bg-warn-solid" />
                                        <span className={`px-2.5 py-0.5 rounded text-[11px] font-bold border transition-all ${usersWhitelistOn
                                              ? 'bg-warn/20 border-warn/50 text-warn'
                                              : 'bg-control border-line-strong text-faint'
                                           }`}>
-                                          {usersWhitelistOn ? 'ON' : 'OFF'}
+                                          {usersWhitelistOn ? t("ON") : t("OFF")}
                                        </span>
                                     </div>
                                  </div>
@@ -6297,8 +6299,8 @@ export default function App() {
                                              <div className="space-y-1">
                                                 <div className="font-bold">
                                                    {userPermissionSync.status === "pending_retry"
-                                                      ? "Saved to disk — live permission sync failed"
-                                                      : "Saved to disk — restart required"}
+                                                      ? t("Saved to disk — live permission sync failed")
+                                                      : t("Saved to disk — restart required")}
                                                 </div>
                                                 <p className="text-soft">{userPermissionSync.summary}</p>
                                              </div>
@@ -6311,7 +6313,7 @@ export default function App() {
                                                 className="shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-danger/10 hover:bg-danger/20 border border-danger/50 text-danger font-bold text-xs transition-all disabled:opacity-50"
                                              >
                                                 <RefreshCw className={`w-3.5 h-3.5 ${isUsersSyncRetrying ? "animate-spin" : ""}`} />
-                                                Retry Live Sync
+                                                {t("Retry Live Sync")}
                                              </button>
                                           )}
                                        </div>
@@ -6333,8 +6335,8 @@ export default function App() {
                                        <Shield className="w-4 h-4 text-warn shrink-0" />
                                        <div>
                                           {editingBedrock
-                                             ? <><span className="font-bold">Allowlist On:</span> Only allowlisted, active players below can join this server.</>
-                                             : <><span className="font-bold">Whitelist Gating Active:</span> Only explicitly whitelisted and active players listed below are permitted to join this server.</>}
+                                             ? <>{rich("<0>Allowlist On:</0> Only allowlisted, active players below can join this server.", [<span className="font-bold" />])}</>
+                                             : <>{rich("<0>Whitelist Gating Active:</0> Only explicitly whitelisted and active players listed below are permitted to join this server.", [<span className="font-bold" />])}</>}
                                        </div>
                                     </div>
                                  ) : (
@@ -6342,8 +6344,8 @@ export default function App() {
                                        <Users className="w-4 h-4 text-faint shrink-0" />
                                        <div>
                                           {editingBedrock
-                                             ? <><span className="font-bold text-soft">Allowlist Off:</span> Anyone can join. The players below are kept for when you turn the allowlist on.</>
-                                             : <><span className="font-bold text-soft">Standard Access Active:</span> Whitelist gating is disabled. Standard user access rules apply without whitelist gating.</>}
+                                             ? <>{rich("<0>Allowlist Off:</0> Anyone can join. The players below are kept for when you turn the allowlist on.", [<span className="font-bold text-soft" />])}</>
+                                             : <>{rich("<0>Standard Access Active:</0> Whitelist gating is disabled. Standard user access rules apply without whitelist gating.", [<span className="font-bold text-soft" />])}</>}
                                        </div>
                                     </div>
                                  )}
@@ -6351,7 +6353,7 @@ export default function App() {
                                  {/* Add Player Section (Fully functional regardless of whitelist state) */}
                                  <div className="bg-surface border border-line rounded-xl shadow-xl relative z-20">
                                     <div className="px-4 py-3 bg-raised border-b border-line flex justify-between items-center  rounded-t-xl">
-                                       <span className="text-xs font-bold text-body uppercase tracking-wider">Add Player</span>
+                                       <span className="text-xs font-bold text-body uppercase tracking-wider">{t("Add Player")}</span>
                                     </div>
                                     <div className="p-5 space-y-4">
                                        <div className="flex gap-2">
@@ -6371,7 +6373,7 @@ export default function App() {
                                                    <Users className="w-3 h-3 text-faint" />
                                                 )}
                                              </div>
-                                             <input aria-label="Player to add"
+                                             <input aria-label={t("Player to add")}
                                                 type="text"
                                                 value={userSearchText}
                                                 onFocus={() => setIsUserSearchFocused(true)}
@@ -6410,7 +6412,7 @@ export default function App() {
                                                       setIsUserSearchFocused(false);
                                                    }
                                                 }}
-                                                placeholder={editingBedrock ? "Xbox gamertag..." : "Minecraft Gamertag..."}
+                                                placeholder={editingBedrock ? t("Xbox gamertag...") : t("Minecraft Gamertag...")}
                                                 className="w-full bg-inset border border-line pl-12 pr-4 py-3 rounded-lg focus:outline-none focus:border-accent-line/60 text-sm placeholder:text-faint transition-all font-medium text-body"
                                              />
                                              {isUserSearchVerifying && (
@@ -6420,7 +6422,7 @@ export default function App() {
                                              )}
                                              {userSearchPreview && (
                                                 <div className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-bold text-accent-text bg-accent-line/10 px-2 py-0.5 rounded border border-accent-line/30">
-                                                   FOUND
+                                                   {t("FOUND")}
                                                 </div>
                                              )}
 
@@ -6430,9 +6432,9 @@ export default function App() {
                                                    <div className="px-4 py-2.5 bg-surface border-b border-line flex justify-between items-center text-[11px] font-bold text-soft uppercase tracking-wider">
                                                       <span className="flex items-center gap-1.5 text-accent-text">
                                                          <Users className="w-3.5 h-3.5" />
-                                                         Suggested Gamertags ({userSearchSuggestions.length})
+                                                         {t("Suggested Gamertags ({n})", { n: userSearchSuggestions.length })}
                                                       </span>
-                                                      <span className="text-faint font-normal">Click or Tab to autocomplete</span>
+                                                      <span className="text-faint font-normal">{t("Click or Tab to autocomplete")}</span>
                                                    </div>
                                                    <div className="divide-y divide-line-soft">
                                                       {userSearchSuggestions.map((sug: { name: string; uuid?: string }) => (
@@ -6462,7 +6464,7 @@ export default function App() {
                                                             </div>
                                                             <div className="ml-auto flex items-center">
                                                                <span className="text-[11px] font-bold text-accent-text bg-accent-line/15 px-2.5 py-1 rounded-md border border-accent-line/30 group-hover:bg-accent group-hover:text-on-solid transition-all shadow-sm">
-                                                                  Autocomplete
+                                                                  {t("Autocomplete")}
                                                                </span>
                                                             </div>
                                                          </div>
@@ -6500,7 +6502,7 @@ export default function App() {
                                              }}
                                              className="px-6 py-2 bg-accent hover:bg-accent-hover rounded-lg text-sm font-bold transition-all text-on-solid shadow-md shadow-accent-line/15"
                                           >
-                                             Add Player
+                                             {t("Add Player")}
                                           </button>
                                        </div>
                                        {userSearchProblem && <p role="status" className="text-xs text-warn text-warn">{lookupMessage(userSearchProblem)}</p>}
@@ -6510,29 +6512,29 @@ export default function App() {
                                  {/* Players List Table */}
                                  <div className="bg-surface border border-line rounded-xl overflow-hidden shadow-xl">
                                     <div className="px-4 py-3 bg-raised border-b border-line flex justify-between items-center ">
-                                       <span className="text-xs font-bold text-body uppercase tracking-wider">Managed Players ({instanceUsers.length})</span>
+                                       <span className="text-xs font-bold text-body uppercase tracking-wider">{t("Managed Players ({n})", { n: instanceUsers.length })}</span>
                                     </div>
 
                                     {isUsersLoading ? (
                                        <div className="flex flex-col items-center justify-center py-12 gap-3">
                                           <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
-                                          <span className="text-xs text-faint">Loading user lists...</span>
+                                          <span className="text-xs text-faint">{t("Loading user lists...")}</span>
                                        </div>
                                     ) : instanceUsers.length === 0 ? (
                                        <div className="flex flex-col items-center justify-center py-12 text-faint text-sm gap-2">
                                           <Users className="w-8 h-8 opacity-20" />
-                                          <span className="italic">No players configured on this server.</span>
+                                          <span className="italic">{t("No players configured on this server.")}</span>
                                        </div>
                                     ) : (
                                        <div className="overflow-x-auto">
                                           <table className="w-full text-left border-collapse text-xs">
                                              <thead>
                                                 <tr className="border-b border-line-soft text-[11px] font-bold text-faint uppercase tracking-wider">
-                                                   <th className="px-5 py-3.5">Player</th>
-                                                   <th className="px-5 py-3.5">Account Status</th>
-                                                   <th className="px-5 py-3.5">{editingBedrock ? "Allowlist" : "Whitelist"}</th>
-                                                   <th className="px-5 py-3.5">{editingBedrock ? "Permission" : "Operator (OP) Level"}</th>
-                                                   <th className="px-5 py-3.5 text-right">Actions</th>
+                                                   <th className="px-5 py-3.5">{t("Player")}</th>
+                                                   <th className="px-5 py-3.5">{t("Account Status")}</th>
+                                                   <th className="px-5 py-3.5">{editingBedrock ? t("Allowlist") : t("Whitelist")}</th>
+                                                   <th className="px-5 py-3.5">{editingBedrock ? t("Permission") : t("Operator (OP) Level")}</th>
+                                                   <th className="px-5 py-3.5 text-right">{t("Actions")}</th>
                                                 </tr>
                                              </thead>
                                              <tbody className="divide-y divide-line-soft">
@@ -6561,7 +6563,7 @@ export default function App() {
                                                                <BannedBadge banned={banList.isBanned(user.name)} />
                                                             </span>
                                                             {editingBedrock
-                                                               ? user.xuid && <span className="text-[11px] font-mono text-faint">XUID {user.xuid}</span>
+                                                               ? user.xuid && <span className="text-[11px] font-mono text-faint">{t("XUID {xuid}", { xuid: user.xuid })}</span>
                                                                : user.uuid && <span className="text-[11px] font-mono text-faint">{user.uuid}</span>}
                                                          </div>
                                                       </td>
@@ -6575,9 +6577,9 @@ export default function App() {
                                                                   ? 'bg-ok/10 border-ok/40 text-ok hover:bg-ok/20'
                                                                   : 'bg-danger/10 border-danger/40 text-danger hover:bg-danger/20'
                                                                }`}
-                                                            title={user.active !== false ? "Click to deactivate player access" : "Click to activate player access"}
+                                                            title={user.active !== false ? t("Click to deactivate player access") : t("Click to activate player access")}
                                                          >
-                                                            {user.active !== false ? 'ACTIVE' : 'DEACTIVATED'}
+                                                            {user.active !== false ? t("ACTIVE") : t("DEACTIVATED")}
                                                          </button>
                                                       </td>
                                                       <td className="px-5 py-3">
@@ -6590,17 +6592,17 @@ export default function App() {
                                                                   ? 'bg-warn/10 border-warn/50 text-warn hover:bg-warn/20'
                                                                   : 'bg-control border-line-strong text-faint hover:bg-hover-strong hover:text-soft'
                                                                }`}
-                                                            title={editingBedrock ? "Toggle whether the player is on the allowlist" : "Toggle player whitelist eligibility"}
+                                                            title={editingBedrock ? t("Toggle whether the player is on the allowlist") : t("Toggle player whitelist eligibility")}
                                                          >
                                                             {editingBedrock
-                                                               ? (user.whitelisted ? 'ALLOWLISTED' : 'NOT ALLOWLISTED')
-                                                               : (user.whitelisted ? 'WHITELISTED' : 'NOT WHITELISTED')}
+                                                               ? (user.whitelisted ? t("ALLOWLISTED") : t("NOT ALLOWLISTED"))
+                                                               : (user.whitelisted ? t("WHITELISTED") : t("NOT WHITELISTED"))}
                                                          </button>
                                                       </td>
                                                       <td className="px-5 py-3">
                                                          <select
                                                             value={user.is_op ? (editingBedrock ? 4 : user.level) : 0}
-                                                            aria-label={`Permission for ${user.name}`}
+                                                            aria-label={t("Permission for {name}", { name: user.name })}
                                                             onChange={(e) => {
                                                                const val = parseInt(e.target.value);
                                                                setInstanceUsers(prev => prev.map((u, i) => i === idx ? {
@@ -6613,14 +6615,14 @@ export default function App() {
                                                          >
                                                             {editingBedrock ? (<>
                                                                {/* Bedrock has no operator levels */}
-                                                               <option value={0}>Member</option>
-                                                               <option value={4}>Operator</option>
+                                                               <option value={0}>{t("Member")}</option>
+                                                               <option value={4}>{t("Operator")}</option>
                                                             </>) : (<>
-                                                               <option value={0}>Standard Player (No OP)</option>
-                                                               <option value={1}>Level 1: Bypass Spawn Protection</option>
-                                                               <option value={2}>Level 2: Cheat Commands / Command Blocks</option>
-                                                               <option value={3}>Level 3: Kick, Ban, Promote</option>
-                                                               <option value={4}>Level 4: Full Operator</option>
+                                                               <option value={0}>{t("Standard Player (No OP)")}</option>
+                                                               <option value={1}>{t("Level 1: Bypass Spawn Protection")}</option>
+                                                               <option value={2}>{t("Level 2: Cheat Commands / Command Blocks")}</option>
+                                                               <option value={3}>{t("Level 3: Kick, Ban, Promote")}</option>
+                                                               <option value={4}>{t("Level 4: Full Operator")}</option>
                                                             </>)}
                                                          </select>
                                                       </td>
@@ -6649,7 +6651,7 @@ export default function App() {
                                                                setInstanceUsers(prev => prev.filter((_, i) => i !== idx));
                                                             }}
                                                             className="p-1.5 bg-danger/10 hover:bg-danger/20 text-danger rounded border border-danger/20 transition-all"
-                                                            title="Remove player"
+                                                            title={t("Remove player")}
                                                          >
                                                             <Trash2 className="w-3.5 h-3.5" />
                                                          </button>
@@ -6665,8 +6667,8 @@ export default function App() {
 
                                  {editingBedrock && (
                                     <div role="note" className="flex flex-col gap-1.5 p-3.5 bg-surface border border-line rounded-xl text-xs text-muted">
-                                       <span>{BEDROCK_OPS_NOTE}</span>
-                                       <span>{BEDROCK_NO_BAN_NOTE}</span>
+                                       <span>{t(BEDROCK_OPS_NOTE)}</span>
+                                       <span>{t(BEDROCK_NO_BAN_NOTE)}</span>
                                     </div>
                                  )}
 
@@ -6690,7 +6692,7 @@ export default function App() {
                                        onClick={() => fetchInstanceUsers(selectedInstance?.id || "")}
                                        className="px-5 py-2.5 rounded-lg text-muted hover:bg-hover hover:text-strong font-bold transition-all text-xs"
                                     >
-                                       Discard Changes
+                                       {t("Discard Changes")}
                                     </button>
                                     <button
                                        type="button"
@@ -6699,7 +6701,7 @@ export default function App() {
                                        className="px-6 disabled:opacity-50 disabled:cursor-not-allowed py-2.5 bg-accent hover:bg-accent-hover text-on-solid rounded-lg font-bold text-xs shadow-md shadow-accent-line/15 transition-all flex items-center gap-2"
                                     >
                                        {isUsersSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                                       Save User Configuration
+                                       {t("Save User Configuration")}
                                     </button>
                                  </div>
 
@@ -6712,18 +6714,18 @@ export default function App() {
                               <div className="flex flex-col gap-6">
                                  <div>
                                     <h3 className="text-xl font-bold mb-2 flex items-center gap-2">
-                                       <Database className="text-accent-text" /> Minecraft Version
+                                       <Database className="text-accent-text" /> {t("Minecraft Version")}
                                     </h3>
                                     <p className="text-muted text-sm mb-6">
                                        {editingBedrock
-                                          ? "Choose which Bedrock Dedicated Server release to run, or type an exact version like 1.21.50.07 to pin it."
-                                          : editingPumpkin ? "Choose which Pumpkin release to run. Each one is for one Minecraft version."
-                                          : "Select the base version of Minecraft for this instance. This will pull the appropriate server JAR."}
+                                          ? t("Choose which Bedrock Dedicated Server release to run, or type an exact version like 1.21.50.07 to pin it.")
+                                          : editingPumpkin ? t("Choose which Pumpkin release to run. Each one is for one Minecraft version.")
+                                          : t("Select the base version of Minecraft for this instance. This will pull the appropriate server JAR.")}
                                     </p>
                                  </div>
 
                                  <div className="space-y-4">
-                                    <label className="block text-sm font-medium text-soft">Current Version</label>
+                                    <label className="block text-sm font-medium text-soft">{t("Current Version")}</label>
                                     <div className="flex gap-2">
                                        <input
                                           type="text"
@@ -6733,7 +6735,7 @@ export default function App() {
                                              ...prev,
                                              environment: { ...prev.environment, VERSION: e.target.value }
                                           }))}
-                                          placeholder="latest"
+                                          placeholder={t("latest")}
                                        />
                                     </div>
 
@@ -6753,14 +6755,14 @@ export default function App() {
                                     ) : (<>
                                     <div className="bg-surface border border-line rounded-lg overflow-hidden h-72 flex flex-col">
                                        <div className="p-3 bg-raised border-b border-line flex justify-between items-center">
-                                          <span className="text-xs font-bold text-muted uppercase tracking-widest">Available Versions</span>
-                                          <div className="text-[11px] bg-ok/10 text-ok px-2 py-0.5 rounded border border-ok/20">Official Manifest</div>
+                                          <span className="text-xs font-bold text-muted uppercase tracking-widest">{t("Available Versions")}</span>
+                                          <div className="text-[11px] bg-ok/10 text-ok px-2 py-0.5 rounded border border-ok/20">{t("Official Manifest")}</div>
                                        </div>
-                                       <Choices label="Minecraft version" className="overflow-auto flex-1">
+                                       <Choices label={t("Minecraft version")} className="overflow-auto flex-1">
                                           {mcVersions.length === 0 && versionsError && !isVersionsLoading ? (
                                              <VersionsError message={versionsError} retry={fetchMcVersions} />
                                           ) : mcVersions.length === 0 ? (
-                                             <div className="p-4 md:p-8 text-center text-faint italic">Loading versions...</div>
+                                             <div className="p-4 md:p-8 text-center text-faint italic">{t("Loading versions...")}</div>
                                           ) : (
                                              mcVersions.slice(0, 50).map((v: any) => (
                                                 <div
@@ -6770,14 +6772,14 @@ export default function App() {
                                                 >
                                                    <span className="font-mono text-sm">{v.id}</span>
                                                    <span className={`text-[11px] px-2 py-0.5 rounded uppercase font-bold ${v.type === 'release' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-                                                      {v.type}
+                                                      {versionType(v.type)}
                                                    </span>
                                                 </div>
                                              ))
                                           )}
                                        </Choices>
                                     </div>
-                                    <p className="text-xs text-faint mt-2">Showing the 50 most recent versions from Mojang manifest.</p>
+                                    <p className="text-xs text-faint mt-2">{t("Showing the 50 most recent versions from Mojang manifest.")}</p>
                                     </>)}
                                  </div>
                               </div>
@@ -6789,25 +6791,25 @@ export default function App() {
                               <div className="flex flex-col gap-6 text-soft">
                                  <div>
                                     <h3 className="text-xl font-bold mb-2 flex items-center gap-2">
-                                       <Cpu className="text-accent-text" /> Mod Loader
+                                       <Cpu className="text-accent-text" /> {t("Mod Loader")}
                                     </h3>
-                                    <p className="text-muted text-sm">Choose what runs this server: a mod loader, or a server for plugins. Vanilla has neither.</p>
+                                    <p className="text-muted text-sm">{t("Choose what runs this server: a mod loader, or a server for plugins. Vanilla has neither.")}</p>
                                  </div>
 
-                                 <Choices label="Mod loader" className="grid grid-cols-2 gap-4">
+                                 <Choices label={t("Mod loader")} className="grid grid-cols-2 gap-4">
                                     {[
-                                       { id: "VANILLA", name: "Vanilla", icon: Gamepad2, desc: "Standard Minecraft experience" },
-                                       { id: "FABRIC", name: "Fabric", icon: Cpu, desc: "Lightweight and modular" },
-                                       { id: "FORGE", name: "Forge", icon: Settings, desc: "Traditional and powerful" },
-                                       { id: "QUILT", name: "Quilt", icon: RefreshCw, desc: "The open community loader" },
-                                       { id: "NEOFORGE", name: "NeoForge", icon: Layers, desc: "Modern community fork" },
-                                       { id: "PAPER", name: "Paper", icon: FileText, desc: "Fast server for Spigot/Bukkit plugins" },
-                                       { id: "PURPUR", name: "Purpur", icon: Box, desc: "Paper fork with extra gameplay options" },
-                                       { id: "SPIGOT", name: "Spigot", icon: Settings, desc: "The original plugin server, built at its first start" },
-                                       { id: "FOLIA", name: "Folia", icon: Cpu, desc: "Multithreaded Paper fork for big servers" },
-                                       { id: "MOHIST", name: "Mohist", icon: Layers, desc: "Forge mods and plugins together" },
-                                       { id: "YOUER", name: "Youer", icon: Layers, desc: "NeoForge mods and plugins together" },
-                                       { id: "KETTING", name: "Ketting", icon: Layers, desc: "Forge mods and plugins together, for 1.20.1 to 1.20.4" }
+                                       { id: "VANILLA", name: "Vanilla", icon: Gamepad2, desc: t("Standard Minecraft experience") },
+                                       { id: "FABRIC", name: "Fabric", icon: Cpu, desc: t("Lightweight and modular") },
+                                       { id: "FORGE", name: "Forge", icon: Settings, desc: t("Traditional and powerful") },
+                                       { id: "QUILT", name: "Quilt", icon: RefreshCw, desc: t("The open community loader") },
+                                       { id: "NEOFORGE", name: "NeoForge", icon: Layers, desc: t("Modern community fork") },
+                                       { id: "PAPER", name: "Paper", icon: FileText, desc: t("Fast server for Spigot/Bukkit plugins") },
+                                       { id: "PURPUR", name: "Purpur", icon: Box, desc: t("Paper fork with extra gameplay options") },
+                                       { id: "SPIGOT", name: "Spigot", icon: Settings, desc: t("The original plugin server, built at its first start") },
+                                       { id: "FOLIA", name: "Folia", icon: Cpu, desc: t("Multithreaded Paper fork for big servers") },
+                                       { id: "MOHIST", name: "Mohist", icon: Layers, desc: t("Forge mods and plugins together") },
+                                       { id: "YOUER", name: "Youer", icon: Layers, desc: t("NeoForge mods and plugins together") },
+                                       { id: "KETTING", name: "Ketting", icon: Layers, desc: t("Forge mods and plugins together, for 1.20.1 to 1.20.4") }
                                     ].map((l) => (
                                        <div
                                           key={l.id}
@@ -6837,15 +6839,15 @@ export default function App() {
                                     <>
                                        <div className="bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn">
                                           <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-                                          <p>Warning: Changing the loader or its version can stop your mods or plugins from working. Check first that they support the new one.</p>
+                                          <p>{t("Warning: Changing the loader or its version can stop your mods or plugins from working. Check first that they support the new one.")}</p>
                                        </div>
 
                                        {config.environment["TYPE"] === "FOLIA" && (
                                           <div role="note" className="bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn">
                                              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
                                              <p>
-                                                {FOLIA_WARNING}
-                                                {!isLoaderLoading && loaderVersions.length === 0 && ` Folia has no builds for Minecraft ${config.environment["VERSION"] || "latest"}; pick a version it supports (1.19.4 or newer).`}
+                                                {t(FOLIA_WARNING)}
+                                                {!isLoaderLoading && loaderVersions.length === 0 && ` ${t("Folia has no builds for Minecraft {version}; pick a version it supports (1.19.4 or newer).", { version: config.environment["VERSION"] || "latest" })}`}
                                              </p>
                                           </div>
                                        )}
@@ -6871,19 +6873,19 @@ export default function App() {
                                        ) : (
                                        <div className="bg-surface border border-line rounded-lg overflow-hidden h-60 flex flex-col">
                                           <div className="grid grid-cols-2 px-4 py-2.5 border-b border-line bg-raised text-[11px] font-bold text-muted uppercase tracking-widest">
-                                             <div>Loader Version</div>
-                                             <div className="text-right">Status</div>
+                                             <div>{t("Loader Version")}</div>
+                                             <div className="text-right">{t("Status")}</div>
                                           </div>
                                           <div className="flex-1 overflow-auto relative">
                                              {isLoaderLoading ? (
                                                 <div className="absolute inset-0 flex items-center justify-center bg-sunken/50">
                                                    <div className="flex flex-col items-center gap-3">
                                                       <RefreshCw className="w-5 h-5 text-accent-text animate-spin" />
-                                                      <span className="text-[11px] text-faint">Scanning versions...</span>
+                                                      <span className="text-[11px] text-faint">{t("Scanning versions...")}</span>
                                                    </div>
                                                 </div>
                                              ) : (
-                                                <Choices label="Loader version" className="divide-y divide-line-soft">
+                                                <Choices label={t("Loader version")} className="divide-y divide-line-soft">
                                                    <div
                                                       {...choice(["", "latest"].includes((config.environment[loaderVersionKey(config.environment["TYPE"])] || "").toLowerCase()), () => setConfig(prev => {
                                                          const environment = { ...prev.environment };
@@ -6892,8 +6894,8 @@ export default function App() {
                                                       }))}
                                                       className={`grid grid-cols-2 px-4 py-2 text-sm cursor-pointer transition-all ${(!config.environment[loaderVersionKey(config.environment["TYPE"])] || config.environment[loaderVersionKey(config.environment["TYPE"])] === 'latest') ? 'bg-accent-line/20 text-accent-text border-l-2 border-l-accent-line' : 'text-muted hover:bg-hover-soft'}`}
                                                    >
-                                                      <div className="font-bold italic">Latest Recommended</div>
-                                                      <div className="text-right text-[11px]">AUTO</div>
+                                                      <div className="font-bold italic">{t("Latest Recommended")}</div>
+                                                      <div className="text-right text-[11px]">{t("AUTO")}</div>
                                                    </div>
                                                    {loaderVersions.filter(lv => lv.id !== "latest").map((lv) => (
                                                       <div
@@ -6907,7 +6909,7 @@ export default function App() {
                                                          <div>{lv.id}</div>
                                                          <div className="text-right">
                                                             <span className={`text-[11px] px-1.5 py-0.5 rounded ${lv.stable ? 'bg-ok/10 text-ok border border-ok/20' : 'bg-warn/10 text-warn border border-warn/20'}`}>
-                                                               {lv.stable ? 'STABLE' : 'UNSTABLE'}
+                                                               {lv.stable ? t("STABLE") : t("UNSTABLE")}
                                                             </span>
                                                          </div>
                                                       </div>
@@ -6929,16 +6931,15 @@ export default function App() {
                                  <div>
                                     <div className="flex items-center gap-3 mb-2">
                                        <Settings className="w-8 h-8 text-accent-text" />
-                                       <h3 className="text-2xl font-bold text-strong">Server Settings</h3>
+                                       <h3 className="text-2xl font-bold text-strong">{t("Server Settings")}</h3>
                                     </div>
                                     <p className="text-faint text-sm">
-                                       Common <span className="font-mono text-muted">{editingPumpkin ? "pumpkin.toml" : "server.properties"}</span> settings. Isopod keeps them in the server's
-                                       environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.
+                                       {rich("Common <0>{file}</0> settings. Isopod keeps them in the server's environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.", [<span className="font-mono text-muted" />], { file: editingPumpkin ? "pumpkin.toml" : "server.properties" })}
                                     </p>
                                     <p className="text-warn text-sm font-medium mt-2" role="note">
                                        {selectedStatus?.is_running
-                                          ? "The server is running. Saving restarts it to apply these settings."
-                                          : "Click Save to keep your changes. They apply the next time the server starts."}
+                                          ? t("The server is running. Saving restarts it to apply these settings.")
+                                          : t("Click Save to keep your changes. They apply the next time the server starts.")}
                                     </p>
                                  </div>
                                  {instanceProperties?.id === selectedId ? (
@@ -6959,7 +6960,7 @@ export default function App() {
                                        onChange={(env, value) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, [env]: value } }))}
                                     />
                                  ) : (
-                                    <div className="flex items-center gap-2 text-sm text-faint"><RefreshCw className="w-4 h-4 animate-spin" /> Loading settings…</div>
+                                    <div className="flex items-center gap-2 text-sm text-faint"><RefreshCw className="w-4 h-4 animate-spin" /> {t("Loading settings…")}</div>
                                  )}
                               </div>
                            </div>
@@ -7025,15 +7026,14 @@ export default function App() {
                                  <div>
                                     <div className="flex items-center gap-3 mb-2">
                                        <Sprout className="w-8 h-8 text-accent-text" />
-                                       <h3 className="text-2xl font-bold text-strong">World Settings</h3>
+                                       <h3 className="text-2xl font-bold text-strong">{t("World Settings")}</h3>
                                     </div>
-                                    <p className="text-faint text-sm">Configure your world generation and core gameplay settings.
-                                       <span className="text-warn ml-1 font-medium">Note: Most changes require a server restart.</span></p>
+                                    <p className="text-faint text-sm">{rich("Configure your world generation and core gameplay settings.<0>Note: Most changes require a server restart.</0>", [<span className="text-warn ml-1 font-medium" />])}</p>
                                  </div>
 
                                  <div className="grid grid-cols-1 gap-8">
                                     <div className="space-y-3">
-                                       <label htmlFor="world-name" className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">World Name</label>
+                                       <label htmlFor="world-name" className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("World Name")}</label>
                                        <input
                                           id="world-name"
                                           type="text"
@@ -7043,13 +7043,13 @@ export default function App() {
                                              if (!environment[worldEnv.name]) delete environment[worldEnv.name];
                                              return { ...prev, environment };
                                           })}
-                                          placeholder="Same world as now"
+                                          placeholder={t("Same world as now")}
                                           className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all hover:border-line-strong"
                                        />
-                                       <p className="text-[11px] text-faint pl-1 italic">The world the server uses from its next start. If there's none with this name, the server makes a new one. The others stay. Leave it empty to keep the current world.</p>
+                                       <p className="text-[11px] text-faint pl-1 italic">{t("The world the server uses from its next start. If there's none with this name, the server makes a new one. The others stay. Leave it empty to keep the current world.")}</p>
                                     </div>
                                     <div className="space-y-3">
-                                       <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">World Seed</label>
+                                       <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("World Seed")}</label>
                                        <div className="relative group">
                                           <input
                                              type="text"
@@ -7058,17 +7058,17 @@ export default function App() {
                                                 ...prev,
                                                 environment: { ...prev.environment, [worldEnv.seed]: e.target.value }
                                              }))}
-                                             placeholder="Random Seed"
+                                             placeholder={t("Random Seed")}
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm font-mono text-strong transition-all group-hover:border-line-strong"
                                           />
                                        </div>
-                                       <p className="text-[11px] text-faint pl-1 italic">Used for terrain generation. Changing this won't alter already generated terrain.</p>
+                                       <p className="text-[11px] text-faint pl-1 italic">{t("Used for terrain generation. Changing this won't alter already generated terrain.")}</p>
                                     </div>
 
                                     <div className="grid sm:grid-cols-2 gap-8">
                                        {!editingPumpkin && <div className="space-y-3">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
-                                          <select aria-label="Level Type"
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Level Type")}</label>
+                                          <select aria-label={t("Level Type")}
                                              value={config.environment["LEVEL_TYPE"] || "DEFAULT"}
                                              onChange={(e) => setConfig(prev => ({
                                                 ...prev,
@@ -7077,21 +7077,21 @@ export default function App() {
                                              className="w-full bg-sunken border border-line p-4 rounded-xl focus:outline-none focus:border-accent-line text-sm text-soft appearance-none transition-all hover:border-line-strong"
                                           >
                                              {editingBedrock ? (
-                                                BEDROCK_LEVEL_TYPES.map(t => <option key={t.id} value={t.id}>{t.name}</option>)
+                                                BEDROCK_LEVEL_TYPES.map(type => <option key={type.id} value={type.id}>{t(type.name)}</option>)
                                              ) : (
                                                 <>
-                                                   <option value="DEFAULT">Default</option>
-                                                   <option value="FLAT">Flat</option>
-                                                   <option value="LARGEBIOMES">Large Biomes</option>
-                                                   <option value="AMPLIFIED">Amplified</option>
-                                                   <option value="BUFFET">Buffet</option>
+                                                   <option value="DEFAULT">{t("Default")}</option>
+                                                   <option value="FLAT">{t("Flat")}</option>
+                                                   <option value="LARGEBIOMES">{t("Large Biomes")}</option>
+                                                   <option value="AMPLIFIED">{t("Amplified")}</option>
+                                                   <option value="BUFFET">{t("Buffet")}</option>
                                                 </>
                                              )}
                                           </select>
                                        </div>}
                                        {!editingBedrock && !editingPumpkin && (
                                        <div className="space-y-3">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Structures")}</label>
                                           <button
                                              onClick={() => setConfig(prev => ({
                                                 ...prev,
@@ -7099,7 +7099,7 @@ export default function App() {
                                              }))}
                                              className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all ${config.environment["GENERATE_STRUCTURES"] !== "false" ? 'bg-ok/5 border-ok/20 text-ok' : 'bg-danger/5 border-danger/20 text-danger'}`}
                                           >
-                                             <span className="text-sm font-bold uppercase tracking-wider">{config.environment["GENERATE_STRUCTURES"] !== "false" ? 'Enabled' : 'Disabled'}</span>
+                                             <span className="text-sm font-bold uppercase tracking-wider">{config.environment["GENERATE_STRUCTURES"] !== "false" ? t("Enabled") : t("Disabled")}</span>
                                              {config.environment["GENERATE_STRUCTURES"] !== "false" ? <Check className="w-5 h-5" /> : <X className="w-5 h-5" />}
                                           </button>
                                        </div>
@@ -7112,9 +7112,10 @@ export default function App() {
                                        <AlertCircle className="w-6 h-6" />
                                     </div>
                                     <div className="space-y-2">
-                                       <h4 className="font-bold text-body">World Management Info</h4>
+                                       <h4 className="font-bold text-body">{t("World Management Info")}</h4>
                                        <p className="text-xs text-faint leading-relaxed">
-                                          {editingPumpkin ? "The seed only counts when a world is made. To get a new world with this one," : "Seed, Level Type and Structures only count when a world is made. To get a new world with these settings,"} enter a World Name that isn't used yet, save, and restart the server.
+                                          {editingPumpkin ? t("The seed only counts when a world is made. To get a new world with this one, enter a World Name that isn't used yet, save, and restart the server.")
+                                             : t("Seed, Level Type and Structures only count when a world is made. To get a new world with these settings, enter a World Name that isn't used yet, save, and restart the server.")}
                                        </p>
                                     </div>
                                  </div>
@@ -7159,18 +7160,18 @@ export default function App() {
                                     {/* Top Header */}
                                     <div className="px-5 py-3 border-b border-line-soft bg-surface flex items-center justify-between">
                                        <h3 className="text-base font-bold text-strong flex items-center gap-2">
-                                          {modText`Mods`} ({installedModCount} installed{pendingModCount > 0 ? `, ${pendingModCount} pending` : ""})
+                                          {pendingModCount > 0 ? modText("Mods ({count} installed, {pending} pending)", { count: installedModCount, pending: pendingModCount }) : modText("Mods ({count} installed)", { count: installedModCount })}
                                           {isInstanceModsLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" />}
-                                          <span className="text-[11px] font-normal text-faint">Changes here apply right away; no need to Save.</span>
+                                          <span className="text-[11px] font-normal text-faint">{t("Changes here apply right away; no need to Save.")}</span>
                                        </h3>
                                        {selectedMods.length > 1 && (
                                           <div className="flex items-center gap-2 text-xs" data-testid="mod-selection-count">
-                                             <span className="font-semibold text-accent-text">{modText`${selectedMods.length} mods selected`}</span>
+                                             <span className="font-semibold text-accent-text">{modText("{count} mods selected", { count: selectedMods.length })}</span>
                                              <button
                                                 onClick={clearModSelection}
                                                 className="text-faint hover:text-strong transition-colors"
                                              >
-                                                Clear
+                                                {t("Clear")}
                                              </button>
                                           </div>
                                        )}
@@ -7192,11 +7193,11 @@ export default function App() {
                                              <table className="w-full text-left border-collapse table-fixed">
                                                 <thead>
                                                    <tr className="bg-surface border-b border-line text-[11px] font-bold text-muted sticky top-0 z-10 select-none">
-                                                      <th className="px-2 py-2 w-16 text-center">Enable</th>
-                                                      <th className="px-2 py-2 w-14 text-center phone:hidden">Image</th>
-                                                      <th className="px-3 py-2">Name</th>
-                                                      <th className="px-3 py-2 w-28">Version</th>
-                                                      <th className="px-3 py-2 w-36 phone:hidden">Last Modified</th>
+                                                      <th className="px-2 py-2 w-16 text-center">{t("Enable")}</th>
+                                                      <th className="px-2 py-2 w-14 text-center phone:hidden">{t("Image")}</th>
+                                                      <th className="px-3 py-2">{t("Name")}</th>
+                                                      <th className="px-3 py-2 w-28">{t("Version")}</th>
+                                                      <th className="px-3 py-2 w-36 phone:hidden">{t("Last Modified")}</th>
                                                    </tr>
                                                 </thead>
                                                 <tbody className="divide-y divide-line-soft">
@@ -7204,8 +7205,8 @@ export default function App() {
                                                       <tr>
                                                          <td colSpan={5} className="py-16 text-center text-faint italic text-xs">
                                                             {instanceMods.length === 0
-                                                               ? modText`No mods installed. Click "Download Mods" or "Add File" to install mods.`
-                                                               : modText`No mods match your search filter.`}
+                                                               ? modText("No mods installed. Click \"Download Mods\" or \"Add File\" to install mods.")
+                                                               : modText("No mods match your search filter.")}
                                                          </td>
                                                       </tr>
                                                    ) : (
@@ -7256,7 +7257,7 @@ export default function App() {
                                                                   <input
                                                                      type="checkbox"
                                                                      checked={mod.enabled}
-                                                                           aria-label={`Enable ${displayName}`}
+                                                                           aria-label={t("Enable {displayName}", { displayName })}
                                                                      onChange={(e) => toggleMods([mod], e.target.checked)}
                                                                      className="rounded border-line-strong bg-inset accent-accent-line w-4 h-4 cursor-pointer"
                                                                   />
@@ -7282,7 +7283,7 @@ export default function App() {
                                                                      </button>
                                                                      {mod.source === "pending" && (
                                                                         <span className="text-[11px] font-bold text-warn bg-warn/10 px-1.5 py-0.5 rounded border border-warn/20 whitespace-nowrap">
-                                                                           Pending
+                                                                           {t("Pending")}
                                                                         </span>
                                                                      )}
                                                                      <button
@@ -7293,9 +7294,9 @@ export default function App() {
                                                                            openModMenu(mod, left, bottom);
                                                                         }}
                                                                         onDoubleClick={(e) => e.stopPropagation()}
-                                                                        aria-label={`Actions for ${displayName}`}
+                                                                        aria-label={t("Actions for {displayName}", { displayName })}
                                                                         aria-haspopup="menu"
-                                                                        title="More actions"
+                                                                        title={t("More actions")}
                                                                         className="ml-auto shrink-0 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
                                                                      >
                                                                         <MoreVertical className="w-3.5 h-3.5" />
@@ -7312,7 +7313,7 @@ export default function App() {
                                                                         onClick={(e) => { e.stopPropagation(); setModUpdatesOpen(true); }}
                                                                         onDoubleClick={(e) => e.stopPropagation()}
                                                                         title={`${update.current} → ${update.latest}`}
-                                                                        aria-label={`Update ${displayName} from ${update.current} to ${update.latest}`}
+                                                                        aria-label={t("Update {displayName} from {current} to {latest}", { displayName, current: update.current, latest: update.latest })}
                                                                         className="block max-w-full truncate font-bold text-ok hover:underline"
                                                                      >
                                                                         → {update.latest}
@@ -7324,7 +7325,7 @@ export default function App() {
                                                                <td className="px-3 py-2 phone:hidden font-mono text-[11px] text-muted whitespace-nowrap">
                                                                   {mod.source === "pending" ? (
                                                                      <span className="text-warn font-semibold bg-warn/10 px-1.5 py-0.5 rounded border border-warn/20 text-[11px]">
-                                                                        Installing...
+                                                                        {t("Installing...")}
                                                                      </span>
                                                                   ) : (
                                                                      mod.modified_str || "-"
@@ -7340,9 +7341,9 @@ export default function App() {
 
                                           {/* Bottom Search Bar */}
                                           <div className="px-3 py-2 border-t border-line-soft bg-surface flex items-center gap-2">
-                                             <span className="text-xs font-semibold text-muted">Search</span>
+                                             <span className="text-xs font-semibold text-muted">{t("Search")}</span>
                                              <div className="relative flex-1 max-w-sm">
-                                                <input aria-label={modText`Search installed mods`}
+                                                <input aria-label={modText("Search installed mods")}
                                                    type="text"
                                                    value={modFilterQuery}
                                                    onChange={(e) => setModFilterQuery(e.target.value)}
@@ -7351,7 +7352,7 @@ export default function App() {
                                                 />
                                                 {modFilterQuery && (
                                                    <button
-                                                      aria-label="Clear filter"
+                                                      aria-label={t("Clear filter")}
                                                       onClick={() => setModFilterQuery("")}
                                                       className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-strong text-xs font-bold"
                                                    >
@@ -7368,7 +7369,7 @@ export default function App() {
                                              onClick={() => setModListView("search")}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
-                                             {modText`Download Mods`}
+                                             {modText("Download Mods")}
                                           </button>
 
                                           <button
@@ -7376,7 +7377,7 @@ export default function App() {
                                              disabled={modUpdates.isChecking}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors flex items-center justify-between gap-2 disabled:cursor-wait"
                                           >
-                                             <span>{modUpdates.isChecking ? "Checking..." : modUpdates.job?.running ? `Updating (${modUpdates.job.done} of ${modUpdates.job.total})` : "Check for Updates"}</span>
+                                             <span>{modUpdates.isChecking ? t("Checking...") : modUpdates.job?.running ? t("Updating ({done} of {total})", { done: modUpdates.job.done, total: modUpdates.job.total }) : t("Check for Updates")}</span>
                                              {(isInstanceModsLoading || modUpdates.job?.running) && <RefreshCw className="w-3 h-3 animate-spin text-accent-text" />}
                                           </button>
 
@@ -7385,7 +7386,7 @@ export default function App() {
                                                 onClick={() => setModUpdatesOpen(true)}
                                                 className="w-full text-left px-3 py-1.5 rounded text-xs font-bold bg-ok/10 hover:bg-ok/20 text-ok border border-ok/30 transition-colors"
                                              >
-                                                {updatableCount === 1 ? "1 Update" : `${updatableCount} Updates`}
+                                                {tn(updatableCount, "{n} Update", "{n} Updates")}
                                              </button>
                                           )}
 
@@ -7393,14 +7394,14 @@ export default function App() {
                                              disabled
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium text-faint bg-surface border border-line-soft cursor-not-allowed"
                                           >
-                                             Change Version
+                                             {t("Change Version")}
                                           </button>
 
                                           <button
                                              onClick={() => modFileInputRef.current?.click()}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
-                                             Add File
+                                             {t("Add File")}
                                           </button>
 
                                           <div className="h-px bg-raised my-1" />
@@ -7413,7 +7414,7 @@ export default function App() {
                                                    : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
-                                             {selectedMods.length > 1 ? `Remove (${selectedMods.length})` : 'Remove'}
+                                             {selectedMods.length > 1 ? t("Remove ({n})", { n: selectedMods.length }) : t("Remove")}
                                           </button>
 
                                           <button
@@ -7424,7 +7425,7 @@ export default function App() {
                                                    : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
-                                             {selectedMods.length > 1 ? `Enable (${selectedDisabledMods.length})` : 'Enable'}
+                                             {selectedMods.length > 1 ? t("Enable ({n})", { n: selectedDisabledMods.length }) : t("Enable")}
                                           </button>
 
                                           <button
@@ -7435,7 +7436,7 @@ export default function App() {
                                                    : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
-                                             {selectedMods.length > 1 ? `Disable (${selectedEnabledMods.length})` : 'Disable'}
+                                             {selectedMods.length > 1 ? t("Disable ({n})", { n: selectedEnabledMods.length }) : t("Disable")}
                                           </button>
 
                                           <div className="h-px bg-raised my-1" />
@@ -7443,20 +7444,20 @@ export default function App() {
                                           <button
                                              disabled={!selectedModHomepage}
                                              onClick={() => openModHomepage(selectedModHomepage)}
-                                             title={selectedMod && !selectedModHomepage ? modText`No valid HTTP/HTTPS homepage URL for this mod` : undefined}
+                                             title={selectedMod && !selectedModHomepage ? modText("No valid HTTP/HTTPS homepage URL for this mod") : undefined}
                                              className={`w-full text-left px-3 py-1.5 rounded text-xs font-medium transition-colors ${selectedModHomepage
                                                    ? 'bg-raised hover:bg-hover text-body border border-line'
                                                    : 'text-faint bg-surface border border-line-soft cursor-not-allowed'
                                                 }`}
                                           >
-                                             View Homepage
+                                             {t("View Homepage")}
                                           </button>
 
                                           <button
                                              onClick={exportModsList}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
-                                             Export List
+                                             {t("Export List")}
                                           </button>
 
                                           <div className="h-px bg-raised my-1" />
@@ -7468,7 +7469,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
-                                             View Folder
+                                             {t("View Folder")}
                                           </button>
 
                                           <button
@@ -7478,7 +7479,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 rounded text-xs font-medium bg-raised hover:bg-hover text-body border border-line transition-colors"
                                           >
-                                             View Configs
+                                             {t("View Configs")}
                                           </button>
                                        </div>
                                     </div>
@@ -7491,13 +7492,13 @@ export default function App() {
                                           onClick={() => setModListView("list")}
                                           className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-hover text-soft hover:text-strong rounded border border-line transition-colors text-xs font-semibold"
                                        >
-                                          <ArrowLeft className="w-4 h-4" /> {modText`Back to Mods`}
+                                          <ArrowLeft className="w-4 h-4" /> {modText("Back to Mods")}
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
-                                          {modText`Mod Search`}
+                                          {modText("Mod Search")}
                                           {(isModSearching || searchableVersion === null) && <RefreshCw data-testid="mod-searching" className="w-4 h-4 animate-spin text-accent-text" />}
                                        </h3>
-                                       <div className="ml-auto flex rounded border border-line overflow-hidden" role="group" aria-label={modText`Mod source`}>
+                                       <div className="ml-auto flex rounded border border-line overflow-hidden" role="group" aria-label={modText("Mod source")}>
                                           {MOD_PROVIDERS.map(p => (
                                              <button
                                                 key={p.id}
@@ -7521,49 +7522,49 @@ export default function App() {
                                        <div className="flex items-center gap-3">
                                           <div className="flex-1 relative group">
                                              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-faint group-focus-within:text-accent-text transition-colors" />
-                                             <input aria-label={modText`Search mods`}
+                                             <input aria-label={modText("Search mods")}
                                                 type="text"
                                                 className="w-full bg-inset border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm transition-all"
-                                                placeholder={modText`Search for mods...`}
+                                                placeholder={modText("Search for mods...")}
                                                 value={modSearchQuery}
                                                 onChange={(e) => setModSearchQuery(e.target.value)}
                                                 onKeyDown={(e) => e.key === 'Enter' && handleModSearch()}
                                              />
                                           </div>
 
-                                          <select aria-label="Minecraft version"
+                                          <select aria-label={t("Minecraft version")}
                                              className="bg-inset border border-line px-3 py-2 rounded text-xs focus:outline-none focus:border-accent-line"
                                              value={modSearchVersion}
                                              onChange={(e) => setModSearchVersion(e.target.value)}
                                           >
-                                             <option value="">Any Version</option>
+                                             <option value="">{t("Any Version")}</option>
                                              {mcVersions.filter((v: any) => v.type === "release").slice(0, 150).map((v: any) => (
                                                 <option key={v.id} value={v.id}>{v.id}</option>
                                              ))}
                                           </select>
 
-                                          <select aria-label="Loader"
+                                          <select aria-label={t("Loader")}
                                              className="bg-inset border border-line px-3 py-2 rounded text-xs focus:outline-none focus:border-accent-line"
                                              value={modSearchLoader}
                                              onChange={(e) => setModSearchLoader(e.target.value)}
                                           >
-                                             <option value="">Any Loader</option>
+                                             <option value="">{t("Any Loader")}</option>
                                              {/* The server's own, when it isn't one of the mod loaders below */}
                                              {searchableLoader && !MOD_LOADER_FILTERS.includes(searchableLoader) && (
                                                 <option value={searchableLoader}>{searchableLoader[0] + searchableLoader.slice(1).toLowerCase()}</option>
                                              )}
-                                             <option value="VANILLA">Vanilla</option>
-                                             <option value="FABRIC">Fabric</option>
-                                             <option value="FORGE">Forge</option>
-                                             <option value="QUILT">Quilt</option>
-                                             <option value="NEOFORGE">NeoForge</option>
+                                             <option value="VANILLA">{t("Vanilla")}</option>
+                                             <option value="FABRIC">{t("Fabric")}</option>
+                                             <option value="FORGE">{t("Forge")}</option>
+                                             <option value="QUILT">{t("Quilt")}</option>
+                                             <option value="NEOFORGE">{t("NeoForge")}</option>
                                           </select>
 
                                           <button
                                              onClick={handleModSearch}
                                              className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
                                           >
-                                             Search
+                                             {t("Search")}
                                           </button>
                                        </div>
                                     </div>
@@ -7573,14 +7574,14 @@ export default function App() {
                                           {modSearchResults.length === 0 ? (
                                              <div className="flex flex-col items-center justify-center p-12 text-faint">
                                                 <Search className="w-12 h-12 mb-3" />
-                                                <p className="text-sm font-medium text-center">{modSearchFailed ? "The search failed. Click Search to try again." : modSearchQuery ? modText`No mods found matching your query and filters.` : searchableVersion === null ? "Finding out which version this server runs..." : "Search for something above!"}</p>
+                                                <p className="text-sm font-medium text-center">{modSearchFailed ? t("The search failed. Click Search to try again.") : modSearchQuery ? modText("No mods found matching your query and filters.") : searchableVersion === null ? t("Finding out which version this server runs...") : t("Search for something above!")}</p>
                                              </div>
                                           ) : (
                                              modSearchResults.map((res) => {
                                                 const envKey = MOD_ENV_KEYS[modSearchProvider].enabled;
                                                 const currentList: string = config.environment[envKey] || "";
                                                 const isAdded = currentList.split(',').map(s => envModId(s.trim()).toLowerCase()).includes(res.id.toLowerCase()) || instanceMods.some(m => m.id.toLowerCase() === res.id.toLowerCase());
-                                                const blockedReason = res.downloadable === false ? modText`The author only allows downloads through the CurseForge app, so Isopod can't install this mod.` : undefined;
+                                                const blockedReason = res.downloadable === false ? modText("The author only allows downloads through the CurseForge app, so Isopod can't install this mod.") : undefined;
 
                                                 return (
                                                    <div key={res.id} className="flex gap-4 p-3 rounded-lg border border-line bg-surface hover:bg-hover-soft transition-colors group">
@@ -7595,7 +7596,7 @@ export default function App() {
                                                          <p className="text-[11px] text-muted line-clamp-2 leading-relaxed mb-2">{res.summary}</p>
                                                          <div className="flex items-center justify-between">
                                                             <div className="flex flex-col gap-1">
-                                                               <span className="text-[11px] text-faint font-mono">By {res.author} • {res.downloads.toLocaleString()} downloads</span>
+                                                               <span className="text-[11px] text-faint font-mono">{rich("By <0/> • <1/> downloads", [res.author, res.downloads.toLocaleString(locale())])}</span>
                                                                {/* Conflict/Warning display */}
                                                                {(() => {
                                                                   const instanceLoader = getInstanceModLoader(config.environment);
@@ -7604,21 +7605,21 @@ export default function App() {
                                                                   const hasForge = modCats.includes("forge") || modCats.includes("neoforge");
 
                                                                   if (instanceLoader === "FABRIC" && hasForge && !hasFabric) {
-                                                                     return <div className="text-[11px] text-danger font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Potential Forge-only mod</div>;
+                                                                     return <div className="text-[11px] text-danger font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> {t("Potential Forge-only mod")}</div>;
                                                                   }
                                                                   if ((instanceLoader === "FORGE" || instanceLoader === "NEOFORGE") && hasFabric && !hasForge) {
-                                                                     return <div className="text-[11px] text-danger font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Potential Fabric-only mod</div>;
+                                                                     return <div className="text-[11px] text-danger font-bold flex items-center gap-1"><AlertCircle className="w-3 h-3" /> {t("Potential Fabric-only mod")}</div>;
                                                                   }
                                                                   return null;
                                                                })()}
                                                             </div>
                                                             {isAdded ? (
                                                                <div className="flex items-center gap-1 text-ok text-[11px] font-bold bg-ok/10 px-2 py-0.5 rounded border border-ok/20">
-                                                                  <Check className="w-3 h-3" /> Added
+                                                                  <Check className="w-3 h-3" /> {t("Added")}
                                                                </div>
                                                             ) : blockedReason ? (
                                                                <div title={blockedReason} className="flex items-center gap-1 text-faint text-[11px] font-bold bg-raised px-2 py-0.5 rounded border border-line">
-                                                                  <AlertCircle className="w-3 h-3" /> CurseForge app only
+                                                                  <AlertCircle className="w-3 h-3" /> {t("CurseForge app only")}
                                                                </div>
                                                             ) : (
                                                                <div className="flex gap-2">
@@ -7626,14 +7627,14 @@ export default function App() {
                                                                      onClick={() => handleAddMod(res, modSearchProvider)}
                                                                      className="flex items-center gap-1.5 px-3 py-1 bg-surface hover:bg-hover text-muted hover:text-strong rounded border border-line transition-all text-[11px] font-bold"
                                                                   >
-                                                                     <Plus className="w-3 h-3" /> Add
+                                                                     <Plus className="w-3 h-3" /> {t("Add")}
                                                                   </button>
                                                                   <button
                                                                      onClick={() => addWithDependencies(res, modSearchProvider)}
-                                                                     title={modText`Also installs every mod this one requires`}
+                                                                     title={modText("Also installs every mod this one requires")}
                                                                      className="flex items-center gap-1.5 px-3 py-1 bg-accent-line/10 hover:bg-accent text-accent-text hover:text-on-solid rounded border border-accent-line/30 transition-all text-[11px] font-bold"
                                                                   >
-                                                                     <RefreshCw className="w-3 h-3" /> Add with Deps
+                                                                     <RefreshCw className="w-3 h-3" /> {t("Add with Deps")}
                                                                   </button>
                                                                </div>
                                                             )}
@@ -7667,22 +7668,22 @@ export default function App() {
                               {resourcePackListView === "list" ? (
                                  /* INSTALLED RESOURCE PACKS LIST VIEW */
                                  <div className="flex flex-col h-full">
-                                    <div className="p-4 border-b border-line bg-surface flex items-center justify-between">
+                                    <div className="p-4 border-b border-line bg-surface flex flex-wrap items-center justify-between gap-2">
                                        <h3 className="text-lg font-bold flex items-center gap-2">
-                                          Resource Packs ({installedResourcePacksMeta.length} selected)
+                                          {t("Resource Packs ({n} selected)", { n: installedResourcePacksMeta.length })}
                                        </h3>
                                        <div className="flex gap-2">
                                           <button
                                              onClick={() => setResourcePackListView("search")}
                                              className="flex items-center gap-2 bg-accent hover:bg-accent-hover text-on-solid px-4 py-1.5 rounded text-sm font-bold transition-all"
                                           >
-                                             <Plus className="w-4 h-4" /> Add Packs
+                                             <Plus className="w-4 h-4" /> {t("Add Packs")}
                                           </button>
                                           <button
                                              onClick={fetchInstalledResourcePacksMeta}
                                              className="flex items-center gap-2 bg-control hover:bg-hover-strong text-strong px-3 py-1.5 rounded text-sm font-bold transition-all"
                                           >
-                                             <RefreshCw className={`w-4 h-4 ${isResourcePackMetaLoading ? 'animate-spin' : ''}`} /> Refresh
+                                             <RefreshCw className={`w-4 h-4 ${isResourcePackMetaLoading ? 'animate-spin' : ''}`} /> {t("Refresh")}
                                           </button>
                                        </div>
                                     </div>
@@ -7692,17 +7693,17 @@ export default function App() {
                                           <table className="w-full text-left border-collapse min-w-[480px]">
                                              <thead>
                                                 <tr className="bg-raised border-b border-line text-[11px] font-bold text-faint uppercase tracking-widest">
-                                                   <th className="px-4 py-2 w-16">Image</th>
-                                                   <th className="px-4 py-2">Name</th>
-                                                   <th className="px-4 py-2">Provider</th>
-                                                   <th className="px-4 py-2 text-right">Actions</th>
+                                                   <th className="px-4 py-2 w-16">{t("Image")}</th>
+                                                   <th className="px-4 py-2">{t("Name")}</th>
+                                                   <th className="px-4 py-2">{t("Provider")}</th>
+                                                   <th className="px-4 py-2 text-right">{t("Actions")}</th>
                                                 </tr>
                                              </thead>
                                              <tbody className="divide-y divide-line-soft">
                                                 {installedResourcePacksMeta.length === 0 ? (
                                                    <tr>
                                                       <td colSpan={5} className="p-12 text-center text-faint italic text-sm">
-                                                         No resource packs selected. Click "Add Packs" to search!
+                                                         {t("No resource packs selected. Click \"Add Packs\" to search!")}
                                                       </td>
                                                    </tr>
                                                 ) : (
@@ -7717,7 +7718,7 @@ export default function App() {
                                                             <td className="px-4 py-3">
                                                                <div className="flex flex-col min-w-0">
                                                                   <span className="font-bold text-sm text-body truncate max-w-md" title={pack.name}>{pack.name}</span>
-                                                                  <span className="text-[11px] text-faint truncate max-w-md">{pack.summary || "No description available"}</span>
+                                                                  <span className="text-[11px] text-faint truncate max-w-md">{pack.summary || t("No description available")}</span>
                                                                </div>
                                                             </td>
                                                             <td className="px-4 py-3">
@@ -7725,9 +7726,9 @@ export default function App() {
                                                             </td>
                                                             <td className="px-4 py-3 text-right">
                                                                <div className="flex justify-end gap-2 items-center">
-                                                                  <a href={pack.url} target="_blank" rel="noopener noreferrer" aria-label={`Open the page of ${pack.name}`} className="p-1.5 hover:text-strong text-faint"><ExternalLink className="w-4 h-4" /></a>
+                                                                  <a href={pack.url} target="_blank" rel="noopener noreferrer" aria-label={t("Open the page of {name}", { name: pack.name })} className="p-1.5 hover:text-strong text-faint"><ExternalLink className="w-4 h-4" /></a>
                                                                   <button
-                                                                     aria-label={`Remove ${pack.name}`}
+                                                                     aria-label={t("Remove {name}", { name: pack.name })}
                                                                      onClick={() => {
                                                                         const envKey = pack.provider === 'modrinth' ? 'RESOURCE_PACKS_MODRINTH' : 'RESOURCE_PACKS_CF';
                                                                         const current = (config.environment[envKey] || "").split(',').map(s => s.trim()).filter(Boolean);
@@ -7755,7 +7756,7 @@ export default function App() {
                                     <div className="p-4 lg:p-6 bg-surface border-t border-line flex flex-wrap items-center justify-between gap-4">
                                        <div className="flex flex-col gap-1">
                                           <div className="flex items-center gap-2">
-                                             <span className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Requirement Policy</span>
+                                             <span className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Requirement Policy")}</span>
                                              <div className="flex bg-sunken rounded-md p-1 border border-line h-[32px]">
                                                 <button
                                                    onClick={() => setConfig(prev => ({
@@ -7768,7 +7769,7 @@ export default function App() {
                                                    }))}
                                                    className={`px-3 rounded text-[11px] font-bold transition-all ${String(config.environment["RESOURCE_PACK_ENFORCE"]).toUpperCase() !== "TRUE" && String(config.environment["REQUIRE_RESOURCE_PACK"]).toUpperCase() !== "TRUE" ? 'bg-control text-strong shadow-inner' : 'text-faint hover:text-soft'}`}
                                                 >
-                                                   SUGGESTED
+                                                   {t("SUGGESTED")}
                                                 </button>
                                                 <button
                                                    onClick={() => setConfig(prev => {
@@ -7788,20 +7789,20 @@ export default function App() {
                                                    })}
                                                    className={`px-3 rounded text-[11px] font-bold transition-all ${String(config.environment["RESOURCE_PACK_ENFORCE"]).toUpperCase() === "TRUE" || String(config.environment["REQUIRE_RESOURCE_PACK"]).toUpperCase() === "TRUE" ? 'bg-warn/20 text-warn border border-warn/30 shadow-inner' : 'text-faint hover:text-soft'}`}
                                                 >
-                                                   REQUIRED
+                                                   {t("REQUIRED")}
                                                 </button>
                                              </div>
                                           </div>
-                                          <span className="text-[11px] text-faint italic">All selected packs will be automatically bundled and served to players via MCPacks.</span>
+                                          <span className="text-[11px] text-faint italic">{t("All selected packs will be automatically bundled and served to players via MCPacks.")}</span>
                                        </div>
                                        <div className="flex flex-col gap-2 phone:w-full md:min-w-[300px]">
-                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest px-1">Bundle Install Message</label>
+                                          <label className="text-[11px] font-bold text-faint uppercase tracking-widest px-1">{t("Bundle Install Message")}</label>
                                           <input
                                              type="text"
                                              value={config.environment["RESOURCE_PACK_PROMPT"] || ""}
                                              onChange={(e) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, RESOURCE_PACK_PROMPT: e.target.value } }))}
                                              className="bg-sunken border border-line px-3 py-1.5 rounded text-xs text-muted focus:outline-none focus:border-accent-line"
-                                             placeholder="Message shown when players join"
+                                             placeholder={t("Message shown when players join")}
                                           />
                                        </div>
                                     </div>
@@ -7811,14 +7812,14 @@ export default function App() {
                                  <div className="flex flex-col h-full overflow-hidden">
                                     <div className="p-4 border-b border-line bg-surface flex items-center gap-4 shadow-sm">
                                        <button
-                                          aria-label="Close search"
+                                          aria-label={t("Close search")}
                                           onClick={() => setResourcePackListView("list")}
                                           className="p-2 hover:bg-hover rounded-full transition-colors text-muted hover:text-strong"
                                        >
                                           <X className="w-5 h-5" />
                                        </button>
                                        <h3 className="text-xl font-bold flex items-center gap-2">
-                                          Search Resource Packs (Modrinth)
+                                          {t("Search Resource Packs (Modrinth)")}
                                           {isResourcePackSearching && <RefreshCw className="w-4 h-4 animate-spin text-accent-text" />}
                                        </h3>
                                     </div>
@@ -7830,7 +7831,7 @@ export default function App() {
                                              <input
                                                 type="text"
                                                 className="w-full bg-inset border border-line pl-10 pr-4 py-2 rounded focus:outline-none focus:border-accent-line text-sm transition-all"
-                                                placeholder="Search for textures, packs, assets..."
+                                                placeholder={t("Search for textures, packs, assets...")}
                                                 value={resourcePackQuery}
                                                 onChange={(e) => setResourcePackQuery(e.target.value)}
                                                 onKeyDown={(e) => e.key === 'Enter' && handleResourcePackSearch(resourcePackQuery, resourcePackProvider)}
@@ -7841,7 +7842,7 @@ export default function App() {
                                              onClick={() => handleResourcePackSearch(resourcePackQuery, resourcePackProvider)}
                                              className="px-6 py-2 bg-accent hover:bg-accent-hover text-on-solid rounded font-bold text-sm shadow-sm transition-all whitespace-nowrap"
                                           >
-                                             Search
+                                             {t("Search")}
                                           </button>
                                        </div>
                                     </div>
@@ -7851,7 +7852,7 @@ export default function App() {
                                           {resourcePackSearchError ? (
                                              <div role="alert" className="flex flex-col items-center justify-center p-12 text-danger text-danger gap-2 text-center">
                                                 <AlertCircle className="w-10 h-10" />
-                                                <p className="text-sm font-medium">Couldn't load resource packs</p>
+                                                <p className="text-sm font-medium">{t("Couldn't load resource packs")}</p>
                                                 <p className="text-xs break-words max-w-md">{resourcePackSearchError}</p>
                                                 {isCurseForgeKeyError(resourcePackSearchError) ? (
                                                    <button
@@ -7859,7 +7860,7 @@ export default function App() {
                                                       onClick={() => openSettings("curseforge")}
                                                       className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                                    >
-                                                      Open CurseForge settings
+                                                      {t("Open CurseForge settings")}
                                                    </button>
                                                 ) : (
                                                    <button
@@ -7867,14 +7868,14 @@ export default function App() {
                                                       onClick={() => handleResourcePackSearch(resourcePackQuery, resourcePackProvider)}
                                                       className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                                    >
-                                                      Retry
+                                                      {t("Retry")}
                                                    </button>
                                                 )}
                                              </div>
                                           ) : resourcePackResults.length === 0 ? (
                                              <div className="flex flex-col items-center justify-center p-12 text-faint">
                                                 <Search className="w-12 h-12 mb-3" />
-                                                <p className="text-sm font-medium text-center">{resourcePackQuery ? "No packs found matching your query." : "Search for a pack above!"}</p>
+                                                <p className="text-sm font-medium text-center">{resourcePackQuery ? t("No packs found matching your query.") : t("Search for a pack above!")}</p>
                                              </div>
                                           ) : (
                                              resourcePackResults.map((res) => {
@@ -7894,10 +7895,10 @@ export default function App() {
                                                          </div>
                                                          <p className="text-[11px] text-muted line-clamp-1 leading-relaxed mb-1">{res.summary}</p>
                                                          <div className="flex items-center justify-between">
-                                                            <span className="text-[11px] text-faint font-mono">By {res.author} • {res.downloads.toLocaleString()} dl</span>
+                                                            <span className="text-[11px] text-faint font-mono">{rich("By <0/> • <1/> dl", [res.author, res.downloads.toLocaleString(locale())])}</span>
                                                             {isAdded ? (
                                                                <div className="flex items-center gap-1 text-ok text-[11px] font-bold bg-ok/10 px-2 py-0.5 rounded border border-ok/20 shadow-sm">
-                                                                  <Check className="w-3 h-3" /> Added
+                                                                  <Check className="w-3 h-3" /> {t("Added")}
                                                                </div>
                                                             ) : (
                                                                <button
@@ -7912,7 +7913,7 @@ export default function App() {
                                                                   }}
                                                                   className="flex items-center gap-1.5 px-4 py-1 bg-accent hover:bg-accent-hover text-on-solid rounded transition-all text-xs font-bold shadow-md"
                                                                >
-                                                                  <Plus className="w-3.5 h-3.5" /> Add
+                                                                  <Plus className="w-3.5 h-3.5" /> {t("Add")}
                                                                </button>
                                                             )}
                                                          </div>
@@ -7959,8 +7960,8 @@ export default function App() {
                               {isExternalDragOver && (
                                  <div className="absolute inset-0 z-40 bg-accent-line/20 border-2 border-dashed border-accent-line rounded-xl flex flex-col items-center justify-center pointer-events-none animate-in fade-in duration-150">
                                     <Upload className="w-12 h-12 text-accent-text mb-2" />
-                                    <span className="text-lg font-bold text-strong">Drop files to upload here</span>
-                                    <span className="text-xs text-soft mt-1 max-w-full px-6 text-center break-all">Uploading to: {currentFilePath === "." ? "root" : currentFilePath}</span>
+                                    <span className="text-lg font-bold text-strong">{t("Drop files to upload here")}</span>
+                                    <span className="text-xs text-soft mt-1 max-w-full px-6 text-center break-all">{t("Uploading to: {folder}", { folder: currentFilePath === "." ? t("root") : currentFilePath })}</span>
                                  </div>
                               )}
 
@@ -7982,7 +7983,7 @@ export default function App() {
                               <div className="flex flex-wrap justify-between items-center gap-4 mb-4">
                                  <div className="flex flex-col min-w-0">
                                     <h3 className="text-xl font-bold flex items-center gap-2 text-strong">
-                                       <Folder className="w-6 h-6 text-warn" /> {isGlobalBrowser ? "All Files" : "Files"}
+                                       <Folder className="w-6 h-6 text-warn" /> {isGlobalBrowser ? t("All Files") : t("Files")}
                                     </h3>
                                     {/* Breadcrumbs with Drop Targets */}
                                     <div className="flex items-center gap-1 text-xs text-muted mt-1 flex-wrap">
@@ -8010,7 +8011,7 @@ export default function App() {
                                           }}
                                           className={`px-1.5 py-0.5 rounded cursor-pointer transition ${dragTargetFolder === "." ? 'bg-accent text-on-solid font-bold ring-2 ring-accent-line' : 'hover:bg-hover hover:text-strong'}`}
                                        >
-                                          {isGlobalBrowser ? "isopod" : "root"}
+                                          {isGlobalBrowser ? t("isopod") : t("root")}
                                        </button>
                                        {currentFilePath !== "." && currentFilePath.split('/').map((seg, i, arr) => {
                                           const segPath = arr.slice(0, i + 1).join('/');
@@ -8062,43 +8063,43 @@ export default function App() {
                                              fetchFileList(instanceId, parts.join('/') || ".");
                                           }}
                                           className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft transition"
-                                          title="Go to parent directory"
+                                          title={t("Go to parent directory")}
                                        >
-                                          <ArrowLeft className="w-3.5 h-3.5" /> Back
+                                          <ArrowLeft className="w-3.5 h-3.5" /> {t("Back")}
                                        </button>
                                     )}
 
                                     <button
                                        onClick={() => setInlineEditing({ type: "new_file", value: "" })}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
-                                       title="New File"
+                                       title={t("New File")}
                                     >
-                                       <FilePlus className="w-3.5 h-3.5 text-accent-text" /> New File
+                                       <FilePlus className="w-3.5 h-3.5 text-accent-text" /> {t("New File")}
                                     </button>
 
                                     <button
                                        onClick={() => setInlineEditing({ type: "new_folder", value: "" })}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
-                                       title="New Folder"
+                                       title={t("New Folder")}
                                     >
-                                       <FolderPlus className="w-3.5 h-3.5 text-warn" /> New Folder
+                                       <FolderPlus className="w-3.5 h-3.5 text-warn" /> {t("New Folder")}
                                     </button>
 
                                     <button
                                        onClick={() => fileUploadInputRef.current?.click()}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition"
-                                       title="Upload Files from OS"
+                                       title={t("Upload Files from OS")}
                                     >
-                                       <Upload className="w-3.5 h-3.5 text-ok" /> Upload
+                                       <Upload className="w-3.5 h-3.5 text-ok" /> {t("Upload")}
                                     </button>
 
                                     {fileClipboard && (
                                        <button
                                           onClick={handlePasteClipboard}
                                           className="flex items-center gap-1.5 px-2.5 py-1.5 bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/50 rounded text-xs text-accent-text font-semibold transition"
-                                          title={`Paste ${fileClipboard.files.length} items (${fileClipboard.action})`}
+                                          title={t(fileClipboard.action === "cut" ? "Paste {n} items (cut)" : "Paste {n} items (copied)", { n: fileClipboard.files.length })}
                                        >
-                                          <Clipboard className="w-3.5 h-3.5" /> Paste ({fileClipboard.files.length})
+                                          <Clipboard className="w-3.5 h-3.5" /> {t("Paste ({n})", { n: fileClipboard.files.length })}
                                        </button>
                                     )}
 
@@ -8107,9 +8108,9 @@ export default function App() {
                                        disabled={selectedFileNames.length === 0}
                                        onClick={() => handleDownloadFilesOrFolders(selectedFileNames)}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition disabled:opacity-40 disabled:pointer-events-none"
-                                       title="Download selected items"
+                                       title={t("Download selected items")}
                                     >
-                                       <Download className="w-3.5 h-3.5 text-info" /> Download ({selectedFileNames.length})
+                                       <Download className="w-3.5 h-3.5 text-info" /> {t("Download ({n})", { n: selectedFileNames.length })}
                                     </button>
                                     <button
                                        disabled={selectedFileNames.length === 0}
@@ -8122,9 +8123,9 @@ export default function App() {
                                           });
                                        }}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition disabled:opacity-40 disabled:pointer-events-none"
-                                       title="Cut selected items"
+                                       title={t("Cut selected items")}
                                     >
-                                       <Scissors className="w-3.5 h-3.5" /> Cut
+                                       <Scissors className="w-3.5 h-3.5" /> {t("Cut")}
                                     </button>
                                     <button
                                        disabled={selectedFileNames.length === 0}
@@ -8137,23 +8138,23 @@ export default function App() {
                                           });
                                        }}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-raised hover:bg-hover-strong border border-line rounded text-xs text-soft hover:text-strong transition disabled:opacity-40 disabled:pointer-events-none"
-                                       title="Copy selected items"
+                                       title={t("Copy selected items")}
                                     >
-                                       <Copy className="w-3.5 h-3.5" /> Copy
+                                       <Copy className="w-3.5 h-3.5" /> {t("Copy")}
                                     </button>
                                     <button
                                        disabled={selectedFileNames.length === 0}
                                        onClick={() => handleDeleteFilesOrFolders(selectedFileNames)}
                                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-danger/10 hover:bg-danger/20 border border-danger/40 rounded text-xs text-danger font-medium transition disabled:opacity-40 disabled:pointer-events-none"
-                                       title="Delete selected items"
+                                       title={t("Delete selected items")}
                                     >
-                                       <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedFileNames.length})
+                                       <Trash2 className="w-3.5 h-3.5" /> {t("Delete ({n})", { n: selectedFileNames.length })}
                                     </button>
 
                                     <button
                                        onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath)}
                                        className="flex items-center justify-center p-2 bg-raised hover:bg-hover-strong border border-line rounded text-soft transition"
-                                       title="Refresh file list"
+                                       title={t("Refresh file list")}
                                     >
                                        <RefreshCw className={`w-3.5 h-3.5 ${isFilesLoading ? 'animate-spin' : ''}`} />
                                     </button>
@@ -8167,21 +8168,21 @@ export default function App() {
                                        <div className="flex items-center gap-2 min-w-0">
                                           <FileText className="w-4 h-4 text-accent-text shrink-0" />
                                           <span className="text-sm font-bold text-soft truncate" title={viewingFile.name}>{viewingFile.name}</span>
-                                          {viewingFile.content !== viewingFile.original && <span aria-label="Unsaved changes" title="Unsaved changes" className="text-warn">●</span>}
+                                          {viewingFile.content !== viewingFile.original && <span aria-label={t("Unsaved changes")} title={t("Unsaved changes")} className="text-warn">●</span>}
                                        </div>
                                        <div className="flex items-center gap-2 shrink-0">
                                           {!isGlobalBrowser && <button onClick={saveViewingFile} disabled={viewingFile.saving || viewingFile.content === viewingFile.original} className="px-2 py-1 rounded text-sm text-body hover:bg-hover disabled:opacity-40">
-                                             {viewingFile.saving ? "Saving…" : "Save"}
+                                             {viewingFile.saving ? t("Saving…") : t("Save")}
                                           </button>}
                                           <button
                                              onClick={() => handleDownloadFilesOrFolders([viewingFile.name])}
                                              className="p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
-                                             title="Download file"
+                                             title={t("Download file")}
                                           >
                                              <Download className="w-4 h-4" />
                                           </button>
-                                          <button aria-label="Close file" disabled={viewingFile.saving} onClick={async () => {
-                                             if (viewingFile.content === viewingFile.original || await showConfirm("Discard unsaved changes?", "Unsaved Changes", { confirmLabel: "Discard", cancelLabel: "Keep editing", destructive: true })) setViewingFile(null);
+                                          <button aria-label={t("Close file")} disabled={viewingFile.saving} onClick={async () => {
+                                             if (viewingFile.content === viewingFile.original || await showConfirm(t("Discard unsaved changes?"), t("Unsaved Changes"), { confirmLabel: t("Discard"), cancelLabel: t("Keep editing"), destructive: true })) setViewingFile(null);
                                           }} className="p-1 hover:bg-hover rounded text-faint hover:text-strong transition">
                                              <X className="w-5 h-5" />
                                           </button>
@@ -8205,7 +8206,7 @@ export default function App() {
                                        <div className="col-span-1 flex items-center">
                                           <input
                                              type="checkbox"
-                                             aria-label="Select all"
+                                             aria-label={t("Select all")}
                                              checked={fileList.length > 0 && selectedFileNames.length === fileList.length}
                                              onChange={(e) => {
                                                 if (e.target.checked) {
@@ -8217,9 +8218,9 @@ export default function App() {
                                              className="w-3.5 h-3.5 rounded bg-inset border-line-strong text-accent-text focus:ring-0 cursor-pointer"
                                           />
                                        </div>
-                                       <div className="col-span-6 phone:col-span-8">Name</div>
-                                       <div className="col-span-2 phone:hidden">Size</div>
-                                       <div className="col-span-3 phone:sr-only">Modified</div>
+                                       <div className="col-span-6 phone:col-span-8">{t("Name")}</div>
+                                       <div className="col-span-2 phone:hidden">{t("Size")}</div>
+                                       <div className="col-span-3 phone:sr-only">{t("Modified")}</div>
                                     </div>
 
                                     {/* Table Body */}
@@ -8228,7 +8229,7 @@ export default function App() {
                                        // Takes the focus when an opened folder has nothing else that can
                                        tabIndex={-1}
                                        role="region"
-                                       aria-label="Files in this folder"
+                                       aria-label={t("Files in this folder")}
                                        className="flex-1 overflow-auto max-h-[calc(85vh-250px)] scrollbar-custom"
                                        onClick={(e) => {
                                           if (e.target === e.currentTarget) {
@@ -8247,10 +8248,10 @@ export default function App() {
                                                 )}
                                              </div>
                                              <div className="col-span-6 flex items-center gap-2">
-                                                <input aria-label={inlineEditing.type === "new_folder" ? "Folder name" : "File name"}
+                                                <input aria-label={inlineEditing.type === "new_folder" ? t("Folder name") : t("File name")}
                                                    type="text"
                                                    autoFocus
-                                                   placeholder={inlineEditing.type === "new_folder" ? "Folder name..." : "File name..."}
+                                                   placeholder={inlineEditing.type === "new_folder" ? t("Folder name...") : t("File name...")}
                                                    value={inlineEditing.value}
                                                    onChange={(e) => setInlineEditing(prev => prev ? { ...prev, value: e.target.value } : null)}
                                                    onKeyDown={(e) => {
@@ -8271,7 +8272,7 @@ export default function App() {
                                                 />
                                              </div>
                                              <div className="col-span-5 text-faint text-[11px] italic">
-                                                Press Enter to save, Esc to cancel
+                                                {t("Press Enter to save, Esc to cancel")}
                                              </div>
                                           </div>
                                        )}
@@ -8279,19 +8280,19 @@ export default function App() {
                                        {isFilesLoading ? (
                                           <div className="flex flex-col items-center justify-center h-64 text-faint gap-3">
                                              <RefreshCw className="w-8 h-8 animate-spin text-accent-text" />
-                                             <span className="text-sm font-medium">Scanning directory...</span>
+                                             <span className="text-sm font-medium">{t("Scanning directory...")}</span>
                                           </div>
                                        ) : filesError ? (
                                           <div role="alert" className="flex flex-col items-center justify-center h-64 text-danger text-danger gap-2 px-6 text-center">
                                              <AlertCircle className="w-10 h-10" />
-                                             <p className="text-sm font-medium">Couldn't load this folder</p>
+                                             <p className="text-sm font-medium">{t("Couldn't load this folder")}</p>
                                              <p className="text-xs break-words max-w-md">{filesError}</p>
                                              <button
                                                 type="button"
                                                 onClick={() => fetchFileList(isGlobalBrowser ? null : selectedId, currentFilePath)}
                                                 className="mt-2 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs"
                                              >
-                                                Retry
+                                                {t("Retry")}
                                              </button>
                                           </div>
                                        ) : fileList.length === 0 && !inlineEditing ? (
@@ -8304,8 +8305,8 @@ export default function App() {
                                              }}
                                           >
                                              <Box className="w-10 h-10" />
-                                             <span className="text-sm">Empty folder</span>
-                                             <span className="text-xs text-faint">Drag files here to upload or right-click to create</span>
+                                             <span className="text-sm">{t("Empty folder")}</span>
+                                             <span className="text-xs text-faint text-center">{t("Drag files here to upload or right-click to create")}</span>
                                           </div>
                                        ) : (
                                           fileList.map((file, i) => {
@@ -8395,7 +8396,8 @@ export default function App() {
                                                       e.preventDefault();
                                                    }}
                                                    role="group"
-                                                   aria-label={`${file.name}, ${file.is_dir ? "folder" : "file"}${isSelected ? ", selected" : ""}`}
+                                                   aria-label={file.is_dir ? t(isSelected ? "{name}, folder, selected" : "{name}, folder", { name: file.name })
+                                                      : t(isSelected ? "{name}, file, selected" : "{name}, file", { name: file.name })}
                                                    data-file-row
                                                    onContextMenu={(e) => {
                                                       e.preventDefault();
@@ -8417,7 +8419,7 @@ export default function App() {
                                                    >
                                                       <input
                                                          type="checkbox"
-                                                         aria-label={`Select ${file.name}`}
+                                                         aria-label={t("Select {name}", { name: file.name })}
                                                          checked={isSelected}
                                                          onChange={(e) => {
                                                             if (e.target.checked) {
@@ -8439,7 +8441,7 @@ export default function App() {
                                                       )}
 
                                                       {isEditingThis ? (
-                                                         <input aria-label="New name"
+                                                         <input aria-label={t("New name")}
                                                             type="text"
                                                             autoFocus
                                                             value={inlineEditing.value}
@@ -8468,7 +8470,7 @@ export default function App() {
                                                       )}
 
                                                       {isText && !isEditingThis && (
-                                                         <button type="button" aria-label={`View ${file.name}`}
+                                                         <button type="button" aria-label={t("View {name}", { name: file.name })}
                                                             onClick={(e) => {
                                                                e.stopPropagation();
                                                                const instanceId = isGlobalBrowser ? null : selectedId;
@@ -8476,19 +8478,19 @@ export default function App() {
                                                             }}
                                                             className="bg-accent-line/10 text-[11px] px-1.5 py-0.5 rounded text-accent-text font-bold border border-accent-line/30 hidden group-hover:block group-focus-within:block shrink-0 cursor-pointer hover:bg-accent hover:text-on-solid"
                                                          >
-                                                            VIEW
+                                                            {t("VIEW")}
                                                          </button>
                                                       )}
                                                    </div>
 
                                                    {/* Size column */}
                                                    <div className="col-span-2 phone:hidden text-xs text-muted flex items-center">
-                                                      {file.is_dir ? '--' : (file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${(file.size / 1024).toFixed(1)} KB`)}
+                                                      {file.is_dir ? '--' : (file.size > 1024 * 1024 ? t("{size} MB", { size: decimal(file.size / (1024 * 1024)) }) : t("{size} KB", { size: decimal(file.size / 1024) }))}
                                                    </div>
 
                                                    {/* Modified column */}
                                                    <div className="col-span-3 text-xs text-faint flex items-center justify-between phone:justify-end md:pr-2">
-                                                      <span className="phone:hidden">{new Date(file.modified * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}</span>
+                                                      <span className="phone:hidden">{new Date(file.modified * 1000).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })}</span>
                                                       <div className="flex items-center gap-1">
                                                          <button
                                                             onClick={(e) => {
@@ -8496,8 +8498,8 @@ export default function App() {
                                                                handleDownloadFilesOrFolders([file.name]);
                                                             }}
                                                             className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
-                                                            title="Download"
-                                                            aria-label={`Download ${file.name}`}
+                                                            title={t("Download")}
+                                                            aria-label={t("Download {name}", { name: file.name })}
                                                          >
                                                             <Download className="w-3.5 h-3.5" />
                                                          </button>
@@ -8508,9 +8510,9 @@ export default function App() {
                                                                const { left, bottom } = e.currentTarget.getBoundingClientRect();
                                                                openFileMenu(file, left, bottom);
                                                             }}
-                                                            aria-label={`Actions for ${file.name}`}
+                                                            aria-label={t("Actions for {name}", { name: file.name })}
                                                             aria-haspopup="menu"
-                                                            title="More actions"
+                                                            title={t("More actions")}
                                                             className="p-1 hover:bg-hover rounded text-muted hover:text-strong transition"
                                                          >
                                                             <MoreVertical className="w-3.5 h-3.5" />
@@ -8528,7 +8530,7 @@ export default function App() {
                               {/* Right-Click Context Menu */}
                               {fileContextMenu && (
                                  <Menu
-                                       label={fileContextMenu.target ? `Actions for ${fileContextMenu.target.name}` : "File actions"}
+                                       label={fileContextMenu.target ? t("Actions for {name}", { name: fileContextMenu.target.name }) : t("File actions")}
                                        x={fileContextMenu.x}
                                        y={fileContextMenu.y}
                                        onClose={() => setFileContextMenu(null)}
@@ -8549,7 +8551,7 @@ export default function App() {
                                                 }}
                                                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                              >
-                                                <Folder className="w-3.5 h-3.5 text-warn" /> Open Folder
+                                                <Folder className="w-3.5 h-3.5 text-warn" /> {t("Open Folder")}
                                              </button>
                                           ) : (
                                              <button
@@ -8562,7 +8564,7 @@ export default function App() {
                                                 }}
                                                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                              >
-                                                <FileText className="w-3.5 h-3.5 text-accent-text" /> View Content
+                                                <FileText className="w-3.5 h-3.5 text-accent-text" /> {t("View Content")}
                                              </button>
                                           )}
 
@@ -8577,7 +8579,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Download className="w-3.5 h-3.5 text-info" /> Download
+                                             <Download className="w-3.5 h-3.5 text-info" /> {t("Download")}
                                           </button>
 
                                           <div className="h-[1px] bg-control my-1" />
@@ -8594,7 +8596,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Edit className="w-3.5 h-3.5 text-muted" /> Rename (F2)
+                                             <Edit className="w-3.5 h-3.5 text-muted" /> {t("Rename (F2)")}
                                           </button>
 
                                           <button
@@ -8613,7 +8615,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Scissors className="w-3.5 h-3.5 text-muted" /> Cut (Ctrl+X)
+                                             <Scissors className="w-3.5 h-3.5 text-muted" /> {t("Cut (Ctrl+X)")}
                                           </button>
 
                                           <button
@@ -8632,7 +8634,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Copy className="w-3.5 h-3.5 text-muted" /> Copy (Ctrl+C)
+                                             <Copy className="w-3.5 h-3.5 text-muted" /> {t("Copy (Ctrl+C)")}
                                           </button>
 
                                           <div className="h-[1px] bg-control my-1" />
@@ -8648,7 +8650,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-danger-solid-hover hover:text-on-solid text-danger flex items-center gap-2 transition"
                                           >
-                                             <Trash2 className="w-3.5 h-3.5" /> Delete (Del)
+                                             <Trash2 className="w-3.5 h-3.5" /> {t("Delete (Del)")}
                                           </button>
                                        </>
                                     ) : (
@@ -8661,7 +8663,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <FilePlus className="w-3.5 h-3.5 text-accent-text" /> New File
+                                             <FilePlus className="w-3.5 h-3.5 text-accent-text" /> {t("New File")}
                                           </button>
 
                                           <button
@@ -8672,7 +8674,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <FolderPlus className="w-3.5 h-3.5 text-warn" /> New Folder
+                                             <FolderPlus className="w-3.5 h-3.5 text-warn" /> {t("New Folder")}
                                           </button>
 
                                           <button
@@ -8683,7 +8685,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Upload className="w-3.5 h-3.5 text-ok" /> Upload Files...
+                                             <Upload className="w-3.5 h-3.5 text-ok" /> {t("Upload Files...")}
                                           </button>
 
                                           {fileClipboard && (
@@ -8695,7 +8697,7 @@ export default function App() {
                                                 }}
                                                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                              >
-                                                <Clipboard className="w-3.5 h-3.5 text-soft" /> Paste ({fileClipboard.files.length})
+                                                <Clipboard className="w-3.5 h-3.5 text-soft" /> {t("Paste ({n})", { n: fileClipboard.files.length })}
                                              </button>
                                           )}
 
@@ -8709,7 +8711,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <Check className="w-3.5 h-3.5" /> Select All (Ctrl+A)
+                                             <Check className="w-3.5 h-3.5" /> {t("Select All (Ctrl+A)")}
                                           </button>
 
                                           <button
@@ -8720,7 +8722,7 @@ export default function App() {
                                              }}
                                              className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-on-solid flex items-center gap-2 transition"
                                           >
-                                             <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                                             <RefreshCw className="w-3.5 h-3.5" /> {t("Refresh")}
                                           </button>
                                        </>
                                     )}
@@ -8743,19 +8745,19 @@ export default function App() {
                                              onClick={() => fileConflictModal.onResolve("cancel")}
                                              className="px-3 py-1.5 bg-control hover:bg-hover-strong rounded text-xs text-soft transition"
                                           >
-                                             Cancel
+                                             {t("Cancel")}
                                           </button>
                                           <button
                                              onClick={() => fileConflictModal.onResolve("rename_new")}
                                              className="px-3 py-1.5 bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/40 rounded text-xs text-accent-text font-semibold transition"
                                           >
-                                             Keep Both (Auto-Rename)
+                                             {t("Keep Both (Auto-Rename)")}
                                           </button>
                                           <button
                                              onClick={() => fileConflictModal.onResolve("overwrite")}
                                              className="px-3 py-1.5 bg-danger-solid hover:bg-danger-solid-hover rounded text-xs text-on-solid font-semibold transition shadow-md"
                                           >
-                                             Overwrite
+                                             {t("Overwrite")}
                                           </button>
                                        </div>
                                     </DialogPanel>
@@ -8769,11 +8771,11 @@ export default function App() {
                               <div className="max-w-4xl w-full mx-auto">
                                  <div className="flex items-center gap-3 mb-6">
                                     <Settings className="w-6 h-6 text-accent-text" />
-                                    <h3 className="text-xl font-bold">Configuration</h3>
+                                    <h3 className="text-xl font-bold">{t("Configuration")}</h3>
                                  </div>
 
                                  <div className="space-y-6">
-                                    {config.port != null && <label className="flex items-center gap-4 text-sm font-bold">Server port
+                                    {config.port != null && <label className="flex items-center gap-4 text-sm font-bold">{t("Server port")}
                                        <input type="number" value={config.port || ""} className="bg-sunken border border-line p-2 rounded"
                                           onChange={e => setConfig(prev => ({ ...prev, port: Number(e.target.value) }))} />
                                     </label>}
@@ -8782,11 +8784,9 @@ export default function App() {
                                     {!editingBedrock && (
                                        <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-start justify-between gap-4">
                                           <div>
-                                             <label className="text-sm font-bold text-strong">RAM</label>
+                                             <label className="text-sm font-bold text-strong">{t("RAM")}</label>
                                              <p className="text-xs text-faint">
-                                                {editingPumpkin
-                                                   ? "Memory for the Minecraft server. Pumpkin needs far less than a Java server."
-                                                   : "Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods."} Takes effect the next time the server starts.
+                                                {editingPumpkin ? t("Memory for the Minecraft server. Pumpkin needs far less than a Java server.") : t("Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods.")} {t("Takes effect the next time the server starts.")}
                                              </p>
                                           </div>
                                           <div className="shrink-0 max-w-sm phone:max-w-full">
@@ -8808,9 +8808,9 @@ export default function App() {
                                     )}
                                     <div className="bg-surface border border-line rounded-lg p-4 flex phone:flex-col items-center phone:items-start justify-between gap-4">
                                        <div>
-                                          <label htmlFor="restart-policy" className="text-sm font-bold text-strong">Restart automatically</label>
+                                          <label htmlFor="restart-policy" className="text-sm font-bold text-strong">{t("Restart automatically")}</label>
                                           <p className="text-xs text-faint">
-                                             If the server crashes 3 times within 2 minutes, or fails to start 3 times in a row, Isopod stops it instead of restarting it again. Takes effect the next time the server starts.
+                                             {t("If the server crashes 3 times within 2 minutes, or fails to start 3 times in a row, Isopod stops it instead of restarting it again. Takes effect the next time the server starts.")}
                                           </p>
                                        </div>
                                        <select
@@ -8819,28 +8819,28 @@ export default function App() {
                                           onChange={(e) => setConfig(prev => ({ ...prev, restart_policy: e.target.value }))}
                                           className="bg-sunken border border-line p-2 rounded text-sm text-body focus:outline-none focus:border-accent-line"
                                        >
-                                          <option value="always">Always (also after a reboot)</option>
-                                          <option value="on-failure">Only after a crash</option>
-                                          <option value="never">Never</option>
+                                          <option value="always">{t("Always (also after a reboot)")}</option>
+                                          <option value="on-failure">{t("Only after a crash")}</option>
+                                          <option value="never">{t("Never")}</option>
                                        </select>
                                     </div>
 
                                     {!editingBedrock && !editingPumpkin && (
                                        <div className="bg-surface border border-line rounded-lg p-4 flex items-center justify-between gap-4">
                                           <div>
-                                             <label htmlFor="auto-pause" className="text-sm font-bold text-strong">Sleep when empty</label>
+                                             <label htmlFor="auto-pause" className="text-sm font-bold text-strong">{t("Sleep when empty")}</label>
                                              <p className="text-xs text-faint">
-                                                Pauses the server after nobody has been online for a while, so it stops using CPU. The first player to connect (or refresh their server list) wakes it within a few seconds. Takes effect the next time the server starts.
+                                                {t("Pauses the server after nobody has been online for a while, so it stops using CPU. The first player to connect (or refresh their server list) wakes it within a few seconds. Takes effect the next time the server starts.")}
                                              </p>
                                           </div>
                                           <div className="flex items-center gap-3 shrink-0">
                                              {autoPauseOn && (
                                                 <label className="flex items-center gap-2 text-xs text-muted">
-                                                   after
+                                                   {t("after")}
                                                    <input
                                                       type="number"
                                                       min={1}
-                                                      aria-label="Minutes before sleeping"
+                                                      aria-label={t("Minutes before sleeping")}
                                                       value={autoPauseMinutes}
                                                       onChange={(e) => setConfig(prev => ({
                                                          ...prev,
@@ -8848,7 +8848,7 @@ export default function App() {
                                                       }))}
                                                       className="w-16 bg-sunken border border-line p-2 rounded text-sm text-body focus:outline-none focus:border-accent-line"
                                                    />
-                                                   min
+                                                   {t("min")}
                                                 </label>
                                              )}
                                              <input
@@ -8871,15 +8871,15 @@ export default function App() {
 
                                     <section aria-labelledby="environment-heading" className="bg-surface border border-line rounded-lg overflow-hidden">
                                        <div className="px-4 py-2.5 bg-raised border-b border-line space-y-1">
-                                          <h4 id="environment-heading" className="text-sm font-bold text-strong">Advanced: environment variables</h4>
+                                          <h4 id="environment-heading" className="text-sm font-bold text-strong">{t("Advanced: environment variables")}</h4>
                                           <p className="text-xs text-muted">
-                                             The values the server's container starts with. Wrong ones can keep it from starting, so use the other tabs where they have the setting.
+                                             {t("The values the server's container starts with. Wrong ones can keep it from starting, so use the other tabs where they have the setting.")}
                                           </p>
                                        </div>
                                        <div className="p-4 space-y-3">
                                           {Object.entries(config.environment).map(([k, v]) => (
                                              <div key={k} className="flex gap-2">
-                                                <input aria-label="Variable name"
+                                                <input aria-label={t("Variable name")}
                                                    type="text"
                                                    readOnly
                                                    value={k}
@@ -8887,7 +8887,7 @@ export default function App() {
                                                 />
                                                 <input
                                                    type="text"
-                                                   aria-label={`Value of ${k}`}
+                                                   aria-label={t("Value of {name}", { name: k })}
                                                    value={v}
                                                    onChange={(e) => setConfig(prev => ({
                                                       ...prev,
@@ -8920,11 +8920,11 @@ export default function App() {
 
                      // Until the settings are loaded, config is another server's or empty; the status says what it knows
                      const env = configLoaded ? config.environment || {} : null;
-                     const version = env ? env["VERSION"] || status?.version || "Unknown" : status?.version || "";
-                     const type = env ? serverTypeName(env["TYPE"] || "", env["ISOPOD_MODPACK_LOADER"]) : status?.type ? serverTypeName(status.type, status.modpack_loader || undefined) : "Loading…";
+                     const version = env ? env["VERSION"] || status?.version || t("Unknown") : status?.version || "";
+                     const type = env ? serverTypeName(env["TYPE"] || "", env["ISOPOD_MODPACK_LOADER"]) : status?.type ? serverTypeName(status.type, status.modpack_loader || undefined) : t("Loading…");
 
                      return (
-                        <div role="region" aria-label="Server controls" className="bg-inset border-t border-line px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
+                        <div role="region" aria-label={t("Server controls")} className="bg-inset border-t border-line px-5 py-2.5 flex flex-col gap-2 select-none shadow-2xl z-20">
                            {/* Progress Bar Section (Visible during Starting, Stopping, or Restarting) */}
                            {showProgress && (
                               <div className="w-full bg-sunken border border-line-soft rounded-lg p-2.5 flex flex-col gap-1.5 shadow-inner animate-in fade-in slide-in-from-bottom-1 duration-200">
@@ -8932,7 +8932,7 @@ export default function App() {
                                     <div className="flex items-center gap-2">
                                        <Loader className={`w-3.5 h-3.5 anim-spin-stepped ${isStopping ? 'text-warn' : 'text-accent-text'}`} />
                                        <span className={`font-semibold ${isStopping ? 'text-warn' : 'text-body'}`}>
-                                          {status?.startup_status || (isStopping ? "Stopping server..." : "Starting server...")}
+                                          {fromBackend(status?.startup_status) || (isStopping ? t("Stopping server...") : t("Starting server..."))}
                                        </span>
                                     </div>
                                     {!!pct && (
@@ -8974,9 +8974,9 @@ export default function App() {
                                           }`} />
                                     </span>
                                     <span>
-                                       {connectionLost ? 'UNKNOWN' : !isRunning
-                                          ? (isStopping ? 'STOPPING...' : (showsCrash(status?.crash) ? crashLabel(status.crash).toUpperCase() : 'OFFLINE'))
-                                          : (isPaused ? 'SLEEPING' : isReady ? 'ONLINE' : (status?.startup_status || 'STARTING...'))}
+                                       {connectionLost ? t("UNKNOWN") : !isRunning
+                                          ? (isStopping ? t("STOPPING...") : (showsCrash(status?.crash) ? crashLabel(status.crash).toUpperCase() : t("OFFLINE")))
+                                          : (isPaused ? t("SLEEPING") : isReady ? t("ONLINE") : (fromBackend(status?.startup_status) || t("STARTING...")))}
                                     </span>
                                  </div>
 
@@ -8995,10 +8995,10 @@ export default function App() {
                                     <button
                                        onClick={() => setEditTab("logs")}
                                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-hover text-soft hover:text-strong font-semibold text-xs border border-line transition-all"
-                                       title="Switch to live Minecraft logs"
+                                       title={t("Switch to live Minecraft logs")}
                                     >
                                        <Terminal className="w-3.5 h-3.5 text-accent-text" />
-                                       <span>Console</span>
+                                       <span>{t("Console")}</span>
                                     </button>
                                  )}
 
@@ -9009,33 +9009,33 @@ export default function App() {
                                        className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-ok-solid hover:bg-ok-solid-hover text-on-solid font-bold text-xs shadow-md shadow-ok/20 transition-all disabled:opacity-40 disabled:pointer-events-none"
                                     >
                                        <Play className="w-3.5 h-3.5 fill-current" />
-                                       <span>Start</span>
+                                       <span>{t("Start")}</span>
                                     </button>
                                  ) : (
                                     <>
                                        <button
                                           onClick={() => handleRestart(selectedInstance.id)}
                                           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-raised hover:bg-hover text-body font-bold text-xs border border-line transition-all"
-                                          title="Stops the server safely, then starts it again"
+                                          title={t("Stops the server safely, then starts it again")}
                                        >
                                           <RotateCcw className="w-3.5 h-3.5 text-muted" />
-                                          <span>Restart</span>
+                                          <span>{t("Restart")}</span>
                                        </button>
                                        <button
                                           onClick={(e) => handleStop(selectedInstance.id, e)}
                                           className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-warn-solid hover:bg-warn-solid-hover text-on-solid font-bold text-xs shadow-md shadow-warn/20 transition-all"
-                                          title="Saves the world, then stops the server"
+                                          title={t("Saves the world, then stops the server")}
                                        >
                                           <Square className="w-3.5 h-3.5 fill-current" />
-                                          <span>Stop</span>
+                                          <span>{t("Stop")}</span>
                                        </button>
                                        <button
                                           onClick={(e) => handleKill(selectedInstance.id, e)}
                                           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger/10 hover:bg-danger/20 text-danger hover:text-danger font-bold text-xs border border-danger/40 transition-all"
-                                          title="Powers the server off at once without saving. Use only if it's stuck"
+                                          title={t("Powers the server off at once without saving. Use only if it's stuck")}
                                        >
                                           <Skull className="w-3.5 h-3.5" />
-                                          <span>Force Kill</span>
+                                          <span>{t("Force Kill")}</span>
                                        </button>
                                     </>
                                  )}
@@ -9053,9 +9053,9 @@ export default function App() {
                   <div className="shrink-0 p-6 border-b border-line flex justify-between items-center bg-surface">
                      <div className="flex items-center gap-3">
                         <Database className="w-6 h-6 text-accent-text" />
-                        <h3 id="version-dialog-title" className="text-xl font-bold text-strong">Change Minecraft Version</h3>
+                        <h3 id="version-dialog-title" className="text-xl font-bold text-strong">{t("Change Minecraft Version")}</h3>
                      </div>
-                     <button onClick={() => setIsVersionModalOpen(false)} aria-label="Close" className="text-faint hover:text-strong transition">
+                     <button onClick={() => setIsVersionModalOpen(false)} aria-label={t("Close")} className="text-faint hover:text-strong transition">
                         <X className="w-6 h-6" />
                      </button>
                   </div>
@@ -9063,14 +9063,14 @@ export default function App() {
                   <div className="p-4 md:p-8 space-y-8 overflow-y-auto min-h-0">
                      <div className="flex items-center justify-center gap-8 py-4">
                         <div className="flex flex-col items-center gap-2">
-                           <span className="text-[11px] font-bold text-faint uppercase tracking-widest">Current</span>
+                           <span className="text-[11px] font-bold text-faint uppercase tracking-widest">{t("Current")}</span>
                            <div className="px-4 py-2 bg-raised rounded border border-line font-mono text-accent-text font-bold shadow-inner">
-                              {config.environment["VERSION"] || "latest"}
+                              {config.environment["VERSION"] || t("latest")}
                            </div>
                         </div>
                         <ChevronRight className="w-6 h-6 text-faint mt-6" />
                         <div className="flex flex-col items-center gap-2">
-                           <span className="text-[11px] font-bold text-ok uppercase tracking-widest">Target</span>
+                           <span className="text-[11px] font-bold text-ok uppercase tracking-widest">{t("Target")}</span>
                            <div className="px-4 py-2 bg-ok/10 rounded border border-ok/30 font-mono text-ok font-bold shadow-lg">
                               {pendingVersion}
                            </div>
@@ -9083,8 +9083,8 @@ export default function App() {
                               {updateLoader && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
                            <div className="flex-1">
-                              <p className="text-sm font-bold text-body">{isPluginServer ? "Automatically update the server software" : "Automatically update the mod loader"}</p>
-                              <p className="text-xs text-faint">Pick the latest recommended {isPluginServer ? "build" : "loader"} for {pendingVersion}</p>
+                              <p className="text-sm font-bold text-body">{isPluginServer ? t("Automatically update the server software") : t("Automatically update the mod loader")}</p>
+                              <p className="text-xs text-faint">{isPluginServer ? t("Pick the latest recommended build for {version}", { version: pendingVersion }) : t("Pick the latest recommended loader for {version}", { version: pendingVersion })}</p>
                            </div>
                         </button>
 
@@ -9093,8 +9093,8 @@ export default function App() {
                               {updateMods && <Check className="w-3.5 h-3.5 text-strong" />}
                            </div>
                            <div className="flex-1">
-                              <p className="text-sm font-bold text-body">{modText`Disable incompatible mods`}</p>
-                              <p className="text-xs text-faint">{modText`Check compatibility and keep only working mods.`}</p>
+                              <p className="text-sm font-bold text-body">{modText("Disable incompatible mods")}</p>
+                              <p className="text-xs text-faint">{modText("Check compatibility and keep only working mods.")}</p>
                            </div>
                         </button>
                      </div>
@@ -9102,7 +9102,7 @@ export default function App() {
                      {isCheckingCompatibility ? (
                         <div className="flex flex-col items-center justify-center p-4 md:p-8 bg-surface border border-dashed border-line rounded-lg gap-3">
                            <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
-                           <p className="text-sm text-muted font-medium">{modText`Checking mod compatibility with ${pendingVersion}...`}</p>
+                           <p className="text-sm text-muted font-medium">{modText("Checking mod compatibility with {version}...", { version: pendingVersion })}</p>
                         </div>
                      ) : (
                         <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
@@ -9110,11 +9110,11 @@ export default function App() {
                               <div role="alert" className="p-5 bg-warn/10 border border-warn/30 rounded-lg space-y-3">
                                  <div className="flex items-center gap-2 text-warn text-warn font-bold">
                                     <AlertCircle className="w-5 h-5 shrink-0" />
-                                    <span>{compatibilityError ? modText`Couldn't check mod compatibility` : modText`Couldn't check ${compatibility.unchecked.length} of your mods`}</span>
+                                    <span>{compatibilityError ? modText("Couldn't check mod compatibility") : modText("Couldn't check {count} of your mods", { count: compatibility.unchecked.length })}</span>
                                  </div>
                                  <p className="text-xs text-muted leading-relaxed break-words">
                                     {compatibilityError && <>{compatibilityError.replace(/\.$/, "")}. </>}
-                                    If you continue, {compatibilityError ? modText`all your mods` : modText`these mods`} are kept, but they may not work on {pendingVersion}.
+                                    {compatibilityError ? modText("If you continue, all your mods are kept, but they may not work on {version}.", { version: pendingVersion }) : modText("If you continue, these mods are kept, but they may not work on {version}.", { version: pendingVersion })}
                                  </p>
                                  {compatibility.unchecked.length > 0 && (
                                     <div className="flex flex-wrap gap-2">
@@ -9124,7 +9124,7 @@ export default function App() {
                                     </div>
                                  )}
                                  <button type="button" onClick={() => handleVersionClick(pendingVersion)} className="px-3 py-1.5 rounded bg-control hover:bg-hover-strong text-body font-bold text-xs">
-                                    Check again
+                                    {t("Check again")}
                                  </button>
                               </div>
                            )}
@@ -9133,11 +9133,10 @@ export default function App() {
                               <div className="p-5 bg-danger/10 border border-danger/30 rounded-lg space-y-3 shadow-[0_0_20px_rgba(239,68,68,0.1)]">
                                  <div className="flex items-center gap-2 text-danger font-bold">
                                     <AlertCircle className="w-5 h-5" />
-                                    <span>{compatibility.incompatible.length === 1 ? modText`1 mod is incompatible` : modText`${compatibility.incompatible.length} mods are incompatible`}</span>
+                                    <span>{compatibility.incompatible.length === 1 ? modText("1 mod is incompatible") : modText("{count} mods are incompatible", { count: compatibility.incompatible.length })}</span>
                                  </div>
                                  <p className="text-xs text-muted leading-relaxed">
-                                    {modText`These mods don't seem to have a version for`} <span className="font-bold text-strong">{pendingVersion}</span> yet.
-                                    If you proceed, they will be <span className="text-danger font-bold uppercase underline">automatically disabled</span> to prevent server crashes.
+                                    {rich(modText("These mods don't seem to have a version for <0>{version}</0> yet. If you proceed, they will be <1>automatically disabled</1> to prevent server crashes."), [<span className="font-bold text-strong" />, <span className="text-danger font-bold uppercase underline" />], { version: pendingVersion })}
                                  </p>
                                  <div className="flex flex-wrap gap-2 pt-2">
                                     {compatibility.incompatible.map((m: any) => (
@@ -9152,12 +9151,12 @@ export default function App() {
                            {compatibility.compatible.length > 0 && (
                               <div className="flex items-center gap-2 text-ok text-xs font-bold px-1">
                                  <Check className="w-4 h-4" />
-                                 <span>{compatibility.compatible.length === 1 ? modText`1 mod is compatible` : modText`${compatibility.compatible.length} mods are compatible`}</span>
+                                 <span>{compatibility.compatible.length === 1 ? modText("1 mod is compatible") : modText("{count} mods are compatible", { count: compatibility.compatible.length })}</span>
                               </div>
                            )}
 
                            {compatibility.incompatible.length === 0 && compatibility.compatible.length === 0 && !compatibilityUnknown && updateMods && (
-                              <p className="text-xs text-faint italic text-center py-4">{modText`No mods to check.`}</p>
+                              <p className="text-xs text-faint italic text-center py-4">{modText("No mods to check.")}</p>
                            )}
                         </div>
                      )}
@@ -9168,14 +9167,14 @@ export default function App() {
                         onClick={() => setIsVersionModalOpen(false)}
                         className="flex-1 px-4 py-3 bg-control hover:bg-hover-strong text-soft font-bold rounded-lg transition-all"
                      >
-                        Cancel
+                        {t("Cancel")}
                      </button>
                      <button
                         onClick={applyVersionChange}
                         disabled={isCheckingCompatibility}
                         className={`flex-[1.5] px-4 py-3 bg-accent hover:bg-accent-hover text-on-solid font-bold rounded-lg shadow-xl shadow-accent-line/10 transition-all ${isCheckingCompatibility ? 'opacity-50 cursor-not-allowed' : ''}`}
                      >
-                        {compatibilityUnknown && !isCheckingCompatibility ? "Continue anyway" : `Change to ${pendingVersion}`}
+                        {compatibilityUnknown && !isCheckingCompatibility ? t("Continue anyway") : t("Change to {pendingVersion}", { pendingVersion })}
                      </button>
                   </div>
                </DialogPanel>
@@ -9202,15 +9201,15 @@ export default function App() {
                            <Settings className="w-6 h-6" />
                         </div>
                         <div>
-                           <h2 id="settings-title" className="text-xl font-bold text-strong">Application Settings</h2>
-                           {isAdmin && <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5 phone:hidden">Global Configuration & Defaults</p>}
+                           <h2 id="settings-title" className="text-xl font-bold text-strong">{t("Application Settings")}</h2>
+                           {isAdmin && <p className="text-[11px] text-faint uppercase tracking-widest font-bold mt-0.5 phone:hidden">{t("Global Configuration & Defaults")}</p>}
                         </div>
                      </div>
                      <div className="flex items-center gap-2">
                         <HelpButton topic={`settings-${settingsTab}`} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-5 h-5" />
                         <button
                            onClick={closeSettings}
-                           title="Close"
+                           title={t("Close")}
                            className="p-1.5 hover:bg-hover-strong rounded-full text-muted hover:text-strong transition"
                         >
                            <X className="w-6 h-6" />
@@ -9221,36 +9220,36 @@ export default function App() {
                   <div className="flex-1 flex phone:flex-col overflow-hidden">
                      {/* Sidebar */}
                      <div data-testid="settings-tabs" className="modal-nav w-56 max-lg:w-44 bg-panel border-r border-line p-3 flex flex-col gap-1.5">
-                        {isAdmin && <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-2">Preferences</h5>}
+                        {isAdmin && <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-2">{t("Preferences")}</h5>}
                         {[
-                           { id: "general", name: "General", icon: Monitor },
-                           { id: "language", name: "Language", icon: Languages },
-                           { id: "appearance", name: "Appearance", icon: Moon }
-                        ].filter(() => isAdmin).map((tab) => (
+                           { id: "general", name: t("General"), icon: Monitor },
+                           { id: "language", name: t("Language"), icon: Languages },
+                           { id: "appearance", name: t("Appearance"), icon: Moon }
+                        ].filter(tab => isAdmin || tab.id === "language").map((tab) => (
                            <button
                               key={tab.id}
                               aria-current={settingsTab === tab.id ? "page" : undefined}
                               onClick={() => setSettingsTab(tab.id)}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-left font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
-                              <tab.icon className="w-4 h-4" />
+                              <tab.icon className="w-4 h-4 shrink-0" />
                               {tab.name}
                            </button>
                         ))}
 
-                        {isAdmin && <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-4">System</h5>}
+                        {isAdmin && <h5 className="px-3 text-[11px] font-bold text-faint uppercase tracking-widest mb-1 mt-4">{t("System")}</h5>}
                         {[
-                           { id: "defaults", name: "Server Defaults", icon: Database },
-                           { id: "updates", name: "Updates", icon: RefreshCw },
+                           { id: "defaults", name: t("Server Defaults"), icon: Database },
+                           { id: "updates", name: t("Updates"), icon: RefreshCw },
                            { id: "curseforge", name: "CurseForge", icon: Flame },
-                           { id: "hostnames", name: "Hostnames", icon: Globe },
-                           { id: "notifications", name: "Notifications", icon: BellRing },
-                           { id: "account", name: "Account", icon: CircleUser },
-                           { id: "users", name: "Users", icon: Users },
-                           { id: "api", name: "API Tokens", icon: KeyRound },
-                           { id: "deleted", name: "Deleted Servers", icon: Trash2 },
-                           { id: "diagnostics", name: "Diagnostics", icon: Activity },
-                           { id: "advanced", name: "Advanced", icon: Shield }
+                           { id: "hostnames", name: t("Hostnames"), icon: Globe },
+                           { id: "notifications", name: t("Notifications"), icon: BellRing },
+                           { id: "account", name: t("Account"), icon: CircleUser },
+                           { id: "users", name: t("Users"), icon: Users },
+                           { id: "api", name: t("API Tokens"), icon: KeyRound },
+                           { id: "deleted", name: t("Deleted Servers"), icon: Trash2 },
+                           { id: "diagnostics", name: t("Diagnostics"), icon: Activity },
+                           { id: "advanced", name: t("Advanced"), icon: Shield }
                         ].filter(tab => isAdmin || tab.id === "account").map((tab) => (
                            <button
                               key={tab.id}
@@ -9259,9 +9258,9 @@ export default function App() {
                                  setSettingsTab(tab.id);
                                  if (tab.id === "updates") checkSystemUpdates();
                               }}
-                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
+                              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-left font-medium transition-all ${settingsTab === tab.id ? 'bg-accent text-on-solid shadow-lg' : 'text-muted hover:bg-hover hover:text-body'}`}
                            >
-                              <tab.icon className="w-4 h-4" />
+                              <tab.icon className="w-4 h-4 shrink-0" />
                               {tab.name}
                            </button>
                         ))}
@@ -9272,19 +9271,19 @@ export default function App() {
                         {settingsTab === "general" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
-                                 <h3 className="text-lg font-bold mb-1">General Settings</h3>
-                                 <p className="text-sm text-faint">Configure basic application behavior.</p>
+                                 <h3 className="text-lg font-bold mb-1">{t("General Settings")}</h3>
+                                 <p className="text-sm text-faint">{t("Configure basic application behavior.")}</p>
                               </div>
                               <div className="space-y-4">
                                  <fieldset className="flex flex-col gap-3 p-4 bg-surface rounded-lg border border-line">
-                                    <legend className="sr-only">Layout</legend>
+                                    <legend className="sr-only">{t("Layout")}</legend>
                                     <div className="flex items-center gap-2">
-                                       <span className="font-bold text-sm" aria-hidden="true">Layout</span>
+                                       <span className="font-bold text-sm" aria-hidden="true">{t("Layout")}</span>
                                        <HelpButton topic="layout" className="p-1 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-3.5 h-3.5" />
                                     </div>
                                     {([
-                                       { value: "instance", label: "Instance view", help: "Works like Prism Launcher: open a server's console and settings from Edit." },
-                                       { value: "console", label: "Console view", help: "Works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with Mods, Files, Server Settings and Backups as tabs." },
+                                       { value: "instance", label: t("Instance view"), help: t("Works like Prism Launcher: open a server's console and settings from Edit.") },
+                                       { value: "console", label: t("Console view"), help: t("Works like Pterodactyl or Crafty: selecting a server shows its live console, CPU/RAM and players on the main page, with Mods, Files, Server Settings and Backups as tabs.") },
                                     ] as const).map(option => (
                                        <label key={option.value} className="flex items-start gap-3 cursor-pointer">
                                           <input
@@ -9304,57 +9303,56 @@ export default function App() {
                                  </fieldset>
                                  <div className="flex items-center justify-between p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
-                                       <span className="font-bold text-sm">Automatic Refresh</span>
-                                       <span className="text-xs text-faint">Auto-update instance statuses every 5 seconds.</span>
+                                       <span className="font-bold text-sm">{t("Automatic Refresh")}</span>
+                                       <span className="text-xs text-faint">{t("Auto-update instance statuses every 5 seconds.")}</span>
                                     </div>
-                                    <Switch label="Automatic Refresh" checked={globalSettings.autoRefresh} onChange={autoRefresh => setGlobalSettings({ ...globalSettings, autoRefresh })} color="bg-ok-solid" />
+                                    <Switch label={t("Automatic Refresh")} checked={globalSettings.autoRefresh} onChange={autoRefresh => setGlobalSettings({ ...globalSettings, autoRefresh })} color="bg-ok-solid" />
                                  </div>
                                  <div className="flex items-center justify-between p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
-                                       <span className="font-bold text-sm">Show Snapshots</span>
-                                       <span className="text-xs text-faint">Show Minecraft snapshots in version selection by default.</span>
+                                       <span className="font-bold text-sm">{t("Show Snapshots")}</span>
+                                       <span className="text-xs text-faint">{t("Show Minecraft snapshots in version selection by default.")}</span>
                                     </div>
-                                    <Switch label="Show Snapshots" checked={globalSettings.showSnapshots} onChange={showSnapshots => setGlobalSettings({ ...globalSettings, showSnapshots })} />
+                                    <Switch label={t("Show Snapshots")} checked={globalSettings.showSnapshots} onChange={showSnapshots => setGlobalSettings({ ...globalSettings, showSnapshots })} />
                                  </div>
                                  <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
-                                    <label htmlFor="backups-path" className="font-bold text-sm">Backup Folder</label>
+                                    <label htmlFor="backups-path" className="font-bold text-sm">{t("Backup Folder")}</label>
                                     <span className="text-xs text-faint">
-                                       Where world backups are stored. Leave empty to keep them in each instance's <span className="font-mono">backups</span> folder.
-                                       Otherwise each instance gets its own subfolder here. When running in Docker, the folder must be mounted into the Isopod container.
+                                       {rich("Where world backups are stored. Leave empty to keep them in each instance's <0>backups</0> folder. Otherwise each instance gets its own subfolder here. When running in Docker, the folder must be mounted into the Isopod container.", [<span className="font-mono" />])}
                                     </span>
                                     <input
                                        id="backups-path"
                                        type="text"
-                                       placeholder="/servers/<instance>/backups"
+                                       placeholder={t("/servers/<instance>/backups")}
                                        value={globalSettings.backupsPath || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, backupsPath: e.target.value })}
                                        className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>
                                  <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
-                                    <label htmlFor="lan-address" className="font-bold text-sm">LAN Address</label>
+                                    <label htmlFor="lan-address" className="font-bold text-sm">{t("LAN Address")}</label>
                                     <span className="text-xs text-faint">
-                                       What players on your own network connect to, like 192.168.1.20 or a name like minecraft.local. Leave empty to use the address you open the dashboard with. Isopod only shows it; it doesn't change your servers.
+                                       {t("What players on your own network connect to, like 192.168.1.20 or a name like minecraft.local. Leave empty to use the address you open the dashboard with. Isopod only shows it; it doesn't change your servers.")}
                                     </span>
                                     <input
                                        id="lan-address"
                                        autoFocus={focusLanAddress}
                                        type="text"
-                                       placeholder={detectedLanAddress ? `${detectedLanAddress} (automatic)` : "Not detected"}
+                                       placeholder={detectedLanAddress ? t("{detectedLanAddress} (automatic)", { detectedLanAddress }) : t("Not detected")}
                                        value={globalSettings.lanAddress || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, lanAddress: e.target.value })}
                                        className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
                                     />
                                  </div>
                                  <div className="flex flex-col gap-2 p-4 bg-surface rounded-lg border border-line">
-                                    <label htmlFor="bedrock-address" className="font-bold text-sm">Bedrock Address</label>
+                                    <label htmlFor="bedrock-address" className="font-bold text-sm">{t("Bedrock Address")}</label>
                                     <span className="text-xs text-faint">
-                                       The IP address Bedrock players are told to connect to. Leave empty to use your public IP, which works for players outside your network once the port is forwarded. Enter your server's LAN IP (like 192.168.1.20) if only players on your network will join. Restart Bedrock servers after changing it.
+                                       {t("The IP address Bedrock players are told to connect to. Leave empty to use your public IP, which works for players outside your network once the port is forwarded. Enter your server's LAN IP (like 192.168.1.20) if only players on your network will join. Restart Bedrock servers after changing it.")}
                                     </span>
                                     <input
                                        id="bedrock-address"
                                        type="text"
-                                       placeholder="Public IP (automatic)"
+                                       placeholder={t("Public IP (automatic)")}
                                        value={globalSettings.bedrockAddress || ""}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, bedrockAddress: e.target.value })}
                                        className="w-full bg-sunken border border-line p-3 rounded-lg focus:outline-none focus:border-accent-line text-xs font-mono text-soft"
@@ -9362,8 +9360,8 @@ export default function App() {
                                  </div>
                                  <div className="flex items-center justify-between gap-4 p-4 bg-surface rounded-lg border border-line">
                                     <div className="flex flex-col">
-                                       <span className="font-bold text-sm">Dashboard Walkthrough</span>
-                                       <span className="text-xs text-faint">A short guided tour that points out where everything is on the dashboard.</span>
+                                       <span className="font-bold text-sm">{t("Dashboard Walkthrough")}</span>
+                                       <span className="text-xs text-faint">{t("A short guided tour that points out where everything is on the dashboard.")}</span>
                                     </div>
                                     <button
                                        type="button"
@@ -9374,46 +9372,26 @@ export default function App() {
                                        }}
                                        className="flex-shrink-0 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs transition"
                                     >
-                                       Replay Walkthrough
+                                       {t("Replay Walkthrough")}
                                     </button>
                                  </div>
                               </div>
                            </div>
                         )}
 
-                        {settingsTab === "language" && (
-                           <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
-                              <div>
-                                 <h3 className="text-lg font-bold mb-1">Language</h3>
-                                 <p className="text-sm text-faint">Select your preferred interface language.</p>
-                              </div>
-                              <div className="grid grid-cols-2 gap-3">
-                                 {['English', 'Spanish', 'French', 'German', 'Russian', 'Chinese', 'Japanese'].map((lang) => (
-                                    <button
-                                       key={lang}
-                                       aria-pressed={globalSettings.language === lang}
-                                       onClick={() => setGlobalSettings({ ...globalSettings, language: lang })}
-                                       className={`flex items-center justify-between p-4 rounded-lg border transition-all ${globalSettings.language === lang ? 'border-accent-line bg-accent-line/10 text-strong' : 'border-line bg-surface text-muted hover:border-line-strong'}`}
-                                    >
-                                       <span className="font-bold text-sm">{lang}</span>
-                                       {globalSettings.language === lang && <Check className="w-4 h-4" />}
-                                    </button>
-                                 ))}
-                              </div>
-                           </div>
-                        )}
+                        {settingsTab === "language" && <LanguageSettings />}
 
                         {settingsTab === "appearance" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
-                                 <h3 className="text-lg font-bold mb-1">Appearance</h3>
-                                 <p className="text-sm text-faint">Customize the look and feel of Isopod.</p>
+                                 <h3 className="text-lg font-bold mb-1">{t("Appearance")}</h3>
+                                 <p className="text-sm text-faint">{t("Customize the look and feel of Isopod.")}</p>
                               </div>
                               <div className="grid grid-cols-3 gap-4">
                                  {[
-                                    { id: 'System', name: 'Same as Device', icon: Monitor },
-                                    { id: 'Dark', name: 'Dark Mode', icon: Moon },
-                                    { id: 'Light', name: 'Light Mode', icon: Sun }
+                                    { id: 'System', name: t("Same as Device"), icon: Monitor },
+                                    { id: 'Dark', name: t("Dark Mode"), icon: Moon },
+                                    { id: 'Light', name: t("Light Mode"), icon: Sun }
                                  ].map((theme) => (
                                     <button
                                        key={theme.id}
@@ -9432,13 +9410,13 @@ export default function App() {
                         {settingsTab === "defaults" && (
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div>
-                                 <h3 className="text-lg font-bold mb-1">Server Defaults</h3>
-                                 <p className="text-sm text-faint">Initial values for new server instances.</p>
+                                 <h3 className="text-lg font-bold mb-1">{t("Server Defaults")}</h3>
+                                 <p className="text-sm text-faint">{t("Initial values for new server instances.")}</p>
                               </div>
                               <div className="space-y-6">
                                  <div className="flex flex-col gap-2">
-                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest">Default Port Range Start</label>
-                                    <input aria-label="Default Port Range Start"
+                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest">{t("Default Port Range Start")}</label>
+                                    <input aria-label={t("Default Port Range Start")}
                                        type="number"
                                        value={globalSettings.defaultPort}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, defaultPort: e.target.value })}
@@ -9446,7 +9424,7 @@ export default function App() {
                                     />
                                  </div>
                                  <div className="flex flex-col gap-2">
-                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest">Default Mod Loader</label>
+                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest">{t("Default Mod Loader")}</label>
                                     <div className="grid grid-cols-5 phone:grid-cols-3 gap-2">
                                        {['VANILLA', 'FABRIC', 'FORGE', 'QUILT', 'NEOFORGE'].map((loader) => (
                                           <button
@@ -9462,7 +9440,7 @@ export default function App() {
                                  </div>
 
                                  <div className="flex flex-col gap-3 pt-2 text-body">
-                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Default RAM Allocation</label>
+                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{t("Default RAM Allocation")}</label>
                                     <div className="flex phone:flex-col gap-3">
                                        <input
                                           type="text"
@@ -9485,20 +9463,20 @@ export default function App() {
                                           ))}
                                        </div>
                                     </div>
-                                    <p className="text-[11px] text-faint px-1">Memory allocated to new Minecraft server instances by default.</p>
+                                    <p className="text-[11px] text-faint px-1">{t("Memory allocated to new Minecraft server instances by default.")}</p>
                                  </div>
 
                                  <div className="pt-4 border-t border-line space-y-4">
                                     <div className="flex items-center justify-between">
                                        <div className="flex flex-col">
-                                          <span className="font-bold text-sm text-body">Default Whitelist</span>
-                                          <span className="text-xs text-faint">Enable whitelist by default for new servers.</span>
+                                          <span className="font-bold text-sm text-body">{t("Default Whitelist")}</span>
+                                          <span className="text-xs text-faint">{t("Enable whitelist by default for new servers.")}</span>
                                        </div>
-                                       <Switch label="Default Whitelist" checked={globalSettings.defaultWhitelistEnabled} onChange={defaultWhitelistEnabled => setGlobalSettings({ ...globalSettings, defaultWhitelistEnabled })} color="bg-warn-solid" />
+                                       <Switch label={t("Default Whitelist")} checked={globalSettings.defaultWhitelistEnabled} onChange={defaultWhitelistEnabled => setGlobalSettings({ ...globalSettings, defaultWhitelistEnabled })} color="bg-warn-solid" />
                                     </div>
 
                                     <div className="space-y-3 pt-2 border-t border-line">
-                                       <label className="text-[11px] font-bold text-faint uppercase tracking-widest block">Default Whitelisted Players ({globalSettings.defaultWhitelistUsers.length})</label>
+                                       <label className="text-[11px] font-bold text-faint uppercase tracking-widest block">{t("Default Whitelisted Players ({n})", { n: globalSettings.defaultWhitelistUsers.length })}</label>
                                           <div className="flex gap-2">
                                              <div className="relative flex-1">
                                                 <div className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-sm bg-inset border border-line flex items-center justify-center overflow-hidden">
@@ -9532,7 +9510,7 @@ export default function App() {
                                                          setWhitelistPreview(null);
                                                       }
                                                    }}
-                                                   placeholder="Add username..."
+                                                   placeholder={t("Add username...")}
                                                    className="w-full bg-sunken border border-line pl-10 pr-4 py-2.5 rounded-lg focus:outline-none focus:border-warn/50 text-sm placeholder:text-faint"
                                                 />
                                                 {isVerifyingUser && (
@@ -9556,7 +9534,7 @@ export default function App() {
                                                          >
                                                             <img src={playerAvatarUrl(p.uuid || p.name, 16)} alt="" className="w-4 h-4 rounded-sm" onError={(e) => { showFallbackAvatar(e.currentTarget, p.name, 16); }} />
                                                             <span className="text-sm font-medium text-soft group-hover:text-strong truncate min-w-0" title={p.name}>{p.name}</span>
-                                                            <span className="text-[11px] text-faint font-mono ml-auto shrink-0">RECENT</span>
+                                                            <span className="text-[11px] text-faint font-mono ml-auto shrink-0">{t("RECENT")}</span>
                                                          </button>
                                                       ))}
                                                    </div>
@@ -9575,21 +9553,21 @@ export default function App() {
                                                 }}
                                                 className="px-4 py-2 bg-control hover:bg-hover-strong rounded-lg text-sm font-bold transition-all border border-line-strong"
                                              >
-                                                Add
+                                                {t("Add")}
                                              </button>
                                           </div>
                                           {whitelistProblem && <p role="status" className="text-xs text-warn text-warn">{lookupMessage(whitelistProblem)}</p>}
 
                                           <div className="flex flex-wrap gap-2 min-h-[40px] p-3 bg-sunken rounded-lg border border-line">
                                              {globalSettings.defaultWhitelistUsers.length === 0 ? (
-                                                <span className="text-xs text-faint italic text-center w-full py-2">No default users added.</span>
+                                                <span className="text-xs text-faint italic text-center w-full py-2">{t("No default users added.")}</span>
                                              ) : (
                                                 globalSettings.defaultWhitelistUsers.map(user => (
                                                    <div key={user} className="flex items-center gap-2 px-2.5 py-1 bg-surface border border-line rounded-md text-xs group hover:border-warn/30 transition-colors max-w-full min-w-0">
                                                       <img src={playerAvatarUrl(user, 16)} alt="" className="w-3 h-3 rounded-sm shrink-0" onError={(e) => { showFallbackAvatar(e.currentTarget, user, 16); }} />
                                                       <span className="text-soft font-medium truncate min-w-0" title={user}>{user}</span>
                                                       <button
-                                                         aria-label={`Remove ${user}`}
+                                                         aria-label={t("Remove {user}", { user })}
                                                          onClick={() => {
                                                             setGlobalSettings({
                                                                ...globalSettings,
@@ -9625,17 +9603,16 @@ export default function App() {
                               <div className="p-6 bg-warn/10 border border-warn/20 rounded-xl flex gap-4">
                                  <AlertCircle className="w-8 h-8 text-warn flex-shrink-0" />
                                  <div className="space-y-2">
-                                    <h3 className="text-warn font-bold">Advanced Settings</h3>
+                                    <h3 className="text-warn font-bold">{t("Advanced Settings")}</h3>
                                     <p className="text-xs text-muted leading-relaxed">
-                                       These settings can affect application stability and security.
-                                       Only modify them if you know what you are doing.
+                                       {t("These settings can affect application stability and security. Only modify them if you know what you are doing.")}
                                     </p>
                                  </div>
                               </div>
                               <div className="space-y-4">
                                  <div className="flex flex-col gap-2">
-                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest">Docker Socket Path</label>
-                                    <input aria-label="Docker Socket Path"
+                                    <label className="text-[11px] font-bold text-faint uppercase tracking-widest">{t("Docker Socket Path")}</label>
+                                    <input aria-label={t("Docker Socket Path")}
                                        type="text"
                                        value={globalSettings.dockerSocket || "/var/run/docker.sock"}
                                        onChange={(e) => setGlobalSettings({ ...globalSettings, dockerSocket: e.target.value })}
@@ -9650,11 +9627,11 @@ export default function App() {
                            <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
                               <div className="flex justify-between items-start">
                                  <div>
-                                    <h3 className="text-lg font-bold mb-1">Updates</h3>
-                                    <p className="text-sm text-faint">Manage Isopod application updates.</p>
+                                    <h3 className="text-lg font-bold mb-1">{t("Updates")}</h3>
+                                    <p className="text-sm text-faint">{t("Manage Isopod application updates.")}</p>
                                  </div>
                                  <button
-                                    aria-label="Check for updates"
+                                    aria-label={t("Check for updates")}
                                     onClick={() => checkSystemUpdates(true)}
                                     disabled={isCheckingUpdates}
                                     className="p-2 hover:bg-hover rounded-lg transition-colors text-accent-text disabled:opacity-50"
@@ -9669,12 +9646,12 @@ export default function App() {
                                        <div className="p-6 flex items-center justify-between bg-raised">
                                           <div className="flex items-center gap-6">
                                              <div className="flex flex-col items-center">
-                                                <span className="text-[11px] font-bold text-faint uppercase tracking-widest mb-1">Current</span>
+                                                <span className="text-[11px] font-bold text-faint uppercase tracking-widest mb-1">{t("Current")}</span>
                                                 <div className="bg-inset border border-line px-4 py-2 rounded-lg font-mono text-xs font-bold text-muted">{updateInfo.current_version}</div>
                                              </div>
                                              <ChevronRight className="w-5 h-5 text-faint mt-4" />
                                              <div className="flex flex-col items-center">
-                                                <span className={`text-[11px] font-bold uppercase tracking-widest mb-1 ${updateInfo.has_update ? 'text-ok' : 'text-faint'}`}>Latest</span>
+                                                <span className={`text-[11px] font-bold uppercase tracking-widest mb-1 ${updateInfo.has_update ? 'text-ok' : 'text-faint'}`}>{t("Latest")}</span>
                                                 <div className={`px-4 py-2 rounded-lg font-mono text-xs font-bold border transition-all ${updateInfo.has_update ? 'bg-ok/10 border-ok/30 text-ok shadow-[0_0_15px_rgba(16,185,129,0.1)]' : 'bg-inset border-line text-muted'}`}>
                                                    {updateInfo.latest_version}
                                                 </div>
@@ -9683,12 +9660,12 @@ export default function App() {
 
                                           {updateInfo.failed_version && (
                                              <div className="flex items-center gap-2 text-danger text-xs font-bold bg-danger/10 px-4 py-2 rounded-lg border border-danger/20">
-                                                <AlertTriangle className="w-4 h-4" /> {updateInfo.failed_version} didn't start, so Isopod went back
+                                                <AlertTriangle className="w-4 h-4" /> {rich("<0/> didn't start, so Isopod went back", [updateInfo.failed_version])}
                                              </div>
                                           )}
                                           {updateInfo.has_update && !updateInfo.can_self_update ? (
                                              <div className="flex items-center gap-2 text-warn text-xs font-bold bg-warn/10 px-4 py-2 rounded-lg border border-warn/20">
-                                                <AlertTriangle className="w-4 h-4" /> Update available
+                                                <AlertTriangle className="w-4 h-4" /> {t("Update available")}
                                              </div>
                                           ) : updateInfo.has_update ? (
                                              <button
@@ -9697,20 +9674,20 @@ export default function App() {
                                                 className="px-6 py-2.5 bg-ok-solid hover:bg-ok-solid-hover text-on-solid rounded-lg font-bold text-sm shadow-xl shadow-ok/10 transition-all flex items-center gap-2"
                                              >
                                                 {isUpdatingSystem ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                                                Update Now
+                                                {t("Update Now")}
                                              </button>
                                           ) : (
                                              <div className="flex items-center gap-2 text-ok text-xs font-bold bg-ok/10 px-4 py-2 rounded-lg border border-ok/20">
-                                                <Check className="w-4 h-4" /> Up to date
+                                                <Check className="w-4 h-4" /> {t("Up to date")}
                                              </div>
                                           )}
                                        </div>
 
                                        {updateInfo.has_update && !updateInfo.can_self_update && (
                                           <div className="p-6 border-t border-line bg-panel text-sm text-soft space-y-3">
-                                             <p>This update can't be installed from the dashboard. To install {updateInfo.latest_version}, run these in the folder you cloned Isopod into, on the machine hosting it:</p>
-                                             <pre className="bg-sunken border border-line rounded-lg p-3 font-mono text-xs text-body overflow-x-auto">{"git pull\ndocker compose up -d --build"}</pre>
-                                             <p className="text-xs text-muted">Use the Compose file from your install. If you use the original Docker-in-Docker setup, add <code>-f isopod-compose.yml</code>. On macOS, keep <code>COMPOSE_FILE</code> in <code>.env</code>.</p>
+                                             <p>{rich("This update can't be installed from the dashboard. To install <0/>, run these in the folder you cloned Isopod into, on the machine hosting it:", [updateInfo.latest_version])}</p>
+                                             <pre className="bg-sunken border border-line rounded-lg p-3 font-mono text-xs text-body overflow-x-auto">{t("git pull\ndocker compose up -d --build")}</pre>
+                                             <p className="text-xs text-muted">{rich("Use the Compose file from your install. If you use the original Docker-in-Docker setup, add <0>-f isopod-compose.yml</0>. On macOS, keep <1>COMPOSE_FILE</1> in <2>.env</2>.", [<code />, <code />, <code />])}</p>
                                           </div>
                                        )}
 
@@ -9718,13 +9695,13 @@ export default function App() {
                                           <div className="p-6 border-t border-line bg-panel">
                                              <div className="flex items-center gap-2 mb-4">
                                                 <FileText className="w-4 h-4 text-accent-text" />
-                                                <h4 className="text-xs font-bold text-soft uppercase tracking-wider">Release Notes</h4>
+                                                <h4 className="text-xs font-bold text-soft uppercase tracking-wider">{t("Release Notes")}</h4>
                                              </div>
                                              <div className="bg-sunken border border-line p-4 rounded-lg text-xs text-muted font-sans leading-relaxed whitespace-pre-wrap max-h-[200px] overflow-auto scrollbar-custom">
                                                 {updateInfo.release_notes}
                                              </div>
                                              <div className="mt-4 flex items-center gap-2 text-[11px] text-faint">
-                                                <Globe className="w-3 h-3" /> Published on {new Date(updateInfo.published_at).toLocaleDateString()}
+                                                <Globe className="w-3 h-3" /> {t("Published on {date}", { date: new Date(updateInfo.published_at).toLocaleDateString(locale()) })}
                                              </div>
                                           </div>
                                        )}
@@ -9733,7 +9710,7 @@ export default function App() {
                                     <div className="bg-accent-line/5 border border-accent-line/20 p-4 rounded-lg flex gap-3 items-start">
                                        <AlertCircle className="w-5 h-5 text-accent-text mt-0.5" />
                                        <p className="text-[11px] text-faint leading-relaxed">
-                                          Updates will preserve all your instance data, world files, and configurations. The application will experience a brief downtime while it restarts with the new version.
+                                          {t("Updates will preserve all your instance data, world files, and configurations. The application will experience a brief downtime while it restarts with the new version.")}
                                        </p>
                                     </div>
                                  </div>
@@ -9742,7 +9719,7 @@ export default function App() {
                               {!updateInfo && isCheckingUpdates && (
                                  <div className="flex flex-col items-center justify-center p-12 gap-4">
                                     <RefreshCw className="w-8 h-8 text-accent-text animate-spin" />
-                                    <span className="text-sm font-medium text-faint">Retrieving update information...</span>
+                                    <span className="text-sm font-medium text-faint">{t("Retrieving update information...")}</span>
                                  </div>
                               )}
                            </div>
@@ -9756,7 +9733,7 @@ export default function App() {
                         {globalSettingsDirty && (
                            <div className="flex items-center gap-2 text-warn text-xs font-bold">
                               <AlertCircle className="w-4 h-4" />
-                              UNSAVED CHANGES
+                              {t("UNSAVED CHANGES")}
                            </div>
                         )}
                      </div>
@@ -9765,7 +9742,7 @@ export default function App() {
                            onClick={closeSettings}
                            className="px-6 py-2.5 rounded-lg text-muted hover:bg-hover-strong hover:text-strong font-bold transition-all text-sm"
                         >
-                           {globalSettingsDirty ? "Discard Changes" : "Close"}
+                           {globalSettingsDirty ? t("Discard Changes") : t("Close")}
                         </button>
                         {isAdmin && <button
                            onClick={handleSaveGlobalSettings}
@@ -9776,7 +9753,7 @@ export default function App() {
                               }`}
                         >
                            {isSavingGlobal ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                           Save Settings
+                           {t("Save Settings")}
                         </button>}
                      </div>
                   </div>
@@ -9798,14 +9775,14 @@ export default function App() {
          )}
          {modContextMenu && editorOpen && editTab === "mods" && (
             <Menu
-               label={modText`Mod actions`}
+               label={modText("Mod actions")}
                x={modContextMenu.x}
                y={modContextMenu.y}
                onClose={() => setModContextMenu(null)}
                className="w-[220px] bg-raised border border-line rounded-lg shadow-2xl py-1 text-xs text-body animate-in fade-in zoom-in duration-150"
             >
                <div className="px-3 py-1.5 text-[11px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1">
-                  {selectedMods.length} {selectedMods.length === 1 ? modText`mod` : modText`mods`} selected
+                  {selectedMods.length === 1 ? modText("1 mod selected") : modText("{count} mods selected", { count: selectedMods.length })}
                </div>
                <button
                   role="menuitem"
@@ -9815,7 +9792,7 @@ export default function App() {
                      ? 'hover:bg-accent hover:text-on-solid'
                      : 'text-faint cursor-not-allowed'}`}
                >
-                  <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Enable (${selectedDisabledMods.length})` : "Enable"}
+                  <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? t("Enable ({n})", { n: selectedDisabledMods.length }) : t("Enable")}
                </button>
                <button
                   role="menuitem"
@@ -9825,7 +9802,7 @@ export default function App() {
                      ? 'hover:bg-accent hover:text-on-solid'
                      : 'text-faint cursor-not-allowed'}`}
                >
-                  <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Disable (${selectedEnabledMods.length})` : "Disable"}
+                  <Check className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? t("Disable ({n})", { n: selectedEnabledMods.length }) : t("Disable")}
                </button>
                <button
                   role="menuitem"
@@ -9835,7 +9812,7 @@ export default function App() {
                      ? 'text-danger hover:bg-danger-solid-hover hover:text-on-solid'
                      : 'text-faint cursor-not-allowed'}`}
                >
-                  <Trash2 className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? `Remove (${selectedMods.length})` : "Remove"}
+                  <Trash2 className="w-3.5 h-3.5" /> {selectedMods.length > 1 ? t("Remove ({n})", { n: selectedMods.length }) : t("Remove")}
                </button>
                <div className="h-px bg-control-strong my-1" />
                <button
@@ -9845,12 +9822,12 @@ export default function App() {
                      openModHomepage(selectedModHomepage);
                      setModContextMenu(null);
                   }}
-                  title={selectedMod && !selectedModHomepage ? modText`No valid HTTP/HTTPS homepage URL for this mod` : undefined}
+                  title={selectedMod && !selectedModHomepage ? modText("No valid HTTP/HTTPS homepage URL for this mod") : undefined}
                   className={`w-full text-left px-3 py-1.5 flex items-center gap-2 transition-colors ${selectedModHomepage
                      ? 'hover:bg-accent hover:text-on-solid'
                      : 'text-faint cursor-not-allowed'}`}
                >
-                  <ExternalLink className="w-3.5 h-3.5" /> View Homepage
+                  <ExternalLink className="w-3.5 h-3.5" /> {t("View Homepage")}
                </button>
             </Menu>
          )}
@@ -9858,14 +9835,14 @@ export default function App() {
          {contextMenu && (
             <Menu
                key={contextMenu.instanceId}
-               label={`Actions for ${instances.find(i => i.id === contextMenu.instanceId)?.name || "server"}`}
+               label={t("Actions for {name}", { name: instances.find(i => i.id === contextMenu.instanceId)?.name || "server" })}
                x={contextMenu.x}
                y={contextMenu.y}
                onClose={() => setContextMenu(null)}
                className="w-[220px] bg-raised border border-line rounded-lg shadow-2xl py-1 animate-in fade-in zoom-in duration-150"
             >
                <div className="px-3 py-1.5 text-[11px] font-bold text-faint uppercase tracking-widest border-b border-line mb-1 truncate">
-                  {instances.find(i => i.id === contextMenu.instanceId)?.name || 'Instance'}
+                  {instances.find(i => i.id === contextMenu.instanceId)?.name || t("Instance")}
                </div>
 
                {isAdmin && <button
@@ -9873,7 +9850,7 @@ export default function App() {
                   onClick={() => { handleRename(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Pencil className="w-4 h-4" /> Rename
+                  <Pencil className="w-4 h-4" /> {t("Rename")}
                </button>}
                {can(contextMenu.instanceId, "configure") && <button
                   role="menuitem"
@@ -9885,7 +9862,7 @@ export default function App() {
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Image className="w-4 h-4 text-info" /> Change Icon
+                  <Image className="w-4 h-4 text-info" /> {t("Change Icon")}
                </button>}
                {!consoleLayout && canPick && (
                   <button
@@ -9895,10 +9872,10 @@ export default function App() {
                         setContextMenu(null);
                         if (panelCovers) setSelectedId(null); // Back to the other servers
                      }}
-                     title="Pick several servers to start, stop, move or delete together"
+                     title={t("Pick several servers to start, stop, move or delete together")}
                      className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                   >
-                     <CheckSquare className="w-4 h-4" /> {picked.ids.includes(contextMenu.instanceId) ? "Deselect" : "Select"}
+                     <CheckSquare className="w-4 h-4" /> {picked.ids.includes(contextMenu.instanceId) ? t("Deselect") : t("Select")}
                   </button>
                )}
 
@@ -9918,7 +9895,7 @@ export default function App() {
                               }`}
                         >
                            <div className="flex items-center gap-3">
-                              <Play className="w-4 h-4" /> Start
+                              <Play className="w-4 h-4" /> {t("Start")}
                            </div>
                            <ChevronRight className="w-3.5 h-3.5 opacity-50" />
                         </button>
@@ -9930,9 +9907,9 @@ export default function App() {
                                  ? 'text-faint cursor-not-allowed opacity-40'
                                  : 'text-soft hover:bg-accent hover:text-on-solid'
                               }`}
-                           title={isRunning ? "Stops the server safely, then starts it again" : "Server is offline"}
+                           title={isRunning ? t("Stops the server safely, then starts it again") : t("Server is offline")}
                         >
-                           <RotateCcw className="w-4 h-4" /> Restart
+                           <RotateCcw className="w-4 h-4" /> {t("Restart")}
                         </button>
                         <button
                            role="menuitem"
@@ -9942,9 +9919,9 @@ export default function App() {
                                  ? 'text-faint cursor-not-allowed opacity-40'
                                  : 'text-warn hover:bg-warn-solid-hover hover:text-on-solid'
                               }`}
-                           title={isRunning ? "Saves the world, then stops the server" : "Server is offline"}
+                           title={isRunning ? t("Saves the world, then stops the server") : t("Server is offline")}
                         >
-                           <Square className="w-4 h-4" /> Stop
+                           <Square className="w-4 h-4" /> {t("Stop")}
                         </button>
                         <button
                            role="menuitem"
@@ -9954,9 +9931,9 @@ export default function App() {
                                  ? 'text-faint cursor-not-allowed opacity-40'
                                  : 'text-danger hover:bg-danger-solid-hover hover:text-on-solid'
                               }`}
-                           title={isRunning ? "Powers the server off at once without saving. Use only if it's stuck" : "Server is offline"}
+                           title={isRunning ? t("Powers the server off at once without saving. Use only if it's stuck") : t("Server is offline")}
                         >
-                           <Skull className="w-4 h-4" /> Force Kill
+                           <Skull className="w-4 h-4" /> {t("Force Kill")}
                         </button>
                      </>
                   );
@@ -9969,14 +9946,14 @@ export default function App() {
                   onClick={async () => { if (await selectServer(contextMenu.instanceId)) openEditModal(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <List className="w-4 h-4" /> Edit...
+                  <List className="w-4 h-4" /> {t("Edit...")}
                </button>}
                {isAdmin && <button
                   role="menuitem"
                   onClick={() => { handleChangeGroup(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Tag className="w-4 h-4 text-info" /> Change Group...
+                  <Tag className="w-4 h-4 text-info" /> {t("Change Group...")}
                </button>}
                {can(contextMenu.instanceId, "files") && <button
                   role="menuitem"
@@ -9990,7 +9967,7 @@ export default function App() {
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Folder className="w-4 h-4" /> Files
+                  <Folder className="w-4 h-4" /> {t("Files")}
                </button>}
                {isAdmin && <button
                   role="menuitem"
@@ -9998,7 +9975,7 @@ export default function App() {
                   className="w-full flex items-center justify-between px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
                   <div className="flex items-center gap-3">
-                     <Share className="w-4 h-4" /> Export...
+                     <Share className="w-4 h-4" /> {t("Export...")}
                   </div>
                   <ChevronRight className="w-3.5 h-3.5 opacity-50" />
                </button>}
@@ -10007,14 +9984,14 @@ export default function App() {
                   onClick={() => { handleDuplicate(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-soft hover:bg-accent hover:text-on-solid transition-colors text-left"
                >
-                  <Copy className="w-4 h-4" /> Duplicate
+                  <Copy className="w-4 h-4" /> {t("Duplicate")}
                </button>}
                {isAdmin && <button
                   role="menuitem"
                   onClick={() => { setDeleteTarget(contextMenu.instanceId); setContextMenu(null); }}
                   className="w-full flex items-center gap-3 px-3 py-2 text-sm text-danger hover:bg-danger-solid-hover hover:text-on-solid transition-colors text-left"
                >
-                  <Trash2 className="w-4 h-4" /> Delete
+                  <Trash2 className="w-4 h-4" /> {t("Delete")}
                </button>}
             </Menu>
          )}
@@ -10061,7 +10038,7 @@ export default function App() {
                         >
                            {dialog.options?.map((opt) => (
                               <option key={opt} value={opt} className="bg-raised text-strong">
-                                 {opt}
+                                 {opt === "No group" ? t("No group") : opt}
                               </option>
                            ))}
                         </select>
@@ -10074,7 +10051,7 @@ export default function App() {
                            onClick={() => dialog.onResult(null)}
                            className="px-4 py-2 text-[11px] font-bold text-muted hover:text-strong transition-colors uppercase tracking-widest"
                         >
-                           {dialog.cancelLabel || "Cancel"}
+                           {dialog.cancelLabel || t("Cancel")}
                         </button>
                      )}
                      <button
@@ -10092,7 +10069,7 @@ export default function App() {
                         }}
                         className={`px-6 py-2 text-on-solid font-bold rounded text-[11px] transition-all shadow-lg uppercase tracking-widest ${dialog.destructive ? "bg-danger-solid hover:bg-danger-solid-hover" : "bg-accent hover:bg-accent-hover shadow-accent-line/15"}`}
                      >
-                        {dialog.confirmLabel || "OK"}
+                        {dialog.confirmLabel || t("OK")}
                      </button>
                   </div>
                </DialogPanel>
@@ -10104,11 +10081,11 @@ export default function App() {
                   <div className="px-6 py-4 border-b border-line bg-surface flex items-center justify-between">
                      <div className="flex items-center gap-2">
                         <Share className="w-5 h-5 text-info" />
-                        <h3 id="export-title" className="font-bold text-strong tracking-wide uppercase text-[11px] tracking-widest">Export Instance</h3>
+                        <h3 id="export-title" className="font-bold text-strong tracking-wide uppercase text-[11px] tracking-widest">{t("Export Instance")}</h3>
                      </div>
                      <button
                         onClick={closeExport}
-                        aria-label="Close"
+                        aria-label={t("Close")}
                         className="p-1 hover:bg-hover rounded-full text-muted hover:text-strong transition"
                      >
                         <X className="w-4 h-4" />
@@ -10116,7 +10093,7 @@ export default function App() {
                   </div>
                   <div className="p-6 flex flex-col gap-4">
                      <p className="text-soft text-sm leading-relaxed">
-                        Select the components you want to include in the backup zip for <strong className="text-strong break-all">{instances.find(i => i.id === exportInstanceId)?.name}</strong>:
+                        {rich("Select the components you want to include in the backup zip for <0>{name}</0>:", [<strong className="text-strong break-all" />], { name: instances.find(i => i.id === exportInstanceId)?.name })}
                      </p>
 
                      <div className="flex flex-col gap-3">
@@ -10129,8 +10106,8 @@ export default function App() {
                               className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-body">World Files</div>
-                              <div className="text-xs text-muted">Includes Overworld, Nether, and End dimensions.</div>
+                              <div className="text-sm font-semibold text-body">{t("World Files")}</div>
+                              <div className="text-xs text-muted">{t("Includes Overworld, Nether, and End dimensions.")}</div>
                            </div>
                         </label>
 
@@ -10143,8 +10120,8 @@ export default function App() {
                               className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-body">Configurations & Settings</div>
-                              <div className="text-xs text-muted">Includes server.properties, compose files, mod configs, and your notes.</div>
+                              <div className="text-sm font-semibold text-body">{t("Configurations & Settings")}</div>
+                              <div className="text-xs text-muted">{t("Includes server.properties, compose files, mod configs, and your notes.")}</div>
                            </div>
                         </label>
 
@@ -10157,8 +10134,8 @@ export default function App() {
                               className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-body">Mods</div>
-                              <div className="text-xs text-muted">Includes Fabric/Forge jar files from the mods folder.</div>
+                              <div className="text-sm font-semibold text-body">{t("Mods")}</div>
+                              <div className="text-xs text-muted">{t("Includes Fabric/Forge jar files from the mods folder.")}</div>
                            </div>
                         </label>
 
@@ -10171,8 +10148,8 @@ export default function App() {
                               className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-body">Plugins</div>
-                              <div className="text-xs text-muted">Includes Spigot/Paper server plugins.</div>
+                              <div className="text-sm font-semibold text-body">{t("Plugins")}</div>
+                              <div className="text-xs text-muted">{t("Includes Spigot/Paper server plugins.")}</div>
                            </div>
                         </label>
 
@@ -10185,14 +10162,14 @@ export default function App() {
                               className="mt-1 accent-info rounded border-line-strong focus:ring-info"
                            />
                            <div className="ml-3">
-                              <div className="text-sm font-semibold text-body">Server Logs</div>
-                              <div className="text-xs text-muted">Includes historical console logs (can be very large).</div>
+                              <div className="text-sm font-semibold text-body">{t("Server Logs")}</div>
+                              <div className="text-xs text-muted">{t("Includes historical console logs (can be very large).")}</div>
                            </div>
                         </label>
                      </div>
                      {isExporting && (
                         <p role="status" className="text-xs text-muted">
-                           Preparing the export. A large world can take several minutes. The download starts when it's ready.
+                           {t("Preparing the export. A large world can take several minutes. The download starts when it's ready.")}
                         </p>
                      )}
                   </div>
@@ -10201,14 +10178,14 @@ export default function App() {
                         onClick={closeExport}
                         className="px-4 py-2 text-[11px] font-bold text-muted hover:text-strong transition-colors uppercase tracking-widest"
                      >
-                        Cancel
+                        {t("Cancel")}
                      </button>
                      <button
                         onClick={handleExportSubmit}
                         disabled={isExporting}
                         className="px-6 py-2 bg-info-solid hover:bg-info-solid-hover text-on-solid disabled:opacity-60 disabled:cursor-wait font-bold rounded text-[11px] transition-all shadow-lg shadow-info/15 uppercase tracking-widest flex items-center gap-2"
                      >
-                        {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Share className="w-3.5 h-3.5" />} {isExporting ? "Preparing…" : "Export"}
+                        {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Share className="w-3.5 h-3.5" />} {isExporting ? t("Preparing…") : t("Export")}
                      </button>
                   </div>
                </DialogPanel>
@@ -10259,10 +10236,10 @@ export default function App() {
                   <div className="space-y-2">
                      <h3 id="update-title" className="text-xl font-bold text-strong tracking-tight">
                         {updateProgressState.stage === "success"
-                           ? "Update Completed!"
+                           ? t("Update Completed!")
                            : updateProgressState.stage === "error"
-                           ? "Update Notice"
-                           : "Updating Isopod..."}
+                           ? t("Update Notice")
+                           : t("Updating Isopod...")}
                      </h3>
                      <p className="text-xs text-soft leading-relaxed font-medium">
                         {updateProgressState.message}
@@ -10285,11 +10262,11 @@ export default function App() {
                      </div>
                      <div className="flex justify-between items-center text-[11px] text-muted px-1 font-mono">
                         <span className="capitalize text-muted">
-                           {updateProgressState.stage === "initiating" && "Step 1 of 3: Requesting update..."}
-                           {updateProgressState.stage === "rebuilding" && "Step 2 of 3: Rebuilding container..."}
-                           {updateProgressState.stage === "waiting_reconnect" && "Step 3 of 3: Restarting services..."}
-                           {updateProgressState.stage === "success" && "Finalizing: Ready"}
-                           {updateProgressState.stage === "error" && "Notice"}
+                           {updateProgressState.stage === "initiating" && t("Step 1 of 3: Requesting update...")}
+                           {updateProgressState.stage === "rebuilding" && t("Step 2 of 3: Rebuilding container...")}
+                           {updateProgressState.stage === "waiting_reconnect" && t("Step 3 of 3: Restarting services...")}
+                           {updateProgressState.stage === "success" && t("Finalizing: Ready")}
+                           {updateProgressState.stage === "error" && t("Notice")}
                         </span>
                         <span className="font-bold text-body">
                            {Math.round(updateProgressState.progress)}%
@@ -10310,13 +10287,13 @@ export default function App() {
                               onClick={() => setUpdateProgressState(null)}
                               className="px-4 py-2 bg-raised hover:bg-hover-strong text-soft rounded-lg text-xs font-semibold transition"
                            >
-                              Dismiss
+                              {t("Dismiss")}
                            </button>
                            <button
                               onClick={() => window.location.reload()}
                               className="px-5 py-2 bg-accent hover:bg-accent-hover text-on-solid rounded-lg text-xs font-bold transition shadow-lg shadow-accent-line/20 flex items-center gap-2"
                            >
-                              <RefreshCw className="w-3.5 h-3.5" /> Reload Page
+                              <RefreshCw className="w-3.5 h-3.5" /> {t("Reload Page")}
                            </button>
                         </div>
                      </div>
@@ -10325,7 +10302,7 @@ export default function App() {
                   {/* Safety note */}
                   {updateProgressState.stage !== "error" && (
                      <p className="text-[11px] text-muted pt-2 border-t border-line-soft">
-                        Please keep this browser window open while Isopod updates. All server instances and data remain safe.
+                        {t("Please keep this browser window open while Isopod updates. All server instances and data remain safe.")}
                      </p>
                   )}
                </DialogPanel>

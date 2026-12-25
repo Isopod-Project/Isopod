@@ -13,6 +13,10 @@ export type AuthContextValue = {
    /** Whether the user has all of these permissions on a server. The backend checks them too; this is for not showing what wouldn't work. */
    can: (server: string | null | undefined, ...needed: Permission[]) => boolean;
    logout: () => Promise<void>;
+   /** The code of the dashboard language they chose, or null for the browser's */
+   language: string | null;
+   /** Saves it and shows the dashboard in it. Fails if it can't be saved. */
+   chooseLanguage: (language: string | null) => Promise<void>;
 };
 
 /** Only what's really in there: a server can have an ID such as "constructor", which every object has. */
@@ -25,7 +29,9 @@ export function mayUse(role: Role, access: Access, server: string | null | undef
    return !!granted && (role === "operator" || !needed.length) && needed.every(p => granted.includes(p));
 }
 
-export const AuthContext = createContext<AuthContextValue>({ username: null, role: "viewer", isAdmin: false, can: () => false, logout: async () => {} });
+export const AuthContext = createContext<AuthContextValue>({
+   username: null, role: "viewer", isAdmin: false, can: () => false, logout: async () => {}, language: null, chooseLanguage: async () => {},
+});
 
 /** The logged-in user, what they may do, and a logout action, provided by AuthGate. */
 export const useAuth = () => useContext(AuthContext);

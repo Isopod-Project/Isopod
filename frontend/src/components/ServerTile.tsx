@@ -7,6 +7,7 @@ import { CrashBadge } from "./CrashReport";
 import { BackupFailedBadge, type BackupFailure } from "./BackupsPanel";
 import { ModpackUpdateBadge, type ModpackUpdate } from "./ModpackPanel";
 import { PlayerCount, type PlayerList } from "./OnlinePlayers";
+import { msg, t } from "../lib/i18n";
 
 interface TileStatus {
    is_running: boolean;
@@ -40,13 +41,13 @@ interface ServerTileProps {
 
 // One word, because colour alone doesn't tell everyone apart
 const LOOKS = {
-   unknown: { word: "Unknown", text: "text-muted", dot: "bg-faint" },
-   offline: { word: "Offline", text: "text-muted", dot: "bg-faint" },
-   online: { word: "Online", text: "text-ok", dot: "bg-ok-mark" },
-   sleeping: { word: "Sleeping", text: "text-info", dot: "bg-info-mark" },
-   starting: { word: "Starting", text: "text-warn", dot: "bg-warn-mark anim-pulse-stepped" },
-   stopping: { word: "Stopping", text: "text-warn", dot: "bg-warn-mark anim-pulse-stepped" },
-   restarting: { word: "Restarting", text: "text-warn", dot: "bg-warn-mark anim-pulse-stepped" },
+   unknown: { word: msg("Unknown"), text: "text-muted", dot: "bg-faint" },
+   offline: { word: msg("Offline"), text: "text-muted", dot: "bg-faint" },
+   online: { word: msg("Online"), text: "text-ok", dot: "bg-ok-mark" },
+   sleeping: { word: msg("Sleeping"), text: "text-info", dot: "bg-info-mark" },
+   starting: { word: msg("Starting"), text: "text-warn", dot: "bg-warn-mark anim-pulse-stepped" },
+   stopping: { word: msg("Stopping"), text: "text-warn", dot: "bg-warn-mark anim-pulse-stepped" },
+   restarting: { word: msg("Restarting"), text: "text-warn", dot: "bg-warn-mark anim-pulse-stepped" },
 };
 
 const lookOf = (status: TileStatus | undefined, connectionLost: boolean) => {
@@ -70,7 +71,7 @@ export function ServerTile({ name, iconUrl, selected, picked, status, connection
       <button
          type="button"
          aria-pressed={selected}
-         aria-description={picked ? "Selected" : undefined}
+         aria-description={picked ? t("Selected") : undefined}
          data-testid="server-tile"
          onClick={onSelect}
          className={`flex flex-col items-center justify-start px-1 py-3 rounded cursor-pointer transition-all w-[144px] select-none border ${picked ? "border-dashed border-info" : "border-transparent"} ${selected ? "bg-accent-line/20 ring-2 ring-accent-line shadow-sm" : "hover:bg-hover-strong"}`}
@@ -89,13 +90,13 @@ export function ServerTile({ name, iconUrl, selected, picked, status, connection
          <span className="mt-1 h-5 w-full flex items-center justify-center">
             {crashed
                ? <CrashBadge crash={status?.crash} />
-               : <span className={`text-[11px] font-bold ${look.text}`} data-testid="tile-status">{look.word}</span>}
+               : <span className={`text-[11px] font-bold ${look.text}`} data-testid="tile-status">{t(look.word)}</span>}
          </span>
          {what && <span className="mt-0.5 w-full text-[11px] text-muted text-center truncate" title={what} data-testid="tile-type">{what}</span>}
          {running && (memoryUsed !== undefined || players?.available) && (
             <span className="mt-0.5 flex flex-wrap items-center justify-center gap-x-2">
                <PlayerCount list={players} />
-               {memoryUsed !== undefined && <span className="text-[11px] text-faint font-mono" title="RAM in use">{formatBytes(memoryUsed)}</span>}
+               {memoryUsed !== undefined && <span className="text-[11px] text-faint font-mono" title={t("RAM in use")}>{formatBytes(memoryUsed)}</span>}
             </span>
          )}
          {!connectionLost && <BackupFailedBadge failure={status?.backup_failure} />}
@@ -109,8 +110,8 @@ export function ServerTile({ name, iconUrl, selected, picked, status, connection
       {onOpenMenu && <button
          type="button"
          onClick={onOpenMenu}
-         title="Actions"
-         aria-label={`Actions for ${name}`}
+         title={t("Actions")}
+         aria-label={t("Actions for {name}", { name })}
          aria-haspopup="menu"
          aria-expanded={menuOpen}
          className="absolute top-1 right-1 p-1 pointer-coarse:p-3 rounded text-faint hover:text-strong hover:bg-hover transition-colors"

@@ -1,4 +1,5 @@
 import { useCallback, useState, type MouseEvent } from "react";
+import { t } from "./i18n.ts";
 
 /** Which servers on the dashboard are picked to act on together (#263). That isn't the one that's open in the
  *  side panel. `visible` has their ids in the order shown: a server that isn't on screen is never picked. */
@@ -52,15 +53,13 @@ export async function runForEach<T>(items: T[], act: (item: T) => Promise<BatchR
    return results;
 }
 
-const servers = (n: number) => `${n} server${n === 1 ? "" : "s"}`;
-
 /** What happened, e.g. "Stopped 2 servers. Skipped Alpha: not running." */
-export const summarize = (did: string, results: BatchResult[]) => {
+export const summarize = (did: (servers: number) => string, results: BatchResult[]) => {
    const named = (outcome: BatchResult["outcome"]) => results.filter(r => r.outcome === outcome);
    const done = named("done"), skipped = named("skipped"), failed = named("failed");
-   const lines = [`${did} ${done.length ? servers(done.length) : "no servers"}.`];
+   const lines = [did(done.length)];
    for (const reason of new Set(skipped.map(r => r.reason))) {
-      lines.push(`Skipped ${skipped.filter(r => r.reason === reason).map(r => r.name).join(", ")}: ${reason}.`);
+      lines.push(t("Skipped {names}: {reason}.", { names: skipped.filter(r => r.reason === reason).map(r => r.name).join(", "), reason }));
    }
    const notes = done.filter(r => r.reason);
    return {

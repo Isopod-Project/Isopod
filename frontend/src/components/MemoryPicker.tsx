@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import { MemoryStick, RefreshCw, AlertTriangle } from "lucide-react";
+import { decimal, t } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 // RAM the backend suggests for a server, from /api/modpacks/memory or /api/instances/{id}/memory (#284)
 export interface MemoryAdvice {
@@ -35,13 +37,13 @@ export const asAdvice = (data: unknown): MemoryAdvice | null => {
 /** Why the suggestion is what it is, in a sentence. */
 export const adviceText = (advice: MemoryAdvice) => {
    const why = advice.basis === "pack"
-      ? `The pack recommends ${advice.wanted}`
+      ? t("The pack recommends {wanted}", { wanted: advice.wanted })
       : advice.mods > 0
-         ? `Suggested for ${advice.mods} mods: ${advice.wanted}`
-         : `Suggested: ${advice.wanted}`;
+         ? t("Suggested for {mods} mods: {wanted}", { mods: advice.mods, wanted: advice.wanted })
+         : t("Suggested: {wanted}", { wanted: advice.wanted });
    if (!advice.capped) return `${why}.`;
-   const host = advice.host_memory ? `${(advice.host_memory / 1024 ** 3).toFixed(1)} GB` : "too little memory";
-   return `${why}, but Docker only has ${host}, so ${advice.memory} is the most that fits. It may run out of memory; give Docker more memory if you can.`;
+   const host = advice.host_memory ? `${decimal(advice.host_memory / 1024 ** 3)} GB` : t("too little memory");
+   return t("{why}, but Docker only has {host}, so {memory} is the most that fits. It may run out of memory; give Docker more memory if you can.", { why, host, memory: advice.memory });
 };
 
 interface Props {
@@ -68,7 +70,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
             const res = await fetch(`/api/system/memory-check?${query}`, { signal: controller.signal });
             if (res.ok) {
                const check = await res.json();
-               if (!controller.signal.aborted) setResult({ value, instanceId, message: check.overcommitted ? check.message : "" });
+               if (!controller.signal.aborted) setResult({ value, instanceId, message: check.overcommitted ? fromBackend(check.message) : "" });
             }
          } catch { /* The capacity check is advisory. */ }
       }, 250);
@@ -84,7 +86,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
       <div className="flex flex-col gap-1">
          <div className="flex items-center gap-2 flex-wrap">
             <input
-               aria-label="RAM"
+               aria-label={t("RAM")}
                type="text"
                value={value}
                onChange={(e) => onChange(e.target.value.toUpperCase())}
@@ -109,13 +111,13 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
                   onClick={() => onChange(advice.memory)}
                   className="px-2 py-1 rounded text-[11px] font-bold border border-accent-line/40 text-accent-text hover:bg-accent-line/10"
                >
-                  Use {advice.memory}
+                  {t("Use {memory}", { memory: advice.memory })}
                </button>
             )}
          </div>
          {warning && <p role="status" className="text-xs text-warn">{warning}</p>}
          {loading && (
-            <p className="text-[11px] text-faint flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> Checking how much RAM this pack needs...</p>
+            <p className="text-[11px] text-faint flex items-center gap-1"><RefreshCw className="w-3 h-3 animate-spin" /> {t("Checking how much RAM this pack needs...")}</p>
          )}
          {!loading && advice && (
             <p className={`text-[11px] flex items-start gap-1 ${advice.capped ? "text-warn" : "text-faint"}`}>
@@ -123,10 +125,10 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
             </p>
          )}
          {!loading && tooLittle && !advice?.capped && (
-            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> Less than suggested. The server may run out of memory while loading mods.</p>
+            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> {t("Less than suggested. The server may run out of memory while loading mods.")}</p>
          )}
          {!loading && overHost && (
-            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> More than the {((hostMemory as number) / 1024 ** 3).toFixed(1)} GB Docker has. The server won't be able to use it all.</p>
+            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> {t("More than the {hostMemory} GB Docker has. The server won't be able to use it all.", { hostMemory: decimal((hostMemory as number) / 1024 ** 3) })}</p>
          )}
       </div>
    );

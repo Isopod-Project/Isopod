@@ -1,5 +1,7 @@
 import { useCallback, useState } from "react";
 import type { ShowAlert, ShowConfirm, ShowPrompt } from "../lib/dialogs";
+import { t } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 export interface PlayerDialogs {
    showAlert: ShowAlert;
@@ -38,54 +40,54 @@ export function usePlayerActions(instanceId: string, dialogs: PlayerDialogs, onD
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action, ...extra }),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, "Command failed"));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Command failed")));
          const body = await res.json().catch(() => null);
          onDone(action);
          if (body?.live_sync && (body.live_sync.status === "pending_retry" || body.live_sync.status === "restart_required")) {
             await showAlert(
-               body.live_sync.summary || body.message || "Permissions were saved, but live sync is still pending.",
-               body.live_sync.status === "pending_retry" ? "Saved — Live Sync Failed" : "Saved — Restart Required",
+               fromBackend(body.live_sync.summary || body.message) || t("Permissions were saved, but live sync is still pending."),
+               body.live_sync.status === "pending_retry" ? t("Saved — Live Sync Failed") : t("Saved — Restart Required"),
                "warning",
             );
          }
       } catch (e) {
-         await showAlert(e instanceof Error ? e.message : String(e), `Couldn't run ${action.replace("_", " ")} on ${name}`);
+         await showAlert(e instanceof Error ? e.message : String(e), t("Action on {name} failed", { name }));
       } finally {
          setBusy(false);
       }
    };
 
    const kick = async (name: string) => {
-      const reason = await showPrompt(`Kick ${name}? They can rejoin straight away. Add a reason (optional):`, "", "Kick player", { confirmLabel: "Kick", destructive: true });
+      const reason = await showPrompt(t("Kick {name}? They can rejoin straight away. Add a reason (optional):", { name }), "", t("Kick player"), { confirmLabel: t("Kick"), destructive: true });
       if (reason !== null) await run(name, "kick", { reason });
    };
 
    const ban = async (name: string) => {
-      const reason = await showPrompt(`Ban ${name}? They'll be kicked and can't rejoin until unbanned. Add a reason (optional):`, "", "Ban player", { confirmLabel: "Ban", destructive: true });
+      const reason = await showPrompt(t("Ban {name}? They'll be kicked and can't rejoin until unbanned. Add a reason (optional):", { name }), "", t("Ban player"), { confirmLabel: t("Ban"), destructive: true });
       if (reason !== null) await run(name, "ban", { reason });
    };
 
    const unban = async (name: string) => {
-      if (await showConfirm(`Unban ${name}? They'll be able to join again.`, "Unban player", { confirmLabel: "Unban" })) await run(name, "pardon");
+      if (await showConfirm(t("Unban {name}? They'll be able to join again.", { name }), t("Unban player"), { confirmLabel: t("Unban") })) await run(name, "pardon");
    };
 
    const message = async (name: string) => {
-      const text = await showPrompt(`Private message to ${name}:`, "", "Message player", { confirmLabel: "Send" });
+      const text = await showPrompt(t("Private message to {name}:", { name }), "", t("Message player"), { confirmLabel: t("Send") });
       if (text?.trim()) await run(name, "message", { message: text });
    };
 
    const teleport = async (name: string, online: string[]) => {
       const others = online.filter((p) => p.toLowerCase() !== name.toLowerCase());
       if (others.length === 0) {
-         await showAlert("Teleporting needs another online player to send them to.", "Teleport", "info");
+         await showAlert(t("Teleporting needs another online player to send them to."), t("Teleport"), "info");
          return;
       }
-      const target = await showSelect(`Teleport ${name} to:`, others, "Teleport player", others[0]);
+      const target = await showSelect(t("Teleport {name} to:", { name }), others, t("Teleport player"), others[0]);
       if (target) await run(name, "teleport", { target });
    };
 
    const toggleOp = async (name: string, isOp: boolean) => {
-      if (!isOp && !(await showConfirm(`Give ${name} operator permissions? Operators can run every server command.`, "Make operator", { confirmLabel: "Make operator" }))) return;
+      if (!isOp && !(await showConfirm(t("Give {name} operator permissions? Operators can run every server command.", { name }), t("Make operator"), { confirmLabel: t("Make operator") }))) return;
       await run(name, isOp ? "deop" : "op");
    };
 

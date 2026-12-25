@@ -1,3 +1,5 @@
+import { t } from "../lib/i18n";
+
 // Block-pixel Isopod logo (#25). One letter per pixel, "." is empty. backend/banner.py prints
 // the same grid to the terminal. An SVG keeps the blocks seamless whatever font the browser has.
 const LOGO = [
@@ -42,7 +44,7 @@ export function ConsoleLogo() {
    return (
       <div data-testid="console-logo" className="flex items-center gap-3 px-4 py-2 bg-console border-b border-line-soft select-none">
          <IsopodLogo pixelSize={2} />
-         <span className="font-mono font-bold text-sm text-strong">Isopod</span>
+         <span className="font-mono font-bold text-sm text-strong">{t("Isopod")}</span>
       </div>
    );
 }

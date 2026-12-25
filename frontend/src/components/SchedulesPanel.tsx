@@ -3,7 +3,8 @@ import { AlertTriangle, CalendarClock, Pencil, Plus, RefreshCw, Trash2 } from "l
 import { Switch } from "./Switch";
 import type { ShowAlert, ShowConfirm } from "../lib/dialogs";
 import { request, send } from "../lib/request";
-import { ACTION_LABELS, DAY_NAMES, describeTimes, draftOf, newDraft, timesOf, timeZones, type IntervalUnit, type Schedule, type ScheduleAction, type ScheduleDraft } from "../lib/schedules";
+import { ACTION_LABELS, dayName, describeTimes, draftOf, newDraft, timesOf, timeZones, type IntervalUnit, type Schedule, type ScheduleAction, type ScheduleDraft } from "../lib/schedules";
+import { locale, rich, t } from "../lib/i18n";
 
 type Scope = "server" | "all";
 type Lists = Record<Scope, Schedule[]>;
@@ -17,9 +18,9 @@ interface SchedulesPanelProps {
 const REFRESH = 20_000;
 const field = "bg-sunken border border-line p-2.5 rounded focus:outline-none focus:border-accent-line text-body text-sm";
 const fieldLabel = "block text-xs font-bold text-muted uppercase tracking-widest mb-2";
-const errorText = (e: unknown) => e instanceof Error ? e.message : "Something went wrong. Try again.";
-const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const titleOf = (s: Schedule) => s.name || (s.action === "command" ? s.command : ACTION_LABELS[s.action]);
+const errorText = (e: unknown) => e instanceof Error ? e.message : t("Something went wrong. Try again.");
+const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale(), { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const titleOf = (s: Schedule) => s.name || (s.action === "command" ? s.command : t(ACTION_LABELS[s.action]));
 
 /** When the schedule in the form would run, asked from Isopod because it knows its own clock and time zones. */
 function NextRuns({ draft }: { draft: ScheduleDraft }) {
@@ -39,7 +40,7 @@ function NextRuns({ draft }: { draft: ScheduleDraft }) {
    const current = answer?.key === key ? answer : null;
    return (
       <p role="status" className={`text-xs min-h-4 ${current?.error ? "text-warn" : "text-faint"}`}>
-         {typeof times === "string" ? times : current?.error ?? (current?.next?.length ? `Next: ${current.next.map(formatTime).join(" · ")}` : "")}
+         {typeof times === "string" ? times : current?.error ?? (current?.next?.length ? t("Next: {next}", { next: current.next.map(formatTime).join(" · ") }) : "")}
       </p>
    );
 }
@@ -63,7 +64,7 @@ function ScheduleForm({ editing, scope: startScope, onSave, onCancel }: Schedule
       e.preventDefault();
       const times = timesOf(draft);
       if (typeof times === "string") return setProblem(times);
-      if (draft.action === "command" && !draft.command.trim()) return setProblem("Type the command to run.");
+      if (draft.action === "command" && !draft.command.trim()) return setProblem(t("Type the command to run."));
       setSaving(true);
       try {
          await onSave(scope, { name: draft.name, action: draft.action, command: draft.command, enabled: editing?.enabled ?? true, ...times });
@@ -74,72 +75,72 @@ function ScheduleForm({ editing, scope: startScope, onSave, onCancel }: Schedule
    };
 
    return (
-      <form onSubmit={submit} aria-label={editing ? "Edit schedule" : "New schedule"} className="bg-surface border border-line rounded-lg p-6 space-y-5">
+      <form onSubmit={submit} aria-label={editing ? t("Edit schedule") : t("New schedule")} className="bg-surface border border-line rounded-lg p-6 space-y-5">
          <div className="grid grid-cols-2 phone:grid-cols-1 gap-4">
             <div>
-               <label htmlFor="schedule-action" className={fieldLabel}>Action</label>
+               <label htmlFor="schedule-action" className={fieldLabel}>{t("Action")}</label>
                <select id="schedule-action" autoFocus className={`${field} w-full`} value={draft.action} onChange={e => set({ action: e.target.value as ScheduleAction })}>
-                  {Object.entries(ACTION_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  {Object.entries(ACTION_LABELS).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                </select>
             </div>
             <div>
-               <label htmlFor="schedule-scope" className={fieldLabel}>For</label>
+               <label htmlFor="schedule-scope" className={fieldLabel}>{t("For")}</label>
                <select id="schedule-scope" className={`${field} w-full disabled:opacity-60`} value={scope} disabled={!!editing} onChange={e => setScope(e.target.value as Scope)}>
-                  <option value="server">This server</option>
-                  <option value="all">All servers</option>
+                  <option value="server">{t("This server")}</option>
+                  <option value="all">{t("All servers")}</option>
                </select>
             </div>
          </div>
 
          {draft.action === "command" && (
             <div>
-               <label htmlFor="schedule-command" className={fieldLabel}>Command</label>
-               <input id="schedule-command" className={`${field} w-full font-mono`} maxLength={1000} placeholder="say Server restarting in 5 minutes" value={draft.command} onChange={e => set({ command: e.target.value })} />
-               <p className="text-xs text-faint mt-1.5">Typed as in the console, without a / in front.</p>
+               <label htmlFor="schedule-command" className={fieldLabel}>{t("Command")}</label>
+               <input id="schedule-command" className={`${field} w-full font-mono`} maxLength={1000} placeholder={t("say Server restarting in 5 minutes")} value={draft.command} onChange={e => set({ command: e.target.value })} />
+               <p className="text-xs text-faint mt-1.5">{t("Typed as in the console, without a / in front.")}</p>
             </div>
          )}
-         {scope === "all" && draft.action === "start" && <p className="text-xs text-warn">This starts every server you have, one after another. Check that your computer has enough memory for all of them.</p>}
+         {scope === "all" && draft.action === "start" && <p className="text-xs text-warn">{t("This starts every server you have, one after another. Check that your computer has enough memory for all of them.")}</p>}
 
          <div>
-            <label htmlFor="schedule-when" className={fieldLabel}>When</label>
+            <label htmlFor="schedule-when" className={fieldLabel}>{t("When")}</label>
             <div className="flex flex-wrap items-center gap-2">
                <select id="schedule-when" className={field} value={draft.when} onChange={e => set({ when: e.target.value as ScheduleDraft["when"] })}>
-                  <option value="clock">At a time of day</option>
-                  <option value="interval">Every so often</option>
-                  <option value="cron">Cron expression</option>
+                  <option value="clock">{t("At a time of day")}</option>
+                  <option value="interval">{t("Every so often")}</option>
+                  <option value="cron">{t("Cron expression")}</option>
                </select>
-               {draft.when === "clock" && <input type="time" aria-label="Time" className={field} value={draft.time} onChange={e => set({ time: e.target.value })} />}
+               {draft.when === "clock" && <input type="time" aria-label={t("Time")} className={field} value={draft.time} onChange={e => set({ time: e.target.value })} />}
                {draft.when === "interval" && (<>
-                  <span className="text-sm text-muted">every</span>
-                  <input type="number" min={1} aria-label="How many" className={`${field} w-24`} value={draft.every} onChange={e => set({ every: e.target.value })} />
-                  <select aria-label="Unit" className={field} value={draft.unit} onChange={e => set({ unit: e.target.value as IntervalUnit })}>
-                     <option value="minutes">minutes</option>
-                     <option value="hours">hours</option>
-                     <option value="days">days</option>
+                  <span className="text-sm text-muted">{t("every")}</span>
+                  <input type="number" min={1} aria-label={t("How many")} className={`${field} w-24`} value={draft.every} onChange={e => set({ every: e.target.value })} />
+                  <select aria-label={t("Unit")} className={field} value={draft.unit} onChange={e => set({ unit: e.target.value as IntervalUnit })}>
+                     <option value="minutes">{t("minutes")}</option>
+                     <option value="hours">{t("hours")}</option>
+                     <option value="days">{t("days")}</option>
                   </select>
                </>)}
-               {draft.when === "cron" && <input aria-label="Cron expression" className={`${field} font-mono flex-1 min-w-48`} spellCheck={false} maxLength={200} value={draft.cron} onChange={e => set({ cron: e.target.value })} />}
+               {draft.when === "cron" && <input aria-label={t("Cron expression")} className={`${field} font-mono flex-1 min-w-48`} spellCheck={false} maxLength={200} value={draft.cron} onChange={e => set({ cron: e.target.value })} />}
             </div>
             {draft.when === "clock" && (
-               <div role="group" aria-label="Days" className="flex flex-wrap gap-1.5 mt-3">
-                  {DAY_NAMES.map((name, day) => {
+               <div role="group" aria-label={t("Days")} className="flex flex-wrap gap-1.5 mt-3">
+                  {[0, 1, 2, 3, 4, 5, 6].map(day => {
                      const on = draft.days.includes(day);
                      return (
-                        <button key={name} type="button" aria-pressed={on} aria-label={name}
+                        <button key={day} type="button" aria-pressed={on} aria-label={dayName(day)}
                            onClick={() => set({ days: on ? draft.days.filter(d => d !== day) : [...draft.days, day] })}
                            className={`px-2.5 py-1.5 rounded text-xs font-bold border transition-colors ${on ? "bg-accent text-on-solid border-accent-line" : "border-line text-muted hover:bg-hover"}`}>
-                           {name.slice(0, 3)}
+                           {dayName(day, "short")}
                         </button>
                      );
                   })}
                </div>
             )}
-            {draft.when === "cron" && <p className="text-xs text-faint mt-1.5">Minute, hour, day of the month, month, day of the week. For example, <span className="font-mono">0 */6 * * *</span> is every 6 hours, on the hour.</p>}
+            {draft.when === "cron" && <p className="text-xs text-faint mt-1.5">{rich("Minute, hour, day of the month, month, day of the week. For example, <0>0 */6 * * *</0> is every 6 hours, on the hour.", [<span className="font-mono" />])}</p>}
          </div>
 
          {draft.when !== "interval" && (
             <div>
-               <label htmlFor="schedule-zone" className={fieldLabel}>Time zone</label>
+               <label htmlFor="schedule-zone" className={fieldLabel}>{t("Time zone")}</label>
                <select id="schedule-zone" className={`${field} w-full`} value={draft.timezone} onChange={e => set({ timezone: e.target.value })}>
                   {zones.map(zone => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}
                </select>
@@ -148,14 +149,14 @@ function ScheduleForm({ editing, scope: startScope, onSave, onCancel }: Schedule
          {!problem && <NextRuns draft={draft} />}
 
          <div>
-            <label htmlFor="schedule-name" className={fieldLabel}>Name (optional)</label>
-            <input id="schedule-name" className={`${field} w-full`} maxLength={60} placeholder="Nightly restart" value={draft.name} onChange={e => set({ name: e.target.value })} />
+            <label htmlFor="schedule-name" className={fieldLabel}>{t("Name (optional)")}</label>
+            <input id="schedule-name" className={`${field} w-full`} maxLength={60} placeholder={t("Nightly restart")} value={draft.name} onChange={e => set({ name: e.target.value })} />
          </div>
 
          {problem && <p role="alert" className="text-sm text-danger [overflow-wrap:anywhere]">{problem}</p>}
          <div className="flex justify-end gap-2">
-            <button type="button" onClick={onCancel} disabled={saving} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold disabled:opacity-50">Cancel</button>
-            <button type="submit" disabled={saving} className="px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid text-sm font-bold disabled:opacity-50">{saving ? "Saving..." : editing ? "Save Schedule" : "Add Schedule"}</button>
+            <button type="button" onClick={onCancel} disabled={saving} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-body text-sm font-bold disabled:opacity-50">{t("Cancel")}</button>
+            <button type="submit" disabled={saving} className="px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid text-sm font-bold disabled:opacity-50">{saving ? t("Saving...") : editing ? t("Save Schedule") : t("Add Schedule")}</button>
          </div>
       </form>
    );
@@ -168,7 +169,7 @@ function LastRun({ last }: { last: Schedule["last"] }) {
       <div className={`flex items-start gap-1.5 text-xs ${failed ? "text-warn" : "text-faint"}`}>
          {failed && <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />}
          <span className="min-w-0 [overflow-wrap:anywhere]">
-            {{ done: "Last ran", skipped: "Skipped", failed: "Failed" }[last.result]} {formatTime(last.time)}{last.text && `: ${last.text}`}
+            {{ done: t("Last ran"), skipped: t("Skipped"), failed: t("Failed") }[last.result]} {formatTime(last.time)}{last.text && `: ${last.text}`}
          </span>
       </div>
    );
@@ -219,7 +220,7 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
       try {
          await what();
       } catch (e) {
-         void showAlert(errorText(e), "Schedule Error");
+         void showAlert(errorText(e), t("Schedule Error"));
       } finally {
          setBusy(null);
       }
@@ -231,7 +232,7 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
    });
 
    const remove = async (scope: Scope, s: Schedule) => {
-      if (!await showConfirm(`Delete “${titleOf(s)}”?${scope === "all" ? " It's for all servers." : ""}`, "Delete Schedule", { confirmLabel: "Delete", destructive: true })) return;
+      if (!await showConfirm(t("Delete “{name}”?", { name: titleOf(s) }) + (scope === "all" ? ` ${t("It's for all servers.")}` : ""), t("Delete Schedule"), { confirmLabel: t("Delete"), destructive: true })) return;
       await act(s.id, () => change(scope, "DELETE", s.id));
       if (form?.schedule?.id === s.id) setForm(null);
    };
@@ -268,15 +269,15 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
                         <div className={`text-sm font-bold [overflow-wrap:anywhere] ${s.enabled ? "text-strong" : "text-muted"} ${!s.name && s.action === "command" ? "font-mono" : ""}`}>{titleOf(s)}</div>
                         <div className="text-xs text-muted [overflow-wrap:anywhere]">
                            {describeTimes(s)}
-                           {s.name && <> · {s.action === "command" ? <span className="font-mono">{s.command}</span> : ACTION_LABELS[s.action]}</>}
+                           {s.name && <> · {s.action === "command" ? <span className="font-mono">{s.command}</span> : t(ACTION_LABELS[s.action])}</>}
                         </div>
-                        <div className="text-xs text-faint">{s.enabled ? s.next_at && `Next: ${formatTime(s.next_at)}` : "Off"}</div>
+                        <div className="text-xs text-faint">{s.enabled ? s.next_at && t("Next: {next}", { next: formatTime(s.next_at) }) : t("Off")}</div>
                         <LastRun last={s.last} />
                      </div>
                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button type="button" title="Edit schedule" aria-label={`Edit ${titleOf(s)}`} disabled={busy === s.id || saving} onClick={() => setForm({ scope, schedule: s })}
+                        <button type="button" title={t("Edit schedule")} aria-label={t("Edit {name}", { name: titleOf(s) })} disabled={busy === s.id || saving} onClick={() => setForm({ scope, schedule: s })}
                            className="p-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all disabled:opacity-50"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button type="button" title="Delete schedule" aria-label={`Delete ${titleOf(s)}`} disabled={busy === s.id} onClick={() => void remove(scope, s)}
+                        <button type="button" title={t("Delete schedule")} aria-label={t("Delete {name}", { name: titleOf(s) })} disabled={busy === s.id} onClick={() => void remove(scope, s)}
                            className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"><Trash2 className="w-3.5 h-3.5" /></button>
                      </div>
                   </li>
@@ -293,28 +294,28 @@ export function SchedulesPanel({ instanceId, showAlert, showConfirm }: Schedules
                <div>
                   <div className="flex items-center gap-3 mb-2">
                      <CalendarClock className="w-8 h-8 text-accent-text" />
-                     <h3 className="text-2xl font-bold text-strong">Schedules</h3>
+                     <h3 className="text-2xl font-bold text-strong">{t("Schedules")}</h3>
                   </div>
-                  <p className="text-faint text-sm">Restart, stop or start the server, or run a console command, at set times. This only works while Isopod is running.</p>
+                  <p className="text-faint text-sm">{t("Restart, stop or start the server, or run a console command, at set times. This only works while Isopod is running.")}</p>
                </div>
                {lists && !form && (
                   <button type="button" onClick={() => setForm({ scope: "server" })} className="shrink-0 flex items-center gap-2 px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid text-sm font-bold">
-                     <Plus className="w-4 h-4" /> New Schedule
+                     <Plus className="w-4 h-4" /> {t("New Schedule")}
                   </button>
                )}
             </div>
 
             {loadError && (
                <div role="alert" className="bg-danger/5 border border-danger/30 rounded-lg p-4 flex items-center justify-between gap-4">
-                  <div className="min-w-0 text-sm text-danger [overflow-wrap:anywhere]"><span className="font-bold">Couldn't load the schedules.</span> {loadError}</div>
-                  <button type="button" onClick={() => void load()} className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded border border-line text-soft hover:text-strong hover:bg-hover text-xs font-bold"><RefreshCw className="w-3.5 h-3.5" /> Retry</button>
+                  <div className="min-w-0 text-sm text-danger [overflow-wrap:anywhere]"><span className="font-bold">{t("Couldn't load the schedules.")}</span> {loadError}</div>
+                  <button type="button" onClick={() => void load()} className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded border border-line text-soft hover:text-strong hover:bg-hover text-xs font-bold"><RefreshCw className="w-3.5 h-3.5" /> {t("Retry")}</button>
                </div>
             )}
 
-            {!lists ? !loadError && <div className="p-8 text-center text-faint italic text-sm">Loading schedules...</div> : (<>
+            {!lists ? !loadError && <div className="p-8 text-center text-faint italic text-sm">{t("Loading schedules...")}</div> : (<>
                {form && !form.schedule && renderForm()}
-               {renderList("server", "This server", "No schedules yet.")}
-               {renderList("all", "All servers", "None. Choose “All servers” in a new schedule to run it on every server.")}
+               {renderList("server", t("This server"), t("No schedules yet."))}
+               {renderList("all", t("All servers"), t("None. Choose “All servers” in a new schedule to run it on every server."))}
             </>)}
          </div>
       </div>

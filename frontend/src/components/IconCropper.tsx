@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { DialogPanel } from "./DialogPanel";
 import { CENTRED, cropSquare, cropToFile, drawCrop } from "../lib/iconCrop";
+import { t } from "../lib/i18n";
 
 interface Props {
    picture: HTMLImageElement;
@@ -54,30 +55,30 @@ export function IconCropper({ picture, onDone }: Props) {
       <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-overlay p-4 animate-in fade-in duration-200">
          <DialogPanel labelledBy="icon-crop-title" onEscape={() => onDone(null)} className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-sm max-h-full overflow-y-auto">
             <h3 id="icon-crop-title" className="px-6 py-4 border-b border-line bg-surface font-bold text-strong flex items-center gap-2">
-               <ImageIcon className="w-4 h-4 text-accent-text shrink-0" /> Crop icon
+               <ImageIcon className="w-4 h-4 text-accent-text shrink-0" /> {t("Crop icon")}
             </h3>
             <div className="p-6 space-y-4">
-               <p className="text-xs text-muted">Minecraft shows a square icon of 64×64 pixels. Drag the picture or use the sliders.</p>
+               <p className="text-xs text-muted">{t("Minecraft shows a square icon of 64×64 pixels. Drag the picture or use the sliders.")}</p>
                <canvas
                   ref={canvasRef}
                   width={VIEW}
                   height={VIEW}
                   role="img"
-                  aria-label="What the icon will show"
+                  aria-label={t("What the icon will show")}
                   onPointerDown={(e) => { dragging.current = { x: e.clientX, y: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId); }}
                   onPointerMove={drag}
                   onPointerUp={() => { dragging.current = null; }}
                   onPointerCancel={() => { dragging.current = null; }}
                   className="block mx-auto w-64 max-w-full aspect-square bg-sunken border border-line rounded cursor-move touch-none"
                />
-               {slider("Zoom", "zoom", 1, 8, true)}
-               {slider("Left to right", "x", 0, 1, width > side)}
-               {slider("Top to bottom", "y", 0, 1, height > side)}
-               {failed && <p role="alert" className="text-xs text-danger">Couldn't cut this picture. Try another one.</p>}
+               {slider(t("Zoom"), "zoom", 1, 8, true)}
+               {slider(t("Left to right"), "x", 0, 1, width > side)}
+               {slider(t("Top to bottom"), "y", 0, 1, height > side)}
+               {failed && <p role="alert" className="text-xs text-danger">{t("Couldn't cut this picture. Try another one.")}</p>}
             </div>
             <div className="px-6 py-4 bg-surface border-t border-line flex justify-end gap-2">
-               <button type="button" onClick={() => onDone(null)} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-soft text-sm font-medium transition-colors">Cancel</button>
-               <button type="button" onClick={() => void use()} className="px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid text-sm font-bold transition-colors">Use Icon</button>
+               <button type="button" onClick={() => onDone(null)} className="px-4 py-2 rounded bg-control hover:bg-hover-strong text-soft text-sm font-medium transition-colors">{t("Cancel")}</button>
+               <button type="button" onClick={() => void use()} className="px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid text-sm font-bold transition-colors">{t("Use Icon")}</button>
             </div>
          </DialogPanel>
       </div>

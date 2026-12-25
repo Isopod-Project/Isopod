@@ -1,6 +1,7 @@
 import type React from "react";
 import { HelpCircle } from "lucide-react";
 import { cn } from "../lib/utils";
+import { t } from "../lib/i18n";
 
 const WIKI_URL = "https://isopod-project.github.io/Isopod-Website/#/wiki";
 
@@ -115,7 +116,7 @@ export function HelpButton({ topic, label, dataTour, compact, className, iconCla
          onClick={openHelp}
          data-tour={dataTour}
          aria-label={label}
-         title="Open help for this section in the Isopod wiki"
+         title={t("Open help for this section in the Isopod wiki")}
          className={cn("flex items-center gap-2 text-faint hover:text-strong transition-colors", className)}
       >
          <HelpCircle className={cn("w-4 h-4", iconClassName)} />

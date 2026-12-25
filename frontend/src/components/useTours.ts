@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTourState, pickOffer, type Tour, type TourOffer, type TourState } from "../lib/tours";
+import { t } from "../lib/i18n";
 
 async function saveTourState(update: { seen?: string[]; last_version?: string }) {
    try {
@@ -8,7 +9,7 @@ async function saveTourState(update: { seen?: string[]; last_version?: string })
          headers: { "Content-Type": "application/json" },
          body: JSON.stringify(update),
       });
-      if (!res.ok) throw new Error(`status ${res.status}`);
+      if (!res.ok) throw new Error(t("status {status}", { status: res.status }));
    } catch (e) {
       // Not worth bothering the user: at worst the offer shows again next time
       console.warn("Couldn't save tour progress", e);

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Cpu, HardDrive, MemoryStick } from "lucide-react";
 import { HelpButton } from "./HelpButton";
 import { formatBytes } from "../lib/utils";
+import { decimal, t, tn } from "../lib/i18n";
 
 export interface InstanceUsage {
    cpu_percent: number;
@@ -55,34 +56,35 @@ export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; d
    const { total } = usage;
    const running = Object.keys(usage.instances).length;
    const memPct = total.host_memory ? (total.memory_used / total.host_memory) * 100 : 0;
-   const memTitle = `RAM used by ${running} running ${running === 1 ? "server" : "servers"}, out of ${total.host_memory ? formatBytes(total.host_memory) : "unknown"} on the host` +
-      (total.memory_allocated ? ` (${formatBytes(total.memory_allocated)} of Java heap configured)` : "");
+   const memTitle = tn(running, "RAM used by {n} running server, out of {total} on the host", "RAM used by {n} running servers, out of {total} on the host",
+      { total: total.host_memory ? formatBytes(total.host_memory) : t("unknown") }) +
+      (total.memory_allocated ? ` ${t("({size} of Java heap configured)", { size: formatBytes(total.memory_allocated) })}` : "");
 
    return (
       <div className="flex items-center gap-3" data-testid="resource-totals">
-         <div className="flex flex-col items-end w-12" title={`CPU used by ${running} running ${running === 1 ? "server" : "servers"}, as a share of ${total.host_cpus ?? "all"} host cores`}>
+         <div className="flex flex-col items-end w-12" title={tn(running, "CPU used by {n} running server, as a share of {cores} host cores", "CPU used by {n} running servers, as a share of {cores} host cores", { cores: total.host_cpus ?? t("all") })}>
             <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
-               <Cpu className="w-2.5 h-2.5" /> CPU
+               <Cpu className="w-2.5 h-2.5" /> {t("CPU")}
             </span>
-            <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{total.cpu_percent.toFixed(1)}%</span>
+            <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{decimal(total.cpu_percent)}%</span>
             <UsageBar percent={total.cpu_percent} color="bg-info-mark" warn />
          </div>
          <div className="flex flex-col items-end w-20 whitespace-nowrap" title={memTitle}>
             <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
-               <MemoryStick className="w-2.5 h-2.5" /> RAM
+               <MemoryStick className="w-2.5 h-2.5" /> {t("RAM")}
             </span>
             <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">
                {total.host_memory
-                  ? `${(total.memory_used / 1024 ** 3).toFixed(1)}/${Math.round(total.host_memory / 1024 ** 3)} GB`
+                  ? t("{used}/{total} GB", { used: decimal(total.memory_used / 1024 ** 3), total: Math.round(total.host_memory / 1024 ** 3) })
                   : formatBytes(total.memory_used)}
             </span>
             <UsageBar percent={memPct} color="bg-ok-mark" warn />
          </div>
          {/* The side panel shows it on narrower screens */}
          {disk && disk.total > 0 && (
-            <div className="hidden min-[1500px]:flex flex-col items-end w-16 whitespace-nowrap" data-testid="disk-total" title={`${formatBytes(disk.free)} of ${formatBytes(disk.total)} free on the disk with your servers`}>
+            <div className="hidden min-[1500px]:flex flex-col items-end w-16 whitespace-nowrap" data-testid="disk-total" title={t("{free} of {total} free on the disk with your servers", { free: formatBytes(disk.free), total: formatBytes(disk.total) })}>
                <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
-                  <HardDrive className="w-2.5 h-2.5" /> Disk free
+                  <HardDrive className="w-2.5 h-2.5" /> {t("Disk free")}
                </span>
                <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{formatBytes(disk.free)}</span>
                <UsageBar percent={(1 - disk.free / disk.total) * 100} color={disk.low ? "bg-danger-mark" : "bg-warn-mark"} />
@@ -98,10 +100,10 @@ export function InstanceResources({ usage }: { usage: InstanceUsage | undefined 
    return (
       <div className="w-full mt-3 px-4" data-testid="instance-resources">
          <div className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-2 shadow-inner">
-            <div className="flex flex-col gap-1" title="Share of all host CPU cores">
+            <div className="flex flex-col gap-1" title={t("Share of all host CPU cores")}>
                <div className="flex justify-between text-[11px] text-muted font-mono">
-                  <span className="flex items-center gap-1"><Cpu className="w-3 h-3" /> CPU <HelpButton topic="resources" iconClassName="w-3 h-3" /></span>
-                  <span>{usage.cpu_percent.toFixed(1)}%</span>
+                  <span className="flex items-center gap-1"><Cpu className="w-3 h-3" /> {t("CPU")} <HelpButton topic="resources" iconClassName="w-3 h-3" /></span>
+                  <span>{decimal(usage.cpu_percent)}%</span>
                </div>
                <UsageBar percent={usage.cpu_percent} color="bg-info-mark" warn />
             </div>
@@ -111,13 +113,12 @@ export function InstanceResources({ usage }: { usage: InstanceUsage | undefined 
                 going over a limit. */}
             <div
                className="flex justify-between gap-2 text-[11px] text-muted font-mono"
-               title={"Total RAM the server is using. The heap is the memory set aside for Minecraft's world data;" +
-                  " Java needs extra memory on top of it, so using more than the heap is normal."}
+               title={t("Total RAM the server is using. The heap is the memory set aside for Minecraft's world data; Java needs extra memory on top of it, so using more than the heap is normal.")}
             >
-               <span className="flex items-center gap-1"><MemoryStick className="w-3 h-3" /> RAM</span>
+               <span className="flex items-center gap-1"><MemoryStick className="w-3 h-3" /> {t("RAM")}</span>
                <span className="text-right">
-                  {formatBytes(usage.memory_used)} used
-                  {usage.memory_allocated ? <span className="text-faint"> · {formatBytes(usage.memory_allocated)} heap</span> : null}
+                  {t("{memory_used} used", { memory_used: formatBytes(usage.memory_used) })}
+                  {usage.memory_allocated ? <span className="text-faint"> {t("· {memory_allocated} heap", { memory_allocated: formatBytes(usage.memory_allocated) })}</span> : null}
                </span>
             </div>
          </div>
@@ -158,13 +159,13 @@ export function InstanceDisk({ instanceId, disks }: { instanceId: string; disks:
       };
    }, [instanceId]);
 
-   const pending = failed ? "Unknown" : "Measuring...";
+   const pending = failed ? t("Unknown") : t("Measuring...");
    const backupDisk = disks.find(d => d.name === "backups");
    const rows = [
-      { label: "Server files", value: use ? formatBytes(use.server) : pending },
-      { label: "Backups", value: use ? formatBytes(use.backups) : pending },
-      ...(disks[0] ? [{ label: backupDisk ? "Free for servers" : "Free space", value: formatBytes(disks[0].free), low: disks[0].low }] : []),
-      ...(backupDisk ? [{ label: "Free for backups", value: formatBytes(backupDisk.free), low: backupDisk.low }] : []),
+      { label: t("Server files"), value: use ? formatBytes(use.server) : pending },
+      { label: t("Backups"), value: use ? formatBytes(use.backups) : pending },
+      ...(disks[0] ? [{ label: backupDisk ? t("Free for servers") : t("Free space"), value: formatBytes(disks[0].free), low: disks[0].low }] : []),
+      ...(backupDisk ? [{ label: t("Free for backups"), value: formatBytes(backupDisk.free), low: backupDisk.low }] : []),
    ];
    return (
       <div className="w-full mt-3 px-4" data-testid="instance-disk">
@@ -172,7 +173,7 @@ export function InstanceDisk({ instanceId, disks }: { instanceId: string; disks:
             {rows.map((row, i) => (
                <div key={row.label} className="flex justify-between gap-2">
                   <dt className="flex items-center gap-1">{i === 0 ? <HardDrive className="w-3 h-3" /> : <span className="w-3" />} {row.label}</dt>
-                  <dd className={"low" in row && row.low ? "text-danger text-danger font-bold" : ""}>{row.value}</dd>
+                  <dd className={`whitespace-nowrap ${"low" in row && row.low ? "text-danger text-danger font-bold" : ""}`}>{row.value}</dd>
                </div>
             ))}
          </dl>

@@ -3176,7 +3176,6 @@ def remove_icon(instance_id: str):
     return {"message": "Icon removed"}
 
 DEFAULT_SETTINGS = {
-    "language": "English",
     "theme": "Dark",
     "defaultPort": "25565",
     "defaultLoader": "VANILLA",
@@ -3227,7 +3226,7 @@ def lan_address(value: Any) -> str:
     return address
 
 # What the dashboard needs of the settings to show servers. The rest is about new servers and Isopod itself.
-MEMBER_SETTINGS = ("language", "theme", "autoRefresh", "showSnapshots", "layout", "bedrockAddress", "lanAddress")
+MEMBER_SETTINGS = ("theme", "autoRefresh", "showSnapshots", "layout", "bedrockAddress", "lanAddress")
 
 @app.get("/api/settings")
 def shown_settings():

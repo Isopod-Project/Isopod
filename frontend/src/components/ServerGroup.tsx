@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight, Layers } from "lucide-react";
+import { t, tn } from "../lib/i18n";
 
 interface ServerGroupProps {
    name: string;
@@ -31,10 +32,10 @@ export function ServerGroup({ name, count, running, crashed, collapsed, onToggle
                <Layers className={`w-4 h-4 flex-shrink-0 ${plain ? "text-muted" : "text-warn"}`} />
                <span className={`min-w-0 truncate phone:max-w-[70%] ${plain ? "font-semibold text-soft" : "font-bold text-body tracking-wide"}`} title={name}>{name}</span>
                <span className="flex-shrink-0 text-[11px] text-faint font-mono bg-inset px-2 py-0.5 rounded-full border border-line-soft">
-                  {count} {count === 1 ? "server" : "servers"}
+                  {tn(count, "{n} server", "{n} servers")}
                </span>
-               {collapsed && running > 0 && <span className="flex-shrink-0 text-[11px] font-bold text-ok bg-ok/10 px-2 py-0.5 rounded-full border border-ok/30">{running} running</span>}
-               {collapsed && crashed > 0 && <span className="flex-shrink-0 text-[11px] font-bold text-danger bg-danger/10 px-2 py-0.5 rounded-full border border-danger/30">{crashed} crashed</span>}
+               {collapsed && running > 0 && <span className="flex-shrink-0 text-[11px] font-bold text-ok bg-ok/10 px-2 py-0.5 rounded-full border border-ok/30">{t("{running} running", { running })}</span>}
+               {collapsed && crashed > 0 && <span className="flex-shrink-0 text-[11px] font-bold text-danger bg-danger/10 px-2 py-0.5 rounded-full border border-danger/30">{t("{crashed} crashed", { crashed })}</span>}
             </button>
             {actions && (
                <div className="flex items-center gap-2 opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100 pointer-coarse:opacity-100 transition-opacity duration-200">

@@ -11,7 +11,7 @@ export interface PackSource {
 /** The answer, or null when it isn't one. */
 export const asSource = (data: PackSource | null): PackSource | null => data?.source === "server" || data?.source === "client" ? data : null;
 
-const UNKNOWN: PackSource = { source: "client", reason: "Isopod couldn't check whether this pack has a server pack." };
+const UNKNOWN: PackSource = { source: "client", reason: "Isopod couldn't check this pack's server pack." };
 
 /** Whether a CurseForge pack version has a server pack Isopod can use. Null without a pack, "loading" until that's known. */
 export function useServerPack(project: string | null, version: string | null): PackSource | "loading" | null {

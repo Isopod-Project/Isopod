@@ -1,6 +1,7 @@
 import { DialogPanel } from "./DialogPanel";
 import { useEffect, useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
+import { rich, t, tn } from "../lib/i18n";
 
 type Props = {
    id: string;
@@ -10,14 +11,13 @@ type Props = {
    onDelete: (permanent: boolean) => Promise<void>;
 };
 
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /** Asks before a server is deleted, and says what goes with it (#323). */
 export function DeleteServerDialog({ id, name, onExport, onCancel, onDelete }: Props) {
    const [permanent, setPermanent] = useState(false);
    const [deleting, setDeleting] = useState(false);
    // null until it's known
-   const [backups, setBackups] = useState<string | null>(null);
+   const [backups, setBackups] = useState<{ saved: number; snapshots: number } | null>(null);
    const [countFailed, setCountFailed] = useState(false);
    const [attempt, setAttempt] = useState(0);
 
@@ -27,14 +27,17 @@ export function DeleteServerDialog({ id, name, onExport, onCancel, onDelete }: P
       fetch(`/api/instances/${id}/backups`)
          .then(res => { if (!res.ok) throw new Error(); return res.json(); })
          .then(({ deleted_with_server: { backups: saved, snapshots } }) => {
-            const parts = [saved && count(saved, "backup"), snapshots && count(snapshots, "snapshot")].filter(Boolean);
-            if (!closed) setBackups(parts.join(" and "));
+            if (!closed) setBackups({ saved, snapshots });
          })
          .catch(() => { if (!closed) setCountFailed(true); });
       return () => { closed = true; };
    }, [id, attempt]);
 
-   const what = backups === null ? "its world, files and any backups" : backups ? `its world, files and ${backups}` : "its world and files. It has no backups";
+   const saved = backups?.saved ? tn(backups.saved, "{n} backup", "{n} backups") : "";
+   const snapshots = backups?.snapshots ? tn(backups.snapshots, "{n} snapshot", "{n} snapshots") : "";
+   const what = backups === null ? t("its world, files and any backups")
+      : saved && snapshots ? t("its world, files, {saved} and {snapshots}", { saved, snapshots })
+      : saved || snapshots ? t("its world, files and {backups}", { backups: saved || snapshots }) : t("its world and files. It has no backups");
 
    // What can't be undone waits until it's known what goes
    const submit = async () => {
@@ -50,35 +53,34 @@ export function DeleteServerDialog({ id, name, onExport, onCancel, onDelete }: P
       >
          <DialogPanel labelledBy="delete-server-title" className="bg-raised border border-line rounded-lg shadow-2xl w-full max-w-md overflow-hidden">
             <h3 id="delete-server-title" className="px-6 py-4 border-b border-line bg-surface font-bold text-strong flex items-center gap-2">
-               <Trash2 className="w-4 h-4 text-danger shrink-0" /> <span className="truncate">Delete {name}?</span>
+               <Trash2 className="w-4 h-4 text-danger shrink-0" /> <span className="truncate">{t("Delete {name}?", { name })}</span>
             </h3>
             <div className="p-6 space-y-4 text-sm text-soft">
                <p>
                   {permanent
-                     ? <>This removes {what}. <strong className="text-danger">It can't be undone.</strong></>
-                     : <>This stops the server and removes {what}. You can restore it for 7 days under Settings &gt; Deleted Servers.</>}
+                     ? <>{rich("This removes <0/>. <1>It can't be undone.</1>", [what, <strong className="text-danger" />])}</>
+                     : <>{rich("This stops the server and removes <0/>. You can restore it for 7 days under Settings > Deleted Servers.", [what])}</>}
                </p>
                <label className="flex items-start gap-3 cursor-pointer">
                   <input type="checkbox" className="mt-0.5" checked={permanent} disabled={deleting} onChange={(e) => setPermanent(e.target.checked)} />
-                  <span>Delete permanently now, to free up the space</span>
+                  <span>{t("Delete permanently now, to free up the space")}</span>
                </label>
                {permanent && countFailed && (
                   <p role="alert" className="text-danger">
-                     Couldn't count its backups. Check that the backup folder is connected.{" "}
-                     <button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)}>Try again</button>
+                     {rich("Couldn't count its backups. Check that the backup folder is connected. <0>Try again</0>", [<button type="button" className="underline font-bold" onClick={() => setAttempt(n => n + 1)} />])}
                   </p>
                )}
             </div>
             <div className="px-6 py-4 border-t border-line bg-surface flex justify-end gap-3">
                <button type="button" onClick={onExport} disabled={deleting} className="mr-auto px-4 py-2 rounded text-sm font-bold text-muted hover:text-strong border border-line-strong disabled:opacity-50">
-                  Export first
+                  {t("Export first")}
                </button>
                <button type="button" autoFocus onClick={onCancel} disabled={deleting} className="px-4 py-2 rounded text-sm font-bold text-muted hover:text-strong disabled:opacity-50">
-                  Cancel
+                  {t("Cancel")}
                </button>
                <button type="button" onClick={submit} disabled={deleting || (permanent && backups === null)} className="flex items-center gap-2 px-4 py-2 rounded bg-danger-solid hover:bg-danger-solid-hover text-on-solid text-sm font-bold disabled:opacity-50">
                   {deleting && <RefreshCw className="w-4 h-4 animate-spin" />}
-                  {deleting ? "Deleting…" : permanent ? "Delete permanently" : "Delete"}
+                  {deleting ? t("Deleting…") : permanent ? t("Delete permanently") : t("Delete")}
                </button>
             </div>
          </DialogPanel>

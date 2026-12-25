@@ -1,16 +1,18 @@
+import { msg, t, type Msg } from "./i18n.ts";
+
 // The server's message in Minecraft's multiplayer list, with its formatting codes (#65).
 // In the MOTD variable a second line starts after a typed-out \n, which the server image turns into a line break.
 
 /** Minecraft's own colours by code. They're the game's, so they're the same in both themes. */
-export const COLOURS: { code: string; name: string; hex: string }[] = [
-   { code: "0", name: "Black", hex: "#000000" }, { code: "1", name: "Dark blue", hex: "#0000AA" },
-   { code: "2", name: "Dark green", hex: "#00AA00" }, { code: "3", name: "Dark aqua", hex: "#00AAAA" },
-   { code: "4", name: "Dark red", hex: "#AA0000" }, { code: "5", name: "Dark purple", hex: "#AA00AA" },
-   { code: "6", name: "Gold", hex: "#FFAA00" }, { code: "7", name: "Gray", hex: "#AAAAAA" },
-   { code: "8", name: "Dark gray", hex: "#555555" }, { code: "9", name: "Blue", hex: "#5555FF" },
-   { code: "a", name: "Green", hex: "#55FF55" }, { code: "b", name: "Aqua", hex: "#55FFFF" },
-   { code: "c", name: "Red", hex: "#FF5555" }, { code: "d", name: "Light purple", hex: "#FF55FF" },
-   { code: "e", name: "Yellow", hex: "#FFFF55" }, { code: "f", name: "White", hex: "#FFFFFF" },
+export const COLOURS: { code: string; name: Msg; hex: string }[] = [
+   { code: "0", name: msg("Black"), hex: "#000000" }, { code: "1", name: msg("Dark blue"), hex: "#0000AA" },
+   { code: "2", name: msg("Dark green"), hex: "#00AA00" }, { code: "3", name: msg("Dark aqua"), hex: "#00AAAA" },
+   { code: "4", name: msg("Dark red"), hex: "#AA0000" }, { code: "5", name: msg("Dark purple"), hex: "#AA00AA" },
+   { code: "6", name: msg("Gold"), hex: "#FFAA00" }, { code: "7", name: msg("Gray"), hex: "#AAAAAA" },
+   { code: "8", name: msg("Dark gray"), hex: "#555555" }, { code: "9", name: msg("Blue"), hex: "#5555FF" },
+   { code: "a", name: msg("Green"), hex: "#55FF55" }, { code: "b", name: msg("Aqua"), hex: "#55FFFF" },
+   { code: "c", name: msg("Red"), hex: "#FF5555" }, { code: "d", name: msg("Light purple"), hex: "#FF55FF" },
+   { code: "e", name: msg("Yellow"), hex: "#FFFF55" }, { code: "f", name: msg("White"), hex: "#FFFFFF" },
 ];
 /** What the game uses for text without a colour. */
 export const PLAIN_COLOUR = "#808080";
@@ -129,7 +131,7 @@ export const motdValue = (text: string, previous = "") => {
 };
 
 /** What the backend sets for a new Java server without a message (MOTD_SUFFIX in main.py). */
-export const newServerMotd = (name: string) => `${name} Hosted by Isopod`;
+export const newServerMotd = (name: string) => t("{name} Hosted by Isopod", { name });
 
 /** Whether a server turns §x codes into hex colours. Vanilla and the mod loaders send them on as they are. */
 export const hasHexColours = (type: string | undefined, version: string | undefined) => {

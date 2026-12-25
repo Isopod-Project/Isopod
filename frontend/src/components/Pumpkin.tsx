@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { PUMPKIN_NOTE } from "../lib/pumpkin";
+import { t } from "../lib/i18n";
 
 export function PumpkinNote({ className = "" }: { className?: string }) {
    return (
       <div role="note" className={`bg-warn/10 border border-warn/30 p-4 rounded-lg flex items-start gap-2.5 text-xs text-warn text-left ${className}`}>
          <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-         <p><span className="font-bold">Experimental.</span> {PUMPKIN_NOTE}</p>
+         <p><span className="font-bold">{t("Experimental.")}</span> {t(PUMPKIN_NOTE)}</p>
       </div>
    );
 }
@@ -25,8 +26,8 @@ export function PumpkinVersionOptions({ value, onChange }: { value: string; onCh
    const selected = (value || "latest").toLowerCase();
    const newest = releases[0];
    const options = [
-      { id: "latest", name: "Latest", desc: `The newest Pumpkin that Isopod has tested${newest ? `, now ${newest.id} for Minecraft ${newest.minecraft}` : ""}. Isopod's updates bring the next one.` },
-      ...releases.map(r => ({ id: r.minecraft, name: `Minecraft ${r.minecraft}`, desc: `Stay on Pumpkin ${r.id}` })),
+      { id: "latest", name: t("Latest"), desc: newest ? t("The newest Pumpkin that Isopod has tested, now {id} for Minecraft {minecraft}. Isopod's updates bring the next one.", { id: newest.id, minecraft: newest.minecraft }) : t("The newest Pumpkin that Isopod has tested. Isopod's updates bring the next one.") },
+      ...releases.map(r => ({ id: r.minecraft, name: t("Minecraft {minecraft}", { minecraft: r.minecraft }), desc: t("Stay on Pumpkin {id}", { id: r.id }) })),
    ];
    return (
       <div className="flex flex-col gap-2">

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ExternalLink, KeyRound, RefreshCw, Trash2 } from "lucide-react";
+import { t } from "../lib/i18n";
 
 // The CurseForge API key (#178). The backend checks a key with CurseForge before saving it and
 // never sends it back, so this only ever shows where the current key comes from.
@@ -24,10 +25,10 @@ async function errorDetail(res: Response, fallback: string) {
 }
 
 function describe(status: KeyStatus | null) {
-   if (!status) return "Checking…";
-   if (status.source === "saved") return "A key saved here is in use.";
-   if (status.source === "environment") return "Using the key from the CURSEFORGE_API_KEY environment variable.";
-   return "No key yet. CurseForge modpacks and mods won't load until you add one.";
+   if (!status) return t("Checking…");
+   if (status.source === "saved") return t("A key saved here is in use.");
+   if (status.source === "environment") return t("Using the key from the CURSEFORGE_API_KEY environment variable.");
+   return t("No key yet. CurseForge modpacks and mods won't load until you add one.");
 }
 
 export function CurseForgeSettings() {
@@ -39,10 +40,10 @@ export function CurseForgeSettings() {
    useEffect(() => {
       fetch("/api/settings/curseforge")
          .then(async (res) => {
-            if (!res.ok) throw new Error(await errorDetail(res, "Couldn't load the CurseForge key status."));
+            if (!res.ok) throw new Error(await errorDetail(res, t("Couldn't load the CurseForge key status.")));
             setStatus(await res.json());
          })
-         .catch((e) => setMessage({ ok: false, text: e instanceof Error ? e.message : "Can't reach Isopod." }));
+         .catch((e) => setMessage({ ok: false, text: e instanceof Error ? e.message : t("Can't reach Isopod.") }));
    }, []);
 
    const send = async (method: "PUT" | "DELETE") => {
@@ -55,17 +56,17 @@ export function CurseForgeSettings() {
             body: method === "PUT" ? JSON.stringify({ key }) : undefined,
          });
          if (!res.ok) {
-            setMessage({ ok: false, text: await errorDetail(res, method === "PUT" ? "Couldn't save the key." : "Couldn't remove the key.") });
+            setMessage({ ok: false, text: await errorDetail(res, method === "PUT" ? t("Couldn't save the key.") : t("Couldn't remove the key.")) });
             return;
          }
          const next: KeyStatus = await res.json();
          setStatus(next);
          setKey("");
          setMessage(method === "PUT"
-            ? { ok: true, text: "Key saved. CurseForge works now, including for servers you start from here on." }
-            : { ok: true, text: next.environment_key ? "Key removed. Isopod is back to the CURSEFORGE_API_KEY environment variable." : "Key removed." });
+            ? { ok: true, text: t("Key saved. CurseForge works now, including for servers you start from here on.") }
+            : { ok: true, text: next.environment_key ? t("Key removed. Isopod is back to the CURSEFORGE_API_KEY environment variable.") : t("Key removed.") });
       } catch {
-         setMessage({ ok: false, text: "Can't reach Isopod." });
+         setMessage({ ok: false, text: t("Can't reach Isopod.") });
       } finally {
          setBusy(null);
       }
@@ -79,8 +80,8 @@ export function CurseForgeSettings() {
    return (
       <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
          <div>
-            <h3 className="text-lg font-bold mb-1">CurseForge</h3>
-            <p className="text-sm text-faint">CurseForge modpacks and mods need a free API key from CurseForge.</p>
+            <h3 className="text-lg font-bold mb-1">{t("CurseForge")}</h3>
+            <p className="text-sm text-faint">{t("CurseForge modpacks and mods need a free API key from CurseForge.")}</p>
          </div>
 
          <div className="flex items-center justify-between gap-4 p-4 bg-surface rounded-lg border border-line">
@@ -95,21 +96,21 @@ export function CurseForgeSettings() {
                   disabled={busy !== null}
                   className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-line hover:bg-hover text-sm font-bold shrink-0 disabled:opacity-50"
                >
-                  {busy === "remove" ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} Remove
+                  {busy === "remove" ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} {t("Remove")}
                </button>
             )}
          </div>
 
          <form onSubmit={save} className="space-y-3 p-4 bg-surface rounded-lg border border-line">
             <div className="flex items-center justify-between gap-4">
-               <label htmlFor="curseforge-key" className="font-bold text-sm">{status?.configured ? "Replace the API key" : "API key"}</label>
+               <label htmlFor="curseforge-key" className="font-bold text-sm">{status?.configured ? t("Replace the API key") : t("API key")}</label>
                <a
                   href={status?.console_url || CONSOLE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-1 text-xs text-accent-text hover:underline"
                >
-                  Get a key from the CurseForge console <ExternalLink className="w-3 h-3" />
+                  {t("Get a key from the CurseForge console")} <ExternalLink className="w-3 h-3" />
                </a>
             </div>
             <input
@@ -124,7 +125,7 @@ export function CurseForgeSettings() {
                onChange={(e) => setKey(e.target.value)}
             />
             <p className="text-xs text-faint">
-               Isopod checks the key with CurseForge before saving it. It's kept on this machine, is never shown again, and is used instead of the CURSEFORGE_API_KEY environment variable.
+               {t("Isopod checks the key with CurseForge before saving it. It's kept on this machine, is never shown again, and is used instead of the CURSEFORGE_API_KEY environment variable.")}
             </p>
             {message && <p role="alert" className={`text-sm ${message.ok ? "text-ok" : "text-danger"}`}>{message.text}</p>}
             <button
@@ -133,7 +134,7 @@ export function CurseForgeSettings() {
                className="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm disabled:opacity-50"
             >
                {busy === "save" && <RefreshCw className="w-4 h-4 animate-spin" />}
-               {busy === "save" ? "Checking key…" : "Save"}
+               {busy === "save" ? t("Checking key…") : t("Save")}
             </button>
          </form>
       </div>

@@ -153,7 +153,7 @@ class UserTests(AuthTestCase):
         self.assertEqual(guest.post("/api/auth/invite/accept", json={"code": made["code"], "password": "short"}).status_code, 400)
         kim = self.accept(made["code"])
         self.assertEqual(kim.get("/api/auth/status").json(), {
-            "setup_required": False, "authenticated": True, "username": "kim", "role": "operator", "access": {"alpha": ["control"]}})
+            "setup_required": False, "authenticated": True, "username": "kim", "role": "operator", "access": {"alpha": ["control"]}, "language": None})
         self.assertEqual(self.login("KIM", PASSWORD).status_code, 200)
         # The code is used up
         self.assertEqual(guest.post("/api/auth/invite/accept", json={"code": made["code"], "password": "another password"}).status_code, 404)
@@ -235,6 +235,14 @@ class UserTests(AuthTestCase):
         self.add()
         self.assertEqual(self.client.post("/api/auth/users", json={"username": "Kim", "role": "admin"}).status_code, 409)
         self.assertEqual(len(self.read_file()["users"]), 1)
+
+    def test_each_user_has_their_own_language(self):
+        kim = self.accept(self.add()["code"])
+        self.assertEqual(kim.put("/api/auth/language", json={"language": "es"}).status_code, 200)
+        self.assertEqual(kim.get("/api/auth/status").json()["language"], "es")
+        self.assertIsNone(self.client.get("/api/auth/status").json()["language"])
+        self.client.put("/api/auth/language", json={"language": "de"})
+        self.assertEqual(kim.get("/api/auth/status").json()["language"], "es")
 
     def test_each_user_has_their_own_logins(self):
         kim = self.accept(self.add()["code"])
