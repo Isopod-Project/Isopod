@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import { request, send } from "../lib/request";
 import { formatBytes, lastRan } from "../lib/utils";
-import { t, tn } from "../lib/i18n";
+import { type Msg, msg, t, tn } from "../lib/i18n";
 import { fromBackend } from "../lib/backendTexts";
 
 // Why a server or Isopod itself stopped, without a terminal (#212)
@@ -56,6 +56,12 @@ function Facts({ items }: { items: [string, ReactNode][] }) {
 const card = "p-4 bg-surface border border-line rounded-lg space-y-3";
 const button = "flex items-center gap-2 px-3 py-1.5 rounded-lg border border-line hover:bg-hover text-sm font-bold shrink-0 disabled:opacity-50";
 
+/** What Docker says about a container */
+const CONTAINER_STATES: Record<string, Msg> = {
+   created: msg("created"), running: msg("running"), paused: msg("paused"), restarting: msg("restarting"),
+   removing: msg("being removed"), exited: msg("exited"), dead: msg("dead"),
+};
+
 function ServerCard({ server }: { server: ServerFacts }) {
    const running = server.state === "running";
    return (
@@ -65,7 +71,7 @@ function ServerCard({ server }: { server: ServerFacts }) {
             <p className="text-sm text-soft">{fromBackend(server.reason)}</p>
          </div>
          <Facts items={[
-            [t("Container"), server.state],
+            [t("Container"), server.state && (CONTAINER_STATES[server.state] ? t(CONTAINER_STATES[server.state]) : server.state)],
             [t("Exit code"), server.exit_code],
             [t("Ran out of memory"), server.oom_killed ? t("Yes") : server.exit_code !== null && server.exit_code !== undefined ? t("No") : null],
             [t("Restarted by Docker"), typeof server.restarts === "number" ? tn(server.restarts, "{n} time", "{n} times") : null],

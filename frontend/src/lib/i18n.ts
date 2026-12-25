@@ -69,6 +69,10 @@ export const useLanguage = () => useSyncExternalStore(subscribe, () => current.c
 /** For dates and numbers: the browser's own variant of the language, such as en-GB, if it has one. */
 export const locale = () => browserLanguages().find(l => l.split("-")[0] === current.code) ?? current.code;
 
+/** A number with this many decimals: 1.5 in English, 1,5 in Spanish */
+export const decimal = (n: number, digits = 1) =>
+   n.toLocaleString(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false });
+
 const shown = (value: unknown) =>
    value === null || value === undefined || typeof value === "boolean" ? "" : String(value);
 const fill = (text: string, vars?: Vars) =>

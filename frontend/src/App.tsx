@@ -78,7 +78,7 @@ import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./
 import { formatBytes, formatDuration, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
 import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
-import { locale, msg, rich, t, tn, useLanguage } from "./lib/i18n";
+import { decimal, locale, msg, type Msg, rich, t, tn, useLanguage } from "./lib/i18n";
 
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
 function VersionsError({ message, retry }: { message: string; retry: () => void }) {
@@ -181,6 +181,8 @@ const BEDROCK_HIDDEN_TABS = ["loader"];
 // Matches DEFAULT_TIMEOUT_SECONDS in backend/autopause.py
 const AUTO_PAUSE_DEFAULT_MINUTES = 10;
 
+const VERSION_TYPES: Record<string, Msg> = { release: msg("Release"), snapshot: msg("Snapshot"), old_beta: msg("Beta"), old_alpha: msg("Alpha") };
+const versionType = (type: string) => VERSION_TYPES[type] ? t(VERSION_TYPES[type]) : type;
 const FOLIA_WARNING = msg("Folia runs each region of the world on its own thread and is meant for large servers on machines with many CPU cores. Most Paper plugins don't work on it: only install plugins marked as Folia-compatible. All Folia builds are experimental.");
 
 /** missing: Spigot doesn't have this Minecraft version. */
@@ -5048,7 +5050,7 @@ export default function App() {
                                                             <span>{v.id}</span>
                                                          </div>
                                                          <div className="text-right">{new Date(v.releaseTime).toLocaleDateString(locale())}</div>
-                                                         <div className="text-right capitalize text-[11px] font-bold">{v.type}</div>
+                                                         <div className="text-right capitalize text-[11px] font-bold">{versionType(v.type)}</div>
                                                       </div>
                                                    ))
                                              )}
@@ -6770,7 +6772,7 @@ export default function App() {
                                                 >
                                                    <span className="font-mono text-sm">{v.id}</span>
                                                    <span className={`text-[11px] px-2 py-0.5 rounded uppercase font-bold ${v.type === 'release' ? 'bg-ok/10 text-ok' : 'bg-warn/10 text-warn'}`}>
-                                                      {v.type}
+                                                      {versionType(v.type)}
                                                    </span>
                                                 </div>
                                              ))
@@ -8483,7 +8485,7 @@ export default function App() {
 
                                                    {/* Size column */}
                                                    <div className="col-span-2 phone:hidden text-xs text-muted flex items-center">
-                                                      {file.is_dir ? '--' : (file.size > 1024 * 1024 ? t("{size} MB", { size: (file.size / (1024 * 1024)).toFixed(1) }) : t("{size} KB", { size: (file.size / 1024).toFixed(1) }))}
+                                                      {file.is_dir ? '--' : (file.size > 1024 * 1024 ? t("{size} MB", { size: decimal(file.size / (1024 * 1024)) }) : t("{size} KB", { size: decimal(file.size / 1024) }))}
                                                    </div>
 
                                                    {/* Modified column */}

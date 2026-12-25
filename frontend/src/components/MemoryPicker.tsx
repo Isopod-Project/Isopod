@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { MemoryStick, RefreshCw, AlertTriangle } from "lucide-react";
-import { t } from "../lib/i18n";
+import { decimal, t } from "../lib/i18n";
 import { fromBackend } from "../lib/backendTexts";
 
 // RAM the backend suggests for a server, from /api/modpacks/memory or /api/instances/{id}/memory (#284)
@@ -42,7 +42,7 @@ export const adviceText = (advice: MemoryAdvice) => {
          ? t("Suggested for {mods} mods: {wanted}", { mods: advice.mods, wanted: advice.wanted })
          : t("Suggested: {wanted}", { wanted: advice.wanted });
    if (!advice.capped) return `${why}.`;
-   const host = advice.host_memory ? `${(advice.host_memory / 1024 ** 3).toFixed(1)} GB` : t("too little memory");
+   const host = advice.host_memory ? `${decimal(advice.host_memory / 1024 ** 3)} GB` : t("too little memory");
    return t("{why}, but Docker only has {host}, so {memory} is the most that fits. It may run out of memory; give Docker more memory if you can.", { why, host, memory: advice.memory });
 };
 
@@ -128,7 +128,7 @@ export default function MemoryPicker({ value, onChange, advice: rawAdvice, loadi
             <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> {t("Less than suggested. The server may run out of memory while loading mods.")}</p>
          )}
          {!loading && overHost && (
-            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> {t("More than the {hostMemory} GB Docker has. The server won't be able to use it all.", { hostMemory: ((hostMemory as number) / 1024 ** 3).toFixed(1) })}</p>
+            <p className="text-[11px] text-warn flex items-start gap-1"><AlertTriangle className="w-3 h-3 mt-px shrink-0" /> {t("More than the {hostMemory} GB Docker has. The server won't be able to use it all.", { hostMemory: decimal((hostMemory as number) / 1024 ** 3) })}</p>
          )}
       </div>
    );

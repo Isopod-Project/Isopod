@@ -86,7 +86,7 @@ test("a language this Isopod doesn't have shows the browser's", async ({ page })
 })
 
 test.describe("in a Spanish browser", () => {
-  test.use({ locale: "es-MX", timezoneId: "UTC" })
+  test.use({ locale: "es-ES", timezoneId: "UTC" })
 
   test("the dashboard is in Spanish, with its statuses, numbers and dates", async ({ page }) => {
     await backend(page)
@@ -98,6 +98,9 @@ test.describe("in a Spanish browser", () => {
     await page.locator(".modal-nav").getByRole("button", { name: "Copias de seguridad" }).click()
     await expect(page.getByText("Antes de cambiar mods, versión de Minecraft")).toBeVisible()
     await expect(page.getByText(/23\/10\/2026/).first()).toBeVisible()
+    await expect(page.getByTestId("resource-totals")).toContainText("12,5%")
+    await page.locator(".modal-nav").getByRole("button", { name: "Versiones" }).click()
+    await expect(page.getByText("Estable", { exact: true }).first()).toBeVisible()
   })
 
   test("English can still be chosen", async ({ page }) => {

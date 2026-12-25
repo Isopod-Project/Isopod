@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Cpu, HardDrive, MemoryStick } from "lucide-react";
 import { HelpButton } from "./HelpButton";
 import { formatBytes } from "../lib/utils";
-import { t, tn } from "../lib/i18n";
+import { decimal, t, tn } from "../lib/i18n";
 
 export interface InstanceUsage {
    cpu_percent: number;
@@ -66,7 +66,7 @@ export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; d
             <span className="text-[11px] font-black text-faint uppercase tracking-tighter leading-none mb-0.5 flex items-center gap-1">
                <Cpu className="w-2.5 h-2.5" /> {t("CPU")}
             </span>
-            <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{total.cpu_percent.toFixed(1)}%</span>
+            <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">{decimal(total.cpu_percent)}%</span>
             <UsageBar percent={total.cpu_percent} color="bg-info-mark" warn />
          </div>
          <div className="flex flex-col items-end w-20 whitespace-nowrap" title={memTitle}>
@@ -75,7 +75,7 @@ export function ResourceTotals({ usage, disk }: { usage: ResourceUsage | null; d
             </span>
             <span className="text-[11px] font-mono font-bold text-muted leading-none mb-1">
                {total.host_memory
-                  ? t("{used}/{total} GB", { used: (total.memory_used / 1024 ** 3).toFixed(1), total: Math.round(total.host_memory / 1024 ** 3) })
+                  ? t("{used}/{total} GB", { used: decimal(total.memory_used / 1024 ** 3), total: Math.round(total.host_memory / 1024 ** 3) })
                   : formatBytes(total.memory_used)}
             </span>
             <UsageBar percent={memPct} color="bg-ok-mark" warn />
@@ -103,7 +103,7 @@ export function InstanceResources({ usage }: { usage: InstanceUsage | undefined 
             <div className="flex flex-col gap-1" title={t("Share of all host CPU cores")}>
                <div className="flex justify-between text-[11px] text-muted font-mono">
                   <span className="flex items-center gap-1"><Cpu className="w-3 h-3" /> {t("CPU")} <HelpButton topic="resources" iconClassName="w-3 h-3" /></span>
-                  <span>{usage.cpu_percent.toFixed(1)}%</span>
+                  <span>{decimal(usage.cpu_percent)}%</span>
                </div>
                <UsageBar percent={usage.cpu_percent} color="bg-info-mark" warn />
             </div>
