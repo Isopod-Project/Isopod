@@ -682,6 +682,9 @@ class PumpkinDatapackTests(DatapackCase):
             self.assertIn("doesn't load zipped datapacks", self.post("datapacks/toggle", 409, world="world", filename=name, enabled=True)["detail"])
         self.post("datapacks/delete", world="world", filename="b.zip")
         self.assertEqual(self.shown(), {"c.zip.disabled": False})
+        # Adding it again, as the message says, replaces it
+        self.upload([("c.zip", pack())])
+        self.assertEqual(self.shown(), {"c": True})
 
 
 class CommandTests(unittest.TestCase):

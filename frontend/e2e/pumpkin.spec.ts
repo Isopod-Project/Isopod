@@ -1,4 +1,4 @@
-import { test, expect, MOCK_INSTANCES } from "./fixtures"
+import { test, expect, MOCK_INSTANCES, consoleStream } from "./fixtures"
 
 // Pumpkin servers (#88)
 test.beforeEach(({ page }) => page.route("**/api/meta/loaders/PUMPKIN*", (route) => route.fulfill({ json: [{ id: "0.3.0", stable: false, minecraft: "26.4" }] })))
@@ -94,3 +94,15 @@ for (const [type, offers] of [["PUMPKIN", 0], ["PAPER", 1]] as const) {
     await expect(page.getByRole("button", { name: "Update to 26.5" })).toHaveCount(offers)
   })
 }
+
+test("the Simplified console shows a Pumpkin server's start and messages", async ({ page }) => {
+  const log = ["00:53:33  INFO Starting Pumpkin 0.3.0+26.4-26.70 Java Minecraft (Protocol 778)", "00:53:33  INFO Loaded 2 environment(s)",
+    "00:53:33  INFO Server is now running. Connect using port: Java Edition: 0.0.0.0:25565", "00:54:10  INFO [Server] hello"].join("\n")
+  await page.route("**/api/instances", (route) => route.fulfill({ json: MOCK_INSTANCES.map((inst) => ({ ...inst, has_compose: true })) }))
+  await page.route("**/api/instances/alpha/console/stream", (route) => route.fulfill(consoleStream("run1", "running", log)))
+  await page.goto("/")
+  await page.getByText("Alpha Server").first().click()
+  await page.getByRole("button", { name: "Edit" }).first().click()
+  for (const line of ["Starting Pumpkin", "Server is now running", "[Server] hello"]) await expect(page.getByText(line)).toBeVisible()
+  await expect(page.getByText("Loaded 2 environment(s)")).toHaveCount(0)
+})

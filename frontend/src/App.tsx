@@ -4016,6 +4016,8 @@ export default function App() {
          /Starting minecraft server version/,
          // Boot progress, so Simplified isn't blank while a server starts (#210)
          /^\[init\]/, /RCON running on/, /Server started\./,
+         // The same from Pumpkin, and what `say` writes (#88)
+         /^[\d:]+ +INFO (Starting Pumpkin|Loading minecraft:|Server is now running|\[Server\])/, /\bpanicked at\b/,
          /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/,
          // Java refusing its launch options (#56)
          /^Error\b/, /^(Unrecognized|Improperly specified|Conflicting|Invalid|Unexpected|Missing)\b.*\b(option|heap|size|value)/

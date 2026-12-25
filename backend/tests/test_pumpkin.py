@@ -362,6 +362,13 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(main._is_ready_line(b"00:14:01  INFO Server is now running. Connect using port: Java Edition: 0.0.0.0:25565"))
         self.assertFalse(main._is_ready_line(b"00:14:01  INFO <chat> Bob: Server is now running. Connect using port:"))
 
+    def test_its_memory_is_no_java_heap(self):
+        self.create()
+        with mock.patch.object(main, "get_docker_client"), mock.patch.object(main.resource_usage, "collect") as collect, \
+                mock.patch.object(main, "list_instances", return_value=[mock.Mock(id="srv", path=os.path.join(self.folder, "srv"))]):
+            main.read_resource_usage()
+        self.assertEqual(collect.call_args.args[2], {"srv": None})
+
     def test_mods_are_refused(self):
         self.create()
         with self.assertRaises(HTTPException):

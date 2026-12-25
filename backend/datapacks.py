@@ -372,6 +372,11 @@ class World:
         if self.only_folders:
             with _unpacked(self.path, packs) as (top, folders), hybrids.mod_folder(self.data, self.folder) as folder:
                 _place_folders(folders, top, folder)
+                for name in packs:
+                    # The zip it was made from, if it came with the world. Pumpkin never loads that one.
+                    for old in (f"{name}.zip", f"{name}.zip.disabled"):
+                        if old in entries and not entries[old]:
+                            folder.remove(old)
         else:
             with hybrids.mod_folder(self.data, self.folder) as folder:
                 folder.add(packs)

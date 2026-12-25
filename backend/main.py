@@ -608,7 +608,9 @@ def read_resource_usage() -> dict:
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
     instances = list_instances()
-    allocated = {inst.id: server_memory.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
+    # Shown as the Java heap, which Pumpkin doesn't have
+    allocated = {inst.id: None if pumpkin.runs_in(inst.path) else server_memory.parse_memory(get_instance_memory_setting(inst.path))
+                 for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
 
 @app.get("/api/system/disk")
