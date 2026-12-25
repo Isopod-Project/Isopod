@@ -30,10 +30,11 @@ test("a new Pumpkin server says that it's experimental and only offers what it h
   await expect(page.getByLabel("Level Type")).toHaveCount(0)
   await expect(page.getByText("Structures")).toHaveCount(0)
   await page.getByRole("checkbox", { name: /accept the Minecraft EULA/ }).check()
+  // Once it is created, the form goes back to the default type
+  expect(asked.at(-1)).toBe("?server_type=PUMPKIN")
   await page.getByRole("button", { name: "Create Instance" }).click()
   await expect.poll(() => created.length).toBe(1)
   expect(created[0]).toMatchObject({ template: "pumpkin", port: 25565, version: "26.4" })
-  expect(asked.at(-1)).toBe("?server_type=PUMPKIN")
 })
 
 test("choosing another type afterwards doesn't keep Pumpkin's version", async ({ page }) => {
