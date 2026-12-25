@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { fromBackend } from "./backendTexts.ts";
+import { t } from "./i18n.ts";
 
 // One server.properties setting and the itzg env var that sets it (backend/server_properties.py, #89)
 export interface ServerPropertyField {
@@ -18,13 +20,14 @@ export interface ServerPropertyField {
 function serverPropertyError(field: ServerPropertyField, value: string) {
    const text = value.trim();
    if (!text) return null;
+   const label = fromBackend(field.label);
    if (field.type === "number" && field.min !== null && field.max !== null) {
-      const range = `between ${field.min} and ${field.max}`;
-      if (!/^[+-]?\d+$/.test(text)) return `${field.label} must be a whole number ${range}.`;
-      if (Number(text) < field.min || Number(text) > field.max) return `${field.label} must be ${range}.`;
+      const limits = { label, min: field.min, max: field.max };
+      if (!/^[+-]?\d+$/.test(text)) return t("{label} must be a whole number between {min} and {max}.", limits);
+      if (Number(text) < field.min || Number(text) > field.max) return t("{label} must be between {min} and {max}.", limits);
    }
    // Counted in code points, as the backend does
-   if (field.max_length && [...text].length > field.max_length) return `${field.label} can be at most ${field.max_length} characters.`;
+   if (field.max_length && [...text].length > field.max_length) return t("{label} can be at most {max_length} characters.", { label, max_length: field.max_length });
    return null;
 }
 

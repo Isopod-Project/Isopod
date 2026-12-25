@@ -3,6 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Archive, Check, Download, History, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { Disk } from "./ResourceUsage";
 import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
+import type { ModText } from "../lib/modText";
+import { locale, msg, rich, t } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 interface BackupSettings {
    enabled: boolean;
@@ -50,18 +53,18 @@ interface BackupsPanelProps {
    disk?: Disk;
    onBackedUp: () => void;
    // Says plugins instead of mods on a plugin server
-   modText: (strings: TemplateStringsArray) => string;
+   modText: ModText;
    showAlert: ShowAlert;
    showConfirm: ShowConfirm;
    showToast: ShowToast;
 }
 
 const INTERVAL_PRESETS = [
-   { label: "Every hour", hours: 1 },
-   { label: "Every 6 hours", hours: 6 },
-   { label: "Every 12 hours", hours: 12 },
-   { label: "Daily", hours: 24 },
-   { label: "Weekly", hours: 168 },
+   { label: msg("Every hour"), hours: 1 },
+   { label: msg("Every 6 hours"), hours: 6 },
+   { label: msg("Every 12 hours"), hours: 12 },
+   { label: msg("Daily"), hours: 24 },
+   { label: msg("Weekly"), hours: 168 },
 ];
 
 const formatSize = (bytes: number) => {
@@ -80,15 +83,18 @@ const errorDetail = async (res: Response, fallback: string) => {
    }
 };
 
-const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleString();
+const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale());
 
 export function BackupFailedBadge({ failure }: { failure?: BackupFailure | null }) {
    if (!failure) return null;
-   const when = failure.time ? ` on ${formatTime(failure.time)}` : "";
+   const error = failure.error || t("unknown error"), time = failure.time ? formatTime(failure.time) : "";
+   const what = failure.on_start
+      ? time ? t("The backup before the start on {time} failed: {error}. See the Backups tab.", { time, error }) : t("The backup before the start failed: {error}. See the Backups tab.", { error })
+      : time ? t("The scheduled backup on {time} failed: {error}. See the Backups tab.", { time, error }) : t("The scheduled backup failed: {error}. See the Backups tab.", { error });
    return (
-      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={`The ${failure.on_start ? "backup before the start" : "scheduled backup"}${when} failed: ${failure.error || "unknown error"}. See the Backups tab.`}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-warn bg-warn/10 border border-warn/30 rounded px-1.5 py-0.5" title={what}>
          <AlertTriangle className="w-3 h-3" />
-         Backup Failed
+         {t("Backup Failed")}
       </span>
    );
 }
@@ -98,14 +104,14 @@ function LastScheduled({ last, enabled }: { last: ScheduledResult | null; enable
       return (
          <div role="status" className={`flex items-start gap-2 text-xs ${last.settled ? "text-muted" : "text-warn"}`}>
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
-            <span className="min-w-0 [overflow-wrap:anywhere]">The last scheduled backup failed on {formatTime(last.time)}: {last.error || "unknown error"}{last.settled && ". A later backup has worked."}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{t("The last scheduled backup failed on {time}: {error}", { time: formatTime(last.time), error: last.error || t("unknown error") })}{last.settled && `. ${t("A later backup has worked.")}`}</span>
          </div>
       );
    }
-   let text = "No scheduled backup has been recorded yet.";
-   if (last?.result === "created") text = `Last scheduled backup: ${formatTime(last.time)}, saved.`;
-   else if (last?.result === "unchanged") text = `Last scheduled backup: ${formatTime(last.time)}, skipped because the world hasn't changed since the newest backup.`;
-   else if (last?.result === "no_world") text = "There's no world to back up yet. The first backup is made once the server has created one.";
+   let text = t("No scheduled backup has been recorded yet.");
+   if (last?.result === "created") text = t("Last scheduled backup: {time}, saved.", { time: formatTime(last.time) });
+   else if (last?.result === "unchanged") text = t("Last scheduled backup: {time}, skipped because the world hasn't changed since the newest backup.", { time: formatTime(last.time) });
+   else if (last?.result === "no_world") text = t("There's no world to back up yet. The first backup is made once the server has created one.");
    else if (!enabled) return null;
    return <p role="status" className="text-xs text-faint">{text}</p>;
 }
@@ -154,7 +160,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
    const fetchBackups = useCallback(async () => {
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups`);
-         if (!res.ok) throw new Error(await errorDetail(res, "Failed to load backups"));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Failed to load backups")));
          const data = await res.json();
          if (data.settings) {
             const loaded = { ...DEFAULT_SETTINGS, ...data.settings };
@@ -192,7 +198,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(next),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, "Failed to save backup settings"));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Failed to save backup settings")));
          const saved = await res.json();
          setSavedSettings(saved);
          if (unsaved.current !== next) return;
@@ -209,7 +215,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
             // An earlier change may have been saved since
             await fetchBackups();
          }
-         void showAlert((e as Error).message, "Backup Error");
+         void showAlert((e as Error).message, t("Backup Error"));
       }
    };
 
@@ -227,12 +233,12 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
       setIsBackingUp(true);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups`, { method: "POST" });
-         if (!res.ok) throw new Error(await errorDetail(res, "Backup failed"));
-         showToast("Backup created.");
+         if (!res.ok) throw new Error(await errorDetail(res, t("Backup failed")));
+         showToast(t("Backup created."));
          onBackedUp();
          await fetchBackups();
       } catch (e) {
-         await showAlert((e as Error).message, "Backup Error");
+         await showAlert((e as Error).message, t("Backup Error"));
       } finally {
          setIsBackingUp(false);
       }
@@ -241,35 +247,35 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
    const restoreBackup = async (name: string, isSnapshot: boolean) => {
       const confirmed = await showConfirm(
          isSnapshot
-            ? `Restore ${name}? This puts the world, mods, config, and server settings back to how they were before the update. Everything since then is lost.`
-            : `Restore ${name}? This reverts the world to this backup. Everything since then is lost, so consider backing up first.`,
-         isSnapshot ? "Restore Snapshot" : "Restore Backup",
-         { confirmLabel: "Restore", destructive: true },
+            ? t("Restore {name}? This puts the world, mods, config, and server settings back to how they were before the update. Everything since then is lost.", { name })
+            : t("Restore {name}? This reverts the world to this backup. Everything since then is lost, so consider backing up first.", { name }),
+         isSnapshot ? t("Restore Snapshot") : t("Restore Backup"),
+         { confirmLabel: t("Restore"), destructive: true },
       );
       if (!confirmed) return;
       setBusyName(name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}/restore`, { method: "POST" });
-         if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         showToast(`Restored ${name}.${movedPorts((await res.json()).moved_ports)}`);
+         if (!res.ok) throw new Error(await errorDetail(res, t("Restore failed")));
+         showToast(t("Restored {name}.", { name }) + movedPorts((await res.json()).moved_ports));
       } catch (e) {
-         await showAlert((e as Error).message, "Restore Error");
+         await showAlert((e as Error).message, t("Restore Error"));
       } finally {
          setBusyName(null);
       }
    };
 
    const deleteBackup = async (name: string) => {
-      const confirmed = await showConfirm(`Delete ${name}? This cannot be undone.`, "Delete Backup", { confirmLabel: "Delete", destructive: true });
+      const confirmed = await showConfirm(t("Delete {name}? This cannot be undone.", { name }), t("Delete Backup"), { confirmLabel: t("Delete"), destructive: true });
       if (!confirmed) return;
       setBusyName(name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(name)}`, { method: "DELETE" });
-         if (!res.ok) throw new Error(await errorDetail(res, "Delete failed"));
-         showToast(`Deleted ${name}.`);
+         if (!res.ok) throw new Error(await errorDetail(res, t("Delete failed")));
+         showToast(t("Deleted {name}.", { name }));
          await fetchBackups();
       } catch (e) {
-         await showAlert((e as Error).message, "Backup Error");
+         await showAlert((e as Error).message, t("Backup Error"));
       } finally {
          setBusyName(null);
       }
@@ -280,9 +286,9 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
    const renderItem = (b: BackupItem, isSnapshot: boolean) => (
       <div key={b.name} className="px-4 py-3 flex items-center justify-between gap-3 border-b border-line-soft last:border-b-0">
          <div className="min-w-0">
-            {isSnapshot && <div className="text-sm text-body">{b.reason}</div>}
-            <div className={isSnapshot ? "text-[11px] text-muted" : "font-mono text-sm text-body"}>{new Date(b.created * 1000).toLocaleString()}
-               {b.on_start && <span className="ml-2 font-sans text-[11px] font-bold text-info bg-info/10 border border-info/30 rounded px-1.5 py-0.5">Before a start</span>}
+            {isSnapshot && <div className="text-sm text-body">{fromBackend(b.reason)}</div>}
+            <div className={isSnapshot ? "text-[11px] text-muted" : "font-mono text-sm text-body"}>{new Date(b.created * 1000).toLocaleString(locale())}
+               {b.on_start && <span className="ml-2 font-sans text-[11px] font-bold text-info bg-info/10 border border-info/30 rounded px-1.5 py-0.5">{t("Before a start")}</span>}
             </div>
             <div className="text-[11px] text-faint truncate" title={b.name}>{b.name} · {formatSize(b.size)}</div>
          </div>
@@ -291,7 +297,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
                href={`/api/instances/${instanceId}/backups/${encodeURIComponent(b.name)}`}
                download
                className="p-1.5 rounded border border-line text-muted hover:text-strong hover:bg-hover transition-all"
-               title={isSnapshot ? "Download snapshot" : "Download backup"}
+               title={isSnapshot ? t("Download snapshot") : t("Download backup")}
             >
                <Download className="w-3.5 h-3.5" />
             </a>}
@@ -300,17 +306,17 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
                onClick={() => restoreBackup(b.name, isSnapshot)}
                disabled={isRunning || busyName === b.name}
                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-line text-info hover:bg-info/10 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent text-xs font-bold"
-               title={isRunning ? "Stop the server to restore" : isSnapshot ? "Roll back to before this update" : "Revert the world to this backup"}
+               title={isRunning ? t("Stop the server to restore") : isSnapshot ? t("Roll back to before this update") : t("Revert the world to this backup")}
             >
                <RotateCcw className="w-3.5 h-3.5" />
-               Restore
+               {t("Restore")}
             </button>
             <button
                type="button"
                onClick={() => deleteBackup(b.name)}
                disabled={busyName === b.name}
                className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-all disabled:opacity-50"
-               title={isSnapshot ? "Delete snapshot" : "Delete backup"}
+               title={isSnapshot ? t("Delete snapshot") : t("Delete backup")}
             >
                <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -318,7 +324,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
       </div>
    );
 
-   const restoreHint = isRunning && <p className="text-xs text-warn">Stop the server to restore one of these.</p>;
+   const restoreHint = isRunning && <p className="text-xs text-warn">{t("Stop the server to restore one of these.")}</p>;
 
    return (
       <div className="flex flex-col h-full p-10 overflow-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
@@ -326,16 +332,15 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
             <div>
                <div className="flex items-center gap-3 mb-2">
                   <Archive className="w-8 h-8 text-accent-text" />
-                  <h3 className="text-2xl font-bold text-strong">World Backups</h3>
+                  <h3 className="text-2xl font-bold text-strong">{t("World Backups")}</h3>
                </div>
                <p className="text-faint text-sm">
-                  Schedule automatic backups of this instance's worlds. The oldest are removed once the limit is reached.
-                  You can change where backups are stored under Settings &rarr; General.
+                  {t("Schedule automatic backups of this instance's worlds. The oldest are removed once the limit is reached. You can change where backups are stored under Settings → General.")}
                </p>
                {location && (
                   <p className="text-xs text-faint mt-2">
-                     Saved to <span className="font-mono text-muted break-all">{location}</span>
-                     {disk && <span className={disk.low ? "text-warn text-warn" : ""}> · {formatSize(disk.free)} free on this disk</span>}
+                     {rich("Saved to <0>{location}</0>", [<span className="font-mono text-muted break-all" />], { location })}
+                     {disk && <span className={disk.low ? "text-warn text-warn" : ""}> {t("· {free} free on this disk", { free: formatSize(disk.free) })}</span>}
                   </p>
                )}
             </div>
@@ -343,7 +348,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
             {loadError && (
                <div role="alert" className="bg-danger/5 border border-danger/30 rounded-lg p-4 flex items-center justify-between gap-4">
                   <div className="min-w-0 text-sm text-danger [overflow-wrap:anywhere]">
-                     <span className="font-bold">Couldn't load the backups.</span> {loadError}
+                     <span className="font-bold">{t("Couldn't load the backups.")}</span> {loadError}
                   </div>
                   <button
                      type="button"
@@ -352,24 +357,24 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
                      className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded border border-line text-soft hover:text-strong hover:bg-hover transition-all disabled:opacity-50 text-xs font-bold"
                   >
                      <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                     Retry
+                     {t("Retry")}
                   </button>
                </div>
             )}
 
             {!hasLoaded ? (
-               !loadError && <div className="p-8 text-center text-faint italic text-sm">Loading backups...</div>
+               !loadError && <div className="p-8 text-center text-faint italic text-sm">{t("Loading backups...")}</div>
             ) : (<>
             {/* Schedule */}
             <div className="bg-surface border border-line rounded-lg p-6 space-y-5">
                <label className="flex items-center justify-between cursor-pointer">
                   <div>
-                     <div className="text-sm font-bold text-strong">Automatic backups</div>
-                     <div className="text-xs text-faint">Back up the world on a schedule while Isopod is running.</div>
+                     <div className="text-sm font-bold text-strong">{t("Automatic backups")}</div>
+                     <div className="text-xs text-faint">{t("Back up the world on a schedule while Isopod is running.")}</div>
                   </div>
                   <input
                      type="checkbox"
-                     aria-label="Automatic backups"
+                     aria-label={t("Automatic backups")}
                      className="w-5 h-5 accent-accent-line"
                      checked={settings.enabled}
                      onChange={(e) => saveSettings({ enabled: e.target.checked })}
@@ -378,21 +383,21 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
 
                <div className="grid grid-cols-2 gap-4">
                   <div>
-                     <label htmlFor="backup-interval" className="block text-xs font-bold text-muted uppercase tracking-widest mb-2">Frequency</label>
+                     <label htmlFor="backup-interval" className="block text-xs font-bold text-muted uppercase tracking-widest mb-2">{t("Frequency")}</label>
                      <select
                         id="backup-interval"
                         className="w-full bg-sunken border border-line p-2.5 rounded focus:outline-none focus:border-accent-line text-body text-sm"
                         value={settings.interval_hours}
                         onChange={(e) => saveSettings({ interval_hours: Number(e.target.value) })}
                      >
-                        {!isPreset && <option value={settings.interval_hours}>Every {settings.interval_hours} hours</option>}
+                        {!isPreset && <option value={settings.interval_hours}>{t("Every {interval_hours} hours", { interval_hours: settings.interval_hours })}</option>}
                         {INTERVAL_PRESETS.map(p => (
-                           <option key={p.hours} value={p.hours}>{p.label}</option>
+                           <option key={p.hours} value={p.hours}>{t(p.label)}</option>
                         ))}
                      </select>
                   </div>
                   <div>
-                     <label htmlFor="backup-keep" className="block text-xs font-bold text-muted uppercase tracking-widest mb-2">Backups to keep</label>
+                     <label htmlFor="backup-keep" className="block text-xs font-bold text-muted uppercase tracking-widest mb-2">{t("Backups to keep")}</label>
                      <CountInput id="backup-keep" min={1} className="w-full" value={settings.keep} onSave={(keep) => saveSettings({ keep })} />
                   </div>
                </div>
@@ -401,12 +406,12 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
 
                <label className="flex items-center justify-between gap-4 cursor-pointer pt-5 border-t border-line">
                   <div>
-                     <div className="text-sm font-bold text-strong">Back up on start</div>
-                     <div className="text-xs text-faint">Back up the world each time you start the server, right before it loads. Skipped if the newest backup is less than 10 minutes old or the world hasn't changed. These count toward the backups to keep.</div>
+                     <div className="text-sm font-bold text-strong">{t("Back up on start")}</div>
+                     <div className="text-xs text-faint">{t("Back up the world each time you start the server, right before it loads. Skipped if the newest backup is less than 10 minutes old or the world hasn't changed. These count toward the backups to keep.")}</div>
                   </div>
                   <input
                      type="checkbox"
-                     aria-label="Back up on start"
+                     aria-label={t("Back up on start")}
                      className="w-5 h-5 shrink-0 accent-accent-line"
                      checked={settings.on_start}
                      onChange={(e) => saveSettings({ on_start: e.target.checked })}
@@ -415,16 +420,17 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
                {failure?.on_start && (
                   <div role="status" className="flex items-start gap-2 text-xs text-warn">
                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
-                     <span className="min-w-0 [overflow-wrap:anywhere]">A backup before starting failed{failure.time ? ` on ${formatTime(failure.time)}` : ""}: {failure.error || "unknown error"}</span>
+                     <span className="min-w-0 [overflow-wrap:anywhere]">{failure.time ? t("A backup before starting failed on {time}: {error}", { time: formatTime(failure.time), error: failure.error || t("unknown error") })
+                        : t("A backup before starting failed: {error}", { error: failure.error || t("unknown error") })}</span>
                   </div>
                )}
 
                <div className="flex justify-end h-4 text-xs text-faint" aria-live="polite">
                   {saveState === "saving" && (
-                     <span className="flex items-center gap-1.5"><RefreshCw className="w-3 h-3 animate-spin" /> Saving…</span>
+                     <span className="flex items-center gap-1.5"><RefreshCw className="w-3 h-3 animate-spin" /> {t("Saving…")}</span>
                   )}
                   {saveState === "saved" && (
-                     <span className="flex items-center gap-1.5 text-ok"><Check className="w-3 h-3" /> Saved</span>
+                     <span className="flex items-center gap-1.5 text-ok"><Check className="w-3 h-3" /> {t("Saved")}</span>
                   )}
                </div>
             </div>
@@ -433,9 +439,9 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
             <div className="space-y-3">
                <div className="flex items-center justify-between">
                   <div>
-                     <h4 className="text-sm font-bold text-strong">Saved backups</h4>
+                     <h4 className="text-sm font-bold text-strong">{t("Saved backups")}</h4>
                      <p className="text-xs text-faint">
-                        {worlds.length > 0 ? `Worlds included: ${worlds.join(", ")}` : "No world folders found yet. Start the server once to generate the world."}
+                        {worlds.length > 0 ? t("Worlds included: {worlds}", { worlds: worlds.join(", ") }) : t("No world folders found yet. Start the server once to generate the world.")}
                      </p>
                   </div>
                   <button
@@ -445,7 +451,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
                      className="px-4 py-2 bg-ok/10 hover:bg-ok/20 text-ok border border-ok/20 rounded-lg font-bold text-xs transition-all flex items-center gap-2 shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                      <Archive className={`w-3.5 h-3.5 ${isBackingUp ? "anim-pulse-stepped" : ""}`} />
-                     {isBackingUp ? "Backing up..." : "Back Up Now"}
+                     {isBackingUp ? t("Backing up...") : t("Back Up Now")}
                   </button>
                </div>
 
@@ -453,7 +459,7 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
 
                <div className="bg-surface border border-line rounded-lg overflow-hidden">
                   {backups.length === 0 ? (
-                     <div className="p-8 text-center text-faint italic text-sm">{loadError ? "Unknown until the list loads." : "No backups yet."}</div>
+                     <div className="p-8 text-center text-faint italic text-sm">{loadError ? t("Unknown until the list loads.") : t("No backups yet.")}</div>
                   ) : (
                      backups.map(b => renderItem(b, false))
                   )}
@@ -462,27 +468,27 @@ export function BackupsPanel({ modText, instanceId, isRunning, canDownload, fail
 
             {/* Pre-update snapshots */}
             <div className="space-y-3">
-               <div className="flex items-end justify-between gap-4">
+               <div className="flex max-sm:flex-wrap items-end justify-between gap-4">
                   <div>
-                     <h4 className="text-sm font-bold text-strong flex items-center gap-2"><History className="w-4 h-4 text-accent-text" /> Pre-update snapshots</h4>
+                     <h4 className="text-sm font-bold text-strong flex items-center gap-2"><History className="w-4 h-4 text-accent-text" /> {t("Pre-update snapshots")}</h4>
                      <p className="text-xs text-faint">
-                        {modText`Taken automatically before you change the Minecraft version, loader, or mods. A snapshot holds the world, mods, config, and server settings, so restoring it undoes the whole update.`}
+                        {modText("Taken automatically before you change the Minecraft version, loader, or mods. A snapshot holds the world, mods, config, and server settings, so restoring it undoes the whole update.")}
                      </p>
                   </div>
                   <div className="shrink-0">
-                     <label htmlFor="snapshot-keep" className="block text-xs font-bold text-muted uppercase tracking-widest mb-2 whitespace-nowrap">Snapshots to keep</label>
+                     <label htmlFor="snapshot-keep" className="block text-xs font-bold text-muted uppercase tracking-widest mb-2 whitespace-nowrap">{t("Snapshots to keep")}</label>
                      <CountInput id="snapshot-keep" min={0} className="w-28" value={settings.snapshot_keep} onSave={(snapshot_keep) => saveSettings({ snapshot_keep })} />
                   </div>
                </div>
                {savedSettings.snapshot_keep === 0 && (
-                  <p className="text-xs text-warn">Snapshots are off. Set a number above 0 to take them again.</p>
+                  <p className="text-xs text-warn">{t("Snapshots are off. Set a number above 0 to take them again.")}</p>
                )}
 
                {snapshots.length > 0 && restoreHint}
 
                <div className="bg-surface border border-line rounded-lg overflow-hidden">
                   {snapshots.length === 0 ? (
-                     <div className="p-8 text-center text-faint italic text-sm">{loadError ? "Unknown until the list loads." : "No snapshots yet."}</div>
+                     <div className="p-8 text-center text-faint italic text-sm">{loadError ? t("Unknown until the list loads.") : t("No snapshots yet.")}</div>
                   ) : (
                      snapshots.map(b => renderItem(b, true))
                   )}

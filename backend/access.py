@@ -67,6 +67,7 @@ _ANY_SERVER: Dict[Tuple[str, ...], List[Tuple[str, str]]] = {
     # Everyone who's logged in, for themselves
     (): [
         ("POST", "/api/auth/password"),
+        ("PUT", "/api/auth/language"),
         ("GET", "/api/auth/sessions"),
         ("POST", "/api/auth/sessions/end-others"),
         ("DELETE", "/api/auth/sessions/[^/]+"),

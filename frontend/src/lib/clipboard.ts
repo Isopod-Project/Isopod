@@ -1,4 +1,6 @@
-export const COPY_FAILED = "The browser didn't allow copying. Select the text and copy it by hand.";
+import { t } from "./i18n.ts";
+
+export const copyFailed = () => t("The browser didn't allow copying. Select the text and copy it by hand.");
 
 /** Copies text. Browsers have navigator.clipboard only on HTTPS and localhost, not on http://<network address>. */
 export async function copyText(text: string): Promise<void> {
@@ -14,7 +16,7 @@ export async function copyText(text: string): Promise<void> {
    try {
       area.focus({ preventScroll: true });
       area.select();
-      if (!document.execCommand("copy")) throw new Error("The browser refused to copy");
+      if (!document.execCommand("copy")) throw new Error(t("The browser refused to copy"));
    } finally {
       area.remove();
       focused?.focus({ preventScroll: true });

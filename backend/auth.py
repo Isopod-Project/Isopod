@@ -109,7 +109,7 @@ OWNER = "owner"
 MAX_USERS = 50
 INVITE_TTL = 7 * 24 * 3600
 USER_KEYS = ("id", "username", "password_hash", "password_version", "role", "access", "created",
-             "sessions", "devices", "session_info", "invite")
+             "sessions", "devices", "session_info", "invite", "language")
 
 _hasher = PasswordHasher()
 
@@ -178,6 +178,11 @@ def _valid_api_tokens(tokens) -> dict:
     return {token: {key: entry.get(key) for key in API_TOKEN_KEYS} for token, entry in tokens.items() if valid(entry)}
 
 
+def _valid_language(value) -> Optional[str]:
+    """A language code such as "es" or "pt-BR", or None for the browser's own. The dashboard knows which ones there are."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z]{2,3}(-[A-Za-z]{2,4})?", value) else None
+
+
 def _valid_users(users) -> dict:
     """The users besides the owner by their IDs, without damaged ones, who then can't log in."""
     def expiries(value):
@@ -195,6 +200,7 @@ def _valid_users(users) -> dict:
         return {}
     return {user_id: {**{key: entry.get(key) for key in USER_KEYS}, "id": user_id,
                       "access": access.clean_access(entry.get("access"), strict=False),
+                      "language": _valid_language(entry.get("language")),
                       "session_info": _valid_session_info(entry.get("session_info"), entry["sessions"])}
             for user_id, entry in users.items() if valid(user_id, entry)}
 
@@ -262,6 +268,7 @@ class AuthStore:
             data["session_info"] = _valid_session_info(data.get("session_info"), data["sessions"])
             data["api_tokens"] = _valid_api_tokens(data.get("api_tokens"))
             data["users"] = _valid_users(data.get("users"))
+            data["language"] = _valid_language(data.get("language"))
             return data
         except (OSError, ValueError, AttributeError) as e:
             raise AuthStoreError(f"Can't read {self.path}: {e}") from e
@@ -608,6 +615,18 @@ class AuthStore:
                 return access.User(OWNER, account["username"], "admin")
             return access.User(account_id, account["username"], account["role"],
                                {server: tuple(granted) for server, granted in account["access"].items()})
+
+    def language_for(self, token: str) -> Optional[str]:
+        """The dashboard language that who is logged in chose, or None for the browser's."""
+        with self._lock:
+            _, account = self._logged_in(self._load(), token)
+            return account.get("language") if account else None
+
+    def set_language(self, token: str, language: Optional[str]) -> None:
+        with self._lock:
+            data, _, account = self._load_for(token)
+            account["language"] = language
+            self._save(data)
 
     def use_is_due(self, token: str) -> bool:
         """Whether note_use should be called for this valid token. Says yes once per LAST_USED_SECONDS."""
@@ -1037,6 +1056,10 @@ class PasswordChange(BaseModel):
     new_password: str
 
 
+class LanguageChoice(BaseModel):
+    language: Optional[str] = None
+
+
 class NewApiToken(BaseModel):
     name: str
     scopes: List[str]
@@ -1106,7 +1129,7 @@ def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIR
         user = store.user_for(request.cookies.get(SESSION_COOKIE)) if setup_done else None
         # The role and access are for showing only what the user can do. The middleware is what checks them.
         return {"setup_required": not setup_done, "authenticated": user is not None, "username": user and user.username,
-                **({"role": user.role, "access": user.access} if user else {})}
+                **({"role": user.role, "access": user.access, "language": store.language_for(request.cookies[SESSION_COOKIE])} if user else {})}
 
     @router.post("/setup")
     def setup(creds: SetupRequest, request: Request, response: Response):
@@ -1143,6 +1166,14 @@ def create_router(store: AuthStore, public_origin: Optional[str] = None) -> APIR
                                       request.headers.get("user-agent"))
         _set_session_cookie(request, response, token, public_origin)
         return {"ok": True}
+
+    @router.put("/language")
+    def set_language(choice: LanguageChoice, request: Request):
+        language = _valid_language(choice.language)
+        if choice.language is not None and language is None:
+            raise HTTPException(status_code=400, detail="This isn't a language code.")
+        store.set_language(request.cookies.get(SESSION_COOKIE) or "", language)
+        return {"language": language}
 
     @router.get("/sessions")
     def sessions(request: Request):

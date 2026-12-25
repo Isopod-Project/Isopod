@@ -4,11 +4,13 @@ import { ACCESS_CHANGED_EVENT, AuthContext, inviteCode, mayUse, recheckAccess, u
 import { request, RequestError } from "../lib/request";
 import { followSavedTheme } from "../lib/theme";
 import { IsopodLogo } from "./IsopodLogo";
+import { locale, msg, rich, setLanguage, t, useLanguage, type Msg } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 // Dashboard login (#143). The backend answers every /api call without a session with 401,
 // so the gate checks /api/auth/status first and shows setup or login until there is one.
 
-type AuthStatus = { setup_required: boolean; authenticated: boolean; username: string | null; role?: Role; access?: Access };
+type AuthStatus = { setup_required: boolean; authenticated: boolean; username: string | null; role?: Role; access?: Access; language?: string | null };
 type AuthState = { kind: "loading" } | { kind: "error" } | { kind: "ready"; status: AuthStatus };
 
 const UNAUTHORIZED_EVENT = "isopod:unauthorized";
@@ -46,15 +48,27 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
    const [state, setState] = useState<AuthState>({ kind: "loading" });
    const [invite, setInvite] = useState(inviteCode);
 
+   const [language, setChosenLanguage] = useState<string | null>(null);
+   useLanguage();
+
+   const showLanguageOf = useCallback(async (status: AuthStatus) => {
+      if (!status.authenticated) return;
+      setChosenLanguage(status.language ?? null);
+      await setLanguage(status.language);
+   }, []);
+
    const refresh = useCallback(async () => {
       try {
          const res = await fetch("/api/auth/status");
          if (!res.ok) throw new Error(`status ${res.status}`);
-         setState({ kind: "ready", status: await res.json() });
+         const status: AuthStatus = await res.json();
+         // First, so that the dashboard doesn't open in another one
+         await showLanguageOf(status);
+         setState({ kind: "ready", status });
       } catch {
          setState({ kind: "error" });
       }
-   }, []);
+   }, [showLanguageOf]);
 
    useEffect(() => {
       watchForExpiredSessions();
@@ -69,7 +83,10 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
          try {
             const res = await fetch("/api/auth/status");
             const status: AuthStatus | null = res.ok ? await res.json() : null;
-            if (status) setState((s) => (s.kind === "ready" && s.status.authenticated && JSON.stringify(s.status) !== JSON.stringify(status) ? { kind: "ready", status } : s));
+            if (status) {
+               await showLanguageOf(status);
+               setState((s) => (s.kind === "ready" && s.status.authenticated && JSON.stringify(s.status) !== JSON.stringify(status) ? { kind: "ready", status } : s));
+            }
          } catch { /* The dashboard notices a lost connection by itself */ }
          // A page that keeps getting refusals mustn't ask after each
          setTimeout(() => { checking = false; }, 5000);
@@ -84,7 +101,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
          window.removeEventListener(ACCESS_CHANGED_EVENT, onAccessChanged);
          window.removeEventListener("hashchange", onHashChange);
       };
-   }, [refresh]);
+   }, [refresh, showLanguageOf]);
 
    const logout = useCallback(async () => {
       await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -92,19 +109,24 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
    }, []);
 
    const status = state.kind === "ready" ? state.status : null;
+   // The dashboard takes a new one for a change of what the user may do, so it's not made again for a language
+   const can = useCallback((server: string | null | undefined, ...needed: Parameters<typeof mayUse>[3]) =>
+      mayUse(status?.role ?? "viewer", status?.access ?? {}, server, needed), [status]);
+   const chooseLanguage = useCallback(async (language: string | null) => {
+      await request("/api/auth/language", "PUT", { language });
+      setChosenLanguage(language);
+      await setLanguage(language);
+   }, []);
    const context = useMemo(() => {
-      const role = status?.role ?? "viewer", access = status?.access ?? {};
-      return {
-         username: status?.username ?? null, role, isAdmin: role === "admin", logout,
-         can: (server: string | null | undefined, ...needed: Parameters<typeof mayUse>[3]) => mayUse(role, access, server, needed),
-      };
-   }, [status, logout]);
+      const role = status?.role ?? "viewer";
+      return { username: status?.username ?? null, role, isAdmin: role === "admin", logout, can, language, chooseLanguage };
+   }, [status, logout, can, language, chooseLanguage]);
 
    if (state.kind === "loading") {
       return (
          <Screen>
             <div className="flex items-center justify-center gap-2 text-muted">
-               <RefreshCw className="w-5 h-5 animate-spin" /> Loading...
+               <RefreshCw className="w-5 h-5 animate-spin" /> {t("Loading...")}
             </div>
          </Screen>
       );
@@ -114,9 +136,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
          <Screen>
             <div role="alert" className="flex flex-col items-center text-center gap-3 text-muted">
                <AlertCircle className="w-12 h-12 opacity-50" />
-               <p className="font-bold text-body">Can't reach Isopod</p>
-               <p className="text-sm">The dashboard can't connect to the Isopod backend. Check that it's running.</p>
-               <button onClick={refresh} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Retry</button>
+               <p className="font-bold text-body">{t("Can't reach Isopod")}</p>
+               <p className="text-sm">{t("The dashboard can't connect to the Isopod backend. Check that it's running.")}</p>
+               <button onClick={refresh} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">{t("Retry")}</button>
             </div>
          </Screen>
       );
@@ -158,7 +180,7 @@ function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
       e.preventDefault();
       setError("");
       if (setup && password !== confirm) {
-         setError("Passwords don't match.");
+         setError(t("Passwords don't match."));
          return;
       }
       setBusy(true);
@@ -169,12 +191,12 @@ function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
             body: JSON.stringify(setup ? { username, password, setup_code: setupCode.trim() } : { username, password }),
          });
          if (!res.ok) {
-            setError(await errorDetail(res, setup ? "Couldn't create the account." : "Couldn't log in."));
+            setError(await errorDetail(res, setup ? t("Couldn't create the account.") : t("Couldn't log in.")));
             return;
          }
          onDone();
       } catch {
-         setError("Can't reach Isopod. Check that it's running.");
+         setError(t("Can't reach Isopod. Check that it's running."));
       } finally {
          setBusy(false);
       }
@@ -185,38 +207,38 @@ function LoginForm({ setup, onDone }: { setup: boolean; onDone: () => void }) {
          <form onSubmit={submit} className="flex flex-col gap-4">
             <div className="flex flex-col items-center gap-2 mb-2 text-center">
                <IsopodLogo />
-               <h1 className="text-xl font-bold text-strong">{setup ? "Set up Isopod" : "Log in to Isopod"}</h1>
-               {setup && <p className="text-sm text-muted">Enter the setup code, then create the admin account. You'll use it to log in to this dashboard.</p>}
+               <h1 className="text-xl font-bold text-strong">{setup ? t("Set up Isopod") : t("Log in to Isopod")}</h1>
+               {setup && <p className="text-sm text-muted">{t("Enter the setup code, then create the admin account. You'll use it to log in to this dashboard.")}</p>}
             </div>
             {setup && (
                <div className="flex flex-col gap-1">
                   <label className="flex flex-col gap-1 text-sm">
-                     <span className="font-bold text-soft">Setup code</span>
+                     <span className="font-bold text-soft">{t("Setup code")}</span>
                      <input className={inputClass} type="text" required autoFocus autoComplete="off" spellCheck={false} autoCapitalize="characters"
-                        placeholder="XXXX-XXXX-XXXX" aria-describedby="setup-code-help" value={setupCode} onChange={(e) => setSetupCode(e.target.value)} />
+                        placeholder={t("XXXX-XXXX-XXXX")} aria-describedby="setup-code-help" value={setupCode} onChange={(e) => setSetupCode(e.target.value)} />
                   </label>
                   <p id="setup-code-help" className="text-sm text-muted">
-                     Isopod printed a one-time setup code when it started. On the machine running Isopod, run <code>docker logs isopod</code> to see it, or open the <code>.isopod_setup_code</code> file in Isopod's servers folder.
+                     {rich("Isopod printed a one-time setup code when it started. On the machine running Isopod, run <0>docker logs isopod</0> to see it, or open the <1>.isopod_setup_code</1> file in Isopod's servers folder.", [<code />, <code />])}
                   </p>
                </div>
             )}
             <label className="flex flex-col gap-1 text-sm">
-               <span className="font-bold text-soft">Username</span>
+               <span className="font-bold text-soft">{t("Username")}</span>
                <input className={inputClass} autoComplete="username" autoFocus={!setup} required value={username} onChange={(e) => setUsername(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-sm">
-               <span className="font-bold text-soft">Password</span>
+               <span className="font-bold text-soft">{t("Password")}</span>
                <input className={inputClass} type="password" autoComplete={setup ? "new-password" : "current-password"} required minLength={setup ? 8 : undefined} value={password} onChange={(e) => setPassword(e.target.value)} />
             </label>
             {setup && (
                <label className="flex flex-col gap-1 text-sm">
-                  <span className="font-bold text-soft">Confirm password</span>
+                  <span className="font-bold text-soft">{t("Confirm password")}</span>
                   <input className={inputClass} type="password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
                </label>
             )}
             {error && <p role="alert" className="text-sm text-danger">{error}</p>}
             <button type="submit" disabled={busy} className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm disabled:opacity-50">
-               <Lock className="w-4 h-4" /> {setup ? "Create account" : "Log in"}
+               <Lock className="w-4 h-4" /> {setup ? t("Create account") : t("Log in")}
             </button>
          </form>
       </Screen>
@@ -238,7 +260,7 @@ function InviteForm({ code, loggedInAs, onDone, onLeave }: { code: string; logge
 
    const submit = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (password !== confirm) return setError("Passwords don't match.");
+      if (password !== confirm) return setError(t("Passwords don't match."));
       setBusy(true);
       setError("");
       try {
@@ -251,7 +273,7 @@ function InviteForm({ code, loggedInAs, onDone, onLeave }: { code: string; logge
       }
    };
 
-   const leave = <button type="button" onClick={onLeave} className="text-sm text-muted hover:text-strong underline">{loggedInAs ? "Back to the dashboard" : "Go to login"}</button>;
+   const leave = <button type="button" onClick={onLeave} className="text-sm text-muted hover:text-strong underline">{loggedInAs ? t("Back to the dashboard") : t("Go to login")}</button>;
    if (gone) return (
       <Screen>
          <div className="flex flex-col items-center text-center gap-4">
@@ -261,29 +283,29 @@ function InviteForm({ code, loggedInAs, onDone, onLeave }: { code: string; logge
          </div>
       </Screen>
    );
-   if (username === null) return <Screen><div className="flex items-center justify-center gap-2 text-muted"><RefreshCw className="w-5 h-5 animate-spin" /> Loading...</div></Screen>;
+   if (username === null) return <Screen><div className="flex items-center justify-center gap-2 text-muted"><RefreshCw className="w-5 h-5 animate-spin" /> {t("Loading...")}</div></Screen>;
    return (
       <Screen>
          <form onSubmit={submit} className="flex flex-col gap-4">
             <div className="flex flex-col items-center gap-2 mb-2 text-center">
                <IsopodLogo />
-               <h1 className="text-xl font-bold text-strong">Welcome to Isopod</h1>
-               <p className="text-sm text-muted">Choose a password for your account. You log in as <strong className="text-body break-all">{username}</strong>.</p>
-               {loggedInAs && <p className="text-sm text-warn">This browser is logged in as {loggedInAs}. Going on logs it in as {username} instead.</p>}
+               <h1 className="text-xl font-bold text-strong">{t("Welcome to Isopod")}</h1>
+               <p className="text-sm text-muted">{rich("Choose a password for your account. You log in as <0>{username}</0>.", [<strong className="text-body break-all" />], { username })}</p>
+               {loggedInAs && <p className="text-sm text-warn">{t("This browser is logged in as {loggedInAs}. Going on logs it in as {username} instead.", { loggedInAs, username })}</p>}
             </div>
             {/* So that a password manager knows what the password is for */}
             <input type="text" autoComplete="username" value={username} readOnly hidden />
             <label className="flex flex-col gap-1 text-sm">
-               <span className="font-bold text-soft">Password</span>
+               <span className="font-bold text-soft">{t("Password")}</span>
                <input className={inputClass} type="password" autoFocus autoComplete="new-password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-sm">
-               <span className="font-bold text-soft">Confirm password</span>
+               <span className="font-bold text-soft">{t("Confirm password")}</span>
                <input className={inputClass} type="password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
             </label>
             {error && <p role="alert" className="text-sm text-danger">{error}</p>}
             <button type="submit" disabled={busy} className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm disabled:opacity-50">
-               <Lock className="w-4 h-4" /> Set password and log in
+               <Lock className="w-4 h-4" /> {t("Set password and log in")}
             </button>
             <div className="text-center">{leave}</div>
          </form>
@@ -293,7 +315,7 @@ function InviteForm({ code, loggedInAs, onDone, onLeave }: { code: string; logge
 
 type Login = { id: string; device: string; created: number; last_used: number | null; current: boolean };
 
-const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
 
 function ActiveLogins({ version }: { version: number }) {
    const [logins, setLogins] = useState<Login[] | null>(null);
@@ -304,11 +326,11 @@ function ActiveLogins({ version }: { version: number }) {
       try {
          const res = await fetch("/api/auth/sessions");
          if (res.status === 401) return window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-         if (!res.ok) throw new Error(await errorDetail(res, "Couldn't load the list of logins."));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Couldn't load the list of logins.")));
          setLogins(await res.json());
          setError("");
       } catch (e) {
-         setError(e instanceof TypeError ? "Can't reach Isopod." : (e as Error).message);
+         setError(e instanceof TypeError ? t("Can't reach Isopod.") : (e as Error).message);
       }
    }, []);
 
@@ -320,12 +342,12 @@ function ActiveLogins({ version }: { version: number }) {
          const res = await fetch(`/api/auth/sessions/${path}`, { method });
          if (res.status === 401) return window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
          // 404: that login has ended already, which the new list shows
-         if (!res.ok && res.status !== 404) throw new Error(await errorDetail(res, "Couldn't sign out."));
+         if (!res.ok && res.status !== 404) throw new Error(await errorDetail(res, t("Couldn't sign out.")));
          // Also when loading the new list fails
          setLogins((prev) => prev && prev.filter((login) => login.current || (path !== "end-others" && login.id !== path)));
          await load();
       } catch (e) {
-         setError(e instanceof TypeError ? "Can't reach Isopod." : (e as Error).message);
+         setError(e instanceof TypeError ? t("Can't reach Isopod.") : (e as Error).message);
       } finally {
          setBusy(false);
       }
@@ -337,33 +359,33 @@ function ActiveLogins({ version }: { version: number }) {
       <section aria-labelledby="active-logins" className="space-y-3 p-4 bg-surface rounded-lg border border-line">
          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col flex-1 basis-40 min-w-0">
-               <h4 id="active-logins" className="font-bold text-sm">Active logins</h4>
-               <span className="text-xs text-faint">Browsers that are logged in to this dashboard. If you don't know one, sign it out and change your password.</span>
+               <h4 id="active-logins" className="font-bold text-sm">{t("Active logins")}</h4>
+               <span className="text-xs text-faint">{t("Browsers that are logged in to this dashboard. If you don't know one, sign it out and change your password.")}</span>
             </div>
             {others.length > 0 && (
-               <button type="button" disabled={busy} onClick={() => signOut("end-others", "POST")} className={buttonClass}>Sign out everywhere else</button>
+               <button type="button" disabled={busy} onClick={() => signOut("end-others", "POST")} className={buttonClass}>{t("Sign out everywhere else")}</button>
             )}
          </div>
          {error && (
             <div role="alert" className="flex items-center justify-between gap-3 text-sm text-danger">
                {error}
-               <button type="button" onClick={load} className={buttonClass}>Retry</button>
+               <button type="button" onClick={load} className={buttonClass}>{t("Retry")}</button>
             </div>
          )}
-         {!logins && !error && <p className="text-sm text-faint">Loading...</p>}
+         {!logins && !error && <p className="text-sm text-faint">{t("Loading...")}</p>}
          {logins && (
             <ul className="divide-y divide-line-soft">
                {logins.map((login) => (
                   <li key={login.id} className="flex flex-wrap items-center gap-3 py-2">
                      <MonitorSmartphone className="w-4 h-4 shrink-0 text-faint" />
                      <div className="flex flex-col flex-1 basis-24 min-w-0">
-                        <span className="text-sm">{login.device}{login.current && <span className="ml-2 text-xs font-bold text-accent-text">This browser</span>}</span>
+                        <span className="text-sm">{fromBackend(login.device)}{login.current && <span className="ml-2 text-xs font-bold text-accent-text">{t("This browser")}</span>}</span>
                         <span className="text-xs text-faint">
-                           {login.current ? "" : login.last_used ? `Last used ${when(login.last_used)} · ` : "Not used since the last update · "}Logged in {when(login.created)}
+                           {!login.current && `${login.last_used ? t("Last used {time}", { time: when(login.last_used) }) : t("Not used since the last update")} · `}{t("Logged in {time}", { time: when(login.created) })}
                         </span>
                      </div>
                      {!login.current && (
-                        <button type="button" disabled={busy} aria-label={`Sign out ${login.device}`} onClick={() => signOut(login.id, "DELETE")} className={buttonClass}>Sign out</button>
+                        <button type="button" disabled={busy} aria-label={t("Sign out {device}", { device: fromBackend(login.device) })} onClick={() => signOut(login.id, "DELETE")} className={buttonClass}>{t("Sign out")}</button>
                      )}
                   </li>
                ))}
@@ -373,10 +395,10 @@ function ActiveLogins({ version }: { version: number }) {
    );
 }
 
-const ACCOUNT_KINDS: Record<Role, string> = {
-   admin: "Your account is an admin's. It can do everything in this dashboard.",
-   operator: "Your account can use the servers an admin has chosen for you.",
-   viewer: "Your account can see the servers an admin has chosen for you, but not change them.",
+const ACCOUNT_KINDS: Record<Role, Msg> = {
+   admin: msg("Your account is an admin's. It can do everything in this dashboard."),
+   operator: msg("Your account can use the servers an admin has chosen for you."),
+   viewer: msg("Your account can see the servers an admin has chosen for you, but not change them."),
 };
 
 export function AccountSettings() {
@@ -391,7 +413,7 @@ export function AccountSettings() {
    const changePassword = async (e: React.FormEvent) => {
       e.preventDefault();
       if (next !== confirm) {
-         setMessage({ ok: false, text: "New passwords don't match." });
+         setMessage({ ok: false, text: t("New passwords don't match.") });
          return;
       }
       setBusy(true);
@@ -402,14 +424,14 @@ export function AccountSettings() {
             body: JSON.stringify({ current_password: current, new_password: next }),
          });
          if (!res.ok) {
-            setMessage({ ok: false, text: await errorDetail(res, "Couldn't change the password.") });
+            setMessage({ ok: false, text: await errorDetail(res, t("Couldn't change the password.")) });
             return;
          }
          setCurrent(""); setNext(""); setConfirm("");
          setPasswordChanges((n) => n + 1);
-         setMessage({ ok: true, text: "Password changed. Other browsers have been logged out." });
+         setMessage({ ok: true, text: t("Password changed. Other browsers have been logged out.") });
       } catch {
-         setMessage({ ok: false, text: "Can't reach Isopod." });
+         setMessage({ ok: false, text: t("Can't reach Isopod.") });
       } finally {
          setBusy(false);
       }
@@ -418,26 +440,26 @@ export function AccountSettings() {
    return (
       <div className="space-y-8 animate-in slide-in-from-bottom-2 duration-300">
          <div>
-            <h3 className="text-lg font-bold mb-1">Account</h3>
-            <p className="text-sm text-faint">{ACCOUNT_KINDS[role]}</p>
+            <h3 className="text-lg font-bold mb-1">{t("Account")}</h3>
+            <p className="text-sm text-faint">{t(ACCOUNT_KINDS[role])}</p>
          </div>
          <div className="flex items-center justify-between p-4 bg-surface rounded-lg border border-line">
             <div className="flex flex-col">
-               <span className="font-bold text-sm">Logged in as {username}</span>
-               <span className="text-xs text-faint">Sessions last 30 days.</span>
+               <span className="font-bold text-sm">{t("Logged in as {username}", { username })}</span>
+               <span className="text-xs text-faint">{t("Sessions last 30 days.")}</span>
             </div>
             <button onClick={logout} className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-line hover:bg-hover text-sm font-bold">
-               <LogOut className="w-4 h-4" /> Log out
+               <LogOut className="w-4 h-4" /> {t("Log out")}
             </button>
          </div>
          <ActiveLogins version={passwordChanges} />
          <form onSubmit={changePassword} className="space-y-3 p-4 bg-surface rounded-lg border border-line">
-            <span className="font-bold text-sm">Change password</span>
-            <input className={inputClass} type="password" aria-label="Current password" placeholder="Current password" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
-            <input className={inputClass} type="password" aria-label="New password" placeholder="New password (at least 8 characters)" autoComplete="new-password" required minLength={8} value={next} onChange={(e) => setNext(e.target.value)} />
-            <input className={inputClass} type="password" aria-label="Confirm new password" placeholder="Confirm new password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            <span className="font-bold text-sm">{t("Change password")}</span>
+            <input className={inputClass} type="password" aria-label={t("Current password")} placeholder={t("Current password")} autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
+            <input className={inputClass} type="password" aria-label={t("New password")} placeholder={t("New password (at least 8 characters)")} autoComplete="new-password" required minLength={8} value={next} onChange={(e) => setNext(e.target.value)} />
+            <input className={inputClass} type="password" aria-label={t("Confirm new password")} placeholder={t("Confirm new password")} autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
             {message && <p role="alert" className={`text-sm ${message.ok ? "text-ok" : "text-danger"}`}>{message.text}</p>}
-            <button type="submit" disabled={busy} className="px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm disabled:opacity-50">Change password</button>
+            <button type="submit" disabled={busy} className="px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm disabled:opacity-50">{t("Change password")}</button>
          </form>
       </div>
    );

@@ -1,5 +1,7 @@
 import type { ServerPropertyField } from "../lib/serverProperties";
 import { MotdEditor, type MotdContext } from "./MotdEditor";
+import { t } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 const baseInputClass = "w-full bg-sunken border p-3 rounded-xl focus:outline-none text-sm text-body transition-all";
 const inputClass = `${baseInputClass} border-line focus:border-accent-line hover:border-line-strong`;
@@ -46,12 +48,12 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
             const choices = field.type === "boolean" ? ["true", "false"] : field.options || [];
             return (
                <div key={field.env} className={`space-y-2 ${field.type === "text" ? "sm:col-span-2" : ""}`}>
-                  <label htmlFor={id} className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{field.label}</label>
+                  <label htmlFor={id} className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">{fromBackend(field.label)}</label>
                   {field.env === "MOTD" && motd ? (
                      <MotdEditor
                         id={id}
                         value={value}
-                        placeholder={allowBlank ? motd.placeholder ?? `Default: ${motd.defaultText ?? field.default}` : undefined}
+                        placeholder={allowBlank ? motd.placeholder ?? t("Default: {defaultText}", { defaultText: motd.defaultText ?? field.default }) : undefined}
                         error={error}
                         context={{ ...motd, maxPlayers: values.MAX_PLAYERS || current.MAX_PLAYERS }}
                         onChange={next => onChange(field.env, next)}
@@ -59,10 +61,10 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
                      />
                   ) : field.type === "boolean" || field.type === "select" ? (
                      <select id={id} value={value.toLowerCase()} onChange={e => onChange(field.env, e.target.value)} className={`${inputClass} appearance-none`}>
-                        {allowBlank && <option value="">Default ({field.type === "boolean" ? (field.default === "true" ? "On" : "Off") : titleCase(field.default)})</option>}
+                        {allowBlank && <option value="">{t("Default ({choice})", { choice: field.type === "boolean" ? (field.default === "true" ? t("On") : t("Off")) : t(titleCase(field.default)) })}</option>}
                         {choices.map(choice => (
                            <option key={choice} value={choice}>
-                              {field.type === "boolean" ? (choice === "true" ? "On" : "Off") : titleCase(choice)}
+                              {field.type === "boolean" ? (choice === "true" ? t("On") : t("Off")) : t(titleCase(choice))}
                            </option>
                         ))}
                      </select>
@@ -73,7 +75,7 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
                         type="text"
                         inputMode={field.type === "number" ? "numeric" : undefined}
                         value={value}
-                        placeholder={allowBlank ? `Default: ${field.default}` : undefined}
+                        placeholder={allowBlank ? t("Default: {default}", { default: field.default }) : undefined}
                         onChange={e => onChange(field.env, e.target.value)}
                         aria-invalid={error ? true : undefined}
                         aria-describedby={error ? `${id}-error` : undefined}
@@ -81,7 +83,7 @@ export function ServerPropertiesForm({ fields, values, onChange, errors = {}, cu
                      />
                   )}
                   {error && <p id={`${id}-error`} className="text-[11px] font-medium text-danger pl-1">{error}</p>}
-                  {field.help && <p className="text-[11px] text-faint pl-1">{field.help}</p>}
+                  {field.help && <p className="text-[11px] text-faint pl-1">{fromBackend(field.help)}</p>}
                </div>
             );
          })}

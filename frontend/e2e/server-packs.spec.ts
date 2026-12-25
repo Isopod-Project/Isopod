@@ -97,7 +97,7 @@ test.describe("CurseForge server packs", () => {
     errors.expect(/502/)
     await page.route("**/api/modpacks/server-pack?*", (route) => route.fulfill({ status: 502, json: { detail: "no" } }))
     await open(page)
-    await expect(page.getByText(`Isopod couldn't check whether this pack has a server pack. ${CLIENT}`)).toBeVisible()
+    await expect(page.getByText(`Isopod couldn't check this pack's server pack. ${CLIENT}`)).toBeVisible()
     await nextWithEula(page)
     await expect(page.getByRole("button", { name: "Create Instance" })).toBeEnabled()
   })

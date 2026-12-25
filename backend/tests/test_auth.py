@@ -98,6 +98,26 @@ class AuthTests(AuthTestCase):
         self.assertNotIn(ADMIN["password"], json.dumps(stored))
         self.assertEqual(self.client.get("/api/instances").status_code, 200)
 
+    def test_the_language_is_saved_with_the_account(self):
+        self.assertEqual(self.client.put("/api/auth/language", json={"language": "es"}).status_code, 401)
+        self.setup_admin()
+        self.assertIsNone(self.client.get("/api/auth/status").json()["language"])
+        self.assertEqual(self.client.put("/api/auth/language", json={"language": "es"}).json(), {"language": "es"})
+        # On another device
+        other = TestClient(make_app(self.store))
+        self.assertNotIn("language", other.get("/api/auth/status").json())
+        other.post("/api/auth/login", json=ADMIN)
+        self.assertEqual(other.get("/api/auth/status").json()["language"], "es")
+        for bad in ("", "x", "../es", "es\n", "a" * 99):
+            self.assertEqual(self.client.put("/api/auth/language", json={"language": bad}).status_code, 400, bad)
+        self.assertEqual(self.client.get("/api/auth/status").json()["language"], "es")
+        # The browser's own again
+        self.client.put("/api/auth/language", json={"language": None})
+        self.assertIsNone(self.client.get("/api/auth/status").json()["language"])
+        # One that was damaged by hand doesn't stop anyone from logging in
+        self.write_file({**self.read_file(), "language": ["es"]})
+        self.assertIsNone(self.client.get("/api/auth/status").json()["language"])
+
     def test_setup_only_works_once(self):
         self.setup_admin()
         res = TestClient(make_app(self.store)).post(

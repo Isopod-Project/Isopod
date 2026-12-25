@@ -2,6 +2,7 @@ import { useLayer } from "../lib/layers";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Compass, X } from "lucide-react";
 import type { Tour, TourActions, TourContext, TourOffer, TourStep } from "../lib/tours";
+import { t } from "../lib/i18n";
 
 // Spotlight tour engine (#302). Dims the dashboard, rings the step's target element and shows a
 // step card next to it. Steps whose target isn't on screen are skipped, so a tour never gets stuck.
@@ -189,29 +190,29 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
          >
             <div className="flex items-start justify-between gap-3 mb-1">
                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-widest text-accent-text">{tour.title}</p>
-                  <h2 id={titleId} className="text-base font-bold text-strong">{step.title}</h2>
+                  <p className="text-[11px] font-bold uppercase tracking-widest text-accent-text">{t(tour.title)}</p>
+                  <h2 id={titleId} className="text-base font-bold text-strong">{t(step.title)}</h2>
                </div>
                <button
                   type="button"
                   onClick={() => onFinish("dismissed")}
-                  title="Skip tour"
-                  aria-label="Skip tour"
+                  title={t("Skip tour")}
+                  aria-label={t("Skip tour")}
                   className="p-1 -mr-1 rounded-full text-muted hover:bg-hover-strong hover:text-strong transition"
                >
                   <X className="w-4 h-4" />
                </button>
             </div>
-            <p id={bodyId} className="text-sm text-soft leading-relaxed">{step.body}</p>
+            <p id={bodyId} className="text-sm text-soft leading-relaxed">{t(step.body)}</p>
             <div className="flex items-center justify-between gap-2 mt-4">
-               <span className="text-xs font-mono text-faint" aria-live="polite">{index + 1} of {steps.length}</span>
+               <span className="text-xs font-mono text-faint" aria-live="polite">{t("{index} of {n}", { index: index + 1, n: steps.length })}</span>
                <div className="flex items-center gap-2">
                   <button
                      type="button"
                      onClick={() => onFinish("dismissed")}
                      className="px-3 py-1.5 rounded text-xs font-bold text-muted hover:bg-hover-strong hover:text-strong transition"
                   >
-                     Skip
+                     {t("Skip")}
                   </button>
                   <button
                      type="button"
@@ -219,7 +220,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
                      disabled={index === 0}
                      className="px-3 py-1.5 rounded text-xs font-bold border border-line text-body hover:bg-hover-strong disabled:opacity-40 disabled:pointer-events-none transition"
                   >
-                     Back
+                     {t("Back")}
                   </button>
                   <button
                      ref={nextRef}
@@ -227,7 +228,7 @@ export function SpotlightTour({ tour, context, actions, onFinish }: SpotlightTou
                      onClick={() => go(1)}
                      className="px-3 py-1.5 rounded text-xs font-bold bg-accent hover:bg-accent-hover text-on-solid transition"
                   >
-                     {isLast ? "Done" : "Next"}
+                     {isLast ? t("Done") : t("Next")}
                   </button>
                </div>
             </div>
@@ -253,20 +254,20 @@ export function TourOfferCard({ offer, onStart, onDismiss }: { offer: TourOffer;
                <Compass className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-               <h2 id="tour-offer-title" className="text-sm font-bold text-strong">{welcome ? "Welcome to Isopod" : offer.tour.title}</h2>
+               <h2 id="tour-offer-title" className="text-sm font-bold text-strong">{welcome ? t("Welcome to Isopod") : t(offer.tour.title)}</h2>
                <p id="tour-offer-body" className="text-xs text-muted mt-1 leading-relaxed">
                   {welcome
-                     ? "Take a quick tour of the dashboard? It points out where everything is. You can replay it later from Settings."
-                     : "This update added new controls. Take a quick tour to see where they are?"}
+                     ? t("Take a quick tour of the dashboard? It points out where everything is. You can replay it later from Settings.")
+                     : t("This update added new controls. Take a quick tour to see where they are?")}
                </p>
             </div>
          </div>
          <div className="flex justify-end gap-2 mt-3">
             <button type="button" onClick={onDismiss} className="px-3 py-1.5 rounded text-xs font-bold text-muted hover:bg-hover-strong hover:text-strong transition">
-               {welcome ? "Skip" : "Dismiss"}
+               {welcome ? t("Skip") : t("Dismiss")}
             </button>
             <button type="button" onClick={onStart} className="px-3 py-1.5 rounded text-xs font-bold bg-accent hover:bg-accent-hover text-on-solid transition">
-               {welcome ? "Take the tour" : "Take a quick tour"}
+               {welcome ? t("Take the tour") : t("Take a quick tour")}
             </button>
          </div>
       </div>

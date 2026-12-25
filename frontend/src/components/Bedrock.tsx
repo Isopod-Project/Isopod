@@ -1,10 +1,11 @@
 import { Switch } from "./Switch";
 import { AlertCircle, Smartphone } from "lucide-react";
 import { BEDROCK_DEFAULT_PORT, BEDROCK_PORT_ENV, CROSSPLAY_ENV, supportsCrossplay } from "../lib/bedrock";
+import { msg, t } from "../lib/i18n";
 
 const BEDROCK_VERSIONS = [
-   { id: "LATEST", name: "Latest release", desc: "Updates to the newest Bedrock release each time the server starts" },
-   { id: "PREVIEW", name: "Preview", desc: "Beta builds for players on Minecraft Preview" },
+   { id: "LATEST", name: msg("Latest release"), desc: msg("Updates to the newest Bedrock release each time the server starts") },
+   { id: "PREVIEW", name: msg("Preview"), desc: msg("Beta builds for players on Minecraft Preview") },
 ];
 
 /** Latest / Preview picker for a Bedrock server. A pinned version like 1.21.50.07 is typed into the version field. */
@@ -20,8 +21,8 @@ export function BedrockVersionOptions({ value, onChange }: { value: string; onCh
                aria-pressed={selected === v.id}
                className={`text-left px-4 py-3 rounded border transition-all ${selected === v.id ? "border-accent-line bg-accent-line/10 text-accent-text" : "border-line bg-sunken text-soft hover:border-line-strong"}`}
             >
-               <div className="text-sm font-bold">{v.name}</div>
-               <div className="text-[11px] text-faint">{v.desc}</div>
+               <div className="text-sm font-bold">{t(v.name)}</div>
+               <div className="text-[11px] text-faint">{t(v.desc)}</div>
             </button>
          ))}
       </div>
@@ -52,23 +53,23 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
             <div className="flex items-start gap-3">
                <Smartphone className="w-5 h-5 text-accent-text mt-0.5 flex-shrink-0" />
                <div>
-                  <div className="text-sm font-bold text-strong">Bedrock cross-play</div>
+                  <div className="text-sm font-bold text-strong">{t("Bedrock cross-play")}</div>
                   <p className="text-xs text-faint">
-                     Installs Geyser and Floodgate so players on phones, consoles, and Windows can join this Java server without a Java account.
+                     {t("Installs Geyser and Floodgate so players on phones, consoles, and Windows can join this Java server without a Java account.")}
                   </p>
                </div>
             </div>
-            <Switch label="Bedrock cross-play" checked={enabled} onChange={toggle} disabled={!supported && !enabled} />
+            <Switch label={t("Bedrock cross-play")} checked={enabled} onChange={toggle} disabled={!supported && !enabled} />
          </div>
 
          {!supported && (
-            <p className="text-xs text-faint">Cross-play is available on Paper, Purpur, Fabric, and NeoForge servers.</p>
+            <p className="text-xs text-faint">{t("Cross-play is available on Paper, Purpur, Fabric, and NeoForge servers.")}</p>
          )}
 
          {enabled && supported && (
             <div className="space-y-3 pt-3 border-t border-line">
                <div className="flex items-center justify-between gap-4">
-                  <label htmlFor="bedrock-port" className="text-xs font-bold text-muted">Bedrock port (TCP and UDP)</label>
+                  <label htmlFor="bedrock-port" className="text-xs font-bold text-muted">{t("Bedrock port (TCP and UDP)")}</label>
                   <input
                      id="bedrock-port"
                      type="number"
@@ -82,9 +83,7 @@ export function CrossplayCard({ environment, onChange }: CrossplayCardProps) {
                <div role="note" className="bg-warn/10 border border-warn/30 p-3 rounded flex items-start gap-2 text-[11px] text-warn">
                   <AlertCircle className="w-3.5 h-3.5 mt-px flex-shrink-0" />
                   <span>
-                     Geyser supports the newest Java releases; on an older Minecraft version, Bedrock players may not be able to join.
-                     {type === "FABRIC" && " Fabric API is added to the mod list because Geyser needs it."}
-                     {" "}Save and restart the server to apply. Forward the Bedrock port as both TCP and UDP on your router.
+                     {t("Geyser supports the newest Java releases; on an older Minecraft version, Bedrock players may not be able to join.")} {type === "FABRIC" && `${t("Fabric API is added to the mod list because Geyser needs it.")} `}{t("Save and restart the server to apply. Forward the Bedrock port as both TCP and UDP on your router.")}
                   </span>
                </div>
             </div>

@@ -1,3 +1,5 @@
+import { t } from "./i18n.ts";
+
 /** Where players connect to a server: the parts of its status and settings that say so (#333). */
 export interface ServerAddressInfo {
    port?: number | string | null
@@ -34,14 +36,14 @@ export function lanAddressFrom(hostname: string): string | null {
 
 export function serverAddresses({ port, publicIp, hostname, bedrockAddress, bedrockPort, isBedrock, lan }: ServerAddressInfo): ServerAddress[] {
    const at = (host: string | null | undefined, onPort: number | string) => host && withPort(host, onPort)
-   const bedrockHint = "Bedrock players join with this address and port (TCP and UDP). The Bedrock Address setting changes it."
+   const bedrockHint = t("Bedrock players join with this address and port (TCP and UDP). The Bedrock Address setting changes it.")
    // Bedrock servers tell players one address to connect to, so no other one works
-   if (isBedrock) return [{ id: "bedrock", label: "Address", address: at(bedrockAddress, port || 19132), hint: bedrockHint }]
+   if (isBedrock) return [{ id: "bedrock", label: t("Address"), address: at(bedrockAddress, port || 19132), hint: bedrockHint }]
    const list: ServerAddress[] = [
-      { id: "lan", label: "LAN", address: at(lan, port || 25565), hint: "For players on the same network as the server" },
-      { id: "public", label: "Internet", address: at(publicIp, port || 25565), hint: "For players anywhere else. The port has to be forwarded on your router." },
+      { id: "lan", label: "LAN", address: at(lan, port || 25565), hint: t("For players on the same network as the server") },
+      { id: "public", label: t("Internet"), address: at(publicIp, port || 25565), hint: t("For players anywhere else. The port has to be forwarded on your router.") },
    ]
-   if (hostname) list.unshift({ id: "hostname", label: "Hostname", address: hostname, hint: "For Java players anywhere, once the hostname points to this computer" })
+   if (hostname) list.unshift({ id: "hostname", label: t("Hostname"), address: hostname, hint: t("For Java players anywhere, once the hostname points to this computer") })
    if (bedrockPort) list.push({ id: "bedrock", label: "Bedrock", address: at(bedrockAddress, bedrockPort), hint: bedrockHint })
    return list
 }

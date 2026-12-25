@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, ChevronRight, ExternalLink, Package, RefreshCw } from "lucide-react";
 import { HelpButton } from "./HelpButton";
 import type { ShowAlert, ShowToast } from "../lib/dialogs";
+import { locale, rich, t } from "../lib/i18n";
 
 interface ModpackVersion {
    id: string;
@@ -56,7 +57,7 @@ const errorDetail = async (res: Response, fallback: string) => {
    }
 };
 
-const formatDate = (iso: string) => new Date(iso).toLocaleDateString();
+const formatDate = (iso: string) => new Date(iso).toLocaleDateString(locale());
 
 const versionDetails = (version: ModpackVersion) =>
    [version.minecraft_version && `Minecraft ${version.minecraft_version}`, version.loaders.join(", "), formatDate(version.date_published)]
@@ -70,9 +71,9 @@ const changelogPreview = (changelog: string) =>
 export function ModpackUpdateBadge({ update }: { update?: ModpackUpdate | null }) {
    if (!update) return null;
    return (
-      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-ok bg-ok/10 border border-ok/30 rounded px-1.5 py-0.5" title={`Modpack version ${update.latest} is available. This server is on ${update.current}.`}>
+      <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-ok bg-ok/10 border border-ok/30 rounded px-1.5 py-0.5" title={t("Modpack version {latest} is available. This server is on {current}.", { latest: update.latest, current: update.current })}>
          <Package className="w-3 h-3" />
-         Update Available
+         {t("Update Available")}
       </span>
    );
 }
@@ -98,46 +99,44 @@ function ConfirmUpdateDialog({ target, current, isRunning, canRestart, isUpdatin
 
    return (
       <div className="fixed inset-0 z-[1500] flex items-center justify-center bg-overlay backdrop-blur-sm p-4">
-         <DialogPanel label="Confirm modpack update" onEscape={() => { if (!isUpdating) onCancel(); }} className="w-full max-w-lg bg-raised border border-line rounded-lg shadow-2xl overflow-hidden">
+         <DialogPanel label={t("Confirm modpack update")} onEscape={() => { if (!isUpdating) onCancel(); }} className="w-full max-w-lg bg-raised border border-line rounded-lg shadow-2xl overflow-hidden">
             <div className="px-6 py-5 flex flex-col gap-4 text-sm text-soft">
-               <h3 className="text-lg font-bold text-strong">{isOlder ? "Switch to an older version?" : "Update this modpack?"}</h3>
+               <h3 className="text-lg font-bold text-strong">{isOlder ? t("Switch to an older version?") : t("Update this modpack?")}</h3>
                <div className="bg-inset border border-line rounded p-3">
                   <div className="flex items-center gap-2 font-bold text-strong break-all">
                      {target.version_number}
                      <VersionTypeTag type={target.version_type} />
                   </div>
                   <div className="text-xs text-muted mt-1">{versionDetails(target)}</div>
-                  {current && <div className="text-xs text-faint mt-1 break-all">Now on {current.version_number}</div>}
+                  {current && <div className="text-xs text-faint mt-1 break-all">{t("Now on {version_number}", { version_number: current.version_number })}</div>}
                </div>
                {minecraftChanges && (
                   <div className="flex items-start gap-2 text-xs text-warn bg-warn/5 border border-warn/30 rounded p-3">
                      <AlertTriangle className="w-4 h-4 shrink-0" />
                      <span>
-                        This changes Minecraft from {current?.minecraft_version} to {target.minecraft_version}. Worlds can't go back to an older Minecraft version without a backup, and new world features may not generate in chunks that already exist.
+                        {t("This changes Minecraft from {from} to {to}. Worlds can't go back to an older Minecraft version without a backup, and new world features may not generate in chunks that already exist.", { from: current?.minecraft_version, to: target.minecraft_version })}
                      </span>
                   </div>
                )}
                <label className="flex items-start gap-2 cursor-pointer">
                   <input type="checkbox" checked={backup} onChange={(e) => setBackup(e.target.checked)} disabled={isUpdating} className="mt-0.5" />
                   <span>
-                     Create backup before updating
-                     <span className="block text-xs text-faint">Saves the worlds, mods, config, and server settings, so you can roll back from the side panel or the Backups tab.</span>
+                     {rich("Create backup before updating<0>Saves the worlds, mods, config, and server settings, so you can roll back from the side panel or the Backups tab.</0>", [<span className="block text-xs text-faint" />])}
                   </span>
                </label>
-               {isRunning && !canRestart && <p className="text-xs text-faint">The new version installs the next time the server starts. You don't have permission to restart it.</p>}
+               {isRunning && !canRestart && <p className="text-xs text-faint">{t("The new version installs the next time the server starts. You don't have permission to restart it.")}</p>}
                {isRunning && canRestart && (
                   <label className="flex items-start gap-2 cursor-pointer">
                      <input type="checkbox" checked={restart} onChange={(e) => setRestart(e.target.checked)} disabled={isUpdating} className="mt-0.5" />
                      <span>
-                        Restart the server now
-                        <span className="block text-xs text-faint">Players are disconnected. If you leave this off, the new version installs the next time the server starts.</span>
+                        {rich("Restart the server now<0>Players are disconnected. If you leave this off, the new version installs the next time the server starts.</0>", [<span className="block text-xs text-faint" />])}
                      </span>
                   </label>
                )}
             </div>
             <div className="px-6 py-4 bg-surface border-t border-line flex justify-end gap-3">
                <button onClick={onCancel} disabled={isUpdating} className="px-4 py-2 text-xs font-bold text-muted hover:text-strong transition-colors disabled:opacity-50">
-                  Cancel
+                  {t("Cancel")}
                </button>
                <button
                   onClick={() => onConfirm({ backup, restart: isRunning && canRestart && restart })}
@@ -145,7 +144,7 @@ function ConfirmUpdateDialog({ target, current, isRunning, canRestart, isUpdatin
                   className="flex items-center gap-2 px-4 py-2 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-xs transition-all disabled:opacity-60"
                >
                   {isUpdating && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                  {isUpdating ? "Updating..." : isOlder ? "Switch Version" : "Update"}
+                  {isUpdating ? t("Updating...") : isOlder ? t("Switch Version") : t("Update")}
                </button>
             </div>
          </DialogPanel>
@@ -165,7 +164,7 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
       setIsLoading(true);
       try {
          const res = await fetch(`/api/instances/${instanceId}/modpack/status${force ? "?force=true" : ""}`);
-         if (!res.ok) throw new Error(await errorDetail(res, "Couldn't check this modpack for updates."));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Couldn't check this modpack for updates.")));
          setStatus(await res.json());
          setError(null);
       } catch (e) {
@@ -188,21 +187,21 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ version_id: target.id, ...options }),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, "Couldn't update the modpack."));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Couldn't update the modpack.")));
          const result: ModpackUpdateResult = await res.json();
          onUpdated(result);
          setTarget(null);
          await load();
          if (result.restart_error) {
-            await showAlert(`The modpack is set to ${result.version_number}, but the server didn't restart: ${result.restart_error}`, "Restart Failed");
+            await showAlert(t("The modpack is set to {version_number}, but the server didn't restart: {restart_error}", { version_number: result.version_number, restart_error: result.restart_error }), t("Restart Failed"));
          } else if (result.restarted) {
-            showToast(`The modpack is set to ${result.version_number}. The server is restarting and will install it now.`);
+            showToast(t("The modpack is set to {version_number}. The server is restarting and will install it now.", { version_number: result.version_number }));
          } else {
-            showToast(`The modpack is set to ${result.version_number}. It installs the next time the server starts.`);
+            showToast(t("The modpack is set to {version_number}. It installs the next time the server starts.", { version_number: result.version_number }));
          }
       } catch (e) {
          setTarget(null);
-         await showAlert((e as Error).message, "Modpack Update Failed");
+         await showAlert((e as Error).message, t("Modpack Update Failed"));
       } finally {
          setIsUpdating(false);
       }
@@ -217,7 +216,7 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
                <>
                   <AlertCircle className="w-8 h-8 opacity-60" />
                   <p className="text-sm text-soft max-w-md">{error}</p>
-                  <button onClick={() => load(true)} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">Retry</button>
+                  <button onClick={() => load(true)} className="px-4 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid font-bold text-sm">{t("Retry")}</button>
                </>
             )}
          </div>
@@ -240,13 +239,13 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
                <h3 className="text-lg font-bold text-strong break-words">{project.title}</h3>
                {project.summary && <p className="text-sm text-muted mt-0.5">{project.summary}</p>}
                <a href={project.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-info hover:text-info mt-1.5">
-                  View on Modrinth <ExternalLink className="w-3 h-3" />
+                  {t("View on Modrinth")} <ExternalLink className="w-3 h-3" />
                </a>
             </div>
             <div className="flex items-center gap-2 shrink-0">
                <button onClick={() => load(true)} disabled={isLoading} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-line text-soft hover:bg-hover text-xs font-bold transition-all disabled:opacity-60">
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                  Check Now
+                  {t("Check Now")}
                </button>
                <HelpButton topic="modpack" />
             </div>
@@ -260,18 +259,18 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
          )}
 
          {updateAvailable && latest && (
-            <div role="region" aria-label="Update available" className="shrink-0 bg-ok/5 border border-ok/30 rounded-lg p-4 flex flex-col gap-2">
+            <div role="region" aria-label={t("Update available")} className="shrink-0 bg-ok/5 border border-ok/30 rounded-lg p-4 flex flex-col gap-2">
                <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
-                     <div className="font-bold text-ok break-words">Update available: {latest.version_number}</div>
+                     <div className="font-bold text-ok break-words">{t("Update available: {version_number}", { version_number: latest.version_number })}</div>
                      <div className="text-xs text-muted mt-0.5">{versionDetails(latest)}</div>
                   </div>
                   <button onClick={() => setTarget(latest)} className="shrink-0 px-3 py-2 rounded bg-ok-solid hover:bg-ok-solid-hover text-on-solid font-bold text-xs transition-all">
-                     Update to Latest
+                     {t("Update to Latest")}
                   </button>
                </div>
                {current?.minecraft_version && latest.minecraft_version && latest.minecraft_version !== current.minecraft_version && (
-                  <div className="text-xs text-warn">New Minecraft version: {current.minecraft_version} to {latest.minecraft_version}</div>
+                  <div className="text-xs text-warn">{t("New Minecraft version: {from} to {to}", { from: current.minecraft_version, to: latest.minecraft_version })}</div>
                )}
                {latest.changelog && (
                   <pre className="text-xs text-soft whitespace-pre-wrap break-words font-sans bg-inset border border-line rounded p-3">{changelogPreview(latest.changelog)}</pre>
@@ -280,7 +279,7 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
          )}
 
          <div className="shrink-0 bg-surface border border-line rounded-lg p-4">
-            <div className="text-[11px] font-bold uppercase tracking-widest text-faint mb-1">Current version</div>
+            <div className="text-[11px] font-bold uppercase tracking-widest text-faint mb-1">{t("Current version")}</div>
             {current ? (
                <>
                   <div className="flex items-center gap-2 font-bold text-strong break-all">
@@ -290,12 +289,12 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
                   <div className="text-xs text-muted mt-1">{versionDetails(current)}</div>
                </>
             ) : (
-               <p className="text-sm text-muted">Isopod can't tell which version this server is on. Pick one below to set it.</p>
+               <p className="text-sm text-muted">{t("Isopod can't tell which version this server is on. Pick one below to set it.")}</p>
             )}
          </div>
 
          <div className="shrink-0 bg-surface border border-line rounded-lg overflow-hidden">
-            <div className="text-[11px] font-bold uppercase tracking-widest text-faint px-4 pt-3 pb-2">All versions ({versions.length})</div>
+            <div className="text-[11px] font-bold uppercase tracking-widest text-faint px-4 pt-3 pb-2">{t("All versions ({n})", { n: versions.length })}</div>
             <ul className="divide-y divide-line-soft">
                {versions.map((version) => {
                   const isCurrent = version.id === current?.id;
@@ -313,27 +312,27 @@ export function ModpackPanel({ instanceId, isRunning, canRestart, showAlert, sho
                            <button
                               onClick={() => setOpenChangelog(isOpen ? null : version.id)}
                               aria-expanded={isOpen}
-                              aria-label={`Changelog for ${version.version_number}`}
+                              aria-label={t("Changelog for {version_number}", { version_number: version.version_number })}
                               className="flex items-center gap-1 text-xs text-muted hover:text-strong transition-colors shrink-0"
                            >
                               <ChevronRight className={`w-3.5 h-3.5 transition-transform ${isOpen ? "rotate-90" : ""}`} />
-                              Changelog
+                              {t("Changelog")}
                            </button>
                            {isCurrent ? (
-                              <span className="w-28 text-center text-xs font-bold text-ok shrink-0">Current</span>
+                              <span className="w-28 text-center text-xs font-bold text-ok shrink-0">{t("Current")}</span>
                            ) : (
                               <button
                                  onClick={() => setTarget(version)}
-                                 aria-label={`Switch to ${version.version_number}`}
+                                 aria-label={t("Switch to {version_number}", { version_number: version.version_number })}
                                  className="w-28 px-2 py-1.5 rounded border border-line text-soft hover:bg-hover hover:text-strong text-xs font-bold transition-all shrink-0"
                               >
-                                 Switch
+                                 {t("Switch")}
                               </button>
                            )}
                         </div>
                         {isOpen && (
                            <pre className="mt-2 text-xs text-soft whitespace-pre-wrap break-words font-sans bg-inset border border-line rounded p-3">
-                              {version.changelog || "This version has no changelog."}
+                              {version.changelog || t("This version has no changelog.")}
                            </pre>
                         )}
                      </li>

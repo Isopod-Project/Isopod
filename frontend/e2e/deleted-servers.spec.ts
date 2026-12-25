@@ -24,7 +24,7 @@ async function answerDelete(page: Page, answer: object) {
 
 test.describe("Delete dialog", () => {
   for (const [backups, snapshots, text] of [
-    [2, 1, "its world, files and 2 backups and 1 snapshot"],
+    [2, 1, "its world, files, 2 backups and 1 snapshot"],
     [1, 0, "its world, files and 1 backup."],
     [0, 0, "It has no backups"],
   ] as const) {

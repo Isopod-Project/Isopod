@@ -3,6 +3,7 @@ import { Ban, Crown, LogOut, MessageSquare, Navigation, RefreshCw, ShieldCheck, 
 import { HelpButton } from "./HelpButton";
 import { usePlayerActions, type BannedPlayer, type PlayerDialogs } from "./usePlayerActions";
 import { playerAvatarUrl, showFallbackAvatar } from "../lib/utils";
+import { locale, t } from "../lib/i18n";
 
 export interface PlayerList {
    /** False when RCON couldn't be reached, e.g. the server is still finishing startup. */
@@ -38,7 +39,7 @@ const isOnline = (list: PlayerList | undefined, name: string) =>
 export function PlayerCount({ list }: { list: PlayerList | undefined }) {
    if (!list?.available) return null;
    return (
-      <span className="text-[11px] text-faint font-mono flex items-center gap-1" title={list.players.join(", ") || "No players online"} data-testid="player-count">
+      <span className="text-[11px] text-faint font-mono flex items-center gap-1" title={list.players.join(", ") || t("No players online")} data-testid="player-count">
          <Users className="w-2.5 h-2.5" /> {list.online}/{list.max}
       </span>
    );
@@ -79,11 +80,11 @@ export function OnlinePlayers({ instanceId, list, onChanged, readOnly, showOpera
       <div className="w-full mt-3 px-4" data-testid="online-players">
          <div className="w-full bg-inset border border-line p-2 rounded flex flex-col gap-1.5 shadow-inner">
             <div className="flex justify-between text-[11px] text-muted font-mono">
-               <span className="flex items-center gap-1"><Users className="w-3 h-3" /> Players <HelpButton topic="online-players" iconClassName="w-3 h-3" /></span>
+               <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {t("Players")} <HelpButton topic="online-players" iconClassName="w-3 h-3" /></span>
                <span>{list.online}/{list.max}</span>
             </div>
             {list.players.length === 0 ? (
-               <span className="text-[11px] text-faint italic">Nobody online</span>
+               <span className="text-[11px] text-faint italic">{t("Nobody online")}</span>
             ) : (
                <ul className="flex flex-col gap-0.5 max-h-56 overflow-auto">
                   {list.players.map((name) => {
@@ -93,9 +94,9 @@ export function OnlinePlayers({ instanceId, list, onChanged, readOnly, showOpera
                      const isOpen = expanded === name;
                      if (readOnly) {
                         return (
-                           <li key={name} className="flex items-center justify-between px-1.5 py-1 text-xs text-soft" title={list.xuids?.[name] ? `XUID ${list.xuids[name]}` : undefined}>
+                           <li key={name} className="flex items-center justify-between px-1.5 py-1 text-xs text-soft" title={list.xuids?.[name] ? t("XUID {xuid}", { xuid: list.xuids[name] }) : undefined}>
                               <span className="truncate">{name}</span>
-                              {isOp && <span title="Operator"><Crown className="w-3 h-3 text-warn flex-shrink-0" /></span>}
+                              {isOp && <span title={t("Operator")}><Crown className="w-3 h-3 text-warn flex-shrink-0" /></span>}
                            </li>
                         );
                      }
@@ -107,32 +108,32 @@ export function OnlinePlayers({ instanceId, list, onChanged, readOnly, showOpera
                               aria-expanded={isOpen}
                            >
                               <span className="truncate">{name}</span>
-                              {isOp && <span title="Operator"><Crown className="w-3 h-3 text-warn flex-shrink-0" /></span>}
+                              {isOp && <span title={t("Operator")}><Crown className="w-3 h-3 text-warn flex-shrink-0" /></span>}
                            </button>
                            {isOpen && (
                               <div className="grid grid-cols-2 gap-1 p-1.5 animate-in fade-in duration-150">
                                  <button disabled={busy} onClick={() => actions.message(name)} className={`${actionButton} text-soft hover:bg-hover`}>
-                                    <MessageSquare className="w-3 h-3" /> Message
+                                    <MessageSquare className="w-3 h-3" /> {t("Message")}
                                  </button>
                                  <button disabled={busy} onClick={() => actions.teleport(name, list.players)} className={`${actionButton} text-soft hover:bg-hover`}>
-                                    <Navigation className="w-3 h-3" /> Teleport
+                                    <Navigation className="w-3 h-3" /> {t("Teleport")}
                                  </button>
                                  <button disabled={busy} onClick={() => actions.toggleOp(name, isOp)} className={`${actionButton} text-warn hover:bg-warn/10`}>
-                                    <Crown className="w-3 h-3" /> {isOp ? "Deop" : "Op"}
+                                    <Crown className="w-3 h-3" /> {isOp ? t("Deop") : t("Op")}
                                  </button>
                                  <button
                                     disabled={busy}
                                     onClick={() => actions.run(name, isWhitelisted ? "whitelist_remove" : "whitelist_add")}
                                     className={`${actionButton} text-info hover:bg-info/10`}
-                                    title={isWhitelisted ? "Remove from the whitelist" : "Add to the whitelist"}
+                                    title={isWhitelisted ? t("Remove from the whitelist") : t("Add to the whitelist")}
                                  >
-                                    {isWhitelisted ? <ShieldOff className="w-3 h-3" /> : <ShieldCheck className="w-3 h-3" />} {isWhitelisted ? "Unwhitelist" : "Whitelist"}
+                                    {isWhitelisted ? <ShieldOff className="w-3 h-3" /> : <ShieldCheck className="w-3 h-3" />} {isWhitelisted ? t("Unwhitelist") : t("Whitelist")}
                                  </button>
                                  <button disabled={busy} onClick={() => actions.kick(name)} className={`${actionButton} text-danger hover:bg-danger/10`}>
-                                    <LogOut className="w-3 h-3" /> Kick
+                                    <LogOut className="w-3 h-3" /> {t("Kick")}
                                  </button>
                                  <button disabled={busy} onClick={() => actions.ban(name)} className={`${actionButton} text-danger hover:bg-danger/10`}>
-                                    <Ban className="w-3 h-3" /> Ban
+                                    <Ban className="w-3 h-3" /> {t("Ban")}
                                  </button>
                               </div>
                            )}
@@ -164,28 +165,28 @@ export function PlayerRowActions({ instanceId, name, list, ready, banned, onChan
    const actions = usePlayerActions(instanceId, dialogs, onChanged);
    const online = ready && isOnline(list, name);
    const button = "p-1.5 rounded border transition-all disabled:opacity-30 disabled:cursor-not-allowed";
-   const offlineHint = ready ? `${name} isn't online` : "Start the server first";
+   const offlineHint = ready ? t("{name} isn't online", { name }) : t("Start the server first");
    return (
       <>
-         <button type="button" disabled={!online || actions.busy} onClick={() => actions.message(name)} title={online ? "Message" : offlineHint}
+         <button type="button" disabled={!online || actions.busy} onClick={() => actions.message(name)} title={online ? t("Message") : offlineHint}
             className={`${button} text-soft border-line hover:bg-hover`}>
             <MessageSquare className="w-3.5 h-3.5" />
          </button>
-         <button type="button" disabled={!online || actions.busy} onClick={() => actions.teleport(name, list?.players || [])} title={online ? "Teleport" : offlineHint}
+         <button type="button" disabled={!online || actions.busy} onClick={() => actions.teleport(name, list?.players || [])} title={online ? t("Teleport") : offlineHint}
             className={`${button} text-soft border-line hover:bg-hover`}>
             <Navigation className="w-3.5 h-3.5" />
          </button>
-         <button type="button" disabled={!online || actions.busy} onClick={() => actions.kick(name)} title={online ? "Kick" : offlineHint}
+         <button type="button" disabled={!online || actions.busy} onClick={() => actions.kick(name)} title={online ? t("Kick") : offlineHint}
             className={`${button} text-danger border-danger/20 hover:bg-danger/20`}>
             <LogOut className="w-3.5 h-3.5" />
          </button>
          {banned ? (
-            <button type="button" disabled={actions.busy} onClick={() => actions.unban(name)} title="Unban"
+            <button type="button" disabled={actions.busy} onClick={() => actions.unban(name)} title={t("Unban")}
                className={`${button} text-ok border-ok/40 hover:bg-ok/20`}>
                <Undo2 className="w-3.5 h-3.5" />
             </button>
          ) : (
-            <button type="button" disabled={!ready || actions.busy} onClick={() => actions.ban(name)} title={ready ? "Ban" : "Start the server first"}
+            <button type="button" disabled={!ready || actions.busy} onClick={() => actions.ban(name)} title={ready ? t("Ban") : t("Start the server first")}
                className={`${button} text-danger border-danger/20 hover:bg-danger/20`}>
                <Ban className="w-3.5 h-3.5" />
             </button>
@@ -199,7 +200,7 @@ export function BannedBadge({ banned }: { banned: boolean }) {
    if (!banned) return null;
    return (
       <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-danger/15 border border-danger/40 text-danger" data-testid="user-banned">
-         BANNED
+         {t("BANNED")}
       </span>
    );
 }
@@ -209,7 +210,7 @@ export function OnlineBadge({ list, name }: { list: PlayerList | undefined; name
    if (!isOnline(list, name)) return null;
    return (
       <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-ok/15 border border-ok/40 text-ok" data-testid="user-online">
-         ONLINE
+         {t("ONLINE")}
       </span>
    );
 }
@@ -229,13 +230,13 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
    return (
       <div className="bg-surface border border-line rounded-xl overflow-hidden shadow-xl" data-testid="banned-players">
          <div className="px-4 py-3 bg-raised border-b border-line flex justify-between items-center">
-            <span className="text-xs font-bold text-body uppercase tracking-wider">Banned Players ({bans.length})</span>
-            <button type="button" onClick={refresh} title="Reload ban list" className="p-1 rounded text-faint hover:text-strong hover:bg-hover transition-colors">
+            <span className="text-xs font-bold text-body uppercase tracking-wider">{t("Banned Players ({n})", { n: bans.length })}</span>
+            <button type="button" onClick={refresh} title={t("Reload ban list")} className="p-1 rounded text-faint hover:text-strong hover:bg-hover transition-colors">
                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
          </div>
          {bans.length === 0 ? (
-            <div className="py-6 text-center text-sm text-faint italic">Nobody is banned.</div>
+            <div className="py-6 text-center text-sm text-faint italic">{t("Nobody is banned.")}</div>
          ) : (
             <ul className="divide-y divide-line-soft">
                {bans.map((b) => (
@@ -249,9 +250,9 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                      <div className="flex flex-col min-w-0 flex-1">
                         <span className="text-sm font-bold text-body truncate" title={b.name}>{b.name}</span>
                         <span className="text-[11px] text-faint truncate">
-                           {b.reason || "No reason given"}
-                           {b.created ? ` · ${new Date(b.created.replace(" ", "T").replace(/ ([+-]\d{2})(\d{2})$/, "$1:$2")).toLocaleDateString()}` : ""}
-                           {b.source && b.source !== "Server" && b.source !== "Rcon" ? ` · by ${b.source}` : ""}
+                           {b.reason || t("No reason given")}
+                           {b.created ? ` · ${new Date(b.created.replace(" ", "T").replace(/ ([+-]\d{2})(\d{2})$/, "$1:$2")).toLocaleDateString(locale())}` : ""}
+                           {b.source && b.source !== "Server" && b.source !== "Rcon" ? ` · ${t("by {source}", { source: b.source })}` : ""}
                         </span>
                      </div>
                      <button
@@ -260,7 +261,7 @@ export function BannedPlayers({ instanceId, bans, loading, refresh, ...dialogs }
                         onClick={() => actions.unban(b.name)}
                         className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-bold border bg-ok/10 border-ok/40 text-ok hover:bg-ok/20 transition-all disabled:opacity-50"
                      >
-                        <Undo2 className="w-3 h-3" /> Unban
+                        <Undo2 className="w-3 h-3" /> {t("Unban")}
                      </button>
                   </li>
                ))}

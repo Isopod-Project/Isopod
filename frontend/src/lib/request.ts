@@ -1,3 +1,5 @@
+import { t } from "./i18n.ts";
+
 /** Its message can be shown as it is. There's no status if Isopod didn't answer. */
 export class RequestError extends Error {
    status?: number;
@@ -18,11 +20,11 @@ export async function send(url: string, method = "GET", json?: unknown): Promise
          keepalive: body.length < 20_000,
       });
    } catch {
-      throw new RequestError("Can't reach Isopod.");
+      throw new RequestError(t("Can't reach Isopod."));
    }
    if (res.ok) return res;
    const body = await res.json().catch(() => null);
-   throw new RequestError(typeof body?.detail === "string" ? body.detail : "Something went wrong. Try again.", res.status);
+   throw new RequestError(typeof body?.detail === "string" ? body.detail : t("Something went wrong. Try again."), res.status);
 }
 
 /** Like send, for what the answer says. */

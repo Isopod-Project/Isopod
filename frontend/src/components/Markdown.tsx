@@ -1,5 +1,6 @@
 import { createElement, useMemo, type ReactNode } from "react";
 import { marked, type Token, type Tokens } from "marked";
+import { t } from "../lib/i18n";
 
 const HEADINGS = ["text-xl border-b border-line pb-1", "text-lg", "text-base", "text-sm", "text-sm", "text-sm"];
 const ALIGN: Record<string, string> = { left: "text-left", center: "text-center", right: "text-right" };
@@ -32,7 +33,7 @@ function element(token: Token, key: number, inLink: boolean): ReactNode {
       // Loading a picture would tell another site when someone reads the notes
       case "image": return inLink ? token.text || token.href : link(token.href, token.text || token.href, key);
       case "checkbox":
-         return <input key={key} type="checkbox" checked={token.checked} disabled aria-label={token.checked ? "Done" : "Not done"} className="mr-2 align-middle" />;
+         return <input key={key} type="checkbox" checked={token.checked} disabled aria-label={token.checked ? t("Done") : t("Not done")} className="mr-2 align-middle" />;
       case "list": {
          const items = (token as Tokens.List).items.map((item, i) => (
             <li key={i} className={item.task ? "list-none -ml-5 [&>ul]:pl-11 [&>ol]:pl-11" : ""}>{render(item.tokens)}</li>
@@ -45,7 +46,7 @@ function element(token: Token, key: number, inLink: boolean): ReactNode {
          const { header, rows } = token as Tokens.Table;
          const className = (cell: Tokens.TableCell) => `border border-line px-2 py-1 ${ALIGN[cell.align ?? "left"]}`;
          return (
-            <div key={key} role="group" aria-label="Table" tabIndex={0} className="overflow-x-auto [overflow-wrap:normal]"><table className="border-collapse">
+            <div key={key} role="group" aria-label={t("Table")} tabIndex={0} className="overflow-x-auto [overflow-wrap:normal]"><table className="border-collapse">
                <thead><tr>{header.map((cell, i) => <th key={i} className={`${className(cell)} text-strong`}>{render(cell.tokens)}</th>)}</tr></thead>
                <tbody>{rows.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i} className={className(cell)}>{render(cell.tokens)}</td>)}</tr>)}</tbody>
             </table></div>

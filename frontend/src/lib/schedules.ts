@@ -1,3 +1,5 @@
+import { locale, msg, t, tn, type Msg } from "./i18n.ts";
+
 export type ScheduleAction = "restart" | "stop" | "start" | "command";
 export type IntervalUnit = "minutes" | "hours" | "days";
 
@@ -34,10 +36,11 @@ export interface ScheduleDraft {
    timezone: string;
 }
 
-export const ACTION_LABELS: Record<ScheduleAction, string> = {
-   restart: "Restart the server", stop: "Stop the server", start: "Start the server", command: "Run a console command",
+export const ACTION_LABELS: Record<ScheduleAction, Msg> = {
+   restart: msg("Restart the server"), stop: msg("Stop the server"), start: msg("Start the server"), command: msg("Run a console command"),
 };
-export const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** 0 is Sunday */
+export const dayName = (day: number, length: "long" | "short" = "long") => new Date(2023, 0, 1 + day).toLocaleDateString(locale(), { weekday: length });
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 
 export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -71,30 +74,37 @@ export function draftOf(schedule: Schedule): ScheduleDraft {
 export function timesOf(draft: ScheduleDraft): ScheduleTimes | string {
    if (draft.when === "interval") {
       const every = Number(draft.every);
-      if (!/^\d+$/.test(draft.every.trim()) || every < 1) return "Type a whole number, 1 or higher.";
+      if (!/^\d+$/.test(draft.every.trim()) || every < 1) return t("Type a whole number, 1 or higher.");
       return { cron: null, timezone: null, every, unit: draft.unit };
    }
    if (draft.when === "clock") {
-      if (!draft.time) return "Choose a time.";
-      if (!draft.days.length) return "Choose at least one day.";
+      if (!draft.time) return t("Choose a time.");
+      if (!draft.days.length) return t("Choose at least one day.");
       return { cron: cronFromClock(draft.time, draft.days), timezone: draft.timezone, every: null, unit: null };
    }
-   if (!draft.cron.trim()) return "Type a cron expression.";
+   if (!draft.cron.trim()) return t("Type a cron expression.");
    return { cron: draft.cron.trim(), timezone: draft.timezone, every: null, unit: null };
 }
 
 const clockText = (time: string) => {
    const [hour, minute] = time.split(":").map(Number);
-   return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+   return new Date(2000, 0, 1, hour, minute).toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" });
 };
 
 export function describeTimes(times: ScheduleTimes, here = browserTimeZone()): string {
-   if (!times.cron) return times.every === 1 ? `Every ${times.unit?.slice(0, -1)}` : `Every ${times.every} ${times.unit}`;
+   if (!times.cron) {
+      const every = times.every ?? 1;
+      return times.unit === "minutes" ? tn(every, "Every minute", "Every {n} minutes")
+         : times.unit === "hours" ? tn(every, "Every hour", "Every {n} hours") : tn(every, "Every day", "Every {n} days");
+   }
    const clock = clockFromCron(times.cron);
    const days = clock?.days.join("");
    const when = !clock ? `Cron: ${times.cron}`
-      : `${days === "0123456" ? "Every day" : days === "12345" ? "Monday to Friday" : days === "06" ? "Saturday and Sunday"
-         : clock.days.map(d => clock.days.length === 1 ? `Every ${DAY_NAMES[d]}` : DAY_NAMES[d].slice(0, 3)).join(", ")} at ${clockText(clock.time)}`;
+      : t("{days} at {time}", {
+         days: days === "0123456" ? t("Every day") : days === "12345" ? t("Monday to Friday") : days === "06" ? t("Saturday and Sunday")
+            : clock.days.length === 1 ? t("Every {day}", { day: dayName(clock.days[0]) }) : clock.days.map(d => dayName(d, "short")).join(", "),
+         time: clockText(clock.time),
+      });
    return times.timezone && times.timezone !== here ? `${when} (${times.timezone.replaceAll("_", " ")})` : when;
 }
 

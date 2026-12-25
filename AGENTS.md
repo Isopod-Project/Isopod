@@ -33,6 +33,10 @@ Every PR includes a manual test script in its description, so the user can check
 
 Every issue that changes something users can see or configure updates the website wiki in the same piece of work. Small bug fixes and internal changes are exempt. See [wiki.md](docs/agents/wiki.md) for the rule, the article layout, and how help-button links work.
 
+### Texts and translations
+
+Every new or changed text on the dashboard goes through `t()` and gets a Spanish translation in `frontend/src/locales/es.json`. Check with `npm run i18n` in `frontend/`. See [Languages](documentation/developers/development_guide.md#languages).
+
 ### Domain docs
 
 Single-context documentation layout. See [domain.md](docs/agents/domain.md).

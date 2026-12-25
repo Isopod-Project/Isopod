@@ -6,6 +6,7 @@ import type { ShowAlert, ShowConfirm, ShowPrompt, ShowToast } from "../lib/dialo
 import { droppedUploads, folderUpload, type Upload } from "../lib/droppedFiles";
 import { request, RequestError } from "../lib/request";
 import { formatBytes } from "../lib/utils";
+import { locale, msg, rich, t, type Msg } from "../lib/i18n";
 
 // The worlds in a server's folder and their datapacks (#51). Mount it with a key per server.
 
@@ -22,9 +23,9 @@ type Pack = {
 type Packs = { packs: Pack[]; state: "stopped" | "ready" | "busy" };
 type Hit = { id: string; name: string; summary: string; icon_url: string | null; author: string; downloads: number; url: string };
 
-const DIMENSIONS: Record<Dimension, string> = { nether: "The Nether", end: "The End" };
-const sizeOf = (bytes: number) => bytes < 1024 ** 2 ? "Under 1 MB" : formatBytes(bytes);
-const errorText = (e: unknown) => e instanceof Error ? e.message : "Something went wrong. Try again.";
+const DIMENSIONS: Record<Dimension, Msg> = { nether: msg("The Nether"), end: msg("The End") };
+const sizeOf = (bytes: number) => bytes < 1024 ** 2 ? t("Under 1 MB") : formatBytes(bytes);
+const errorText = (e: unknown) => e instanceof Error ? e.message : t("Something went wrong. Try again.");
 const button = "flex items-center gap-1.5 px-3 py-1.5 rounded border border-line bg-raised hover:bg-hover text-body text-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none";
 const spinning = (busy: boolean, icon: ReactNode) => busy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : icon;
 const packName = (pack: Pack) => pack.name || pack.filename.replace(/\.zip(\.disabled)?$/i, "");
@@ -76,7 +77,7 @@ export function WorldsPanel({ instanceId, type, version, isRunning, level, canEx
       }
    };
 
-   const exportWorld = (world: World) => act(`export ${world.name}`, "Export Failed", async () => {
+   const exportWorld = (world: World) => act(`export ${world.name}`, t("Export Failed"), async () => {
       const { download } = await request(`${url}/export`, "POST", { world: world.name });
       const link = document.createElement("a");
       link.href = download;
@@ -87,48 +88,48 @@ export function WorldsPanel({ instanceId, type, version, isRunning, level, canEx
    });
 
    const duplicate = async (world: World) => {
-      const name = await showPrompt("Name of the copy. It's the name of its folder too.", `${world.name}-copy`, "Duplicate World", { confirmLabel: "Duplicate" });
+      const name = await showPrompt(t("Name of the copy. It's the name of its folder too."), t("{name}-copy", { name: world.name }), t("Duplicate World"), { confirmLabel: t("Duplicate") });
       if (!name?.trim()) return;
-      await act(`duplicate ${world.name}`, "World Not Duplicated", async () => {
+      await act(`duplicate ${world.name}`, t("World Not Duplicated"), async () => {
          const copy = await request(`${url}/duplicate`, "POST", { world: world.name, name });
-         showToast(`Copied to ${copy.name}. To play in it, enter that name under World Settings.`);
+         showToast(t("Copied to {name}. To play in it, enter that name under World Settings.", { name: copy.name }));
       });
    };
 
    const reset = async (world: World, dimension: Dimension) => {
-      const label = DIMENSIONS[dimension];
-      const undo = found?.snapshots ? "A snapshot is taken first, so you can roll back." : "Snapshots are off for this server, so this can't be undone.";
-      const dragon = dimension === "end" ? " The dragon comes back too." : "";
+      const label = t(DIMENSIONS[dimension]);
+      const undo = found?.snapshots ? t("A snapshot is taken first, so you can roll back.") : t("Snapshots are off for this server, so this can't be undone.");
+      const dragon = dimension === "end" ? ` ${t("The dragon comes back too.")}` : "";
       if (!await showConfirm(
-         `Everything built or stored in ${label} of ${world.name} is deleted, and the server makes it anew with the same seed.${dragon} The Overworld and what players carry stay. ` +
-         `Players who logged out in ${label} should leave it first: they come back at the same spot, which can be inside a wall. ${undo}`,
-         `Reset ${label}?`, { confirmLabel: `Reset ${label}`, destructive: true })) return;
-      await act(`${dimension} ${world.name}`, `${label} Not Reset`, async () => {
+         t("Everything built or stored in {dimension} of {name} is deleted, and the server makes it anew with the same seed.", { dimension: label, name: world.name }) + dragon +
+         ` ${t("The Overworld and what players carry stay. Players who logged out in {dimension} should leave it first: they come back at the same spot, which can be inside a wall.", { dimension: label })} ${undo}`,
+         t("Reset {dimension}?", { dimension: label }), { confirmLabel: t("Reset {dimension}", { dimension: label }), destructive: true })) return;
+      await act(`${dimension} ${world.name}`, t("{dimension} Not Reset", { dimension: label }), async () => {
          await request(`${url}/reset`, "POST", { world: world.name, dimension, snapshot: !!found?.snapshots });
-         showToast(`${label} is reset. The server makes it anew when it starts.`);
+         showToast(t("{dimension} is reset. The server makes it anew when it starts.", { dimension: label }));
          onChanged();
       });
    };
 
    const worlds = found?.worlds ?? [];
    return (
-      <section aria-label="Worlds">
+      <section aria-label={t("Worlds")}>
          <div className="flex items-center gap-3 mb-2">
             <Globe className="w-8 h-8 text-accent-text" />
-            <h3 className="text-2xl font-bold text-strong">Worlds</h3>
+            <h3 className="text-2xl font-bold text-strong">{t("Worlds")}</h3>
             <HelpButton topic="worlds" iconClassName="w-5 h-5" />
-            {!!busy && <span role="status" className="flex items-center gap-2 text-xs text-muted"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Working. A large world takes a while.</span>}
+            {!!busy && <span role="status" className="flex items-center gap-2 text-xs text-muted"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> {t("Working. A large world takes a while.")}</span>}
          </div>
-         <p className="text-faint text-sm mb-4">{found?.bedrock ? "The worlds in this server's folder." : "The worlds in this server's folder and their datapacks."} Changes here apply right away; no need to save.</p>
+         <p className="text-faint text-sm mb-4">{found?.bedrock ? t("The worlds in this server's folder.") : t("The worlds in this server's folder and their datapacks.")} {t("Changes here apply right away; no need to save.")}</p>
 
          {error && (
             <div role="alert" className="flex items-center justify-between gap-3 text-sm text-danger mb-4">
                {error}
-               <button type="button" onClick={() => void load()} className={button}><RefreshCw className="w-3.5 h-3.5" /> Retry</button>
+               <button type="button" onClick={() => void load()} className={button}><RefreshCw className="w-3.5 h-3.5" /> {t("Retry")}</button>
             </div>
          )}
-         {!found && !error && <p className="text-sm text-faint">Looking for worlds...</p>}
-         {found && !worlds.length && <p className="text-sm text-faint">There's no world yet. The server makes one when it starts.</p>}
+         {!found && !error && <p className="text-sm text-faint">{t("Looking for worlds...")}</p>}
+         {found && !worlds.length && <p className="text-sm text-faint">{t("There's no world yet. The server makes one when it starts.")}</p>}
 
          <ul className="space-y-4">
             {worlds.map(world => {
@@ -140,22 +141,22 @@ export function WorldsPanel({ instanceId, type, version, isRunning, level, canEx
                         <div className="flex-1 basis-56 min-w-0">
                            <h4 className="font-bold text-strong break-words">
                               {world.name}
-                              {world.in_use && <span className="ml-2 align-middle text-[11px] font-bold text-ok bg-ok/10 border border-ok/20 rounded px-1.5 py-0.5">In use</span>}
+                              {world.in_use && <span className="ml-2 align-middle text-[11px] font-bold text-ok bg-ok/10 border border-ok/20 rounded px-1.5 py-0.5">{t("In use")}</span>}
                            </h4>
-                           {world.level_name && world.level_name !== world.name && <p className="text-xs text-muted break-words">Named {world.level_name}</p>}
+                           {world.level_name && world.level_name !== world.name && <p className="text-xs text-muted break-words">{t("Named {level_name}", { level_name: world.level_name })}</p>}
                            <p className="text-xs text-faint">
                               {world.exists
-                                 ? [sizeOf(world.size), world.version && `Minecraft ${world.version}`, world.modified && `Saved ${new Date(world.modified * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`].filter(Boolean).join(" · ")
-                                 : isRunning ? "The server hasn't saved this world yet." : "The server makes this world when it starts. Add datapacks that change how it's generated before that."}
+                                 ? [sizeOf(world.size), world.version && `Minecraft ${world.version}`, world.modified && t("Saved {time}", { time: new Date(world.modified * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" }) })].filter(Boolean).join(" · ")
+                                 : isRunning ? t("The server hasn't saved this world yet.") : t("The server makes this world when it starts. Add datapacks that change how it's generated before that.")}
                            </p>
                         </div>
                         {world.exists && (
                            <div className="flex flex-wrap gap-2">
-                              <button type="button" disabled={!!busy} onClick={() => void duplicate(world)} aria-label={`Duplicate ${world.name}`} className={button}>
-                                 {spinning(busy === `duplicate ${world.name}`, <Copy className="w-3.5 h-3.5" />)} Duplicate
+                              <button type="button" disabled={!!busy} onClick={() => void duplicate(world)} aria-label={t("Duplicate {name}", { name: world.name })} className={button}>
+                                 {spinning(busy === `duplicate ${world.name}`, <Copy className="w-3.5 h-3.5" />)} {t("Duplicate")}
                               </button>
-                              {canExport && <button type="button" disabled={!!busy} onClick={() => void exportWorld(world)} aria-label={`Export ${world.name}`} className={button}>
-                                 {spinning(busy === `export ${world.name}`, <Download className="w-3.5 h-3.5" />)} Export
+                              {canExport && <button type="button" disabled={!!busy} onClick={() => void exportWorld(world)} aria-label={t("Export {name}", { name: world.name })} className={button}>
+                                 {spinning(busy === `export ${world.name}`, <Download className="w-3.5 h-3.5" />)} {t("Export")}
                               </button>}
                            </div>
                         )}
@@ -164,22 +165,21 @@ export function WorldsPanel({ instanceId, type, version, isRunning, level, canEx
                         <div className="px-4 py-3 border-t border-line-soft space-y-2">
                            {dimensions.map(dimension => (
                               <div key={dimension} className="flex items-center gap-3 text-sm">
-                                 <span className="flex-1 text-body">{DIMENSIONS[dimension]} <span className="ml-1 text-xs text-faint">{sizeOf(world.dimensions[dimension]!.size)}</span></span>
-                                 <button type="button" disabled={!!busy || isRunning} onClick={() => void reset(world, dimension)} aria-label={`Reset ${DIMENSIONS[dimension]} of ${world.name}`}
+                                 <span className="flex-1 text-body">{t(DIMENSIONS[dimension])} <span className="ml-1 text-xs text-faint">{sizeOf(world.dimensions[dimension]!.size)}</span></span>
+                                 <button type="button" disabled={!!busy || isRunning} onClick={() => void reset(world, dimension)} aria-label={t("Reset {dimension} of {name}", { dimension: t(DIMENSIONS[dimension]), name: world.name })}
                                     className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-danger/20 bg-danger/10 hover:bg-danger/20 text-danger text-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none">
-                                    {spinning(busy === `${dimension} ${world.name}`, <RotateCcw className="w-3.5 h-3.5" />)} Reset
+                                    {spinning(busy === `${dimension} ${world.name}`, <RotateCcw className="w-3.5 h-3.5" />)} {t("Reset")}
                                  </button>
                               </div>
                            ))}
-                           {isRunning && <p className="text-xs text-faint">Stop the server to reset a dimension.</p>}
+                           {isRunning && <p className="text-xs text-faint">{t("Stop the server to reset a dimension.")}</p>}
                         </div>
                      )}
                      {!found?.bedrock && (
                         <div className="border-t border-line-soft">
                            <button type="button" aria-expanded={shown} onClick={() => setOpen(o => ({ ...o, [world.name]: !shown }))}
                               className="w-full px-4 py-3 flex items-center gap-2 text-sm font-bold text-soft hover:text-strong text-left">
-                              {shown ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Datapacks
-                              <span className="sr-only"> of {world.name}</span>
+                              {shown ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} {rich("Datapacks<0> of {name}</0>", [<span className="sr-only" />], { name: world.name })}
                            </button>
                            {shown && <Datapacks instanceId={instanceId} world={world.name} type={type} version={version} isRunning={world.in_use && isRunning} {...dialogs} />}
                         </div>
@@ -245,35 +245,35 @@ function Datapacks({ instanceId, world, type, version, isRunning, showAlert, sho
    };
 
    const added = async (name: string, answer: { active: boolean; problem: string | null }) => {
-      if (answer.problem) await showAlert(`${name} was added, but it isn't on. ${answer.problem}`, "Datapack Not On", "warning");
-      else showToast(answer.active ? `${name} is on. If it changes how land is made, restart the server.` : `${name} was added. It loads when the server starts.`);
+      if (answer.problem) await showAlert(t("{name} was added, but it isn't on. {problem}", { name, problem: answer.problem }), t("Datapack Not On"), "warning");
+      else showToast(answer.active ? t("{name} is on. If it changes how land is made, restart the server.", { name }) : t("{name} was added. It loads when the server starts.", { name }));
    };
 
    const upload = async (uploads: Upload[]) => {
       for (const { name, files } of uploads) {
-         await change("upload", `${name} Not Added`, async () => {
-            if (!files.length) throw new Error("The folder is empty.");
+         await change("upload", t("{name} Not Added", { name }), async () => {
+            if (!files.length) throw new Error(t("The folder is empty."));
             const form = new FormData();
             form.append("world", world);
             for (const { path, file } of files) form.append("files", file, path);
-            const res = await fetch(`${url}/upload`, { method: "POST", body: form }).catch(() => { throw new RequestError("Can't reach Isopod."); });
+            const res = await fetch(`${url}/upload`, { method: "POST", body: form }).catch(() => { throw new RequestError(t("Can't reach Isopod.")); });
             const answer = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(typeof answer.detail === "string" ? answer.detail : "The upload failed.");
+            if (!res.ok) throw new Error(typeof answer.detail === "string" ? answer.detail : t("The upload failed."));
             await added(name, answer);
          });
       }
    };
 
-   const install = (hit: Hit) => change(hit.id, "Datapack Not Installed", async () =>
+   const install = (hit: Hit) => change(hit.id, t("Datapack Not Installed"), async () =>
       added(hit.name, await request(`${url}/install`, "POST", { world, project_id: hit.id })));
 
-   const toggle = (pack: Pack, enabled: boolean) => change(pack.filename, "Couldn't Change Datapack", async () => {
+   const toggle = (pack: Pack, enabled: boolean) => change(pack.filename, t("Couldn't Change Datapack"), async () => {
       await request(`${url}/toggle`, "POST", { world, filename: pack.filename, enabled });
    });
 
    const remove = async (pack: Pack) => {
-      if (!await showConfirm(`Delete ${packName(pack)} from ${world}? Blocks and items it added can disappear from the world.`, "Delete Datapack", { confirmLabel: "Delete", destructive: true })) return;
-      await change(pack.filename, "Datapack Not Deleted", async () => { await request(`${url}/delete`, "POST", { world, filename: pack.filename }); });
+      if (!await showConfirm(t("Delete {pack} from {world}? Blocks and items it added can disappear from the world.", { pack: packName(pack), world }), t("Delete Datapack"), { confirmLabel: t("Delete"), destructive: true })) return;
+      await change(pack.filename, t("Datapack Not Deleted"), async () => { await request(`${url}/delete`, "POST", { world, filename: pack.filename }); });
    };
 
    const drop = (e: DragEvent) => {
@@ -281,7 +281,7 @@ function Datapacks({ instanceId, world, type, version, isRunning, showAlert, sho
       setIsOver(false);
       if (busy) return;
       const uploads = droppedUploads(e.dataTransfer);
-      void uploads.then(upload, () => showAlert("The dropped files couldn't be read.", "Datapack Not Added"));
+      void uploads.then(upload, () => showAlert(t("The dropped files couldn't be read."), t("Datapack Not Added")));
    };
    const isFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
 
@@ -303,36 +303,36 @@ function Datapacks({ instanceId, world, type, version, isRunning, showAlert, sho
             <input ref={folderInput} type="file" className="hidden" data-testid="datapack-folder" {...{ webkitdirectory: "" }}
                onChange={e => { const files = [...(e.target.files ?? [])]; if (files.length) void upload([folderUpload(files)]); e.target.value = ""; }} />
             <button type="button" disabled={!!busy || !!error} onClick={() => setSearching(true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-accent hover:bg-accent-hover text-on-solid text-xs font-bold transition-colors disabled:opacity-50">
-               <Plus className="w-3.5 h-3.5" /> Browse Modrinth
+               <Plus className="w-3.5 h-3.5" /> {t("Browse Modrinth")}
             </button>
-            <button type="button" disabled={!!busy || !!error} onClick={() => fileInput.current?.click()} className={button}>{spinning(busy === "upload", <UploadIcon className="w-3.5 h-3.5" />)} Add File</button>
-            <button type="button" disabled={!!busy || !!error} onClick={() => folderInput.current?.click()} className={button}><FolderOpen className="w-3.5 h-3.5" /> Add Folder</button>
+            <button type="button" disabled={!!busy || !!error} onClick={() => fileInput.current?.click()} className={button}>{spinning(busy === "upload", <UploadIcon className="w-3.5 h-3.5" />)} {t("Add File")}</button>
+            <button type="button" disabled={!!busy || !!error} onClick={() => folderInput.current?.click()} className={button}><FolderOpen className="w-3.5 h-3.5" /> {t("Add Folder")}</button>
          </div>
-         {waiting && <p role="status" className="px-3 pt-3 text-xs text-warn">The server isn't online yet, or it's asleep. You can turn datapacks on and off when it's online or stopped.</p>}
+         {waiting && <p role="status" className="px-3 pt-3 text-xs text-warn">{t("The server isn't online yet, or it's asleep. You can turn datapacks on and off when it's online or stopped.")}</p>}
          {error ? (
             <div role="alert" className="p-3 flex items-center justify-between gap-3 text-xs text-danger">
                {error}
-               <button type="button" onClick={() => void load()} className={button}><RefreshCw className="w-3.5 h-3.5" /> Retry</button>
+               <button type="button" onClick={() => void load()} className={button}><RefreshCw className="w-3.5 h-3.5" /> {t("Retry")}</button>
             </div>
          ) : !found ? (
-            <p className="p-3 text-xs text-faint">Loading...</p>
+            <p className="p-3 text-xs text-faint">{t("Loading...")}</p>
          ) : !found.packs.length ? (
-            <p className="p-6 text-center text-xs text-faint">No datapacks. Drop a .zip file or a folder here, or browse Modrinth.</p>
+            <p className="p-6 text-center text-xs text-faint">{t("No datapacks. Drop a .zip file or a folder here, or browse Modrinth.")}</p>
          ) : (
-            <ul aria-label={`Datapacks of ${world}`} className="divide-y divide-line-soft">
+            <ul aria-label={t("Datapacks of {world}", { world })} className="divide-y divide-line-soft">
                {found.packs.map(pack => (
                   <li key={pack.filename} className="px-3 py-2.5 flex items-center gap-3">
-                     <Switch small label={`Enable ${packName(pack)}`} checked={pack.enabled} disabled={!canToggle} onChange={enabled => void toggle(pack, enabled)} />
+                     <Switch small label={t("Enable {pack}", { pack: packName(pack) })} checked={pack.enabled} disabled={!canToggle} onChange={enabled => void toggle(pack, enabled)} />
                      <PackIcon url={pack.icon_url} />
                      <div className="flex-1 min-w-0">
                         <p className={`text-sm font-semibold truncate ${pack.enabled ? "text-body" : "text-faint"}`} title={pack.filename}>{packName(pack)}</p>
                         {pack.broken
-                           ? <p className="flex items-center gap-1 text-[11px] text-warn"><AlertTriangle className="w-3 h-3 shrink-0" /> It has no readable pack.mcmeta, so the server can't load it.</p>
+                           ? <p className="flex items-center gap-1 text-[11px] text-warn"><AlertTriangle className="w-3 h-3 shrink-0" /> {t("It has no readable pack.mcmeta, so the server can't load it.")}</p>
                            : pack.description && <p className="text-[11px] text-faint truncate" title={pack.description}>{pack.description}</p>}
                      </div>
                      {busy === pack.filename && <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent-text" />}
                      {pack.url && <PageLink name={packName(pack)} url={pack.url} />}
-                     <button type="button" onClick={() => void remove(pack)} disabled={!!busy} aria-label={`Delete ${packName(pack)}`} title={`Delete ${packName(pack)}`}
+                     <button type="button" onClick={() => void remove(pack)} disabled={!!busy} aria-label={t("Delete {pack}", { pack: packName(pack) })} title={t("Delete {pack}", { pack: packName(pack) })}
                         className="p-1.5 rounded border border-danger/20 bg-danger/10 text-danger hover:bg-danger/20 transition-colors disabled:opacity-50">
                         <Trash2 className="w-3.5 h-3.5" />
                      </button>
@@ -354,7 +354,7 @@ function PackIcon({ url }: { url: string | null }) {
 
 function PageLink({ name, url }: { name: string; url: string }) {
    return (
-      <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`${name}'s page`} title={`${name}'s page`} className="p-1.5 text-faint hover:text-strong">
+      <a href={url} target="_blank" rel="noopener noreferrer" aria-label={t("{name}'s page", { name })} title={t("{name}'s page", { name })} className="p-1.5 text-faint hover:text-strong">
          <ExternalLink className="w-3.5 h-3.5" />
       </a>
    );
@@ -396,10 +396,10 @@ function DatapackSearch({ type, version, busy, installed, onInstall, onBack }: D
    return (
       <div data-testid="datapack-search" className="mx-4 mb-4 rounded-lg border border-line bg-inset">
          <form onSubmit={submit} className="p-3 border-b border-line-soft flex flex-wrap items-center gap-2">
-            <button type="button" onClick={onBack} className={button}><ArrowLeft className="w-3.5 h-3.5" /> Back</button>
-            <input ref={box} type="search" aria-label="Search datapacks" placeholder="Search Modrinth for datapacks..." value={query} onChange={e => setQuery(e.target.value)}
+            <button type="button" onClick={onBack} className={button}><ArrowLeft className="w-3.5 h-3.5" /> {t("Back")}</button>
+            <input ref={box} type="search" aria-label={t("Search datapacks")} placeholder={t("Search Modrinth for datapacks...")} value={query} onChange={e => setQuery(e.target.value)}
                className="flex-1 min-w-40 bg-sunken border border-line px-3 py-1.5 rounded focus:outline-none focus:border-accent-line text-sm" />
-            <button type="submit" className="flex items-center gap-1.5 px-4 py-1.5 bg-accent hover:bg-accent-hover text-on-solid rounded font-bold text-xs transition-colors"><Search className="w-3.5 h-3.5" /> Search</button>
+            <button type="submit" className="flex items-center gap-1.5 px-4 py-1.5 bg-accent hover:bg-accent-hover text-on-solid rounded font-bold text-xs transition-colors"><Search className="w-3.5 h-3.5" /> {t("Search")}</button>
          </form>
          <div className="max-h-[28rem] overflow-auto scrollbar-custom">
             {isSearching ? (
@@ -407,23 +407,23 @@ function DatapackSearch({ type, version, busy, installed, onInstall, onBack }: D
             ) : answer.error ? (
                <p role="alert" className="py-10 px-3 text-center text-sm text-danger">{answer.error}</p>
             ) : !answer.hits.length ? (
-               <p className="py-10 px-3 text-center text-sm text-faint">No datapacks found for this server's Minecraft version.</p>
+               <p className="py-10 px-3 text-center text-sm text-faint">{t("No datapacks found for this server's Minecraft version.")}</p>
             ) : (
-               <ul aria-label="Found datapacks" className="divide-y divide-line-soft">
+               <ul aria-label={t("Found datapacks")} className="divide-y divide-line-soft">
                   {answer.hits.map(hit => (
                      <li key={hit.id} className="flex items-center gap-3 p-3">
                         <PackIcon url={hit.icon_url} />
                         <div className="flex-1 min-w-0">
                            <p className="font-bold text-sm truncate">{hit.name}</p>
                            <p className="text-[11px] text-muted line-clamp-2">{hit.summary}</p>
-                           <p className="text-[11px] text-faint">By {hit.author} · {hit.downloads.toLocaleString()} downloads</p>
+                           <p className="text-[11px] text-faint">{t("By {author} · {downloads} downloads", { author: hit.author, downloads: hit.downloads.toLocaleString(locale()) })}</p>
                         </div>
                         <PageLink name={hit.name} url={hit.url} />
                         {installed.has(hit.id) ? (
-                           <span className="flex items-center gap-1 text-ok text-[11px] font-bold bg-ok/10 px-2 py-0.5 rounded border border-ok/20"><Check className="w-3 h-3" /> Installed</span>
+                           <span className="flex items-center gap-1 text-ok text-[11px] font-bold bg-ok/10 px-2 py-0.5 rounded border border-ok/20"><Check className="w-3 h-3" /> {t("Installed")}</span>
                         ) : (
-                           <button type="button" disabled={!!busy} onClick={() => onInstall(hit)} aria-label={`Install ${hit.name}`} title="Also installs the datapacks it requires" className={button}>
-                              {spinning(busy === hit.id, <Plus className="w-3.5 h-3.5" />)} Install
+                           <button type="button" disabled={!!busy} onClick={() => onInstall(hit)} aria-label={t("Install {name}", { name: hit.name })} title={t("Also installs the datapacks it requires")} className={button}>
+                              {spinning(busy === hit.id, <Plus className="w-3.5 h-3.5" />)} {t("Install")}
                            </button>
                         )}
                      </li>

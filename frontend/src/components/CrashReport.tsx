@@ -4,9 +4,11 @@ import { AlertCircle, ArrowLeft, Check, Copy, History, Power, RefreshCw, RotateC
 import { HelpButton } from "./HelpButton";
 import { ManualDownloads, type ManualDownload } from "./ManualDownloads";
 import { useAuth } from "../lib/auth";
-import { COPY_FAILED, copyText } from "../lib/clipboard";
+import { copyFailed, copyText } from "../lib/clipboard";
 import { crashLabel, crashSummary, showsCrash, type CrashInfo } from "../lib/crash";
 import type { ShowAlert, ShowConfirm, ShowToast } from "../lib/dialogs";
+import { locale, msg, rich, t, type Msg } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 interface CrashReportData {
    report: {
@@ -65,17 +67,17 @@ interface Dialogs {
    showToast: ShowToast;
 }
 
-const STATUS_LABELS: Record<SuggestionStatus, string> = {
-   previous_version: "Previous version recorded",
-   added: "Added after the snapshot",
-   unchanged: "Unchanged",
-   no_history: "No recorded history",
-   removed: "No longer installed",
-   unmatched: "Not matched to a mod",
+const STATUS_LABELS: Record<SuggestionStatus, Msg> = {
+   previous_version: msg("Previous version recorded"),
+   added: msg("Added after the snapshot"),
+   unchanged: msg("Unchanged"),
+   no_history: msg("No recorded history"),
+   removed: msg("No longer installed"),
+   unmatched: msg("Not matched to a mod"),
 };
 
-const version = (v?: string | null) => v || "unknown version";
-const snapshotLabel = (snap: SnapshotRef) => `${snap.reason} (${new Date(snap.created * 1000).toLocaleString()})`;
+const version = (v?: string | null) => v || t("unknown version");
+const snapshotLabel = (snap: SnapshotRef) => `${fromBackend(snap.reason)} (${new Date(snap.created * 1000).toLocaleString(locale())})`;
 
 async function errorDetail(res: Response, fallback: string) {
    try {
@@ -93,12 +95,12 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
    const rollBack = async (s: RollbackSuggestion) => {
       if (!s.snapshot || !s.id) return;
       const files = s.group.map(m => `${m.name} ${version(m.current)} → ${version(m.previous)}`).join("\n");
-      const pinned = s.group.some(m => m.modrinth) ? "\n\nModrinth mods are pinned to these versions until you remove and re-add them." : "";
+      const pinned = s.group.some(m => m.modrinth) ? ` ${t("Modrinth mods are pinned to these versions until you remove and re-add them.")}` : "";
       const confirmed = await showConfirm(
-         `Put these mod files back as they were in the snapshot "${snapshotLabel(s.snapshot)}":\n\n${files}\n\n` +
-         `Only these files change. The world, config, and other mods stay as they are. Isopod takes a snapshot first so you can undo this. The server must be stopped.${pinned}`,
-         "Roll Back Mod",
-         { confirmLabel: "Roll back" },
+         `${t("Put these mod files back as they were in the snapshot \"{snapshot}\":", { snapshot: snapshotLabel(s.snapshot) })}\n\n${files}\n\n` +
+         t("Only these files change. The world, config, and other mods stay as they are. Isopod takes a snapshot first so you can undo this. The server must be stopped.") + pinned,
+         t("Roll Back Mod"),
+         { confirmLabel: t("Roll back") },
       );
       if (!confirmed) return;
       setBusy(s.id);
@@ -108,12 +110,12 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ mod_id: s.id, snapshot: s.snapshot.name }),
          });
-         if (!res.ok) throw new Error(await errorDetail(res, "Rollback failed"));
+         if (!res.ok) throw new Error(await errorDetail(res, t("Rollback failed")));
          const data: { restored: { name: string; version: string }[] } = await res.json();
-         showToast(`Rolled back ${data.restored.map(r => `${r.name} to ${version(r.version)}`).join(", ")}. Start the server to test it.`);
+         showToast(t("Rolled back {mods}. Start the server to test it.", { mods: data.restored.map(r => t("{from} to {to}", { from: r.name, to: version(r.version) })).join(", ") }));
          onDone();
       } catch (e) {
-         await showAlert((e as Error).message, "Rollback Error");
+         await showAlert((e as Error).message, t("Rollback Error"));
       } finally {
          setBusy(null);
       }
@@ -121,58 +123,57 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
 
    const restoreSnapshot = async (snap: SnapshotRef) => {
       const confirmed = await showConfirm(
-         `Restore the whole snapshot "${snapshotLabel(snap)}"? This puts the world, mods, config, and server settings back to how they were. ` +
-         "Everything since then is lost, including world progress. The server must be stopped.",
-         "Restore Snapshot",
-         { confirmLabel: "Restore", destructive: true },
+         t("Restore the whole snapshot \"{snapshot}\"? This puts the world, mods, config, and server settings back to how they were. Everything since then is lost, including world progress. The server must be stopped.", { snapshot: snapshotLabel(snap) }),
+         t("Restore Snapshot"),
+         { confirmLabel: t("Restore"), destructive: true },
       );
       if (!confirmed) return;
       setBusy(snap.name);
       try {
          const res = await fetch(`/api/instances/${instanceId}/backups/${encodeURIComponent(snap.name)}/restore`, { method: "POST" });
-         if (!res.ok) throw new Error(await errorDetail(res, "Restore failed"));
-         showToast(`Restored ${snap.name}.${movedPorts((await res.json()).moved_ports)}`);
+         if (!res.ok) throw new Error(await errorDetail(res, t("Restore failed")));
+         showToast(t("Restored {name}.", { name: snap.name }) + movedPorts((await res.json()).moved_ports));
          onDone();
       } catch (e) {
-         await showAlert((e as Error).message, "Restore Error");
+         await showAlert((e as Error).message, t("Restore Error"));
       } finally {
          setBusy(null);
       }
    };
 
    return (
-      <section aria-label="Rollback suggestions" className="bg-panel border border-line-soft rounded-lg p-4 space-y-3">
+      <section aria-label={t("Rollback suggestions")} className="bg-panel border border-line-soft rounded-lg p-4 space-y-3">
          <div className="flex items-center gap-2">
             <History className="w-4 h-4 text-accent-text" />
-            <h4 className="text-xs font-bold text-soft uppercase tracking-widest">Rollback suggestions</h4>
+            <h4 className="text-xs font-bold text-soft uppercase tracking-widest">{t("Rollback suggestions")}</h4>
             <HelpButton topic="crash-rollback" />
          </div>
          <p className="text-xs text-faint">
-            Isopod compares each suspect with the mod files recorded in snapshots taken before the crash. It only suggests versions it recorded, and changes nothing until you choose to.
+            {t("Isopod compares each suspect with the mod files recorded in snapshots taken before the crash. It only suggests versions it recorded, and changes nothing until you choose to.")}
          </p>
 
          <ul className="space-y-2">
             {info.suggestions.map(s => (
-               <li key={s.suspect} aria-label={`Suggestion for ${s.name}`} className="border border-line-soft rounded-md p-3 space-y-1.5 bg-inset">
+               <li key={s.suspect} aria-label={t("Suggestion for {name}", { name: s.name })} className="border border-line-soft rounded-md p-3 space-y-1.5 bg-inset">
                   <div className="flex flex-wrap items-center gap-2">
                      <span className="text-sm font-bold text-strong">{s.name}</span>
                      <span className={`text-[11px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 border ${s.status === "previous_version" ? "text-ok border-ok/30 bg-ok/10" : "text-muted border-line bg-surface"}`}>
-                        {STATUS_LABELS[s.status]}
+                        {t(STATUS_LABELS[s.status])}
                      </span>
                   </div>
                   {s.status === "previous_version" && (
                      <div className="text-xs font-mono text-soft">
-                        {version(s.current)} <span className="text-faint">now</span> → {version(s.previous)} <span className="text-faint">before</span>
+                        {version(s.current)} <span className="text-faint">{t("now")}</span> → {version(s.previous)} <span className="text-faint">{t("before")}</span>
                      </div>
                   )}
-                  <p className="text-xs text-muted">{s.reason}</p>
-                  {s.snapshot && <p className="text-[11px] text-faint">Evidence: snapshot {snapshotLabel(s.snapshot)}</p>}
+                  <p className="text-xs text-muted">{fromBackend(s.reason)}</p>
+                  {s.snapshot && <p className="text-[11px] text-faint">{t("Evidence: snapshot {snapshot}", { snapshot: snapshotLabel(s.snapshot) })}</p>}
                   {s.group.length > 1 && (
                      <div className="text-xs text-muted">
-                        Rolled back together, because they depend on each other and changed after the snapshot:
+                        {t("Rolled back together, because they depend on each other and changed after the snapshot:")}
                         <ul className="mt-1 ml-4 list-disc">
                            {s.group.map(m => (
-                              <li key={m.id} className="font-mono text-[11px]">{m.name}: {m.current ? version(m.current) : "not installed"} → {version(m.previous)}</li>
+                              <li key={m.id} className="font-mono text-[11px]">{m.name}: {m.current ? version(m.current) : t("not installed")} → {version(m.previous)}</li>
                            ))}
                         </ul>
                      </div>
@@ -184,11 +185,11 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
                         type="button"
                         disabled={!s.available || busy !== null}
                         onClick={() => rollBack(s)}
-                        title={s.available ? undefined : "Isopod can't roll this mod back on its own; see the reasons above."}
+                        title={s.available ? undefined : t("Isopod can't roll this mod back on its own; see the reasons above.")}
                         className="mt-1 flex items-center gap-1.5 px-3 py-1.5 rounded bg-accent-line/10 hover:bg-accent-line/20 border border-accent-line/40 text-accent-text text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                      >
                         <RotateCcw className={`w-3.5 h-3.5 ${busy === s.id ? "animate-spin" : ""}`} />
-                        {s.group.length > 1 ? `Roll back ${s.group.length} mods` : `Roll back to ${version(s.previous)}`}
+                        {s.group.length > 1 ? t("Roll back {n} mods", { n: s.group.length }) : t("Roll back to {previous}", { previous: version(s.previous) })}
                      </button>
                   )}
                </li>
@@ -199,8 +200,8 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
             <div className="border-t border-line-soft pt-3 space-y-2">
                {info.changes.length > 0 && (
                   <div>
-                     <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Mods changed since the newest snapshot</div>
-                     <ul aria-label="Mod changes" className="mt-1 space-y-0.5">
+                     <div className="text-[11px] font-bold text-muted uppercase tracking-widest">{t("Mods changed since the newest snapshot")}</div>
+                     <ul aria-label={t("Mod changes")} className="mt-1 space-y-0.5">
                         {info.changes.map(c => (
                            <li key={c.id} className="text-[11px] font-mono text-muted">
                               {c.change === "updated" ? `${c.name}: ${version(c.previous)} → ${version(c.current)}` : `${c.name}: ${c.change}`}
@@ -210,7 +211,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
                   </div>
                )}
                <p className="text-xs text-faint">
-                  To undo everything instead, restore the whole snapshot {snapshotLabel(info.snapshot)}. That also rolls back the world, so progress made since then is lost.
+                  {t("To undo everything instead, restore the whole snapshot {snapshot}. That also rolls back the world, so progress made since then is lost.", { snapshot: snapshotLabel(info.snapshot) })}
                </p>
                <button
                   type="button"
@@ -218,7 +219,7 @@ function RollbackSuggestions({ instanceId, info, onDone, showAlert, showConfirm,
                   onClick={() => restoreSnapshot(info.snapshot!)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-raised hover:bg-hover border border-line text-soft text-xs font-bold transition-colors disabled:opacity-40"
                >
-                  <History className="w-3.5 h-3.5" /> Restore whole snapshot
+                  <History className="w-3.5 h-3.5" /> {t("Restore whole snapshot")}
                </button>
             </div>
          )}
@@ -231,8 +232,8 @@ export function CrashBadge({ crash }: { crash?: CrashInfo | null }) {
    if (!showsCrash(crash)) return null;
    const harmless = crash.state === "isopod";
    // A tile has room for one short line
-   const label = crash.state === "restarting" ? "Crashed, restarting"
-      : crash.state === "halted" && crash.oom_killed ? "Out of memory" : crashLabel(crash);
+   const label = crash.state === "restarting" ? t("Crashed, restarting")
+      : crash.state === "halted" && crash.oom_killed ? t("Out of memory") : crashLabel(crash);
    return (
       <span className={`h-5 max-w-full min-w-0 flex items-center gap-1 text-[11px] font-bold border rounded px-1 ${harmless ? "text-warn bg-warn/10 border-warn/30" : "text-danger bg-danger/10 border-danger/30"}`} title={crashSummary(crash)}>
          {harmless ? <Power className="w-3 h-3 shrink-0" /> : <Skull className="w-3 h-3 shrink-0" />}
@@ -263,7 +264,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
       setError(null);
       try {
          const res = await fetch(`/api/instances/${instanceId}/crash-report`);
-         if (!res.ok) throw new Error("Couldn't load the crash report.");
+         if (!res.ok) throw new Error(t("Couldn't load the crash report."));
          setData(await res.json());
       } catch (e) {
          console.error("Failed to load crash report", e);
@@ -279,7 +280,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
    const byHand = data?.manual_downloads ?? [];
    const logs = [
       report && `${report.name}\n\n${report.text.trimEnd()}`,
-      data?.log_tail && `Last log lines:\n\n${data.log_tail.trimEnd()}`,
+      data?.log_tail && `${t("Last log lines")}:\n\n${data.log_tail.trimEnd()}`,
    ].filter(Boolean).join("\n\n");
 
    const copyLogs = async () => {
@@ -289,7 +290,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
          setTimeout(() => setCopied(false), 2000);
       } catch (e) {
          console.error("Failed to copy the crash report", e);
-         showAlert(COPY_FAILED, "Couldn't Copy");
+         showAlert(copyFailed(), t("Couldn't Copy"));
       }
    };
 
@@ -298,22 +299,22 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
          <div className="flex items-center justify-between gap-3 px-5 py-3 phone:gap-2 phone:px-3 phone:py-2 border-b border-line-soft bg-surface">
             <div className="flex items-center gap-3 phone:gap-2">
                <button type="button" onClick={onBack} className="flex items-center gap-1.5 text-xs text-muted hover:text-strong transition-colors">
-                  <ArrowLeft className="w-4 h-4" /> Console
+                  <ArrowLeft className="w-4 h-4" /> {t("Console")}
                </button>
                <div className="flex items-center gap-2">
                   <Skull className="w-5 h-5 text-danger" />
-                  <span className="text-base font-bold text-strong">Crash Report</span>
+                  <span className="text-base font-bold text-strong">{t("Crash Report")}</span>
                   <HelpButton topic="crash-report" />
                </div>
             </div>
             <div className="flex items-center gap-2.5">
-               <button type="button" onClick={copyLogs} disabled={!logs} title="Copy the crash report and the last log lines" className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none">
+               <button type="button" onClick={copyLogs} disabled={!logs} title={t("Copy the crash report and the last log lines")} className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none">
                   {copied ? <Check className="w-3.5 h-3.5 text-ok" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span className="phone:sr-only">{copied ? "Copied" : "Copy logs"}</span>
+                  <span className="phone:sr-only">{copied ? t("Copied") : t("Copy logs")}</span>
                </button>
-               <button type="button" onClick={load} title="Load the newest crash report" className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors">
+               <button type="button" onClick={load} title={t("Load the newest crash report")} className="flex items-center gap-1.5 px-3 py-1.5 bg-raised hover:bg-hover-strong text-body hover:text-strong border border-line rounded text-xs font-medium transition-colors">
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                  <span className="phone:sr-only">Refresh</span>
+                  <span className="phone:sr-only">{t("Refresh")}</span>
                </button>
             </div>
          </div>
@@ -325,7 +326,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
             )}
             {!isLoading && !error && !report && !byHand.length && (
                <p className="text-sm text-muted">
-                  No crash report found in <span className="font-mono">crash-reports/</span>. Crashes like running out of memory or a port already in use don't write one; the last log lines below usually show why the server stopped.
+                  {rich("No crash report found in <0>crash-reports/</0>. Crashes like running out of memory or a port already in use don't write one; the last log lines below usually show why the server stopped.", [<span className="font-mono" />])}
                </p>
             )}
 
@@ -333,19 +334,19 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
                <>
                   <div className="bg-danger/5 border border-danger/30 rounded-lg p-4 space-y-2">
                      <div className="text-xs text-faint">
-                        <span className="font-mono">{report.name}</span> · {new Date(report.created * 1000).toLocaleString()}
+                        <span className="font-mono">{report.name}</span> · {new Date(report.created * 1000).toLocaleString(locale())}
                      </div>
                      {report.description && <div className="text-sm text-warn font-bold">{report.description}</div>}
                      <div className="flex items-start gap-2 text-sm">
                         <AlertCircle className="w-4 h-4 text-danger mt-0.5 flex-shrink-0" />
                         <div>
-                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Root cause</div>
-                           <div className="font-mono text-danger break-all">{report.root_cause || "Not found in the report"}</div>
+                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">{t("Root cause")}</div>
+                           <div className="font-mono text-danger break-all">{report.root_cause || t("Not found in the report")}</div>
                         </div>
                      </div>
                      {report.suspects.length > 0 && (
                         <div>
-                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">Suspected mods</div>
+                           <div className="text-[11px] font-bold text-muted uppercase tracking-widest">{t("Suspected mods")}</div>
                            <ul className="mt-1 flex flex-wrap gap-1.5">
                               {report.suspects.map(s => (
                                  <li key={s} className="font-mono text-xs text-danger bg-danger/10 border border-danger/20 rounded px-1.5 py-0.5">{s}</li>
@@ -359,7 +360,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
                      <RollbackSuggestions instanceId={instanceId} info={data.rollback} onDone={load} showAlert={showAlert} showConfirm={showConfirm} showToast={showToast} />
                   )}
 
-                  <pre aria-label="Crash report text" className="text-[11px] font-mono bg-sunken border border-line-soft rounded-lg p-4 overflow-auto whitespace-pre-wrap break-all">
+                  <pre aria-label={t("Crash report text")} className="text-[11px] font-mono bg-sunken border border-line-soft rounded-lg p-4 overflow-auto whitespace-pre-wrap break-all">
                      {report.text.split("\n").map((line, i) => (
                         <div key={i} className={lineClass(line)}>{line || " "}</div>
                      ))}
@@ -369,7 +370,7 @@ export function CrashReportPanel({ instanceId, onBack, showAlert, showConfirm, s
 
             {data?.log_tail && (
                <div>
-                  <h4 className="text-xs font-bold text-muted uppercase tracking-widest mb-2">Last log lines</h4>
+                  <h4 className="text-xs font-bold text-muted uppercase tracking-widest mb-2">{t("Last log lines")}</h4>
                   <pre className="text-[11px] font-mono bg-sunken border border-line-soft rounded-lg p-4 overflow-auto whitespace-pre-wrap break-all">
                      {data.log_tail.split("\n").map((line, i) => (
                         <div key={i} className={lineClass(line)}>{line || " "}</div>

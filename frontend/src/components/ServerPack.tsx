@@ -3,6 +3,8 @@ import { AlertCircle, Info, RefreshCw } from "lucide-react";
 import { request } from "../lib/request";
 import { formatBytes } from "../lib/utils";
 import { asSource, type PackSource } from "./useServerPack";
+import { t } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 /** For the modpack picker, before the server is created. */
 export function ServerPackNotice({ pack }: { pack: PackSource | "loading" | null }) {
@@ -10,7 +12,7 @@ export function ServerPackNotice({ pack }: { pack: PackSource | "loading" | null
    if (pack === "loading") {
       return (
          <p role="status" className="flex items-center gap-1.5 text-[11px] text-faint">
-            <RefreshCw className="w-3 h-3 flex-shrink-0 animate-spin" /> Looking for a server pack...
+            <RefreshCw className="w-3 h-3 flex-shrink-0 animate-spin" /> {t("Looking for a server pack...")}
          </p>
       );
    }
@@ -18,14 +20,14 @@ export function ServerPackNotice({ pack }: { pack: PackSource | "loading" | null
       return (
          <p role="status" className="flex items-start gap-1.5 text-[11px] text-muted">
             <Info className="w-3 h-3 mt-0.5 flex-shrink-0" />
-            <span>Isopod will install this pack's server pack, the version its author made for servers{pack.size ? ` (${formatBytes(pack.size)})` : ""}.</span>
+            <span>{pack.size ? t("Isopod will install this pack's server pack, the version its author made for servers ({size}).", { size: formatBytes(pack.size) }) : t("Isopod will install this pack's server pack, the version its author made for servers.")}</span>
          </p>
       );
    }
    return (
       <p role="status" className="flex items-start gap-1.5 text-[11px] text-warn">
          <AlertCircle className="w-3 h-3 mt-0.5 flex-shrink-0" />
-         <span>{pack.reason} Isopod will use the client pack and filter out known client-only mods.</span>
+         <span>{fromBackend(pack.reason)} {t("Isopod will use the client pack and filter out known client-only mods.")}</span>
       </p>
    );
 }
@@ -48,8 +50,8 @@ export function InstalledPackSource({ instanceId, refresh }: { instanceId: strin
          <Info className="w-3.5 h-3.5 mt-px flex-shrink-0" />
          <span>
             {pack.source === "server"
-               ? "The modpack is installed from its server pack."
-               : `The modpack is installed from the client pack, without known client-only mods.${pack.reason ? ` ${pack.reason}` : ""}`}
+               ? t("The modpack is installed from its server pack.")
+               : `${t("The modpack is installed from the client pack, without known client-only mods.")} ${fromBackend(pack.reason)}`.trim()}
          </span>
       </p>
    );

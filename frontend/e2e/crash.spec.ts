@@ -290,7 +290,7 @@ test.describe("Crash detection", () => {
     })
     await page.goto("/")
     await page.getByRole("main").getByText("Alpha Server").click()
-    await expect(page.getByRole("region", { name: "Crash" })).toContainText("was restarted automatically")
+    await expect(page.getByRole("region", { name: "Crash" })).toContainText("It was restarted automatically.")
     await expect(page.getByRole("main").getByText(/Crashed|Crash loop/)).toHaveCount(0)
   })
 })

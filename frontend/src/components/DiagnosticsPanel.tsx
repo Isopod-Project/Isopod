@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import { request, send } from "../lib/request";
 import { formatBytes, lastRan } from "../lib/utils";
+import { t, tn } from "../lib/i18n";
+import { fromBackend } from "../lib/backendTexts";
 
 // Why a server or Isopod itself stopped, without a terminal (#212)
 
@@ -26,13 +28,15 @@ type Report = {
    servers: ServerFacts[];
 };
 
-const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+const daysOf = (n: number) => tn(n, "{n} day", "{n} days");
+const hoursOf = (n: number) => tn(n, "{n} hour", "{n} hours");
+const minutesOf = (n: number) => tn(n, "{n} minute", "{n} minutes");
 
 function duration(seconds: number) {
    const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
-   if (days) return `${count(days, "day")}, ${count(hours % 24, "hour")}`;
-   if (hours) return `${count(hours, "hour")}, ${count(minutes % 60, "minute")}`;
-   return minutes ? count(minutes, "minute") : "less than a minute";
+   if (days) return `${daysOf(days)}, ${hoursOf(hours % 24)}`;
+   if (hours) return `${hoursOf(hours)}, ${minutesOf(minutes % 60)}`;
+   return minutes ? minutesOf(minutes) : t("less than a minute");
 }
 
 /** Names and values below each other. Leaves out what isn't known. */
@@ -58,15 +62,15 @@ function ServerCard({ server }: { server: ServerFacts }) {
       <li className={card}>
          <div>
             <h5 className="text-sm font-bold text-strong [overflow-wrap:anywhere]">{server.name}</h5>
-            <p className="text-sm text-soft">{server.reason}</p>
+            <p className="text-sm text-soft">{fromBackend(server.reason)}</p>
          </div>
          <Facts items={[
-            ["Container", server.state],
-            ["Exit code", server.exit_code],
-            ["Ran out of memory", server.oom_killed ? "Yes" : server.exit_code !== null && server.exit_code !== undefined ? "No" : null],
-            ["Restarted by Docker", typeof server.restarts === "number" ? count(server.restarts, "time") : null],
-            ["Last started", server.started ? lastRan(server.started) : null],
-            ["Stopped", running ? null : server.finished ? lastRan(server.finished) : server.last_active ? lastRan(server.last_active) : null],
+            [t("Container"), server.state],
+            [t("Exit code"), server.exit_code],
+            [t("Ran out of memory"), server.oom_killed ? t("Yes") : server.exit_code !== null && server.exit_code !== undefined ? t("No") : null],
+            [t("Restarted by Docker"), typeof server.restarts === "number" ? tn(server.restarts, "{n} time", "{n} times") : null],
+            [t("Last started"), server.started ? lastRan(server.started) : null],
+            [t("Stopped"), running ? null : server.finished ? lastRan(server.finished) : server.last_active ? lastRan(server.last_active) : null],
          ]} />
       </li>
    );
@@ -106,11 +110,11 @@ export function DiagnosticsPanel() {
       <div className="space-y-6 animate-in slide-in-from-bottom-2 duration-300">
          <div className="flex items-start justify-between gap-4">
             <div>
-               <h3 className="text-lg font-bold mb-1">Diagnostics</h3>
-               <p className="text-sm text-faint">Why a server stopped, and what to add to a bug report.</p>
+               <h3 className="text-lg font-bold mb-1">{t("Diagnostics")}</h3>
+               <p className="text-sm text-faint">{t("Why a server stopped, and what to add to a bug report.")}</p>
             </div>
             <button type="button" className={button} disabled={busy !== null} onClick={load}>
-               <RefreshCw className={`w-4 h-4 ${busy === "load" ? "animate-spin" : ""}`} /> Refresh
+               <RefreshCw className={`w-4 h-4 ${busy === "load" ? "animate-spin" : ""}`} /> {t("Refresh")}
             </button>
          </div>
 
@@ -119,49 +123,48 @@ export function DiagnosticsPanel() {
          <div className={card}>
             <button type="button" className={button} disabled={busy !== null} onClick={download}>
                {busy === "download" ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-               {busy === "download" ? "Collecting logs…" : "Download diagnostics"}
+               {busy === "download" ? t("Collecting logs…") : t("Download diagnostics")}
             </button>
             <p className="text-xs text-faint">
-               A zip with the logs of Isopod, Docker and each server, their newest crash reports, and what's on this page.
-               Passwords, API keys and public IP addresses are taken out. Player names and chat stay in, so look through it before you post it.
+               {t("A zip with the logs of Isopod, Docker and each server, their newest crash reports, and what's on this page. Passwords, API keys and public IP addresses are taken out. Player names and chat stay in, so look through it before you post it.")}
             </p>
          </div>
 
-         {!report ? busy === "load" && <p className="text-sm text-faint">Checking Docker and your servers…</p> : (
+         {!report ? busy === "load" && <p className="text-sm text-faint">{t("Checking Docker and your servers…")}</p> : (
             <>
                <section aria-labelledby="diagnostics-servers" className="space-y-3">
-                  <h4 id="diagnostics-servers" className="text-sm font-bold text-strong">Servers</h4>
-                  {report.servers.length === 0 && <p className="text-sm text-faint">There are no servers yet.</p>}
+                  <h4 id="diagnostics-servers" className="text-sm font-bold text-strong">{t("Servers")}</h4>
+                  {report.servers.length === 0 && <p className="text-sm text-faint">{t("There are no servers yet.")}</p>}
                   <ul className="space-y-3">
                      {report.servers.map(server => <ServerCard key={server.id} server={server} />)}
                   </ul>
                </section>
-               <section aria-label="Isopod" className={card}>
-                  <h4 className="text-sm font-bold text-strong">Isopod</h4>
+               <section aria-label={t("Isopod")} className={card}>
+                  <h4 className="text-sm font-bold text-strong">{t("Isopod")}</h4>
                   <Facts items={[
-                     ["Version", report.isopod.version],
-                     ["Running for", duration(report.isopod.uptime)],
-                     ["Restarts", `${report.isopod.restarts} since its container was made`],
+                     [t("Version"), report.isopod.version],
+                     [t("Running for"), duration(report.isopod.uptime)],
+                     [t("Restarts"), t("{restarts} since its container was made", { restarts: report.isopod.restarts })],
                   ]} />
                </section>
-               <section aria-label="Docker" className={card}>
-                  <h4 className="text-sm font-bold text-strong">Docker</h4>
+               <section aria-label={t("Docker")} className={card}>
+                  <h4 className="text-sm font-bold text-strong">{t("Docker")}</h4>
                   <Facts items={[
-                     ["Status", report.docker.running ? <span className="text-ok">Running</span> : <span className="text-danger">{report.docker.error}</span>],
-                     ["Where", report.docker.inside_isopod ? "Inside Isopod's container" : "On this computer"],
-                     ["Version", report.docker.version],
-                     ["Storage driver", report.docker.storage_driver],
-                     ["Cgroup version", report.docker.cgroup_version],
+                     [t("Status"), report.docker.running ? <span className="text-ok">{t("Running")}</span> : <span className="text-danger">{report.docker.error}</span>],
+                     [t("Where"), report.docker.inside_isopod ? t("Inside Isopod's container") : t("On this computer")],
+                     [t("Version"), report.docker.version],
+                     [t("Storage driver"), report.docker.storage_driver],
+                     [t("Cgroup version"), report.docker.cgroup_version],
                   ]} />
                </section>
-               <section aria-label="Computer" className={card}>
-                  <h4 className="text-sm font-bold text-strong">Computer</h4>
+               <section aria-label={t("Computer")} className={card}>
+                  <h4 className="text-sm font-bold text-strong">{t("Computer")}</h4>
                   <Facts items={[
-                     ["System", report.host.os],
-                     ["Kernel", `${report.host.kernel} (${report.host.architecture})`],
-                     ["CPU", report.host.cpus ? count(report.host.cpus, "core") : null],
-                     ["RAM", report.host.memory ? formatBytes(report.host.memory) : null],
-                     ["Free space", report.host.disk ? `${formatBytes(report.host.disk.free)} of ${formatBytes(report.host.disk.total)}` : null],
+                     [t("System"), report.host.os],
+                     [t("Kernel"), `${report.host.kernel} (${report.host.architecture})`],
+                     [t("CPU"), report.host.cpus ? tn(report.host.cpus, "{n} core", "{n} cores") : null],
+                     [t("RAM"), report.host.memory ? formatBytes(report.host.memory) : null],
+                     [t("Free space"), report.host.disk ? t("{free} of {total}", { free: formatBytes(report.host.disk.free), total: formatBytes(report.host.disk.total) }) : null],
                   ]} />
                </section>
             </>

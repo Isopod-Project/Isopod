@@ -58,12 +58,6 @@ test("General switches and the backup folder are saved", async ({ page }) => {
   expect(await save(page)).toMatchObject({ autoRefresh: true, showSnapshots: true, backupsPath: "/mnt/backups" })
 })
 
-test("the chosen language is saved", async ({ page }) => {
-  await tab(page, "Language").click()
-  await page.getByRole("button", { name: "German" }).click()
-  expect(await save(page)).toMatchObject({ language: "German" })
-})
-
 test("a saved theme sticks after closing", async ({ page }) => {
   await tab(page, "Appearance").click()
   await page.getByRole("button", { name: /Light Mode/ }).click()

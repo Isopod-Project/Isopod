@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { Bold, Eraser, Gamepad2, Italic, Palette, Shuffle, Signal, Strikethrough, Underline } from "lucide-react";
 import { colourCode, COLOURS, FORMATS, motdText, motdValue, parseMotd, PLAIN_COLOUR, restyle, type Change, type Char, type Format } from "../lib/motd";
 import { useMedia } from "../lib/media";
+import { msg, t, type Msg } from "../lib/i18n";
 
 /** What the preview shows around the message, and what can be done with the icon. */
 export interface MotdContext {
@@ -17,12 +18,12 @@ export interface MotdContext {
    onRemoveIcon?: () => void;
 }
 
-const FORMAT_BUTTONS: { format: Format; label: string; icon: typeof Bold }[] = [
-   { format: "bold", label: "Bold", icon: Bold },
-   { format: "italic", label: "Italic", icon: Italic },
-   { format: "underline", label: "Underline", icon: Underline },
-   { format: "strikethrough", label: "Strikethrough", icon: Strikethrough },
-   { format: "obfuscated", label: "Obfuscated (changing characters)", icon: Shuffle },
+const FORMAT_BUTTONS: { format: Format; label: Msg; icon: typeof Bold }[] = [
+   { format: "bold", label: msg("Bold"), icon: Bold },
+   { format: "italic", label: msg("Italic"), icon: Italic },
+   { format: "underline", label: msg("Underline"), icon: Underline },
+   { format: "strikethrough", label: msg("Strikethrough"), icon: Strikethrough },
+   { format: "obfuscated", label: msg("Obfuscated (changing characters)"), icon: Shuffle },
 ];
 const SCRAMBLED = "ABCDEFGHJKLMNOPQRSTUVWXYZabcdeghjmnopqrsuvwxyz0123456789#$%&?";
 const button = "flex items-center justify-center w-8 h-8 pointer-coarse:w-10 pointer-coarse:h-10 rounded border border-line bg-control hover:bg-hover-strong text-soft transition-colors";
@@ -47,9 +48,9 @@ function ListPreview({ text, context }: { text: string; context: MotdContext }) 
    }, [scrambles, still]);
    return (
       // Scrolls on a narrow screen: a message as narrow as that would wrap where the game doesn't, and hide its second line
-      <figure aria-label="Preview of the server list" tabIndex={0} className="flex gap-3 p-2 bg-game rounded border border-line font-mono text-sm leading-5 overflow-x-auto">
+      <figure aria-label={t("Preview of the server list")} tabIndex={0} className="flex gap-3 p-2 bg-game rounded border border-line font-mono text-sm leading-5 overflow-x-auto">
          {context.iconUrl
-            ? <img src={context.iconUrl} alt="Server icon" className="w-16 h-16 shrink-0 object-contain [image-rendering:pixelated]" />
+            ? <img src={context.iconUrl} alt={t("Server icon")} className="w-16 h-16 shrink-0 object-contain [image-rendering:pixelated]" />
             : <span className="w-16 h-16 shrink-0 flex items-center justify-center text-game-text"><Gamepad2 className="w-10 h-10" /></span>}
          <div className="min-w-[45ch] flex-1">
             <div className="flex justify-between gap-3 text-game-text">
@@ -112,24 +113,24 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
 
    return (
       <div className="space-y-3">
-         <div role="toolbar" aria-label="Text formatting" className="flex flex-wrap items-center gap-1.5">
+         <div role="toolbar" aria-label={t("Text formatting")} className="flex flex-wrap items-center gap-1.5">
             {COLOURS.map(({ code, name, hex }) => (
-               <button key={code} type="button" title={name} aria-label={name} onClick={() => apply({ colour: code })}
+               <button key={code} type="button" title={t(name)} aria-label={t(name)} onClick={() => apply({ colour: code })}
                   className="w-6 h-6 pointer-coarse:w-10 pointer-coarse:h-10 rounded border border-line-strong hover:scale-110 transition-transform" style={{ backgroundColor: hex }} />
             ))}
             {context.hex && (
                <span className="flex items-center gap-1">
-                  <input type="color" aria-label="Pick a custom color" title="Pick a custom color" value={picked} onChange={(e) => setPicked(e.target.value.toUpperCase())}
+                  <input type="color" aria-label={t("Pick a custom color")} title={t("Pick a custom color")} value={picked} onChange={(e) => setPicked(e.target.value.toUpperCase())}
                      className="w-8 h-8 pointer-coarse:w-10 pointer-coarse:h-10 rounded border border-line bg-control cursor-pointer" />
-                  <button type="button" title={`Use custom color ${picked}`} aria-label={`Use custom color ${picked}`} onClick={() => apply({ colour: picked })} className={button}>
+                  <button type="button" title={t("Use custom color {picked}", { picked })} aria-label={t("Use custom color {picked}", { picked })} onClick={() => apply({ colour: picked })} className={button}>
                      <Palette className="w-4 h-4" />
                   </button>
                </span>
             )}
             {FORMAT_BUTTONS.map(({ format, label, icon: Icon }) => (
-               <button key={format} type="button" title={label} aria-label={label} onClick={() => apply({ format })} className={button}><Icon className="w-4 h-4" /></button>
+               <button key={format} type="button" title={t(label)} aria-label={t(label)} onClick={() => apply({ format })} className={button}><Icon className="w-4 h-4" /></button>
             ))}
-            <button type="button" title="Clear formatting" aria-label="Clear formatting" onClick={() => apply("clear")} className={button}><Eraser className="w-4 h-4" /></button>
+            <button type="button" title={t("Clear formatting")} aria-label={t("Clear formatting")} onClick={() => apply("clear")} className={button}><Eraser className="w-4 h-4" /></button>
          </div>
          <textarea
             id={id}
@@ -144,20 +145,20 @@ export function MotdEditor({ id, value, placeholder, error, context, onChange, c
             aria-describedby={error ? `${id}-error` : `${id}-hint`}
             className={`${className} font-mono resize-none phone:min-h-28`}
          />
-         <p id={`${id}-hint`} className="text-[11px] text-faint pl-1">Select text, then pick a color or style. Minecraft shows two lines, and wraps a line that's too long.</p>
+         <p id={`${id}-hint`} className="text-[11px] text-faint pl-1">{t("Select text, then pick a color or style. Minecraft shows two lines, and wraps a line that's too long.")}</p>
          {hexInText && !context.hex && (
-            <p role="status" className="text-[11px] text-warn pl-1">This server doesn't know custom colors. Only Paper, Purpur, Spigot and Folia from 1.16 on do. Players see the colors in the preview.</p>
+            <p role="status" className="text-[11px] text-warn pl-1">{t("This server doesn't know custom colors. Only Paper, Purpur, Spigot and Folia from 1.16 on do. Players see the colors in the preview.")}</p>
          )}
          <div className="flex phone:flex-col items-start gap-3">
             <div className="w-full max-w-lg min-w-0"><ListPreview text={text || context.defaultText || ""} context={context} /></div>
             {context.onChangeIcon && (
                <div className="flex flex-col phone:flex-row gap-1.5 shrink-0">
-                  <button type="button" onClick={context.onChangeIcon} className="px-3 py-1.5 rounded border border-line bg-control hover:bg-hover-strong text-soft text-xs font-medium transition-colors">Change Icon</button>
-                  {context.onRemoveIcon && <button type="button" onClick={context.onRemoveIcon} className="px-3 py-1.5 rounded border border-line bg-control hover:bg-hover-strong text-soft text-xs font-medium transition-colors">Remove Icon</button>}
+                  <button type="button" onClick={context.onChangeIcon} className="px-3 py-1.5 rounded border border-line bg-control hover:bg-hover-strong text-soft text-xs font-medium transition-colors">{t("Change Icon")}</button>
+                  {context.onRemoveIcon && <button type="button" onClick={context.onRemoveIcon} className="px-3 py-1.5 rounded border border-line bg-control hover:bg-hover-strong text-soft text-xs font-medium transition-colors">{t("Remove Icon")}</button>}
                </div>
             )}
          </div>
-         {context.onChangeIcon && <p className="text-[11px] text-faint pl-1">The icon is saved right away. Players see a new icon after the server's next start.</p>}
+         {context.onChangeIcon && <p className="text-[11px] text-faint pl-1">{t("The icon is saved right away. Players see a new icon after the server's next start.")}</p>}
       </div>
    );
 }

@@ -608,6 +608,7 @@ A server's name is in its metadata under `name`, as it was typed (#332). Get it 
 | Command | What it does |
 |---|---|
 | `python scripts/test_backend.py --docker` | The whole backend suite in the production image, several files at once |
+| `npm test` in `frontend/` | The small frontend tests, including the translations |
 | `npm run test:e2e` in `frontend/` | The whole browser suite against a production build |
 | `E2E_BUILD=development npm run test:e2e` | The same against a development build, where React's warnings fail a test |
 | `python scripts/walkthrough.py up` | A throwaway Isopod with a running Java and Bedrock server |
@@ -665,6 +666,27 @@ The Docker runtime, release-bundle dependency target, and CI use Python 3.15. Be
 - `showToast(message)` for what worked, such as a save. It never needs a click. Don't use a dialog for that.
 - `showAlert(message, title, kind)` for a failure (`"error"`, the default), something that only partly worked (`"warning"`), or a note (`"info"`). A second alert replaces the first.
 - `showConfirm(message, title, { confirmLabel, destructive })`: always name the action on the button. `destructive` is for what loses something: the button is red, and **Cancel** has the focus.
+
+## Languages
+
+Every text on the dashboard goes through `frontend/src/lib/i18n.ts` (#189). The English text in the code is also the key of its translation, and a text without a translation shows in English. The translations are in `frontend/src/locales`, one file per language, and only the chosen one is loaded.
+
+| In the code | For |
+|---|---|
+| `t("Save")`, `t("Delete {name}?", { name })` | A text |
+| `tn(count, "{n} backup", "{n} backups")` | A text with a number. The second text is the key. |
+| `rich("Open <0>Settings</0>", [<b />])` | A text with elements in it. `<0/>` is a whole element. |
+| `msg("Offline")` | A text that's defined before it's shown, such as in a list at the top of a file. Show it with `t()`; TypeScript complains if you forget. |
+
+- **Write whole sentences.** Other languages order words differently, so never build a sentence from pieces, and don't put a word such as "server" into a placeholder.
+- **The text has to be in the code as it is**, not in a variable, or the tools can't find it.
+- **Dates and numbers:** pass `locale()` to `toLocaleString()` and the like.
+- **Compare values, not shown texts.** `status === t("Offline")` breaks with the next language.
+- **Texts from the backend** are in English. Those that are part of the dashboard, such as statuses and the reasons for snapshots, are listed in `frontend/src/lib/backendTexts.ts` and shown with `fromBackend()`. Error messages stay in English.
+
+`npm run i18n` in `frontend/` lists the texts without a translation and the translations nothing uses any more. After changing an English text, change its key in each language file too. `npm test` fails for unused translations, for texts that don't go through `t()`, and for translations that lose a placeholder. It doesn't fail for missing ones.
+
+To add a language, make `frontend/src/locales/<code>.json` and add it to `LANGUAGES` and `FILES` in `i18n.ts`. For numbers, give the forms that the language has (`one`, `few`, `many`, `other`).
 
 ## Narrow windows and phones
 

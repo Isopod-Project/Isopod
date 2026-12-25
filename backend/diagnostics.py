@@ -194,9 +194,9 @@ def explain(state: Optional[dict], crash: Optional[dict], ran_before: bool, manu
         often = "times in a row" if crash.get("failed_starts") else "times within 2 minutes"
         return f"It {cause}. That happened {crash.get('count') or 'several'} {often}, so Isopod stopped restarting it."
     if kind == "restarting":
-        return f"It {cause}, and is being started again."
+        return f"It {cause}. It's being started again."
     if kind == "recovered":
-        return f"Running. Before that it {cause}, and was started again."
+        return f"It {cause}. It was started again, and is running now."
     if kind == "isopod":
         return "It stopped because Isopod restarted, and its Restart automatically setting didn't start it again."
     if kind == "crashed":
