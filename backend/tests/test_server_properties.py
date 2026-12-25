@@ -37,24 +37,24 @@ class ParseTests(unittest.TestCase):
         content = "max-players=8\nview-distance=12\ndifficulty=HARD\npvp=true\n"
         env = {"MAX_PLAYERS": "20", "DIFFICULTY": "hard", "PVP": "true"}
         # VIEW_DISTANCE isn't set, so the image leaves the file's value alone
-        self.assertEqual(server_properties.env_updates(content, env, False), {"MAX_PLAYERS": "8"})
+        self.assertEqual(server_properties.env_updates(content, env, "VANILLA"), {"MAX_PLAYERS": "8"})
 
     def test_a_second_motd_line_and_capitals_are_kept(self):
-        self.assertEqual(server_properties.env_updates("motd=\\u00a7aOne\\ntwo\n", {"MOTD": "One"}, False), {"MOTD": "\u00a7aOne\\ntwo"})
-        self.assertEqual(server_properties.env_updates("motd=one\\ntwo\n", {"MOTD": "one\\ntwo"}, False), {})
-        self.assertEqual(server_properties.env_updates("motd=HELLO\n", {"MOTD": "hello"}, False), {"MOTD": "HELLO"})
+        self.assertEqual(server_properties.env_updates("motd=\\u00a7aOne\\ntwo\n", {"MOTD": "One"}, "VANILLA"), {"MOTD": "\u00a7aOne\\ntwo"})
+        self.assertEqual(server_properties.env_updates("motd=one\\ntwo\n", {"MOTD": "one\\ntwo"}, "VANILLA"), {})
+        self.assertEqual(server_properties.env_updates("motd=HELLO\n", {"MOTD": "hello"}, "VANILLA"), {"MOTD": "HELLO"})
 
     def test_bedrock_uses_its_own_names(self):
         content = "server-name=Cave\ngamemode=creative\n"
         env = {"SERVER_NAME": "Old", "GAMEMODE": "survival", "MODE": "survival"}
-        self.assertEqual(server_properties.env_updates(content, env, True),
+        self.assertEqual(server_properties.env_updates(content, env, "BEDROCK"),
                          {"SERVER_NAME": "Cave", "GAMEMODE": "creative"})
 
 
 class ValidateTests(unittest.TestCase):
     def test_normalises_and_drops_blanks(self):
         self.assertEqual(
-            server_properties.validate({"MAX_PLAYERS": " 12 ", "PVP": "FALSE", "DIFFICULTY": "Hard", "MOTD": ""}, False),
+            server_properties.validate({"MAX_PLAYERS": " 12 ", "PVP": "FALSE", "DIFFICULTY": "Hard", "MOTD": ""}, "VANILLA"),
             {"MAX_PLAYERS": "12", "PVP": "false", "DIFFICULTY": "hard"})
 
     def test_rejects_bad_values(self):
@@ -62,17 +62,17 @@ class ValidateTests(unittest.TestCase):
                        {"MODE": "hardcore"}, {"MOTD": "a\nb"}, {"JVM_OPTS": "-Xmx99G"},
                        {"GAMEMODE": "creative"}):
             with self.subTest(values=values), self.assertRaises(ValueError):
-                server_properties.validate(values, False)
+                server_properties.validate(values, "VANILLA")
 
     def test_bedrock_fields(self):
-        self.assertEqual(server_properties.validate({"TICK_DISTANCE": "6"}, True), {"TICK_DISTANCE": "6"})
+        self.assertEqual(server_properties.validate({"TICK_DISTANCE": "6"}, "BEDROCK"), {"TICK_DISTANCE": "6"})
         with self.assertRaises(ValueError):
-            server_properties.validate({"MODE": "creative"}, True)
+            server_properties.validate({"MODE": "creative"}, "BEDROCK")
 
     def test_fields_send_the_limits_that_are_checked(self):
-        for bedrock_server in (False, True):
-            for field in server_properties.fields(bedrock_server):
-                with self.subTest(env=field["env"], bedrock=bedrock_server):
+        for server_type in ("VANILLA", "BEDROCK", "PUMPKIN"):
+            for field in server_properties.fields(server_type):
+                with self.subTest(env=field["env"], server_type=server_type):
                     if field["type"] == "number":
                         self.assertIsNotNone(field["min"])
                         self.assertIsNotNone(field["max"])

@@ -261,6 +261,16 @@ The live cases depend on external providers and run separately from normal test 
   - `GET /api/mods/search/modrinth?class_type=plugin&loader=MOHIST` searches plugins for one.
 - `frontend/src/components/Hybrids.tsx` has the warning, the switch between the two lists, and the list of plugins. `frontend/src/lib/hybrids.ts` has to match `HYBRIDS`.
 
+## 🎃 Pumpkin
+`backend/pumpkin.py` has the servers that run [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) (`TYPE=PUMPKIN`), in its own image instead of itzg's. `frontend/src/lib/pumpkin.ts` and `components/Pumpkin.tsx` mirror it in the dashboard.
+
+- **Versions**: `server_hardening.PUMPKIN_RELEASES` maps a Minecraft version to the Pumpkin release Isopod was tested with. The image always follows from `VERSION`. To add a release, start it and check the commands, their replies and the files again, because they change between releases. 0.2.2, for example, answers `datapack enable` differently. `GET /api/meta/loaders/pumpkin` lists the table.
+- **Settings**: Pumpkin reads `pumpkin.toml` and no environment variables. The Compose file keeps the settings under itzg's names, and `write_config` puts them in the file before every start, one line each, so comments and other settings stay. `FIXED` has what Isopod sets whatever the file says: the log's format, no Bedrock port, no telemetry, no update check. If the file is written in a way that can't be changed line by line, Start says so.
+- **Commands**: there's no RCON. `run_command` writes to the server's input through `/proc/1/fd/0` in the container and reads the reply from the log. Lines that begin with a time are the server's own; replies don't. `players.rcon`, `backups._rcon`, `datapacks._run` and the console endpoint use it.
+- **Who is online**: from the answer to a status request, made in the container. `list` would write to the log every few seconds.
+- **Access files**: `ops.json`, `whitelist.json` and the ban lists are in `data/data` (`pumpkin.access_dir`). One entry with an empty `uuid` makes Pumpkin ignore the whole file, so each one gets an ID first.
+- **Datapacks**: Pumpkin ignores zipped packs, so `datapacks.World.add` unpacks them (`added_name`, `_unpacked`). That happens in a folder next to `data`, which the server can't reach, and the finished folder is then moved in.
+
 ## 💬 MOTD
 
 `frontend/src/lib/motd.ts` reads and writes Minecraft's formatting codes, and `components/MotdEditor.tsx` has the buttons and the preview.

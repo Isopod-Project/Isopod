@@ -113,6 +113,13 @@ class PluginFolder:
     def rename(self, name: str, to: str) -> None:
         os.replace(self._entry(name), self._entry(to), src_dir_fd=self.at, dst_dir_fd=self.at)
 
+    def move_in(self, source: str, name: str) -> None:
+        """Move something on the same disk, also a folder, in here."""
+        os.rename(source, self._entry(name), dst_dir_fd=self.at)
+
+    def move_out(self, name: str, target: str) -> None:
+        os.rename(self._entry(name), target, src_dir_fd=self.at)
+
     def remove(self, name: str) -> None:
         os.remove(self._entry(name), dir_fd=self.at)
 

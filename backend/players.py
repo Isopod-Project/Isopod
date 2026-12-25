@@ -1,7 +1,8 @@
 """Online players and per-player moderation commands, sent through the server's RCON.
 
 The player list comes from the vanilla `list` command, which every Java server type supports.
-Bedrock has no RCON, so its list is rebuilt from the server log instead (see bedrock.py).
+Bedrock has no RCON, so its list is rebuilt from the server log instead (see bedrock.py). Pumpkin has
+none either: commands go through its console, and the list comes from its status answer (see pumpkin.py).
 Either result is cached briefly so the dashboard, side panel and edit view can all poll
 without each one opening a new RCON session.
 """
@@ -17,6 +18,7 @@ from . import instance_compose
 from . import safe_files
 
 from . import bedrock
+from . import pumpkin
 
 # How long a `list` result is reused before RCON is asked again.
 CACHE_SECONDS = 3
@@ -37,7 +39,8 @@ FORMATTING = re.compile(r"§.|\x1b\[[0-9;]*[A-Za-z]")
 LIST_HEADER = re.compile(r"There are (\d+)\s*(?:of a max(?: of)?|/)\s*(\d+) players online:?", re.IGNORECASE)
 
 # RCON reports a command that did nothing with a normal exit code; these mark that case.
-FAILURE_PREFIXES = ("No player was found", "Unknown or incomplete command", "Incorrect argument", "Nothing changed", "That player does not exist")
+FAILURE_PREFIXES = ("No player was found", "Unknown or incomplete command", "Incorrect argument", "Nothing changed", "That player does not exist",
+                    "No entity was found")
 
 ACTIONS = ("kick", "ban", "pardon", "op", "deop", "whitelist_add", "whitelist_remove", "message", "teleport")
 
@@ -74,6 +77,8 @@ def parse_list(output: str) -> Optional[dict]:
 
 def rcon(path: str, command: str, timeout: int = 5) -> Tuple[bool, str]:
     """Run one command through the instance's rcon-cli. Returns (succeeded, output)."""
+    if pumpkin.runs_in(path):
+        return _pumpkin_command(path, command)
     try:
         result = subprocess.run(
             instance_compose.command(path, "exec", "-T", "mc", "rcon-cli", command),
@@ -88,6 +93,18 @@ def rcon(path: str, command: str, timeout: int = 5) -> Tuple[bool, str]:
     return result.returncode == 0 and not output.startswith(FAILURE_PREFIXES), output
 
 
+def _pumpkin_command(path: str, command: str) -> Tuple[bool, str]:
+    try:
+        ok, output = pumpkin.run_command(path, command)
+    except TimeoutError as e:
+        return False, str(e)
+    output = FORMATTING.sub("", output).strip()
+    if ok and not output and not command.startswith("tell "):
+        # It answers every other one. A private message is only written to the log.
+        return False, pumpkin.NOT_ANSWERED
+    return ok and not output.startswith(FAILURE_PREFIXES), output
+
+
 def online_players(instance_id: str, path: str, is_bedrock: bool = False) -> dict:
     """Current player list. `available` is false when RCON (or, on Bedrock, the log) couldn't be reached."""
     now = time.time()
@@ -98,6 +115,8 @@ def online_players(instance_id: str, path: str, is_bedrock: bool = False) -> dic
 
     if is_bedrock:
         parsed = bedrock.online_players(path)
+    elif pumpkin.runs_in(path):
+        parsed = pumpkin.online_players(path)
     else:
         ok, output = rcon(path, "list")
         parsed = parse_list(output) if ok else None

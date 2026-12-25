@@ -276,7 +276,7 @@ class CommandTimeoutClassificationTests(unittest.TestCase):
         self.assertIn("in time", detail)
 
     def test_bedrock_run_command_subprocess_timeout_is_classified_as_failure(self):
-        with mock.patch("backend.bedrock._log_lines_after", return_value=[]), \
+        with mock.patch("backend.bedrock.log_lines_after", return_value=[]), \
                 mock.patch("backend.bedrock.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="send-command", timeout=10)):
             ok, out = bedrock.run_command("/tmp/bedrock", 'deop "Blocky Builder"')
         self.assertFalse(ok)

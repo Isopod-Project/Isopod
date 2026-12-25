@@ -549,14 +549,14 @@ COMMAND_POLL_INTERVAL = 0.1
 UNRELATED_LINE = re.compile(r"^(Player (connected|disconnected|Spawned): |Running AutoCompaction)")
 
 
-def _log_lines_after(instance_path: str, after: Optional[str]) -> Optional[List[Tuple[str, str]]]:
+def log_lines_after(instance_path: str, after: Optional[str]) -> Optional[List[Tuple[str, str]]]:
     """(docker timestamp, text) for each log line, newer than `after` if given. None if the log can't be read."""
     args = instance_compose.command(instance_path, "logs", "--no-log-prefix", "--timestamps")
     args += ["--since", after] if after else ["--tail=1"]
     try:
         result = subprocess.run(args + ["mc"], cwd=instance_path, capture_output=True, text=True, timeout=5)
     except Exception as e:
-        print(f"Couldn't read the Bedrock server log: {e}")
+        print(f"Couldn't read the server log: {e}")
         return None
     if result.returncode != 0:
         return None
@@ -591,7 +591,7 @@ def run_command(instance_path: str, command: str) -> Tuple[bool, str]:
     Bedrock has no RCON, so send-command prints nothing; the reply only reaches the log.
     Waits until the reply stops growing, or COMMAND_REPLY_WAIT if nothing shows up.
     """
-    before = _log_lines_after(instance_path, None)
+    before = log_lines_after(instance_path, None)
     ok, output = send_command(instance_path, command)
     if not ok or before is None:
         return ok, output
@@ -603,7 +603,7 @@ def run_command(instance_path: str, command: str) -> Tuple[bool, str]:
     while True:
         time.sleep(COMMAND_POLL_INTERVAL)
         now = time.monotonic()
-        latest = _log_lines_after(instance_path, marker)
+        latest = log_lines_after(instance_path, marker)
         if latest is not None and len(latest) > len(lines):
             lines, last_change = latest, now
         if command_reply(command, [text for _, text in lines]) and now - last_change >= COMMAND_REPLY_QUIET:

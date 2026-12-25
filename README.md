@@ -46,7 +46,7 @@
   - **Mod Updates**: Check all installed mods for newer versions, read what changed, and update them in one go.
   - **Version/Loader Safety**: Warnings for mismatched mods (e.g., Forge mod on a Fabric server).
 - **Modpacks**: Create an instance from a **Modrinth** or **CurseForge** modpack (CurseForge needs a free API key, see below). CurseForge server packs are used when the author publishes one.
-- **Server Types**: Vanilla, Fabric, Forge, NeoForge, and Quilt for mods; Paper, Purpur, Spigot, and Folia for plugins; Mohist, Youer, and Ketting for both at once. Each but Spigot and Ketting has a pickable loader version or build.
+- **Server Types**: Vanilla, Fabric, Forge, NeoForge, and Quilt for mods; Paper, Purpur, Spigot, and Folia for plugins; Mohist, Youer, and Ketting for both at once; and Pumpkin, a server written in Rust (experimental). Each but Spigot, Ketting, and Pumpkin has a pickable loader version or build.
 - **Bedrock Edition**: Run a native Bedrock Dedicated Server, or switch on **Bedrock cross-play** for a Paper, Purpur, Fabric, or NeoForge server to install Geyser and Floodgate so phone, console, and Windows players can join Java worlds.
   - **Server-Only Filtering**: Results are filtered to hide client-only mods by default.
 - **Live Console & RCON**: 

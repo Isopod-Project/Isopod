@@ -29,6 +29,7 @@ from . import instance_compose
 
 from . import bedrock
 from . import disk_space
+from . import pumpkin
 from . import safe_files
 
 BACKUPS_DIR_NAME = "backups"
@@ -45,7 +46,7 @@ ARCHIVE_NAME_RE = re.compile(r"^(backup|snapshot)-\d{8}-\d{6}(-\d+)?(-start)?\.z
 SNAPSHOT_MANIFEST = "isopod-snapshot.json"
 # Folders under data/ that a mod, loader, or version change can rewrite.
 SNAPSHOT_DATA_DIRS = ["mods", "config", "plugins"]
-SNAPSHOT_FILES = ["docker-compose.yml", "data/server.properties"]
+SNAPSHOT_FILES = ["docker-compose.yml", "data/server.properties", "data/pumpkin.toml"]
 # Several changes in a row (e.g. toggling mods one by one) share the first snapshot.
 SNAPSHOT_MIN_INTERVAL = 600
 # A server that is restarted several times in a row doesn't get a backup each time.
@@ -218,6 +219,12 @@ def _with_archive_lock(work):
 def _rcon(instance_path: str, command: str, expect: str = "") -> Optional[bool]:
     """Whether the server took the command, and answered with `expect` if given. None if it didn't
     answer in time and may still carry it out."""
+    if pumpkin.runs_in(instance_path):
+        try:
+            ok, output = pumpkin.run_command(instance_path, command, until=expect, timeout=30)
+        except TimeoutError:
+            return None
+        return ok and expect in output
     try:
         result = subprocess.run(
             instance_compose.command(instance_path, "exec", "-T", "mc", "rcon-cli", command),
