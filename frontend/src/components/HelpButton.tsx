@@ -40,6 +40,9 @@ const HELP_TOPICS = {
    "java-options": "server-tuning/java-options",
    notes: "dashboard-guide/notes",
 
+   // The Versions tab of a Pumpkin server
+   pumpkin: "versions-loaders/pumpkin",
+
    // Instance editor tabs on a Bedrock server ("bedrock-" + editTab)
    "bedrock-logs": "bedrock/bedrock-console",
    "bedrock-version": "bedrock/bedrock-server",

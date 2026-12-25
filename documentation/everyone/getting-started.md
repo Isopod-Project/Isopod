@@ -368,6 +368,13 @@ A server on the **latest** Minecraft version runs the newest version its server 
   - Hybrids are behind Minecraft, so **latest** means the best supported version here, and Isopod writes that version in the server's settings. It refuses a version that has no build.
   - The **Mods** tab has a **Mods | Plugins** switch. Mods work as on any mod server. Under **Plugins**, **Download Plugins** searches Modrinth and also installs the plugins that one requires. **Add File** takes any plugin `.jar`, such as one from CurseForge. Plugins aren't updated by themselves: remove one and install it again to get its newest version. Removing a plugin keeps the folder with its settings.
   - If you change a plugin server such as Paper to a hybrid, its plugins stay and are listed under **Plugins**. If you change a hybrid to a plugin server, its plugins stay too, but its mods don't run there. Their files stay in the `mods` folder, and Isopod lists them again if you change it back on the same Minecraft version.
+- **Pumpkin (experimental)**: a new Minecraft server written in Rust instead of Java. It starts in about a second and uses little memory. **It's unfinished**: parts of the game are missing or work differently, and an update can break a world. Keep backups, and don't use it for a world you can't lose.
+  - The console, players, bans, whitelist, backups, schedules, datapacks and **Server Settings** work as on other servers. Its settings file is `pumpkin.toml`. Isopod writes its own settings there at every start and leaves the rest as it is.
+  - Pumpkin only loads datapacks that are folders, so Isopod unpacks the ones you add. A zipped one that came with an imported world has to be added again.
+  - There are no mods, plugins, modpacks, resource packs, Java options or **Sleep when empty**, and new worlds can't have another level type or go without structures.
+  - Isopod runs one tested Pumpkin per Minecraft version, now 0.3.0 for Minecraft 26.4. **Latest** gets the next one with an Isopod update.
+  - Choose it when you create the server. A server can't be changed to Pumpkin later, or from Pumpkin to something else.
+  - When more than 12 players are online, the player list shows 12 names. The number is right.
 
 ## 📦 What a Modpack Installs
 A modpack is made for players, so some of its mods only work on a client and can crash a server. Isopod installs the same pack and version your players use, without those. Players still install the whole pack on their own computers.

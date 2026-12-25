@@ -38,6 +38,7 @@ from . import exported_compose
 from . import exports
 from . import resource_usage, server_memory
 from . import players
+from . import pumpkin
 from . import modpacks
 from . import manual_downloads
 from . import notes
@@ -607,7 +608,9 @@ def read_resource_usage() -> dict:
     if not client:
         raise HTTPException(status_code=500, detail="Docker client not initialized")
     instances = list_instances()
-    allocated = {inst.id: server_memory.parse_memory(get_instance_memory_setting(inst.path)) for inst in instances}
+    # Shown as the Java heap, which Pumpkin doesn't have
+    allocated = {inst.id: None if pumpkin.runs_in(inst.path) else server_memory.parse_memory(get_instance_memory_setting(inst.path))
+                 for inst in instances}
     return resource_usage.collect(client, [inst.id for inst in instances], allocated)
 
 @app.get("/api/system/disk")
@@ -850,7 +853,8 @@ def instance_containers(instance_id: str, every_project: bool = False) -> list:
     return containers
 
 # "Done (5.123s)! For help, type "help"". Installers print a plain "Done!" long before that.
-JAVA_READY = re.compile(r"Done \([\d.,]+ ?s\)!")
+# The second one is Pumpkin's
+JAVA_READY = re.compile(r"Done \([\d.,]+ ?s\)!|INFO Server is now running\. Connect using port:")
 
 # The last run (console_stream.run_id) in which each server was seen to finish starting
 _ready_runs: Dict[str, str] = {}
@@ -1091,7 +1095,7 @@ def read_instance_status(instance_id: str) -> dict:
     }
 
 # With these the version comes from a pack or an unknown jar, or something else picks the Java
-_OWN_JAVA_TYPES = {"MODRINTH", "AUTO_CURSEFORGE", "CURSEFORGE", "FTBA", "CUSTOM", "SPIGOT", "BUKKIT"}
+_OWN_JAVA_TYPES = {"MODRINTH", "AUTO_CURSEFORGE", "CURSEFORGE", "FTBA", "CUSTOM", "SPIGOT", "BUKKIT", pumpkin.TYPE}
 # Not weekly snapshots such as 25w46a
 NUMBERED_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]")
 
@@ -1122,8 +1126,10 @@ def repair_java(config: dict, meta: dict) -> bool:
 
 
 def default_java_image(env: dict) -> str:
-    """The itzg image a Java server with this environment gets when it has none."""
+    """The image a server with this environment gets when it has none, unless it's a Bedrock server."""
     version = env.get("VERSION", "")
+    if pumpkin.is_pumpkin(env.get("TYPE")):
+        return server_hardening.pumpkin_image(version) or server_hardening.pumpkin_image("latest")
     if spigot.is_spigot(env.get("TYPE")) and spigot.java_tag(version):
         return server_hardening.java_image(spigot.java_tag(version))
     if version and version.lower() != "latest":
@@ -1238,9 +1244,9 @@ def validate_start_compose(config, path: str) -> None:
     env = service.get("environment") or {}
     if not isinstance(env, (dict, list)):
         raise HTTPException(status_code=400, detail="Invalid Compose environment.")
-    is_bedrock = bedrock.is_bedrock(env_as_dict(env).get("TYPE"))
-    if not exported_compose.allowed_image(service.get("image"), is_bedrock):
-        raise HTTPException(status_code=400, detail="The Compose image must be the supported itzg image for this server type.")
+    server_type = env_as_dict(env).get("TYPE")
+    if not exported_compose.allowed_image(service.get("image"), server_type):
+        raise HTTPException(status_code=400, detail="The Compose image must be the supported image for this server type.")
     if service.get("volumes") != ["./data:/data"] or os.path.islink(os.path.join(path, "data")):
         raise HTTPException(status_code=400, detail="The server's only volume must be ./data:/data using its own data directory.")
     # Reject directives such as build or extends that could replace the checked
@@ -1248,6 +1254,8 @@ def validate_start_compose(config, path: str) -> None:
     supported = {"image", "container_name", "ports", "environment", "volumes", "restart",
                  "dns", "stdin_open", "tty", "user", "cap_drop", "cap_add", "security_opt",
                  "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit", "logging"}
+    if pumpkin.is_pumpkin(server_type) and service.get("working_dir") == "/data":
+        supported.add("working_dir")
     if set(service) - supported:
         raise HTTPException(status_code=400, detail="The server's Compose file contains unsupported service settings.")
     # Another driver could send the log to any address, or let it grow until the disk is full
@@ -1558,8 +1566,18 @@ async def _start_instance(instance_id: str, path: str, operation: server_operati
             
         instance_compose.write_yaml(compose_path, config)
 
+    is_pumpkin_server = pumpkin.is_pumpkin(env.get("TYPE"))
+    if is_pumpkin_server:
+        problem = pumpkin.unsupported(env.get("VERSION"))
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        try:
+            pumpkin.write_config(os.path.join(path, "data"), env)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     # Bedrock servers have no Java resource packs, whatever an earlier version saved (#140)
-    m_ids_str = "" if bedrock.is_bedrock(env.get("TYPE")) else env.get("RESOURCE_PACKS_MODRINTH", "")
+    m_ids_str = "" if is_pumpkin_server or bedrock.is_bedrock(env.get("TYPE")) else env.get("RESOURCE_PACKS_MODRINTH", "")
     pack_problems: List[str] = []
     
     if m_ids_str:
@@ -1888,6 +1906,14 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
             raise HTTPException(status_code=400, detail=spigot.cannot_build(new_config.environment["VERSION"]))
         hybrid = hybrids.get(new_config.environment.get("TYPE"))
         sent = dict(new_config.environment)
+        is_pumpkin_server = pumpkin.is_pumpkin(old_env.get("TYPE"))
+        if is_pumpkin_server != pumpkin.is_pumpkin(new_config.environment.get("TYPE")):
+            raise HTTPException(status_code=400, detail="A server can't be changed to Pumpkin or from Pumpkin to something else. "
+                                "Create a new server instead.")
+        if is_pumpkin_server and new_config.environment.get("VERSION") != old_env.get("VERSION"):
+            problem = pumpkin.unsupported(new_config.environment.get("VERSION"))
+            if problem:
+                raise HTTPException(status_code=400, detail=problem)
         # Which Java it needs, and which builds there are, depend on these
         new_software = [k for k in ("TYPE", "VERSION") if (old_env.get(k) or "") != (new_config.environment.get(k) or "")]
         if hybrid:
@@ -1927,7 +1953,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         # A blank image leaves Compose unable to start or stop the server (#255)
         if new_config.image.strip() and new_config.image.strip() != service.get("image"):
             # Any other image could mount Isopod's own files (#259)
-            if not exported_compose.allowed_image(new_config.image, bedrock.is_bedrock(new_config.environment.get("TYPE"))):
+            if not exported_compose.allowed_image(new_config.image, new_config.environment.get("TYPE")):
                 raise HTTPException(status_code=400, detail="The image must be itzg/minecraft-server, or itzg/minecraft-bedrock-server for a Bedrock server.")
             service['image'] = new_config.image.strip()
         bad_names = [k for k in new_config.environment if not exported_compose.ENV_NAME_RE.fullmatch(k)]
@@ -1944,10 +1970,10 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
         is_bedrock_server = bedrock.is_bedrock(env.get("TYPE"))
         # Server Settings values the user changed. Unchanged ones may be other forms itzg
         # accepts too, like MODE=0, so they're left alone.
-        known = {f["env"] for f in server_properties.fields(is_bedrock_server)}
+        known = {f["env"] for f in server_properties.fields(env.get("TYPE"))}
         try:
             server_properties.validate(
-                {k: v for k, v in env.items() if k in known and v != old_env.get(k)}, is_bedrock_server)
+                {k: v for k, v in env.items() if k in known and v != old_env.get(k)}, env.get("TYPE"))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         if not is_bedrock_server:
@@ -1955,6 +1981,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
                 jvm_options.apply_settings(env, old_env)
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
+        if not is_bedrock_server and not is_pumpkin_server:
             if env.get("MODRINTH_ALLOWED_VERSION_TYPE") == "release,beta,alpha" or "MODRINTH_ALLOWED_VERSION_TYPE" not in env:
                 env["MODRINTH_ALLOWED_VERSION_TYPE"] = "alpha"
             try:
@@ -1997,7 +2024,7 @@ async def update_config(instance_id: str, new_config: InstanceConfig):
     # Synchronize configured mods directly to data/mods/ immediately upon saving
     sync_result = {}
     try:
-        if not bedrock.is_bedrock(new_config.environment.get("TYPE")):
+        if not bedrock.is_bedrock(new_config.environment.get("TYPE")) and not pumpkin.is_pumpkin(new_config.environment.get("TYPE")):
             sync_result = await sync_instance_mods_to_disk(instance_id, new_config.environment) or {}
             if sync_result.get("downloaded"):
                 await asyncio.to_thread(mark_mods_changed, instance_id)
@@ -2071,8 +2098,9 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
     data_dir = os.path.join(path, "data")
     os.makedirs(data_dir, exist_ok=True)
     users_file = os.path.join(data_dir, "users.json")
-    whitelist_path = os.path.join(data_dir, "whitelist.json")
-    ops_path = os.path.join(data_dir, "ops.json")
+    access_dir = pumpkin.access_dir(data_dir, env.get("TYPE"))
+    whitelist_path = os.path.join(access_dir, "whitelist.json")
+    ops_path = os.path.join(access_dir, "ops.json")
     compose_path = os.path.join(path, "docker-compose.yml")
     
     # Check whitelist_enabled and legacy fallback values from docker-compose.yml
@@ -2215,7 +2243,7 @@ def get_instance_users_internal(instance_id: str) -> Tuple[List[dict], bool]:
             safe_files.write_json(users_file, user_list)
             if not os.path.exists(whitelist_path):
                 wl_to_write = [{"uuid": u["uuid"] or "", "name": u["name"]} for u in user_list if u.get("whitelisted") and u.get("active")]
-                safe_files.write_json(whitelist_path, wl_to_write)
+                safe_files.write_json(whitelist_path, wl_to_write, root=data_dir)
         except Exception as e:
             print(f"Error persisting users.json after migration: {e}")
             
@@ -2328,6 +2356,7 @@ def _reconcile_java_access_files(
     users: List[dict],
     removed_op_names: Iterable[str] = (),
     removed_whitelist_names: Iterable[str] = (),
+    server_type: Optional[str] = None,
 ) -> None:
     """Reconcile whitelist.json and ops.json from users.json while preserving unmanaged in-game additions.
 
@@ -2336,13 +2365,14 @@ def _reconcile_java_access_files(
     even if they were deleted from users.json and the server rewrote stale files on shutdown.
     Unmanaged entries (e.g. players opped or whitelisted in-game) are preserved with dashed UUIDs.
     """
+    access_dir = pumpkin.access_dir(data_dir, server_type)
     managed_names = {str(u.get("name") or "").lower() for u in users if u.get("name")}
     removed_ops = {str(n).lower() for n in removed_op_names if n}
     removed_wl = {str(n).lower() for n in removed_whitelist_names if n}
 
     whitelist_data: List[dict] = []
     seen_wl = set()
-    for entry in _read_json_list_file(os.path.join(data_dir, "whitelist.json")):
+    for entry in _read_json_list_file(os.path.join(access_dir, "whitelist.json")):
         name = str(entry.get("name") or "").strip()
         key = name.lower()
         if not name or key in managed_names or key in removed_wl or key in seen_wl:
@@ -2356,7 +2386,7 @@ def _reconcile_java_access_files(
 
     ops_data: List[dict] = []
     seen_ops = set()
-    for entry in _read_json_list_file(os.path.join(data_dir, "ops.json")):
+    for entry in _read_json_list_file(os.path.join(access_dir, "ops.json")):
         name = str(entry.get("name") or "").strip()
         key = name.lower()
         if not name or key in managed_names or key in removed_ops or key in seen_ops:
@@ -2391,8 +2421,12 @@ def _reconcile_java_access_files(
             })
             seen_ops.add(key)
 
-    safe_files.write_json(os.path.join(data_dir, "whitelist.json"), whitelist_data)
-    safe_files.write_json(os.path.join(data_dir, "ops.json"), ops_data)
+    if pumpkin.is_pumpkin(server_type):
+        # One entry without an ID, and Pumpkin ignores the whole list
+        for entry in whitelist_data + ops_data:
+            entry["uuid"] = entry["uuid"] or get_minecraft_uuid(entry["name"])
+    safe_files.write_json(os.path.join(access_dir, "whitelist.json"), whitelist_data, root=data_dir)
+    safe_files.write_json(os.path.join(access_dir, "ops.json"), ops_data, root=data_dir)
 
 
 def _pending_java_removed_ops(pending: dict) -> List[str]:
@@ -2425,13 +2459,14 @@ def reconcile_user_files_for_start(instance_id: str, path: str, env: dict) -> No
                 bedrock_users.write_access_files(data_dir, users, users, removed_xuids=removed_xuids)
             return
 
-        if os.path.exists(users_file):
+        if os.path.exists(users_file) or pumpkin.is_pumpkin(env.get("TYPE")):
             users, _ = get_instance_users_internal(instance_id)
             _reconcile_java_access_files(
                 data_dir,
                 users,
                 removed_op_names=_pending_java_removed_ops(pending),
                 removed_whitelist_names=pending.get("removed_whitelist_names") or (),
+                server_type=env.get("TYPE"),
             )
             return
 
@@ -2479,13 +2514,15 @@ def update_instance_users(
         wl_enabled = whitelist_enabled
 
     path = get_instance_path(instance_id)
-    if bedrock.is_bedrock(read_compose_env(path).get("TYPE")):
+    server_type = read_compose_env(path).get("TYPE")
+    if bedrock.is_bedrock(server_type):
         return update_bedrock_users(path, users, wl_enabled, response)
     data_dir = os.path.join(path, "data")
     os.makedirs(data_dir, exist_ok=True)
     users_file = os.path.join(data_dir, "users.json")
-    whitelist_path = os.path.join(data_dir, "whitelist.json")
-    ops_path = os.path.join(data_dir, "ops.json")
+    access_dir = pumpkin.access_dir(data_dir, server_type)
+    whitelist_path = os.path.join(access_dir, "whitelist.json")
+    ops_path = os.path.join(access_dir, "ops.json")
 
     # Collect previously opped and whitelisted players so removals are tracked explicitly
     old_ops: Dict[str, str] = {}
@@ -2581,13 +2618,13 @@ def update_instance_users(
 
     # Write whitelist.json
     try:
-        safe_files.write_json(whitelist_path, whitelist_data)
+        safe_files.write_json(whitelist_path, whitelist_data, root=data_dir)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write whitelist.json: {str(e)}")
 
     # Write ops.json
     try:
-        safe_files.write_json(ops_path, ops_data)
+        safe_files.write_json(ops_path, ops_data, root=data_dir)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write ops.json: {str(e)}")
 
@@ -2871,6 +2908,7 @@ def reconcile_instance_users_sync(instance_id: str):
         users,
         removed_op_names=removed_op_names,
         removed_whitelist_names=removed_wl_names,
+        server_type=env.get("TYPE"),
     )
     if running is None:
         sync_state = user_sync.build_sync_state(
@@ -3428,6 +3466,8 @@ async def real_mc_version(version, server_type: Optional[str] = None) -> str:
         return version
     if hybrids.get(server_type):
         return hybrids.real_version(server_type, version)
+    if pumpkin.is_pumpkin(server_type):
+        return next(iter(server_hardening.PUMPKIN_RELEASES))
     newest = await server_versions.newest(server_type)
     if newest:
         return newest
@@ -3447,6 +3487,8 @@ async def get_loader_versions(loader: str, mc_version: Optional[str] = None, gam
     """Fetch available versions for a specific mod loader, optionally filtered by MC version."""
     loader = loader.lower()
     mc_version = url_segment(mc_version or game_version, "Minecraft version")
+    if pumpkin.is_pumpkin(loader):
+        return [{"id": release, "stable": False, "minecraft": version} for version, release in server_hardening.PUMPKIN_RELEASES.items()]
     print(f"DEBUG: Fetching {loader} versions for MC={mc_version}")
     headers = {"User-Agent": "Isopod-Server-Manager/1.0 (https://github.com/Isopod-Project/Isopod)"}
     try:
@@ -4077,7 +4119,7 @@ async def _create_instance(req):
     if req.memory:
         req.memory = creation_memory(req.memory)
     try:
-        properties = server_properties.validate(req.properties, bedrock.is_bedrock(req.template))
+        properties = server_properties.validate(req.properties, req.template)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if spigot.is_spigot(req.template) and not req.modrinth_id and not req.cf_id and spigot.java_tag(req.version) is None:
@@ -4085,6 +4127,12 @@ async def _create_instance(req):
     if hybrids.get(req.template) and not req.modrinth_id and not req.cf_id:
         req.version = hybrids.real_version(req.template, req.version)
         problem = await hybrids.missing(req.template, req.version)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+    if pumpkin.is_pumpkin(req.template):
+        if req.modrinth_id or req.cf_id:
+            raise HTTPException(status_code=400, detail="Pumpkin can't run modpacks.")
+        problem = pumpkin.unsupported(req.version)
         if problem:
             raise HTTPException(status_code=400, detail=problem)
     cf_project_id = cf_numeric_id(req.cf_id, "project") if req.cf_id is not None else None
@@ -4126,6 +4174,20 @@ async def _set_up_new_instance(req, slug: str, path: str, properties: dict, cf_p
         )
         service["environment"] = apply_env_overrides(service["environment"], properties)
         instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
+        return {"id": slug, "message": "Instance created"}
+
+    if pumpkin.is_pumpkin(req.template):
+        service = pumpkin.compose_service(
+            slug, f"{req.name}{MOTD_SUFFIX}", req.port, req.version, req.memory, req.seed,
+            req.difficulty, req.gamemode, bool(w_enabled),
+        )
+        service["environment"] = apply_env_overrides(service["environment"], properties)
+        instance_compose.write_yaml(os.path.join(path, "docker-compose.yml"), {"services": {"mc": service}})
+        if w_users:
+            # With their IDs, which Pumpkin needs
+            listed = [{"name": name, "uuid": await asyncio.to_thread(get_minecraft_uuid, name), "level": 0, "is_op": False,
+                       "whitelisted": True, "active": True} for name in w_users]
+            safe_files.write_json(os.path.join(path, "data", "users.json"), listed, root=os.path.join(path, "data"))
         return {"id": slug, "message": "Instance created"}
 
     # Generate the docker-compose template using itzg/minecraft-server
@@ -4949,6 +5011,10 @@ def world_env(path: str) -> dict:
     """The server's environment, for finding its worlds. A running server uses the world it started with, which is in
     server.properties, also when another one has been chosen for its next start."""
     env = read_compose_env(path)
+    if pumpkin.is_pumpkin(env.get("TYPE")):
+        data_dir = os.path.join(path, "data")
+        # Also after LEVEL was cleared: pumpkin.toml keeps the last one
+        return env if env.get("LEVEL") and not _containers_up(path) else {**env, "LEVEL": pumpkin.level_name(data_dir)}
     if (env.get("LEVEL") or env.get("LEVEL_NAME")) and _containers_up(path):
         with contextlib.suppress(OSError), safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
             if re.search(r"^level-name *=", f.read(), re.MULTILINE):
@@ -5088,6 +5154,8 @@ def _record_datapacks(path: str, world: str, changes: Dict[str, Optional[dict]])
 
 def _add_datapacks(path: str, world: str, packs: Dict[str, str], records: Dict[str, dict]) -> dict:
     """Add packs, with where they come from if that's Modrinth. Then older files of the same projects go."""
+    packs = {datapacks.added_name(path, name): pack for name, pack in packs.items()}
+    records = {datapacks.added_name(path, name): record for name, record in records.items()}
     with world_errors():
         datapack_world(path, world)
         take_pre_update_snapshot(path, DATAPACKS_REASON)
@@ -5393,7 +5461,7 @@ async def import_instance(
                 "JVM_OPTS": "--add-opens java.base/sun.misc=ALL-UNNAMED",
             }
             try:
-                props = server_properties.validate(requested_properties, False)
+                props = server_properties.validate(requested_properties, "VANILLA")
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
             service = {
@@ -5498,10 +5566,9 @@ async def import_instance(
                     try:
                         # The import form can't tell a Bedrock export from a Java one, so it offers the Java
                         # settings; only the ones this server has are applied
-                        is_bedrock_export = service.get("image") == bedrock.BEDROCK_IMAGE
-                        known = {f["env"] for f in server_properties.fields(is_bedrock_export)}
+                        known = {f["env"] for f in server_properties.fields(env.get("TYPE"))}
                         props = server_properties.validate(
-                            {k: v for k, v in requested_properties.items() if k in known}, is_bedrock_export)
+                            {k: v for k, v in requested_properties.items() if k in known}, env.get("TYPE"))
                     except ValueError as e:
                         raise HTTPException(status_code=400, detail=str(e))
                     env.update(props)
@@ -5599,6 +5666,12 @@ def execute_command(instance_id: str, req: CommandRequest):
         # Bedrock has no RCON; the reply is read back from the server log
         ok, output = bedrock.run_command(path, req.command)
         return {"output": output, "success": ok}
+    if pumpkin.runs_in(path):
+        try:
+            ok, output = pumpkin.run_command(path, req.command)
+        except TimeoutError:
+            ok, output = False, pumpkin.NOT_ANSWERED
+        return {"output": output, "success": ok}
     # Using 'docker compose exec mc rcon-cli -- [command]'. Without the --, a command could be an option
     # like --host, which sends the RCON password elsewhere.
     # rcon-cli is the built-in helper in itzg/minecraft-server
@@ -5629,7 +5702,8 @@ def get_online_players(instance_id: str):
 @app.get("/api/instances/{instance_id}/bans")
 def get_banned_players(instance_id: str):
     """Banned players, read from banned-players.json. Works whether or not the server is running."""
-    return players.read_bans(os.path.join(get_instance_path(instance_id), "data"))
+    path = get_instance_path(instance_id)
+    return players.read_bans(pumpkin.access_dir(os.path.join(path, "data"), read_compose_env(path).get("TYPE")))
 
 @app.post("/api/instances/{instance_id}/players/{name}/action")
 @one_player_change_at_a_time
@@ -5676,7 +5750,7 @@ def player_action(instance_id: str, name: str, req: PlayerActionRequest):
         if req.action != "pardon":
             raise HTTPException(status_code=409, detail="Start the server first; this action runs on the live server.")
         # Stopped: edit the ban list directly so a player can be unbanned without a restart
-        if not players.remove_ban(os.path.join(path, "data"), name):
+        if not players.remove_ban(pumpkin.access_dir(os.path.join(path, "data"), read_compose_env(path).get("TYPE")), name):
             raise HTTPException(status_code=400, detail=f"{name} isn't banned")
         return {"message": f"Unbanned {name}"}
 
@@ -8105,6 +8179,8 @@ def _java_env(instance_id: str) -> Tuple[str, dict]:
     env = read_compose_env(path)
     if bedrock.is_bedrock(env.get("TYPE")):
         raise HTTPException(status_code=400, detail="Bedrock servers have no mods.")
+    if pumpkin.is_pumpkin(env.get("TYPE")):
+        raise HTTPException(status_code=400, detail="Pumpkin servers have no mods.")
     return path, env
 
 
@@ -9241,31 +9317,31 @@ def save_file_content(instance_id: str, req: FileWriteRequest):
     safe_files.write_text(target, req.content, root=os.path.realpath(folder))
 
     updates = {}
-    if target == os.path.join(base_path, "data", "server.properties"):
-        env = read_compose_env(base_path)
-        updates = server_properties.env_updates(req.content, env, bedrock.is_bedrock(env.get("TYPE")))
+    env = read_compose_env(base_path)
+    if target == os.path.join(base_path, "data", server_properties.file_name(env.get("TYPE"))):
+        updates = server_properties.env_updates(req.content, env, env.get("TYPE"))
         if updates:
             set_compose_env(base_path, updates)
     return {"message": "Saved", "restart_required": instance_is_running(instance_id),
             "synced_env": sorted(updates), "environment": updates}
 
 @app.get("/api/server-properties/fields")
-def server_property_fields(bedrock_server: bool = False):
-    """The settings the create and import forms offer, for Java or Bedrock."""
-    return {"fields": server_properties.fields(bedrock_server)}
+def server_property_fields(server_type: str = ""):
+    """The settings the create and import forms offer for a type of server."""
+    return {"fields": server_properties.fields(server_type)}
 
 @app.get("/api/instances/{instance_id}/server-properties")
 def instance_server_properties(instance_id: str):
-    """The Server Settings tab's fields, with the values server.properties has now."""
+    """The Server Settings tab's fields, with the values the server's settings file has now."""
     path = get_instance_path(instance_id)
-    is_bedrock_server = bedrock.is_bedrock(read_compose_env(path).get("TYPE"))
+    server_type = read_compose_env(path).get("TYPE")
     current = {}
     try:
-        with safe_files.open_text(os.path.join(path, "data", "server.properties")) as f:
-            current = server_properties.current_values(f.read(), is_bedrock_server)
+        with safe_files.open_text(os.path.join(path, "data", server_properties.file_name(server_type))) as f:
+            current = server_properties.current_values(f.read(), server_type)
     except OSError:
         pass
-    return {"bedrock": is_bedrock_server, "fields": server_properties.fields(is_bedrock_server), "current": current}
+    return {"bedrock": bedrock.is_bedrock(server_type), "fields": server_properties.fields(server_type), "current": current}
 
 class FileCreateRequest(BaseModel):
     path: str = "."

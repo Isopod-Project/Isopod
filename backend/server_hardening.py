@@ -40,6 +40,11 @@ BEDROCK_IMAGE_VERSION = "2026.11.1"
 
 JAVA_REPO = "itzg/minecraft-server"
 BEDROCK_REPO = "itzg/minecraft-bedrock-server"
+PUMPKIN_REPO = "ghcr.io/pumpkin-mc/pumpkin"
+
+# Minecraft version -> the tested Pumpkin for it, newest first (#88). When adding one, check the commands, replies and
+# files that pumpkin.py relies on: they change between releases.
+PUMPKIN_RELEASES = {"26.4": "0.3.0"}
 
 # Variants itzg publishes for JAVA_IMAGE_VERSION, as in `<version>-<variant>`.
 JAVA_VARIANTS = {
@@ -125,6 +130,13 @@ def pin_image(image: str, bedrock_server: bool) -> str:
     return image
 
 
+def pumpkin_image(version: Optional[str]) -> Optional[str]:
+    """The Pumpkin image for a Minecraft version, the newest for "latest". None if there's none."""
+    version = str(version or "latest").strip().lower()
+    release = next(iter(PUMPKIN_RELEASES.values())) if version == "latest" else PUMPKIN_RELEASES.get(version)
+    return f"{PUMPKIN_REPO}:{release}" if release else None
+
+
 def java_image(java_tag: str) -> str:
     """The pinned Java image for a variant like java21."""
     return pin_image(f"{JAVA_REPO}:{java_tag}", False)
@@ -160,18 +172,29 @@ def _publishes_rcon(mapping) -> bool:
     return container_side == RCON_CONTAINER_PORT
 
 
+def is_pumpkin_service(service: dict) -> bool:
+    return str(_env_get(service.get("environment"), "TYPE") or "").strip().upper() == "PUMPKIN"
+
+
 def apply(service: dict, bedrock_server: bool) -> bool:
     """Harden one server's Compose service in place. Returns whether anything changed."""
     before = repr(service)
     env = service.get("environment")
     autopause = str(_env_get(env, "ENABLE_AUTOPAUSE") or "").lower() == "true"
+    pumpkin_server = is_pumpkin_service(service)
 
-    if service.get("image"):
+    if pumpkin_server:
+        # Start says so if there's no image for the version
+        service["image"] = pumpkin_image(_env_get(env, "VERSION")) or service.get("image")
+        # Its files go where it's started, and commands come in through its input (see pumpkin.py)
+        service["working_dir"] = "/data"
+        service["stdin_open"] = True
+    elif service.get("image"):
         service["image"] = pin_image(service["image"], bedrock_server)
     service["user"] = SERVER_USER
     service["cap_drop"] = ["ALL"]
     # knockd needs a raw socket to see the first join attempt (see the module docstring)
-    if autopause and not bedrock_server:
+    if autopause and not bedrock_server and not pumpkin_server:
         service["cap_add"] = ["NET_RAW"]
         service.pop("security_opt", None)
     else:
@@ -198,6 +221,7 @@ def apply(service: dict, bedrock_server: bool) -> bool:
             service.pop("memswap_limit", None)
         else:
             service["mem_limit"] = service["memswap_limit"] = limit
+    if not bedrock_server and not pumpkin_server:
         password = _env_get(env, "RCON_PASSWORD")
         if not password or password == SHARED_RCON_DEFAULT:
             service["environment"] = _env_set(env, "RCON_PASSWORD", new_rcon_password())

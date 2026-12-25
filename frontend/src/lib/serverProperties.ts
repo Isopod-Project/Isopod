@@ -38,17 +38,17 @@ export function serverPropertyErrors(fields: ServerPropertyField[], values: Reco
    return errors;
 }
 
-/** The fields the create and import forms offer, for Java or Bedrock. None if the user can't open those. */
-export function useServerPropertyFields(bedrockServer: boolean, enabled: boolean) {
+/** The fields the create and import forms offer for a type of server. None if the user can't open those. */
+export function useServerPropertyFields(serverType: string, enabled: boolean) {
    const [fields, setFields] = useState<ServerPropertyField[]>([]);
    useEffect(() => {
       if (!enabled) return;
       let cancelled = false;
-      fetch(`/api/server-properties/fields?bedrock_server=${bedrockServer}`)
+      fetch(`/api/server-properties/fields?server_type=${encodeURIComponent(serverType)}`)
          .then(res => (res.ok ? res.json() : { fields: [] }))
          .then(data => { if (!cancelled) setFields(data.fields || []); })
          .catch(() => { if (!cancelled) setFields([]); });
       return () => { cancelled = true; };
-   }, [bedrockServer, enabled]);
+   }, [serverType, enabled]);
    return fields;
 }

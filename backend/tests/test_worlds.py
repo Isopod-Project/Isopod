@@ -395,7 +395,7 @@ class Server:
         return f"{verb.title()[:-1]}ing data pack [{name} (world)]"
 
 
-class DatapackTests(ServerCase):
+class DatapackCase(ServerCase):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.object(main, "take_pre_update_snapshot", return_value=None))
@@ -422,6 +422,8 @@ class DatapackTests(ServerCase):
     def lists(self):
         return self.dat().texts((D, "DataPacks", "Enabled")), self.dat().texts((D, "DataPacks", "Disabled"))
 
+
+class DatapackTests(DatapackCase):
     def test_the_list_of_a_stopped_server(self):
         self.write("world/level.dat", level(on=["vanilla", "file/on.zip"], off=["file/off.zip"]))
         for name in ("on.zip", "off.zip", "new.zip", "renamed.zip.disabled"):
@@ -624,6 +626,65 @@ class DatapackTests(ServerCase):
             res = self.client.get("/api/mods/search/modrinth", params={"class_type": "datapack", "loader": "PAPER", "mc_version": "1.21.1"})
         self.assertEqual(res.json()[0]["url"], "https://modrinth.com/datapack/terra")
         self.assertEqual(json.loads(web.asked[0].url.params["facets"]), [["project_type:datapack"], ["versions:1.21.1"]])
+
+
+class PumpkinDatapackTests(DatapackCase):
+    """Pumpkin only loads packs that are folders (#88), so they're unpacked."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(datapacks.pumpkin, "runs_in", return_value=True))
+        self.write("world/level.dat", level())
+
+    def leftovers(self):
+        return [n for n in os.listdir(self.path) if n.startswith(".isopod-datapacks")]
+
+    def test_a_pack_is_unpacked_and_can_be_replaced(self):
+        self.run_server()
+        self.assertEqual(self.upload([("a.zip", pack(prefix="inner/"))]), {"installed": ["a"], "active": True, "problem": None})
+        at = os.path.join(self.data, "world", "datapacks")
+        with open(os.path.join(at, "a", "data", "a", "function", "b.mcfunction")) as f:
+            self.assertEqual(f.read(), "say hi")
+        self.upload([("a.zip", pack({"pack.mcmeta": "{}", "data/new": "x"}))])
+        self.assertEqual((os.listdir(at), sorted(os.listdir(os.path.join(at, "a", "data")))), (["a"], ["new"]))
+        self.assertEqual(self.server.ran, ['datapack enable "file/a"', 'datapack disable "file/a"', 'datapack enable "file/a"'])
+        self.post("datapacks/toggle", world="world", filename="a", enabled=False)
+        self.assertEqual(self.shown(), {"a": False})
+        self.post("datapacks/delete", world="world", filename="a")
+        self.assertEqual((os.listdir(at), self.leftovers()), ([], []))
+
+    def test_nothing_of_a_damaged_pack_stays(self):
+        self.upload([("a.zip", pack({"pack.mcmeta": "{}", "data/old": "x"}))])
+        damaged = pack({"pack.mcmeta": "{}", "data/b": "some text"}).replace(b"some text", b"same text")
+        self.assertIn("can't be unpacked", self.upload([("a.zip", damaged)], 400)["detail"])
+        # A file where others need a folder
+        self.assertIn("can't be unpacked", self.upload([("a.zip", pack({"pack.mcmeta": "{}", "data": "x", "data/b": "x"}))], 400)["detail"])
+        self.assertEqual(os.listdir(os.path.join(self.data, "world", "datapacks", "a", "data")), ["old"])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_the_old_pack_comes_back_if_the_new_one_cannot_be_placed(self):
+        self.upload([("a.zip", pack({"pack.mcmeta": "{}", "data/old": "x"}))])
+        real = datapacks.hybrids.PluginFolder.move_in
+
+        def move_in(folder, source, name):
+            if not os.path.basename(source).startswith("old-"):
+                raise OSError(28, "No space left on device")
+            real(folder, source, name)
+        with mock.patch.object(datapacks.hybrids.PluginFolder, "move_in", move_in):
+            self.upload([("a.zip", pack())], 500)
+        self.assertEqual(os.listdir(os.path.join(self.data, "world", "datapacks", "a", "data")), ["old"])
+
+    def test_a_zip_that_was_there_already_does_not_load(self):
+        self.write("world/datapacks/b.zip", pack())
+        self.write("world/datapacks/c.zip.disabled", pack())
+        self.assertEqual(self.shown(), {"b.zip": False, "c.zip.disabled": False})
+        for name in ("b.zip", "c.zip.disabled"):
+            self.assertIn("doesn't load zipped datapacks", self.post("datapacks/toggle", 409, world="world", filename=name, enabled=True)["detail"])
+        self.post("datapacks/delete", world="world", filename="b.zip")
+        self.assertEqual(self.shown(), {"c.zip.disabled": False})
+        # Adding it again, as the message says, replaces it
+        self.upload([("c.zip", pack())])
+        self.assertEqual(self.shown(), {"c": True})
 
 
 class CommandTests(unittest.TestCase):

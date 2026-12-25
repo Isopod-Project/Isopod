@@ -6,8 +6,8 @@ export const CONSOLE_MAX_LINES = 10000;
 // Within this many pixels of the bottom counts as "at the latest output"
 const BOTTOM_SLACK_PX = 24;
 
-// Lines that mean the server accepts commands: RCON is up (Java), or the server started (Bedrock)
-const COMMANDS_READY = [/RCON running on/, /Thread RCON Listener started/, /Server started\./];
+// Lines that mean the server accepts commands: RCON is up (Java), or the server started (Bedrock, Pumpkin)
+const COMMANDS_READY = [/RCON running on/, /Thread RCON Listener started/, /Server started\./, /INFO Server is now running\. Connect using port:/];
 
 // eslint-disable-next-line no-control-regex -- ANSI escapes start with ESC
 const ANSI = /\x1B\[[0-9;?]*[A-Za-z]/g;

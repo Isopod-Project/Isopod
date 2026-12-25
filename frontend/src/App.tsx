@@ -68,6 +68,8 @@ import { ResourceTotals, InstanceDisk, InstanceResources, type DiskSpace, type R
 import { BannedBadge, BannedPlayers, OnlineBadge, OnlinePlayers, PlayerCount, PlayerRowActions, type PlayerList } from "./components/OnlinePlayers";
 import { useBans } from "./components/usePlayerActions";
 import { BedrockVersionOptions, CrossplayCard } from "./components/Bedrock";
+import { PumpkinNote, PumpkinVersionOptions } from "./components/Pumpkin";
+import { isPumpkinType, PUMPKIN_HIDDEN_TABS } from "./lib/pumpkin";
 import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OPS_NOTE, BEDROCK_SERVER_NOTE, BEDROCK_TEXTUREPACK_REQUIRED_ENV, CROSSPLAY_ENV, isBedrockType, supportsCrossplay } from "./lib/bedrock";
 import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./lib/playerLookup";
 import { formatBytes, formatDuration, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
@@ -253,7 +255,8 @@ const own = <T,>(kept: Record<string, T>, id: string): T | undefined => Object.h
 
 export default function App() {
    const { username, isAdmin, can } = useAuth();
-   const tabOpen = (id: string | null | undefined, tab: string) => can(id, ...(TAB_PERMISSIONS[tab] ?? ["configure"]));
+   const tabOpen = (id: string | null | undefined, tab: string) =>
+      !(id && PUMPKIN_HIDDEN_TABS.includes(tab) && isPumpkinType(own(statuses, id)?.type)) && can(id, ...(TAB_PERMISSIONS[tab] ?? ["configure"]));
    const firstTab = (id: string | null | undefined) => FIRST_TABS.find(tab => tabOpen(id, tab));
    const [instances, setInstances] = useState<Instance[]>([]);
    const [statuses, setStatuses] = useState<Record<string, InstanceStatus>>({});
@@ -991,7 +994,7 @@ export default function App() {
    const loaderLookup = useRef(0);
    const fetchLoaderVersions = async (loader: string, mcVersion: string) => {
       const lookup = ++loaderLookup.current;
-      if (!loader || loader === "VANILLA" || isBedrockType(loader)) {
+      if (!loader || loader === "VANILLA" || isBedrockType(loader) || isPumpkinType(loader)) {
          setLoaderVersions([]);
          setIsLoaderLoading(false);
          return;
@@ -1112,7 +1115,8 @@ export default function App() {
    const nameOptional = addTab === "import";
    const nameMissing = !nameOptional && !newName.trim();
    const addingBedrock = addTab === "custom" && isBedrockType(selectedAddLoader);
-   const newPropertyFields = useServerPropertyFields(addingBedrock, isAdmin);
+   const addingPumpkin = addTab === "custom" && isPumpkinType(selectedAddLoader);
+   const newPropertyFields = useServerPropertyFields(addingBedrock || addingPumpkin ? selectedAddLoader : "", isAdmin);
    // Only the settings this edition has and the user filled in; the rest keep Minecraft's defaults
    const filledNewProperties = () => Object.fromEntries(
       Object.entries(newProperties).filter(([env, value]) => value.trim() && newPropertyFields.some(f => f.env === env)));
@@ -1142,8 +1146,9 @@ export default function App() {
       return () => { active = false; };
    }, [isAddModalOpen, addingBedrock]);
 
-   // Bedrock uses its own versions, port, and world options, so switching to or from it resets them
+   // Bedrock uses its own versions, port, and world options, so switching to or from it resets them. Pumpkin has its own versions too.
    const selectAddLoader = (loader: string) => {
+      if (isPumpkinType(loader) !== isPumpkinType(selectedAddLoader)) setSelectedAddVersion("latest");
       const toBedrock = isBedrockType(loader);
       if (toBedrock !== isBedrockType(selectedAddLoader)) {
          setSelectedAddVersion("latest");
@@ -1253,8 +1258,8 @@ export default function App() {
 
          const body: any = {
             name: newName,
-            // Modpacks and imports are always Java servers
-            template: (isBedrockType(selectedAddLoader) && !addingBedrock ? "VANILLA" : selectedAddLoader).toLowerCase(),
+            // Modpacks and imports always run on Java
+            template: ((isBedrockType(selectedAddLoader) && !addingBedrock) || (isPumpkinType(selectedAddLoader) && !addingPumpkin) ? "VANILLA" : selectedAddLoader).toLowerCase(),
             port: Number(newPort),
             version: selectedAddVersion === 'latest' ? '' : selectedAddVersion,
             loader_version: selectedAddLoaderVersion,
@@ -1956,7 +1961,7 @@ export default function App() {
    const handleSaveConfig = async () => {
       if (!selectedId || !configLoaded || editPropertiesInvalid) return;
 
-      const finalEnv = resourcePackEnv(config.environment, editingBedrock);
+      const finalEnv = resourcePackEnv(config.environment, editingBedrock || editingPumpkin);
 
       // Explicitly clear legacy problematic keys but KEEP internal tracking
       delete finalEnv["ISOPOD_PACK_ID"];
@@ -2736,6 +2741,7 @@ export default function App() {
    const pendingModCount = instanceMods.length - installedModCount;
    // Bedrock servers have no mods, resource pack bundling, or Java player management, and name some world settings differently
    const editingBedrock = isBedrockType(serverType);
+   const editingPumpkin = isPumpkinType(serverType);
    const autoPauseOn = (config.environment?.["ENABLE_AUTOPAUSE"] || "").toLowerCase() === "true";
    const autoPauseMinutes = Math.max(1, Math.round(Number(config.environment?.["AUTOPAUSE_TIMEOUT_EST"] || AUTO_PAUSE_DEFAULT_MINUTES * 60) / 60));
    const worldEnv = editingBedrock ? { seed: "LEVEL_SEED", name: "LEVEL_NAME" } : { seed: "SEED", name: "LEVEL" };
@@ -4010,6 +4016,8 @@ export default function App() {
          /Starting minecraft server version/,
          // Boot progress, so Simplified isn't blank while a server starts (#210)
          /^\[init\]/, /RCON running on/, /Server started\./,
+         // The same from Pumpkin, and what `say` writes (#88)
+         /^[\d:]+ +INFO (Starting Pumpkin|Loading minecraft:|Server is now running|\[Server\])/, /\bpanicked at\b/,
          /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/,
          // Java refusing its launch options (#56)
          /^Error\b/, /^(Unrecognized|Improperly specified|Conflicting|Invalid|Unexpected|Missing)\b.*\b(option|heap|size|value)/
@@ -4749,7 +4757,7 @@ export default function App() {
                            {selectedStatus?.version || "Unknown"}
                         </span>
                      </div>
-                     {can(selectedInstance.id, "configure") && isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && !hasOwnVersion(selectedStatus?.type) && (
+                     {can(selectedInstance.id, "configure") && isOutdatedRelease(selectedStatus?.version) && latestRelease && !hybridOf(selectedStatus?.type) && !isPumpkinType(selectedStatus?.type) && !hasOwnVersion(selectedStatus?.type) && (
                         <button
                            onClick={openVersionUpdate}
                            className="w-full flex items-center justify-center gap-2 px-3 py-1.5 text-[11px] font-bold rounded bg-ok/10 text-ok border border-ok/20 hover:bg-ok/20 transition-colors"
@@ -4939,6 +4947,14 @@ export default function App() {
                                           onChange={(v) => setSelectedAddVersion(v === "LATEST" ? "latest" : v)}
                                        />
                                     </div>
+                                    ) : addingPumpkin ? (
+                                    <div className="flex-1 min-h-60 flex flex-col p-4 overflow-auto border-b border-line">
+                                       <h4 className="text-sm font-bold text-soft flex items-center gap-2 mb-3">
+                                          <Layers className="w-4 h-4 text-accent-text" />
+                                          Pumpkin Version
+                                       </h4>
+                                       <PumpkinVersionOptions value={selectedAddVersion} onChange={setSelectedAddVersion} />
+                                    </div>
                                     ) : (
                                     <div className="flex-1 min-h-60 flex flex-col p-4 overflow-hidden border-b border-line">
                                        <div className="flex items-center justify-between mb-3">
@@ -5042,14 +5058,14 @@ export default function App() {
                                              Mod Loader
                                           </h4>
                                           <div className="flex flex-wrap bg-panel rounded p-1 border border-line max-w-full">
-                                             {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'MOHIST', 'YOUER', 'KETTING', 'BEDROCK'].map(l => (
+                                             {['VANILLA', 'FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'PURPUR', 'SPIGOT', 'FOLIA', 'MOHIST', 'YOUER', 'KETTING', 'BEDROCK', 'PUMPKIN'].map(l => (
                                                 <button
                                                    key={l}
                                                    onClick={() => selectAddLoader(l)}
                                                    aria-pressed={(selectedAddLoader || '').toUpperCase() === l}
                                                    className={`px-3 py-1 rounded text-[11px] font-bold transition-all flex-shrink-0 ${(selectedAddLoader || '').toUpperCase() === l ? 'bg-accent text-on-solid shadow-md' : 'text-faint hover:text-strong'}`}
                                                 >
-                                                   {l}
+                                                   {l === 'PUMPKIN' ? 'PUMPKIN (EXPERIMENTAL)' : l}
                                                 </button>
                                              ))}
                                           </div>
@@ -5089,6 +5105,8 @@ export default function App() {
                                                 <Gamepad2 className="w-6 h-6 text-accent-text" />
                                                 {BEDROCK_SERVER_NOTE}
                                              </div>
+                                          ) : addingPumpkin ? (
+                                             <div className="h-full p-4 overflow-auto"><PumpkinNote /></div>
                                           ) : (
                                              <>
                                                 <div className="grid grid-cols-2 px-4 py-2 border-b border-line bg-surface text-[11px] font-bold text-faint uppercase tracking-widest">
@@ -5350,7 +5368,7 @@ export default function App() {
                                     </div>
 
                                     <div className="grid sm:grid-cols-2 gap-8">
-                                       <div className="space-y-3">
+                                       {!addingPumpkin && <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
                                           <select aria-label="Level Type"
                                              value={newLevelType}
@@ -5369,7 +5387,7 @@ export default function App() {
                                                 </>
                                              )}
                                           </select>
-                                       </div>
+                                       </div>}
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Difficulty</label>
                                           <select aria-label="Difficulty"
@@ -5399,7 +5417,7 @@ export default function App() {
                                              {!addingBedrock && <option value="spectator">Spectator</option>}
                                           </select>
                                        </div>
-                                       {!addingBedrock && (
+                                       {!addingBedrock && !addingPumpkin && (
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
                                           <button
@@ -5706,7 +5724,7 @@ export default function App() {
                                  </button>
                               </>
                            )}
-                           <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-4 h-4" />
+                           <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editingPumpkin && editTab === "version" ? "pumpkin" : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-4 h-4" />
                         </div>
                      </div>
                   ) : (
@@ -5747,7 +5765,7 @@ export default function App() {
                         </div>
                      </div>
                      <div className="flex items-center gap-2 shrink-0">
-                        <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-5 h-5" />
+                        <HelpButton topic={editingBedrock ? `bedrock-${editTab}` : editingPumpkin && editTab === "version" ? "pumpkin" : editTab} className="p-1.5 hover:bg-hover-strong rounded-full text-muted" iconClassName="w-5 h-5" />
                         <button onClick={closeEditModal} className="p-1 hover:bg-hover-strong rounded-full text-muted hover:text-strong transition" title="Close">
                            <X className="w-6 h-6" />
                         </button>
@@ -6699,6 +6717,7 @@ export default function App() {
                                     <p className="text-muted text-sm mb-6">
                                        {editingBedrock
                                           ? "Choose which Bedrock Dedicated Server release to run, or type an exact version like 1.21.50.07 to pin it."
+                                          : editingPumpkin ? "Choose which Pumpkin release to run. Each one is for one Minecraft version."
                                           : "Select the base version of Minecraft for this instance. This will pull the appropriate server JAR."}
                                     </p>
                                  </div>
@@ -6723,6 +6742,14 @@ export default function App() {
                                           value={config.environment["VERSION"] || "LATEST"}
                                           onChange={(v) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, VERSION: v } }))}
                                        />
+                                    ) : editingPumpkin ? (
+                                       <>
+                                          <PumpkinVersionOptions
+                                             value={config.environment["VERSION"] || "latest"}
+                                             onChange={(v) => setConfig(prev => ({ ...prev, environment: { ...prev.environment, VERSION: v } }))}
+                                          />
+                                          <PumpkinNote />
+                                       </>
                                     ) : (<>
                                     <div className="bg-surface border border-line rounded-lg overflow-hidden h-72 flex flex-col">
                                        <div className="p-3 bg-raised border-b border-line flex justify-between items-center">
@@ -6905,7 +6932,7 @@ export default function App() {
                                        <h3 className="text-2xl font-bold text-strong">Server Settings</h3>
                                     </div>
                                     <p className="text-faint text-sm">
-                                       Common <span className="font-mono text-muted">server.properties</span> settings. Isopod keeps them in the server's
+                                       Common <span className="font-mono text-muted">{editingPumpkin ? "pumpkin.toml" : "server.properties"}</span> settings. Isopod keeps them in the server's
                                        environment, so they aren't overwritten when it starts. For anything else, edit the file in the Files tab.
                                     </p>
                                     <p className="text-warn text-sm font-medium mt-2" role="note">
@@ -7039,7 +7066,7 @@ export default function App() {
                                     </div>
 
                                     <div className="grid sm:grid-cols-2 gap-8">
-                                       <div className="space-y-3">
+                                       {!editingPumpkin && <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Level Type</label>
                                           <select aria-label="Level Type"
                                              value={config.environment["LEVEL_TYPE"] || "DEFAULT"}
@@ -7061,8 +7088,8 @@ export default function App() {
                                                 </>
                                              )}
                                           </select>
-                                       </div>
-                                       {!editingBedrock && (
+                                       </div>}
+                                       {!editingBedrock && !editingPumpkin && (
                                        <div className="space-y-3">
                                           <label className="text-[11px] font-bold text-faint uppercase tracking-widest pl-1">Structures</label>
                                           <button
@@ -7087,8 +7114,7 @@ export default function App() {
                                     <div className="space-y-2">
                                        <h4 className="font-bold text-body">World Management Info</h4>
                                        <p className="text-xs text-faint leading-relaxed">
-                                          Seed, Level Type and Structures only count when a world is made. To get a new world with these
-                                          settings, enter a World Name that isn't used yet, save, and restart the server.
+                                          {editingPumpkin ? "The seed only counts when a world is made. To get a new world with this one," : "Seed, Level Type and Structures only count when a world is made. To get a new world with these settings,"} enter a World Name that isn't used yet, save, and restart the server.
                                        </p>
                                     </div>
                                  </div>
@@ -8758,7 +8784,9 @@ export default function App() {
                                           <div>
                                              <label className="text-sm font-bold text-strong">RAM</label>
                                              <p className="text-xs text-faint">
-                                                Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods. Takes effect the next time the server starts.
+                                                {editingPumpkin
+                                                   ? "Memory for the Minecraft server. Pumpkin needs far less than a Java server."
+                                                   : "Memory for the Minecraft server (Java heap). Modpacks need more than vanilla; too little and the server runs out of memory while loading mods."} Takes effect the next time the server starts.
                                              </p>
                                           </div>
                                           <div className="shrink-0 max-w-sm phone:max-w-full">
@@ -8771,7 +8799,7 @@ export default function App() {
                                           </div>
                                        </div>
                                     )}
-                                    {!editingBedrock && (
+                                    {!editingBedrock && !editingPumpkin && (
                                        <JavaOptions
                                           key={selectedId}
                                           environment={config.environment}
@@ -8797,7 +8825,7 @@ export default function App() {
                                        </select>
                                     </div>
 
-                                    {!editingBedrock && (
+                                    {!editingBedrock && !editingPumpkin && (
                                        <div className="bg-surface border border-line rounded-lg p-4 flex items-center justify-between gap-4">
                                           <div>
                                              <label htmlFor="auto-pause" className="text-sm font-bold text-strong">Sleep when empty</label>

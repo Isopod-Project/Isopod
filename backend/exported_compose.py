@@ -2,14 +2,14 @@
 
 Exports are meant to be shared, so an export's compose file is untrusted. Compose would
 run whatever it says: any image, bind mounts into Isopod's own files, privileged mode.
-An import therefore keeps only what a server Isopod created could have: an itzg image,
+An import therefore keeps only what a server Isopod created could have: the server type's image,
 `./data:/data`, the game port (and the cross-play port), a restart policy and
 environment variables. Everything else is reported back as dropped.
 """
 import re
 from typing import Callable, List, Optional, Tuple
 
-from . import bedrock, crashes, server_hardening
+from . import bedrock, crashes, pumpkin, server_hardening
 from .instance_compose import CF_API_KEY_REF
 
 JAVA_IMAGE = "itzg/minecraft-server"
@@ -23,9 +23,10 @@ _TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def allowed_image(image, bedrock_server: bool) -> bool:
-    """True for the itzg image a server of this kind runs, with or without a tag."""
-    repo = bedrock.BEDROCK_IMAGE if bedrock_server else JAVA_IMAGE
+def allowed_image(image, server_type: Optional[str]) -> bool:
+    """True for the image a server of this type runs, with or without a tag."""
+    repo = (bedrock.BEDROCK_IMAGE if bedrock.is_bedrock(server_type)
+            else server_hardening.PUMPKIN_REPO if pumpkin.is_pumpkin(server_type) else JAVA_IMAGE)
     return isinstance(image, str) and re.fullmatch(
         rf"(?:docker\.io/)?{re.escape(repo)}(?::{_TAG})?", image.strip()) is not None
 
@@ -92,7 +93,7 @@ def rebuild(config, slug: str, default_image: Callable[[dict], str],
     is_bedrock = bedrock.is_bedrock(env.get("TYPE"))
 
     image = old.get("image")
-    if allowed_image(image, is_bedrock):
+    if allowed_image(image, env.get("TYPE")):
         image = image.strip()
     else:
         if image:

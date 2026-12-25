@@ -10,10 +10,13 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import zipfile
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+import zlib
+from contextlib import contextmanager
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from . import content_limits, hybrids, instance_compose, level_dat, safe_files
+from . import content_limits, hybrids, instance_compose, level_dat, pumpkin, safe_files
 
 FOLDER = "datapacks"
 PACK_FILE = "pack.mcmeta"
@@ -131,10 +134,64 @@ def pack_name(name: str) -> str:
     return stem[:MAX_NAME] + ".zip"
 
 
+def added_name(instance_path: str, name: str) -> str:
+    """What a pack from pack_name is called in this server's worlds. Pumpkin only loads packs that are folders."""
+    return name.removesuffix(".zip") if pumpkin.runs_in(instance_path) else name
+
+
+@contextmanager
+def _unpacked(instance_path: str, packs: Dict[str, str]) -> Iterator[Tuple[str, Dict[str, str]]]:
+    """An empty folder, and the packs as folders in it. It's on the disk of the server's files, but outside of data, so
+    that nothing the server does can lead a file elsewhere."""
+    with tempfile.TemporaryDirectory(prefix=".isopod-datapacks-", dir=instance_path) as top:
+        folders = {}
+        for index, (name, source) in enumerate(packs.items()):
+            folders[name] = os.path.join(top, str(index))
+            budget = content_limits.ArchiveBudget(max_members=MAX_FILES, max_member_bytes=MAX_UPLOAD_BYTES, max_total_bytes=MAX_UNPACKED_BYTES,
+                                                  deadline_seconds=content_limits.DEFAULT_EXTRACT_DEADLINE, label=name)
+            try:
+                content_limits.extract_zip_archive(source, folders[name], budget)
+            except (zipfile.BadZipFile, NotImplementedError, EOFError, RuntimeError, zlib.error,
+                    FileExistsError, NotADirectoryError, IsADirectoryError) as e:
+                raise DatapackError(f"{name} can't be unpacked. Its file may be damaged.") from e
+        yield top, folders
+
+
+def _place_folders(packs: Dict[str, str], top: str, target: hybrids.PluginFolder) -> None:
+    """Move unpacked packs to a world's folder. Those with the same names go to top, which is deleted afterwards."""
+    if target.at is not None:
+        owner = os.fstat(target.at)
+        for source in packs.values():
+            for root, _folders, files in os.walk(source):
+                for path in (root, *(os.path.join(root, file) for file in files)):
+                    try:
+                        os.chown(path, owner.st_uid, owner.st_gid)
+                    except OSError:
+                        pass
+    for index, (name, source) in enumerate(packs.items()):
+        old = os.path.join(top, f"old-{index}")
+        if replaces := target.taken(name):
+            target.move_out(name, old)
+        try:
+            target.move_in(source, name)
+        except OSError:
+            if replaces:
+                target.move_in(old, name)
+            raise
+
+
 # ---------- the server ----------
 
 def _run(instance_path: str, commands: List[str]) -> str:
     """What a running server answers to console commands, one a line. A DatapackError if it doesn't."""
+    if pumpkin.runs_in(instance_path):
+        try:
+            answers = [pumpkin.run_command(instance_path, command) for command in commands]
+        except TimeoutError as e:
+            raise DatapackError(pumpkin.NOT_ANSWERED, 504) from e
+        if not all(ok and answer for ok, answer in answers):
+            raise DatapackError("The server doesn't take commands yet. Try again when it's online.", 409)
+        return "\n".join(answer for _, answer in answers)
     try:
         result = subprocess.run(
             instance_compose.command(instance_path, "exec", "-T", "mc", "rcon-cli"),
@@ -191,6 +248,7 @@ class World:
         self.folder = os.path.join(self.data, name, FOLDER)
         self.level = os.path.join(self.data, name, "level.dat")
         self.state = state if in_use else STOPPED
+        self.only_folders = pumpkin.runs_in(instance_path)
 
     def _entries(self) -> Dict[str, bool]:
         """Everything that could be a pack, and whether it's a folder."""
@@ -236,7 +294,8 @@ class World:
             description = _read_pack(self.data, os.path.join(self.folder, name), is_folder)
             if description is None and is_folder:
                 continue
-            found.append({"filename": name, "enabled": not name.lower().endswith(".disabled") and is_on(name),
+            loads = not name.lower().endswith(".disabled") and (is_folder or not self.only_folders)
+            found.append({"filename": name, "enabled": loads and is_on(name),
                           "description": description or "", "broken": description is None})
         return sorted(found, key=lambda p: p["filename"].lower())
 
@@ -270,6 +329,9 @@ class World:
         name, is_folder = self._require(name)
         if self.state == BUSY:
             raise DatapackError("The server is starting, stopping or asleep. Change its datapacks when it's online or stopped.", 409)
+        if enabled and self.only_folders and not is_folder:
+            raise DatapackError("Pumpkin doesn't load zipped datapacks. Download this one in the Files tab and add it here again: "
+                                "Isopod then unpacks it for the server.", 409)
         if name.lower().endswith(".disabled"):
             if not enabled:
                 return name
@@ -295,11 +357,11 @@ class World:
         return name
 
     def add(self, packs: Dict[str, str]) -> Tuple[bool, Optional[str]]:
-        """Put packs (name: where it is now) in the world and turn them on, replacing those with the same names.
+        """Put packs (added_name: where its .zip is now) in the world and turn them on, replacing those with the same names.
         Says whether they work now already, and not only after the next start, and why the server didn't take one."""
         entries = self._entries()
         for name in packs:
-            if entries.get(name):
+            if entries.get(name) and not self.only_folders:
                 raise DatapackError(f"There's already a folder named {name}. Delete it first.", 409)
         on = set()
         if self.state == READY:
@@ -307,11 +369,20 @@ class World:
                 on = _ask(self.path, packs)
             except DatapackError:
                 self.state = BUSY
-        with hybrids.mod_folder(self.data, self.folder) as folder:
-            folder.add(packs)
-            for name in packs:
-                if folder.taken(f"{name}.disabled"):
-                    folder.remove(f"{name}.disabled")
+        if self.only_folders:
+            with _unpacked(self.path, packs) as (top, folders), hybrids.mod_folder(self.data, self.folder) as folder:
+                _place_folders(folders, top, folder)
+                for name in packs:
+                    # The zip it was made from, if it came with the world. Pumpkin never loads that one.
+                    for old in (f"{name}.zip", f"{name}.zip.disabled"):
+                        if old in entries and not entries[old]:
+                            folder.remove(old)
+        else:
+            with hybrids.mod_folder(self.data, self.folder) as folder:
+                folder.add(packs)
+                for name in packs:
+                    if folder.taken(f"{name}.disabled"):
+                        folder.remove(f"{name}.disabled")
         if self.state == STOPPED and os.path.exists(self.level):
             for name in packs:
                 self._save(name, True)

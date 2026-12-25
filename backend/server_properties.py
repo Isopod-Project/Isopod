@@ -7,6 +7,8 @@ The Server Settings tab, the create/import forms and the file editor all use thi
 """
 from typing import Dict, List, Optional
 
+from . import bedrock, pumpkin
+
 DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
 JAVA_GAMEMODES = ["survival", "creative", "adventure", "spectator"]
 BEDROCK_GAMEMODES = ["survival", "creative", "adventure"]
@@ -51,18 +53,33 @@ BEDROCK_FIELDS = [
 ]
 
 
-def fields(bedrock_server: bool) -> List[dict]:
-    return [dict(f) for f in (BEDROCK_FIELDS if bedrock_server else JAVA_FIELDS)]
+# The Java settings that Pumpkin has too (#88)
+PUMPKIN_FIELDS = [f for f in JAVA_FIELDS if f["env"] in pumpkin.SETTINGS]
 
 
-def _by_env(bedrock_server: bool) -> Dict[str, dict]:
-    return {f["env"]: f for f in (BEDROCK_FIELDS if bedrock_server else JAVA_FIELDS)}
+def _table(server_type: Optional[str]) -> List[dict]:
+    if bedrock.is_bedrock(server_type):
+        return BEDROCK_FIELDS
+    return PUMPKIN_FIELDS if pumpkin.is_pumpkin(server_type) else JAVA_FIELDS
 
 
-def validate(values: Optional[Dict[str, object]], bedrock_server: bool) -> Dict[str, str]:
+def fields(server_type: Optional[str]) -> List[dict]:
+    return [dict(f) for f in _table(server_type)]
+
+
+def file_name(server_type: Optional[str]) -> str:
+    """The file in the server's data folder that has these settings."""
+    return pumpkin.CONFIG_FILE if pumpkin.is_pumpkin(server_type) else "server.properties"
+
+
+def _by_env(server_type: Optional[str]) -> Dict[str, dict]:
+    return {f["env"]: f for f in _table(server_type)}
+
+
+def validate(values: Optional[Dict[str, object]], server_type: Optional[str]) -> Dict[str, str]:
     """The settings from a create or import form, as env vars. Blank values are left out,
     so the server keeps Minecraft's default. Raises ValueError with a message for the user."""
-    known = _by_env(bedrock_server)
+    known = _by_env(server_type)
     result = {}
     for env, raw in (values or {}).items():
         field = known.get(env)
@@ -151,11 +168,13 @@ def parse(content: str) -> Dict[str, str]:
     return result
 
 
-def current_values(content: str, bedrock_server: bool) -> Dict[str, str]:
-    """env -> the value server.properties has now, for the fields in the table."""
+def current_values(content: str, server_type: Optional[str]) -> Dict[str, str]:
+    """env -> the value the server's settings file has now, for the fields in the table."""
+    if pumpkin.is_pumpkin(server_type):
+        known = _by_env(server_type)
+        return {env: value for env, value in pumpkin.current_values(content).items() if env in known}
     props = parse(content)
-    return {f["env"]: props[f["key"]] for f in (BEDROCK_FIELDS if bedrock_server else JAVA_FIELDS)
-            if f["key"] in props}
+    return {f["env"]: props[f["key"]] for f in _table(server_type) if f["key"] in props}
 
 
 def _same(a: str, b: str) -> bool:
@@ -166,14 +185,14 @@ def _one_line(text: str) -> str:
     return text.replace("\r", "").replace("\n", "\\n")
 
 
-def env_updates(content: str, env: Dict[str, str], bedrock_server: bool) -> Dict[str, str]:
+def env_updates(content: str, env: Dict[str, str], server_type: Optional[str]) -> Dict[str, str]:
     """Env vars to change so the image keeps an edit made in server.properties.
 
     Only variables that are already set: the image leaves the others alone. `env` holds
     the values as Compose would pass them, with `$$` already turned back into `$`.
     """
     updates = {}
-    for env_name, value in current_values(content, bedrock_server).items():
+    for env_name, value in current_values(content, server_type).items():
         if env_name not in env:
             continue
         if env_name == "MOTD":

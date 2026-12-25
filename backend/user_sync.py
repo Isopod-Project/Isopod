@@ -39,7 +39,7 @@ _JAVA_SUCCESS_RE = re.compile(
     r"|reloaded the whitelist"
     r"|whitelist is (?:now |already )?turned (?:on|off)"
     r"|turned (?:on|off) the whitelist"
-    r"|nothing changed\.\s+the player (?:already is an operator|is not an operator))",
+    r"|nothing changed\.\s+the player (?:already is an operator|is already an operator|is not an operator))",
     re.IGNORECASE,
 )
 
@@ -104,7 +104,7 @@ def evaluate_java_result(command: str, ok: bool, output: str) -> Tuple[bool, str
     # moderation actions, but for declarative op/deop sync it means the target state
     # is already active on the live server.
     if lower.startswith("nothing changed"):
-        if command.startswith("op ") and "already is an operator" in lower:
+        if command.startswith("op ") and ("already is an operator" in lower or "is already an operator" in lower):
             return True, text
         if command.startswith("deop ") and "not an operator" in lower:
             return True, text

@@ -77,6 +77,12 @@ class JavaPermissionSyncTests(unittest.TestCase):
         self.assertEqual(self.rcon_calls, ["whitelist on", "whitelist reload", "op Alice"])
         self.assertIsNone(main.get_instance_meta(self.path).get(user_sync.META_KEY))
 
+    def test_pumpkins_words_for_an_operator_who_is_one_already(self):
+        self.rcon_handler = lambda p, cmd: (
+            (False, "Nothing changed. The player is already an operator") if cmd == "op Alice" else (True, "Done"))
+        result = self.save([{"name": "Alice", "whitelisted": True, "is_op": True, "level": 4}], enabled=True)
+        self.assertEqual(result["live_sync"]["status"], user_sync.STATUS_APPLIED)
+
     def test_stopped_server_reports_saved_without_running_rcon(self):
         self.running = False
         result = self.save([{"name": "Alice", "whitelisted": True, "is_op": True, "level": 4}], enabled=True)
@@ -276,7 +282,7 @@ class CommandTimeoutClassificationTests(unittest.TestCase):
         self.assertIn("in time", detail)
 
     def test_bedrock_run_command_subprocess_timeout_is_classified_as_failure(self):
-        with mock.patch("backend.bedrock._log_lines_after", return_value=[]), \
+        with mock.patch("backend.bedrock.log_lines_after", return_value=[]), \
                 mock.patch("backend.bedrock.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="send-command", timeout=10)):
             ok, out = bedrock.run_command("/tmp/bedrock", 'deop "Blocky Builder"')
         self.assertFalse(ok)
