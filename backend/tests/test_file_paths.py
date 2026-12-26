@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 import zipfile
@@ -227,6 +228,153 @@ class DownloadTests(FilePathTestCase):
     def test_single_link_download_is_refused(self):
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/out-file")
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "../inst2/secret.txt")
+
+    def test_single_file_download_streams_content_and_headers(self):
+        async def get(path):
+            app = FastAPI()
+            app.get("/instances/{instance_id}")(main.instance_download_files)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get("/instances/inst", params={"path": path})
+        res = asyncio.run(get("data/server.properties"))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.text, "motd=hi\n")
+        self.assertIn("server.properties", res.headers.get("content-disposition", ""))
+        self.assertEqual(res.headers.get("content-length"), str(len("motd=hi\n")))
+
+        # Non-Latin-1 Unicode filename must encode cleanly in Content-Disposition
+        uni_name = "日本語-世界.txt"
+        self.write(os.path.join(self.inst, "data", uni_name), "hello")
+        res_uni = asyncio.run(get(f"data/{uni_name}"))
+        self.assertEqual(res_uni.status_code, 200)
+        self.assertEqual(res_uni.text, "hello")
+        disp = res_uni.headers.get("content-disposition", "")
+        disp.encode("latin-1")
+        self.assertIn("filename*=utf-8''", disp)
+
+    def test_copy_overwrite_onto_self_does_not_delete_source(self):
+        # Copying a directory onto itself with overwrite must not delete it
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            source_paths=["data"], destination_dir=".", collision_strategy="overwrite"
+        ))
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "data", "server.properties")))
+        # Copying a file onto itself with overwrite must not delete it
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            source_paths=["data/server.properties"], destination_dir="data", collision_strategy="overwrite"
+        ))
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "server.properties")), "motd=hi\n")
+        # Copying data/data into . with overwrite must not delete ancestor data/ or its siblings
+        nested = os.path.join(self.inst, "data", "data")
+        os.makedirs(nested)
+        self.write(os.path.join(nested, "inner.txt"), "keep")
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            source_paths=["data/data"], destination_dir=".", collision_strategy="overwrite"
+        ))
+        self.assertEqual(self.read(os.path.join(nested, "inner.txt")), "keep")
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "server.properties")), "motd=hi\n")
+
+        # Case-insensitive filesystem identity: Data/data copied into . resolves target "data"
+        # whose inode matches ancestor "Data" even though the strings differ in case
+        upper = os.path.join(self.inst, "Data")
+        os.makedirs(os.path.join(upper, "data"), exist_ok=True)
+        self.write(os.path.join(upper, "data", "nested.txt"), "upper-keep")
+        self.write(os.path.join(upper, "sibling.txt"), "sibling-keep")
+        real_lstat = os.lstat
+        data_lower = os.path.join(self.inst, "data")
+        with mock.patch("backend.main.os.lstat", side_effect=lambda p: real_lstat(upper) if p == data_lower else real_lstat(p)):
+            res = main.instance_copy_files("inst", main.FileMoveCopyRequest(
+                source_paths=["Data/data"], destination_dir=".", collision_strategy="overwrite"
+            ))
+        self.assertEqual(res["copied"], [])
+        self.assertEqual(self.read(os.path.join(upper, "data", "nested.txt")), "upper-keep")
+        self.assertEqual(self.read(os.path.join(upper, "sibling.txt")), "sibling-keep")
+
+    @unittest.skipUnless(hasattr(os, "fchmod"), "needs Unix permissions")
+    def test_new_files_are_readable_and_replaced_ones_keep_their_permissions(self):
+        def mode(name):
+            return stat.S_IMODE(os.stat(os.path.join(self.inst, "data", name)).st_mode)
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        main.instance_create_file("inst", main.FileCreateRequest(path="data", name="made.txt"))
+        main.instance_upload_files("inst", [upload("sent.txt")], "data", "overwrite")
+        self.assertEqual((mode("made.txt"), mode("sent.txt")), (0o644, 0o644))
+        for kept in (0o600, 0o755):
+            os.chmod(os.path.join(self.inst, "data", "sent.txt"), kept)
+            main.instance_upload_files("inst", [upload("sent.txt", b"new")], "data", "overwrite")
+            self.assertEqual(mode("sent.txt"), kept)
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "sent.txt")), "new")
+
+    def test_copy_file_preserves_mtime_and_handles_missing_fchmod(self):
+        from backend import safe_files
+        src = os.path.join(self.inst, "data", "server.properties")
+        dst = os.path.join(self.inst, "data", "copied.properties")
+        os.utime(src, (1_000_000_000, 1_000_000_000))
+        real_hasattr = hasattr
+        with mock.patch("builtins.hasattr", side_effect=lambda obj, name: False if (obj is safe_files.os and name == "fchmod") else real_hasattr(obj, name)):
+            safe_files.copy_file(self.inst, src, dst)
+        self.assertEqual(self.read(dst), "motd=hi\n")
+        self.assertEqual(int(os.stat(dst).st_mtime), 1_000_000_000)
+
+
+class SwappedLinkRaceTests(FilePathTestCase):
+    """Simulate a server swapping a file or folder for a symlink after get_safe_target_path()."""
+
+    def _swap_after_check(self, swap_path, link_target):
+        real_check = main.get_safe_target_path
+        swapped = False
+
+        def wrapped(base_path, rel_path):
+            nonlocal swapped
+            result = real_check(base_path, rel_path)
+            if not swapped and os.path.realpath(result) == os.path.realpath(swap_path):
+                swapped = True
+                if os.path.isdir(swap_path) and not os.path.islink(swap_path):
+                    os.rmdir(swap_path)
+                elif os.path.lexists(swap_path):
+                    os.remove(swap_path)
+                os.symlink(link_target, swap_path)
+            return result
+
+        return mock.patch.object(main, "get_safe_target_path", side_effect=wrapped)
+
+    def test_read_refuses_swapped_symlink_and_fifo(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.get_file_content, "inst", "data/server.properties")
+        fifo = os.path.join(self.inst, "data", "pipe")
+        os.mkfifo(fifo)
+        self.assert_status(403, main.get_file_content, "inst", "data/pipe")
+
+    def test_create_refuses_swapped_parent_symlink(self):
+        sub = os.path.join(self.inst, "data", "sub")
+        os.makedirs(sub)
+        with self._swap_after_check(sub, self.outside):
+            self.assert_status(403, main.instance_create_file, "inst", main.FileCreateRequest(path="data/sub", name="pwned.txt"))
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "pwned.txt")))
+
+    def test_upload_refuses_swapped_symlink(self):
+        target = os.path.join(self.inst, "data", "upload.txt")
+        self.write(target, "orig")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.instance_upload_files, "inst", [upload("upload.txt", b"pwned")], "data", "overwrite")
+        self.assertEqual(self.read(os.path.join(self.outside, "secret.txt")), "outside secret")
+
+    def test_download_refuses_swapped_symlink(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/server.properties")
+
+    def test_multi_download_skips_swapped_symlink(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            res = main.instance_download_files("inst", BackgroundTasks(), ".", ["data/server.properties"])
+            with zipfile.ZipFile(res.path) as z:
+                self.assertEqual(z.namelist(), [])
+
+    def test_copy_refuses_swapped_source_symlink(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.instance_copy_files, "inst", main.FileMoveCopyRequest(source_paths=["data/server.properties"], destination_dir="."))
+        self.assertFalse(os.path.exists(os.path.join(self.inst, "server.properties")))
 
 
 class ModFilenameTests(FilePathTestCase):
