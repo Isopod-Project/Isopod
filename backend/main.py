@@ -101,7 +101,7 @@ app = FastAPI(title="Isopod Backend", docs_url=None, redoc_url=None, openapi_url
 async def not_enough_space(request: Request, error: disk_space.NotEnoughSpace):
     return JSONResponse({"detail": str(error)}, status_code=507)
 
-ISOPOD_VERSION = "v0.5.0"
+ISOPOD_VERSION = "v0.6.0"
 GITHUB_REPO = os.getenv("GITHUB_REPO", "Isopod-Project/Isopod")
 
 # CurseForge's official API requires a key (https://console.curseforge.com), set in Settings or as
