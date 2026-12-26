@@ -9528,6 +9528,29 @@ def core_move_files(base_path: str, req: FileMoveCopyRequest):
         moved.append(final_name)
     return {"success": True, "moved": moved}
 
+def _is_same_or_ancestor(target: str, src: str, stop_at: str) -> bool:
+    """Whether target is src itself or an ancestor directory of src (including on case-insensitive filesystems)."""
+    if target == src or src.startswith(target + os.sep):
+        return True
+    if not os.path.lexists(target):
+        return False
+    try:
+        target_st = os.lstat(target)
+    except OSError:
+        return False
+    cur = src
+    root = os.path.realpath(stop_at)
+    while True:
+        try:
+            if os.path.samestat(target_st, os.lstat(cur)):
+                return True
+        except OSError:
+            pass
+        if cur == root or os.path.dirname(cur) == cur:
+            break
+        cur = os.path.dirname(cur)
+    return False
+
 def core_copy_files(base_path: str, req: FileMoveCopyRequest):
     dst_dir = get_safe_target_path(base_path, req.destination_dir)
     if not os.path.isdir(dst_dir):
@@ -9556,7 +9579,7 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
         name = os.path.basename(src)
         final_name = name
         target = child_path(dst_dir, final_name)
-        if target == src or src.startswith(target + os.sep):
+        if _is_same_or_ancestor(target, src, base_path):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
                 target = child_path(dst_dir, final_name)

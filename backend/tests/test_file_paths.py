@@ -271,6 +271,21 @@ class DownloadTests(FilePathTestCase):
         self.assertEqual(self.read(os.path.join(nested, "inner.txt")), "keep")
         self.assertEqual(self.read(os.path.join(self.inst, "data", "server.properties")), "motd=hi\n")
 
+        # Case-insensitive filesystem identity: Data/data copied into . resolves target "data"
+        # whose inode matches ancestor "Data" even though the strings differ in case
+        upper = os.path.join(self.inst, "Data")
+        os.makedirs(os.path.join(upper, "data"), exist_ok=True)
+        self.write(os.path.join(upper, "data", "nested.txt"), "upper-keep")
+        self.write(os.path.join(upper, "sibling.txt"), "sibling-keep")
+        real_lstat = os.lstat
+        data_lower = os.path.join(self.inst, "data")
+        with mock.patch("backend.main.os.lstat", side_effect=lambda p: real_lstat(upper) if p == data_lower else real_lstat(p)):
+            main.instance_copy_files("inst", main.FileMoveCopyRequest(
+                source_paths=["Data/data"], destination_dir=".", collision_strategy="overwrite"
+            ))
+        self.assertEqual(self.read(os.path.join(upper, "data", "nested.txt")), "upper-keep")
+        self.assertEqual(self.read(os.path.join(upper, "sibling.txt")), "sibling-keep")
+
     def test_copy_file_preserves_mtime_and_handles_missing_fchmod(self):
         from backend import safe_files
         src = os.path.join(self.inst, "data", "server.properties")
