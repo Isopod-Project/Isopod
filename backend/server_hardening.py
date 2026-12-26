@@ -14,6 +14,7 @@ gets as few powers as the itzg images can run with:
 - Each Java server gets its own random RCON password. RCON is never published; Isopod
   reaches it through `docker compose exec`, inside the container.
 - The container's log is capped, so a noisy mod or a crash loop can't fill the disk (#324).
+- It gets a minute to save when it's stopped, instead of Docker's 10 seconds (#437).
 - The image is pinned to a tested itzg release, updated deliberately with Isopod releases.
 
 Auto-pause is the one exception. Its knockd watches the game port through a raw socket,
@@ -66,6 +67,12 @@ SPIGOT_BUILD_MEMORY = 4 * 1024 ** 3
 # because the host's default may be one that refuses these options.
 LOG_MAX_MB = 10
 LOG_FILES = 3
+
+
+# How long a server gets to save its world when it's stopped. Docker's own default is 10 seconds (#437).
+STOP_GRACE_PERIOD = "1m"
+# While it's still being downloaded, there's nothing to save
+SETUP_STOP_SECONDS = 10
 
 
 def log_limit() -> dict:
@@ -205,6 +212,7 @@ def apply(service: dict, bedrock_server: bool) -> bool:
     service["tmpfs"] = ["/tmp:exec"]
     # Settings someone else wrote stay, so Start refuses them instead of quietly replacing them
     service.setdefault("logging", log_limit())
+    service.setdefault("stop_grace_period", STOP_GRACE_PERIOD)
     for key in ("privileged", "network_mode", "pid", "ipc", "devices"):
         service.pop(key, None)
     if service.get("dns") == LEGACY_DNS:

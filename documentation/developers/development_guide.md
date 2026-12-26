@@ -110,6 +110,11 @@ This is a common issue when cloning the repository on **Windows**. Windows uses 
 3. In the bottom-right corner of the window, you will see `CRLF`. Click it and change it to `LF`.
 4. Save the file and restart the container.
 
+### How the container stops
+With its own Docker daemon, `docker/entrypoint.sh` stays the container's main process. When the container is stopped, it ends Isopod, wakes sleeping servers, and stops `dockerd`, which saves and stops the servers and starts them again next time (#437). That has to fit in `stop_grace_period` in `isopod-compose.yml`. On the host's Docker, Isopod itself is the main process and the servers aren't touched.
+
+A server gets a minute to save (`STOP_GRACE_PERIOD` in `backend/server_hardening.py`), and 10 seconds while the image's setup scripts are still downloading it, because those ignore the stop signal (`stop_time_args`). `backend/tests/test_entrypoint.py` runs the image's entrypoint with stand-ins for Docker, so rebuild the image after changing it: `python scripts/test_backend.py --docker --build test_entrypoint`.
+
 ### RAM usage always shows 0
 Isopod runs servers on its own Docker daemon inside the container (DinD). On cgroup v2 hosts, `docker/entrypoint.sh` and `docker/dev-entrypoint.sh` move the container's processes into a child cgroup and enable every controller before starting `dockerd`, the same as the official `docker:dind` image. Without that step `dockerd` falls back to a threaded cgroup that only supports CPU stats, so memory reads as 0 (`docker exec isopod docker stats` shows `0B / 0B`).
 

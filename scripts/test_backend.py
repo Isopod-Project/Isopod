@@ -6,7 +6,7 @@
     python scripts/test_backend.py test_exports test_auth     only these files
 
 --docker uses this checkout's code without building it into the image. Add --build after changing the
-Dockerfile or backend/requirements.txt.
+Dockerfile, docker/entrypoint.sh or backend/requirements.txt.
 """
 import argparse
 import os

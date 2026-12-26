@@ -246,7 +246,7 @@ def failed_version(servers_dir: str) -> Optional[str]:
 
 
 def _is_running(pid: int) -> bool:
-    """False once it has exited. Nothing reaps dockerd here, so it lingers as a zombie."""
+    """False once it has exited, also while it's still a zombie."""
     try:
         with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as f:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"

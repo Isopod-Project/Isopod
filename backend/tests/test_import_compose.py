@@ -22,7 +22,7 @@ def zip_upload(entries):
 
 
 # What every server's service gets from server_hardening.apply (#237)
-HARDENING_KEYS = {"user", "cap_drop", "security_opt", "pids_limit", "read_only", "tmpfs", "logging"}
+HARDENING_KEYS = {"user", "cap_drop", "security_opt", "pids_limit", "read_only", "tmpfs", "logging", "stop_grace_period"}
 
 
 def export(service, **top_level):
