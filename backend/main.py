@@ -9556,7 +9556,7 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
         name = os.path.basename(src)
         final_name = name
         target = child_path(dst_dir, final_name)
-        if target == src:
+        if target == src or src.startswith(target + os.sep):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
                 target = child_path(dst_dir, final_name)

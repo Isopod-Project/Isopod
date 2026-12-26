@@ -261,6 +261,15 @@ class DownloadTests(FilePathTestCase):
             source_paths=["data/server.properties"], destination_dir="data", collision_strategy="overwrite"
         ))
         self.assertEqual(self.read(os.path.join(self.inst, "data", "server.properties")), "motd=hi\n")
+        # Copying data/data into . with overwrite must not delete ancestor data/ or its siblings
+        nested = os.path.join(self.inst, "data", "data")
+        os.makedirs(nested)
+        self.write(os.path.join(nested, "inner.txt"), "keep")
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            source_paths=["data/data"], destination_dir=".", collision_strategy="overwrite"
+        ))
+        self.assertEqual(self.read(os.path.join(nested, "inner.txt")), "keep")
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "server.properties")), "motd=hi\n")
 
     def test_copy_file_preserves_mtime_and_handles_missing_fchmod(self):
         from backend import safe_files
