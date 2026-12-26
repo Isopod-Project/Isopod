@@ -39,7 +39,7 @@ class EntrypointStopTests(unittest.TestCase):
         path = os.path.join(self.folder, name)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
         return path
 
     def run_entrypoint(self, app_line="", **env):
