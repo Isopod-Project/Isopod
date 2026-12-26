@@ -95,6 +95,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5m --retries=3 \
 ENV SERVERS_DIR=/servers
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Open consoles in browsers would otherwise keep it from ending when the container is stopped
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "2"]
 
 

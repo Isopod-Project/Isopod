@@ -19,6 +19,8 @@ services:
       - /dev/fuse
     cgroup: private
     restart: unless-stopped
+    # Time for the servers inside to save when this container is stopped or replaced
+    stop_grace_period: 90s
     # Without a limit, Docker lets the container's log grow until the disk is full
     logging:
       driver: json-file

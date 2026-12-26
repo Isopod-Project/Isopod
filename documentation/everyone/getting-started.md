@@ -313,6 +313,8 @@ git pull
 docker compose up -d --build
 ```
 
+> **Updating from v0.5.0 or older with Docker-in-Docker** (CasaOS, and [older Mac installs](#older-mac-installs)): stop all servers in the dashboard before you run the commands, and start them again afterwards. Those versions don't save running servers when Isopod's container is replaced, so you'd lose what happened since the last autosave. Newer versions save and stop them first, and servers set to restart come back by themselves. Servers on the computer's own Docker keep running either way.
+
 These commands also apply changes to the Compose file, such as the log size limit on Isopod's own container. **Update Now** doesn't. Servers made by older versions get their log limit the next time you start them.
 
 Use the Compose file from your install. On Linux with the original Docker-in-Docker setup, add `-f isopod-compose.yml` or follow the migration steps above. On macOS, keep your `.env` file. If you use the [Caddy setup](#https), use the same `-f` files as when you started it, including `-f docker/isopod-compose.https.yml`, or Caddy can lose its connection to Isopod. Versions before v0.4.1 show **Update Now** on every install, but there it only restarts the old version, so use the commands.

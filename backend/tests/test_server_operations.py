@@ -311,6 +311,39 @@ class StatusDuringOperationTests(ServerCase):
                 self.assertEqual(op.detail is not None, missing)
 
 
+class StopTimeTests(ServerCase):
+    """A server gets a minute to save, unless it's still being downloaded (#437)."""
+
+    def container(self, caught, status="running", exit_code=0):
+        output = f"Name:\tbash\nSigIgn:\t0000000000000004\nSigCgt:\t{caught}\n".encode()
+        return SimpleNamespace(status=status, exec_run=lambda _: SimpleNamespace(exit_code=exit_code, output=output))
+
+    def test_only_a_server_that_isnt_there_yet_gets_less_time(self):
+        setup, server = "0000000000010002", "fffffffd7fc1feff"
+        short = ["--timeout", "10"]
+        for name, containers, expected in (
+            ("setup script", [self.container(setup)], short),
+            ("server", [self.container(server)], []),
+            ("one of each", [self.container(setup), self.container(server)], []),
+            ("not running", [self.container(setup, status="exited")], []),
+            ("no container", [], []),
+            ("couldn't look", [self.container(setup, exit_code=126)], []),
+        ):
+            with self.subTest(name), mock.patch.object(main, "instance_containers", return_value=containers):
+                self.assertEqual(main.stop_time_args(self.path), expected)
+
+    def test_a_problem_with_docker_doesnt_keep_it_from_stopping(self):
+        with mock.patch.object(main, "instance_containers", side_effect=main.HTTPException(status_code=500)):
+            self.assertEqual(main.stop_time_args(self.path), [])
+
+    def test_stop_uses_it(self):
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(main, "instance_containers", return_value=[self.container("0000000000010002")]), \
+             mock.patch.object(server_operations, "run", return_value=done) as run:
+            main.stop_server("one")
+        self.assertEqual(run.call_args.args[0][-3:], ["down", "--timeout", "10"])
+
+
 class RestartTests(ServerCase):
     """Isopod restarts a server itself, so it doesn't matter what happens to the browser (#383)."""
 

@@ -48,6 +48,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(service["image"], f"{JAVA}:{V}-java21")
         self.assertNotIn("dns", service)
         self.assertEqual(service["logging"], {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}})
+        self.assertEqual(service["stop_grace_period"], "1m")
 
     def test_is_idempotent(self):
         service = legacy_service()
@@ -206,6 +207,7 @@ class InstanceTests(unittest.TestCase):
         self.assertEqual(service["image"], f"{JAVA}:{V}-java21")
         # Compose gets the log limit on this very start
         self.assertEqual(yaml.safe_load(run.call_args.kwargs["input"])["services"]["mc"]["logging"], hardening.log_limit())
+        self.assertEqual(service["stop_grace_period"], hardening.STOP_GRACE_PERIOD)
         prepare.assert_called_once_with(os.path.join(self.folder, "old", "data"))
         # The data folder is handed over before Compose starts the container
         self.assertIn("up", run.call_args.args[0])

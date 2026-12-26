@@ -2,6 +2,7 @@ import os
 import sys
 import subprocess
 import shutil
+import signal
 import re
 import secrets
 import zipfile
@@ -1253,7 +1254,7 @@ def validate_start_compose(config, path: str) -> None:
     # image or introduce other mounts when Compose loads the service.
     supported = {"image", "container_name", "ports", "environment", "volumes", "restart",
                  "dns", "stdin_open", "tty", "user", "cap_drop", "cap_add", "security_opt",
-                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit", "logging"}
+                 "pids_limit", "read_only", "tmpfs", "mem_limit", "memswap_limit", "logging", "stop_grace_period"}
     if pumpkin.is_pumpkin(server_type) and service.get("working_dir") == "/data":
         supported.add("working_dir")
     if set(service) - supported:
@@ -1693,6 +1694,26 @@ def no_backup_meanwhile(path: str):
     finally:
         lock.release()
 
+def ignores_stop_signal(container) -> bool:
+    """Whether a running container's main process has no answer to being asked to stop.
+
+    The images' setup scripts, which download the server, are like that. The program that runs
+    the server and stops it properly takes their place once everything is there.
+    """
+    result = container.exec_run(["cat", "/proc/1/status"])
+    caught = re.search(rb"^SigCgt:\s*([0-9a-f]+)$", result.output or b"", re.M) if result.exit_code == 0 else None
+    return caught is not None and not int(caught.group(1), 16) >> (signal.SIGTERM - 1) & 1
+
+def stop_time_args(path: str) -> List[str]:
+    """For Compose's stop and down: don't give a server a minute to save while it has no world open yet (#437)."""
+    try:
+        running = [c for c in instance_containers(os.path.basename(path)) if c.status == "running"]
+        if running and all(ignores_stop_signal(c) for c in running):
+            return ["--timeout", str(server_hardening.SETUP_STOP_SECONDS)]
+    except Exception as e:
+        print(f"Couldn't check whether {os.path.basename(path)} is still being set up: {e}")
+    return []
+
 def stop_server(instance_id: str, expected_stops: Optional[int] = None, polite: bool = False):
     """A `polite` stop is refused while anything else is going on, instead of calling it off."""
     path = get_instance_path(instance_id)
@@ -1702,7 +1723,7 @@ def stop_server(instance_id: str, expected_stops: Optional[int] = None, polite: 
         autopause.wake(path)
         repair_compose_service(path)
         # Use 'down' instead of 'stop' to remove the container, which clears Docker logs
-        result = server_operations.run(instance_compose.command(path, "down"), cwd=path, op=operation,
+        result = server_operations.run(instance_compose.command(path, "down", *stop_time_args(path)), cwd=path, op=operation,
                                        timeout=server_operations.STOP_TIMEOUT, doing="stopping the server")
     if result.returncode != 0:
         clean_err = result.stderr.strip() or "Unknown error"
@@ -4506,7 +4527,7 @@ def _delete_instance(instance_id: str, path: str, operation: server_operations.O
     # Safely stop and remove containers and volumes before purging
     # Use --volumes to ensure bind mounts or volumes are handled, --remove-orphans for completeness
     result = server_operations.run(
-        instance_compose.command(path, "down", "-v", "--remove-orphans", *(["--timeout", "5"] if permanent else [])),
+        instance_compose.command(path, "down", "-v", "--remove-orphans", *(["--timeout", "5"] if permanent else stop_time_args(path))),
         cwd=path, timeout=server_operations.STOP_TIMEOUT, op=operation, doing="removing the server's container",
     )
     if instance_compose.uses_host_docker() and result.returncode != 0:
@@ -6252,7 +6273,7 @@ def _halt_crash_loop(path: str, crashed_at: float, meta: dict) -> None:
             if server_operations.ended_since(path, crashed_at):
                 return
             try_save_instance_meta(path, meta)
-            result = server_operations.run(instance_compose.command(path, "stop"), cwd=path, op=operation,
+            result = server_operations.run(instance_compose.command(path, "stop", *stop_time_args(path)), cwd=path, op=operation,
                                            timeout=120, doing="stopping the server")
     except HTTPException as e:
         print(f"[watchdog] Didn't stop {os.path.basename(path)}: {e.detail}")

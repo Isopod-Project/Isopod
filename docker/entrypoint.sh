@@ -30,6 +30,48 @@ prepare_unprivileged_dind() {
     export DOCKER_ALLOW_IPV6_ON_IPV4_INTERFACE=1
 }
 
+# The inner Docker daemon and its servers end with this script, so it stops them first (#437).
+# Together these have to fit in stop_grace_period in isopod-compose.yml.
+APP_STOP_SECONDS=5
+DOCKERD_STOP_SECONDS=75
+APP_PID=""
+DOCKERD_PID=""
+
+# Wait until a process of ours has ended, and kill it if that takes longer than $2 seconds
+wait_for_end() {
+    local waited=0
+    while kill -0 "$1" 2>/dev/null; do
+        if [ $waited -ge "$2" ]; then
+            kill -9 "$1" 2>/dev/null || true
+            return 0
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+stop_inner_docker() {
+    [ -n "$DOCKERD_PID" ] && kill -0 "$DOCKERD_PID" 2>/dev/null || return 0
+    echo "💾 Saving and stopping the servers..."
+    # A sleeping server doesn't react to being stopped (backend/autopause.py)
+    timeout 5 docker ps -q 2>/dev/null | xargs -r -P 8 -I '{}' timeout 5 docker exec '{}' \
+        sh -c '[ ! -e /data/.paused ] || /image/scripts/auto/resume.sh' >/dev/null 2>&1 || true
+    # The daemon stops its servers before it ends, and starts them again next time
+    kill -TERM "$DOCKERD_PID" 2>/dev/null || true
+    wait_for_end "$DOCKERD_PID" "$DOCKERD_STOP_SECONDS"
+}
+
+stop_everything() {
+    trap '' TERM INT
+    # Isopod first, so it doesn't take the servers' stop for crashes
+    if [ -n "$APP_PID" ]; then
+        kill -TERM "$APP_PID" 2>/dev/null || true
+        wait_for_end "$APP_PID" "$APP_STOP_SECONDS"
+    fi
+    stop_inner_docker
+    exit 0
+}
+
 # Check if an external Docker socket is mounted and reachable
 USE_EXTERNAL_DOCKER=false
 if [ "${ISOPOD_DOCKER_MODE:-}" = "host" ]; then
@@ -50,6 +92,7 @@ elif [ -S /var/run/docker.sock ]; then
 fi
 
 if [ "$USE_EXTERNAL_DOCKER" = "false" ]; then
+    trap stop_everything TERM INT
     echo "🐳 Initializing internal Docker daemon (DinD)..."
 
     # Clean up stale pid / sock files if container was restarted
@@ -147,4 +190,14 @@ start_installed_version
 
 echo "🚀 Starting Isopod Web Service..."
 echo "===================================================="
-exec "$@"
+if [ "$USE_EXTERNAL_DOCKER" = "true" ]; then
+    exec "$@"
+fi
+"$@" &
+APP_PID=$!
+EXIT_CODE=0
+wait "$APP_PID" || EXIT_CODE=$?
+trap '' TERM INT
+# Isopod ended by itself. An update has stopped the daemon already.
+stop_inner_docker
+exit "$EXIT_CODE"
