@@ -13,6 +13,7 @@ import contextlib
 import functools
 import glob
 import ipaddress
+import mimetypes
 import unicodedata
 import urllib.parse
 from fastapi import FastAPI, HTTPException, File, UploadFile, Request, BackgroundTasks, Form, Body, Depends, Query
@@ -9228,15 +9229,24 @@ def core_list_files(base_path: str, path: str):
 
 def core_read_file(base_path: str, path: str):
     target_path = get_safe_target_path(base_path, path)
-    if not os.path.isfile(target_path):
+    if os.path.isdir(target_path):
         raise HTTPException(status_code=400, detail="Not a file")
-    if os.path.getsize(target_path) > 1 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
+    max_bytes = 1 * 1024 * 1024
     try:
-        with open(target_path, 'r', encoding='utf-8', errors='replace') as f:
-            return {"content": f.read()}
+        fh = safe_files.open_inside(base_path, target_path)
+    except (FileNotFoundError, IsADirectoryError):
+        raise HTTPException(status_code=400, detail="Not a file")
+    except safe_files.UnsafePathError:
+        raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    with fh:
+        if os.fstat(fh.fileno()).st_size > max_bytes:
+            raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
+        raw = fh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise HTTPException(status_code=400, detail="File too large to view (Max 1MB)")
+        return {"content": raw.decode("utf-8", errors="replace")}
 
 @app.get("/api/files")
 def list_global_files(path: str = "."):
@@ -9455,14 +9465,15 @@ def core_create_file_or_dir(base_path: str, req: FileCreateRequest):
     target_dir = get_safe_target_path(base_path, req.path)
     target = get_safe_target_path(target_dir, req.name)
     check_file_destination(base_path, target)
-    if os.path.exists(target):
+    try:
+        if req.is_dir:
+            safe_files.create_dir(base_path, target)
+        else:
+            safe_files.create_file(base_path, target)
+    except FileExistsError:
         raise HTTPException(status_code=409, detail="An item with that name already exists")
-    if req.is_dir:
-        os.makedirs(target, exist_ok=True)
-    else:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, 'w', encoding='utf-8') as f:
-            pass
+    except safe_files.UnsafePathError:
+        raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
     return {"success": True, "name": req.name, "is_dir": req.is_dir}
 
 def core_rename_file_or_dir(base_path: str, req: FileRenameRequest):
@@ -9550,10 +9561,15 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
             elif req.collision_strategy == "overwrite":
                 remove_entry(target)
         if os.path.isdir(src):
+            if dst_dir == src or dst_dir.startswith(src + os.sep):
+                continue
             # Links are copied as links, so a link out of the folder can't be turned into a copy of what it points to
-            shutil.copytree(src, target, symlinks=True)
+            safe_files.copy_tree(src, target)
         else:
-            shutil.copy2(src, target)
+            try:
+                safe_files.copy_file(base_path, src, target)
+            except safe_files.UnsafePathError:
+                raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
         copied.append(final_name)
     return {"success": True, "copied": copied}
 
@@ -9573,7 +9589,6 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
     for f in files:
         filename = safe_file_name(f.filename or "uploaded_file")
         check_file_destination(base_path, get_safe_target_path(dst_dir, filename))
-    os.makedirs(dst_dir, exist_ok=True)
     uploaded = []
     for f in files:
         filename = safe_file_name(f.filename or "uploaded_file")
@@ -9582,10 +9597,26 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
         target = get_safe_target_path(dst_dir, filename)
         if target == dst_dir or os.path.isdir(target):
             raise HTTPException(status_code=400, detail=f"{filename} is a folder")
-        with open_for_write(target) as out:
-            shutil.copyfileobj(f.file, out)
+        try:
+            safe_files.write_stream(base_path, target, f.file)
+        except IsADirectoryError:
+            raise HTTPException(status_code=400, detail=f"{filename} is a folder")
+        except safe_files.UnsafePathError:
+            raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
         uploaded.append(filename)
     return {"success": True, "uploaded": uploaded}
+
+def _download_disposition(filename: str) -> str:
+    ascii_name = filename.replace("\\", "_").replace('"', "_").replace("\r", "").replace("\n", "")
+    quoted = urllib.parse.quote(filename, safe="")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=utf-8''{quoted}"
+
+def _stream_open_file(fh: BinaryIO) -> Iterator[bytes]:
+    try:
+        while chunk := fh.read(65536):
+            yield chunk
+    finally:
+        fh.close()
 
 def core_download_files(base_path: str, background_tasks: BackgroundTasks, path: str = ".", paths: Optional[List[str]] = None):
     if paths:
@@ -9601,7 +9632,7 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
                 if not os.path.exists(item_target):
                     continue
                 if os.path.isfile(item_target):
-                    zipf.write(item_target, arcname=os.path.basename(item_target))
+                    safe_files.zip_file(zipf, base_path, item_target, os.path.basename(item_target))
                 elif os.path.isdir(item_target):
                     zip_folder(zipf, base_path, item_target, os.path.dirname(item_target))
         background_tasks.add_task(cleanup_temp_file, tmp.name)
@@ -9610,10 +9641,26 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
     target = get_safe_target_path(base_path, path)
     if not os.path.exists(target):
         raise HTTPException(status_code=404, detail="File or folder not found")
-    
-    if os.path.isfile(target):
-        return FileResponse(target, filename=os.path.basename(target))
-    
+
+    if not os.path.isdir(target):
+        try:
+            fh = safe_files.open_inside(base_path, target)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="File or folder not found")
+        except safe_files.UnsafePathError:
+            raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
+        filename = os.path.basename(target)
+        size = os.fstat(fh.fileno()).st_size
+        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        return StreamingResponse(
+            _stream_open_file(fh),
+            media_type=media_type,
+            headers={
+                "Content-Disposition": _download_disposition(filename),
+                "Content-Length": str(size),
+            },
+        )
+
     # Directory download as zip
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
     tmp.close()

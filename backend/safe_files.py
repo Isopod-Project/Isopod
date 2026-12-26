@@ -470,3 +470,100 @@ def _copy_into(src: str, dst: str, skip: set, check: Callable[[], None]) -> None
     for target, st in reversed(folders):
         os.chmod(target, stat.S_IMODE(st.st_mode))
         os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def create_dir(root: str, path: str) -> None:
+    """Create folder path inside root without following any link outside root."""
+    folder, name = os.path.split(os.path.abspath(path))
+    if name in ("", ".", ".."):
+        raise FileExistsError(path)
+    with open_folder(root, folder, create=True) as at:
+        entry = name if at is not None else os.path.join(folder, name)
+        try:
+            os.mkdir(entry, 0o755, dir_fd=at)
+        except OSError as e:
+            raise _unsafe(e, name) from e
+        if at is not None:
+            try:
+                owner = os.fstat(at)
+                child = os.open(entry, _DIR, dir_fd=at)
+                try:
+                    os.fchown(child, owner.st_uid, owner.st_gid)
+                except OSError:
+                    pass
+                finally:
+                    os.close(child)
+            except OSError:
+                pass
+
+
+def create_file(root: str, path: str) -> None:
+    """Create an empty regular file at path inside root, failing if anything already exists there."""
+    folder, name = os.path.split(os.path.abspath(path))
+    if name in ("", ".", ".."):
+        raise FileExistsError(path)
+    with open_folder(root, folder, create=True) as at:
+        entry = name if at is not None else os.path.join(folder, name)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
+        try:
+            fd = os.open(entry, flags, 0o644, dir_fd=at)
+        except OSError as e:
+            raise _unsafe(e, name) from e
+        try:
+            if at is not None:
+                owner = os.fstat(at)
+                try:
+                    os.fchown(fd, owner.st_uid, owner.st_gid)
+                except OSError:
+                    pass
+        finally:
+            os.close(fd)
+
+
+def write_stream(root: str, path: str, stream: BinaryIO) -> None:
+    """Write stream to path inside root, refusing a link in any part of the path."""
+    folder, name = os.path.split(os.path.abspath(path))
+    if name in ("", ".", ".."):
+        raise UnsafePathError(f"{name or path} isn't a regular file.")
+    with open_folder(root, folder, create=True) as at:
+        entry = name if at is not None else os.path.join(folder, name)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW | _BINARY
+        try:
+            fd = os.open(entry, flags, 0o644, dir_fd=at)
+        except OSError as e:
+            raise _unsafe(e, name) from e
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(stream, out)
+
+
+def copy_file(root: str, src: str, dst: str) -> None:
+    """Copy a single regular file from src to dst inside root without following unsafe links."""
+    folder, name = os.path.split(os.path.abspath(dst))
+    if name in ("", ".", ".."):
+        raise UnsafePathError(f"{name or dst} isn't a regular file.")
+    with open_inside(root, src) as source, open_folder(root, folder, create=False) as at:
+        entry = name if at is not None else os.path.join(folder, name)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
+        try:
+            fd = os.open(entry, flags, 0o600, dir_fd=at)
+        except OSError as e:
+            raise _unsafe(e, name) from e
+        try:
+            with os.fdopen(fd, "wb") as out:
+                while chunk := source.read(1 << 20):
+                    out.write(chunk)
+                st = os.fstat(source.fileno())
+                try:
+                    os.fchmod(out.fileno(), stat.S_IMODE(st.st_mode))
+                except OSError:
+                    pass
+                try:
+                    os.utime(out.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
+                except (OSError, TypeError, NotImplementedError):
+                    pass
+        except BaseException:
+            try:
+                os.remove(entry, dir_fd=at)
+            except OSError:
+                pass
+            raise

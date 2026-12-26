@@ -228,6 +228,80 @@ class DownloadTests(FilePathTestCase):
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/out-file")
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "../inst2/secret.txt")
 
+    def test_single_file_download_streams_content_and_headers(self):
+        async def get():
+            app = FastAPI()
+            app.get("/instances/{instance_id}")(main.instance_download_files)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get("/instances/inst", params={"path": "data/server.properties"})
+        res = asyncio.run(get())
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.text, "motd=hi\n")
+        self.assertIn("server.properties", res.headers.get("content-disposition", ""))
+        self.assertEqual(res.headers.get("content-length"), str(len("motd=hi\n")))
+
+
+class SwappedLinkRaceTests(FilePathTestCase):
+    """Simulate a server swapping a file or folder for a symlink after get_safe_target_path()."""
+
+    def _swap_after_check(self, swap_path, link_target):
+        real_check = main.get_safe_target_path
+        swapped = False
+
+        def wrapped(base_path, rel_path):
+            nonlocal swapped
+            result = real_check(base_path, rel_path)
+            if not swapped and os.path.realpath(result) == os.path.realpath(swap_path):
+                swapped = True
+                if os.path.isdir(swap_path) and not os.path.islink(swap_path):
+                    os.rmdir(swap_path)
+                elif os.path.lexists(swap_path):
+                    os.remove(swap_path)
+                os.symlink(link_target, swap_path)
+            return result
+
+        return mock.patch.object(main, "get_safe_target_path", side_effect=wrapped)
+
+    def test_read_refuses_swapped_symlink_and_fifo(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.get_file_content, "inst", "data/server.properties")
+        fifo = os.path.join(self.inst, "data", "pipe")
+        os.mkfifo(fifo)
+        self.assert_status(403, main.get_file_content, "inst", "data/pipe")
+
+    def test_create_refuses_swapped_parent_symlink(self):
+        sub = os.path.join(self.inst, "data", "sub")
+        os.makedirs(sub)
+        with self._swap_after_check(sub, self.outside):
+            self.assert_status(403, main.instance_create_file, "inst", main.FileCreateRequest(path="data/sub", name="pwned.txt"))
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "pwned.txt")))
+
+    def test_upload_refuses_swapped_symlink(self):
+        target = os.path.join(self.inst, "data", "upload.txt")
+        self.write(target, "orig")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.instance_upload_files, "inst", [upload("upload.txt", b"pwned")], "data", "overwrite")
+        self.assertEqual(self.read(os.path.join(self.outside, "secret.txt")), "outside secret")
+
+    def test_download_refuses_swapped_symlink(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "data/server.properties")
+
+    def test_multi_download_skips_swapped_symlink(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            res = main.instance_download_files("inst", BackgroundTasks(), ".", ["data/server.properties"])
+            with zipfile.ZipFile(res.path) as z:
+                self.assertEqual(z.namelist(), [])
+
+    def test_copy_refuses_swapped_source_symlink(self):
+        target = os.path.join(self.inst, "data", "server.properties")
+        with self._swap_after_check(target, os.path.join(self.outside, "secret.txt")):
+            self.assert_status(403, main.instance_copy_files, "inst", main.FileMoveCopyRequest(source_paths=["data/server.properties"], destination_dir="."))
+        self.assertFalse(os.path.exists(os.path.join(self.inst, "server.properties")))
+
 
 class ModFilenameTests(FilePathTestCase):
     def setUp(self):
