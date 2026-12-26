@@ -280,9 +280,10 @@ class DownloadTests(FilePathTestCase):
         real_lstat = os.lstat
         data_lower = os.path.join(self.inst, "data")
         with mock.patch("backend.main.os.lstat", side_effect=lambda p: real_lstat(upper) if p == data_lower else real_lstat(p)):
-            main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            res = main.instance_copy_files("inst", main.FileMoveCopyRequest(
                 source_paths=["Data/data"], destination_dir=".", collision_strategy="overwrite"
             ))
+        self.assertEqual(res["copied"], [])
         self.assertEqual(self.read(os.path.join(upper, "data", "nested.txt")), "upper-keep")
         self.assertEqual(self.read(os.path.join(upper, "sibling.txt")), "sibling-keep")
 
