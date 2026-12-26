@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 import zipfile
@@ -286,6 +287,21 @@ class DownloadTests(FilePathTestCase):
         self.assertEqual(res["copied"], [])
         self.assertEqual(self.read(os.path.join(upper, "data", "nested.txt")), "upper-keep")
         self.assertEqual(self.read(os.path.join(upper, "sibling.txt")), "sibling-keep")
+
+    @unittest.skipUnless(hasattr(os, "fchmod"), "needs Unix permissions")
+    def test_new_files_are_readable_and_replaced_ones_keep_their_permissions(self):
+        def mode(name):
+            return stat.S_IMODE(os.stat(os.path.join(self.inst, "data", name)).st_mode)
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        main.instance_create_file("inst", main.FileCreateRequest(path="data", name="made.txt"))
+        main.instance_upload_files("inst", [upload("sent.txt")], "data", "overwrite")
+        self.assertEqual((mode("made.txt"), mode("sent.txt")), (0o644, 0o644))
+        for kept in (0o600, 0o755):
+            os.chmod(os.path.join(self.inst, "data", "sent.txt"), kept)
+            main.instance_upload_files("inst", [upload("sent.txt", b"new")], "data", "overwrite")
+            self.assertEqual(mode("sent.txt"), kept)
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "sent.txt")), "new")
 
     def test_copy_file_preserves_mtime_and_handles_missing_fchmod(self):
         from backend import safe_files

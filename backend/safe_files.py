@@ -497,6 +497,18 @@ def create_dir(root: str, path: str) -> None:
                 pass
 
 
+def _share_new_file(fd: int, folder: Optional[int]) -> None:
+    """Give a new file its folder's owner and the usual permissions, so the server can use it."""
+    if folder is not None:
+        owner = os.fstat(folder)
+        try:
+            os.fchown(fd, owner.st_uid, owner.st_gid)
+        except OSError:
+            pass
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o644)
+
+
 def create_file(root: str, path: str) -> None:
     """Create an empty regular file at path inside root, failing if anything already exists there."""
     folder, name = os.path.split(os.path.abspath(path))
@@ -506,16 +518,11 @@ def create_file(root: str, path: str) -> None:
         entry = name if at is not None else os.path.join(folder, name)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
         try:
-            fd = os.open(entry, flags, 0o644, dir_fd=at)
+            fd = os.open(entry, flags, 0o600, dir_fd=at)
         except OSError as e:
             raise _unsafe(e, name) from e
         try:
-            if at is not None:
-                owner = os.fstat(at)
-                try:
-                    os.fchown(fd, owner.st_uid, owner.st_gid)
-                except OSError:
-                    pass
+            _share_new_file(fd, at)
         finally:
             os.close(fd)
 
@@ -529,10 +536,18 @@ def write_stream(root: str, path: str, stream: BinaryIO) -> None:
         entry = name if at is not None else os.path.join(folder, name)
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW | _BINARY
         try:
-            fd = os.open(entry, flags, 0o644, dir_fd=at)
+            os.stat(entry, dir_fd=at, follow_symlinks=False)
+            new = False
+        except FileNotFoundError:
+            new = True
+        try:
+            fd = os.open(entry, flags, 0o600, dir_fd=at)
         except OSError as e:
             raise _unsafe(e, name) from e
         with os.fdopen(fd, "wb") as out:
+            # A file that was already there keeps its owner and permissions
+            if new:
+                _share_new_file(out.fileno(), at)
             shutil.copyfileobj(stream, out)
 
 
