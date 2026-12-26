@@ -552,11 +552,13 @@ def copy_file(root: str, src: str, dst: str) -> None:
             with os.fdopen(fd, "wb") as out:
                 while chunk := source.read(1 << 20):
                     out.write(chunk)
+                out.flush()
                 st = os.fstat(source.fileno())
-                try:
-                    os.fchmod(out.fileno(), stat.S_IMODE(st.st_mode))
-                except OSError:
-                    pass
+                if hasattr(os, "fchmod"):
+                    try:
+                        os.fchmod(out.fileno(), stat.S_IMODE(st.st_mode))
+                    except OSError:
+                        pass
                 try:
                     os.utime(out.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
                 except (OSError, TypeError, NotImplementedError):

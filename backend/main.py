@@ -9551,18 +9551,24 @@ def core_copy_files(base_path: str, req: FileMoveCopyRequest):
         src = get_safe_target_path(base_path, p)
         if not os.path.exists(src):
             continue
+        if os.path.isdir(src) and (dst_dir == src or dst_dir.startswith(src + os.sep)):
+            continue
         name = os.path.basename(src)
         final_name = name
         target = child_path(dst_dir, final_name)
-        if os.path.lexists(target):
+        if target == src:
+            if req.collision_strategy == "rename_new":
+                final_name = get_unique_name(dst_dir, name)
+                target = child_path(dst_dir, final_name)
+            else:
+                continue
+        elif os.path.lexists(target):
             if req.collision_strategy == "rename_new":
                 final_name = get_unique_name(dst_dir, name)
                 target = child_path(dst_dir, final_name)
             elif req.collision_strategy == "overwrite":
                 remove_entry(target)
         if os.path.isdir(src):
-            if dst_dir == src or dst_dir.startswith(src + os.sep):
-                continue
             # Links are copied as links, so a link out of the folder can't be turned into a copy of what it points to
             safe_files.copy_tree(src, target)
         else:
@@ -9607,7 +9613,10 @@ def core_upload_files(base_path: str, files: List[UploadFile], path: str = ".", 
     return {"success": True, "uploaded": uploaded}
 
 def _download_disposition(filename: str) -> str:
-    ascii_name = filename.replace("\\", "_").replace('"', "_").replace("\r", "").replace("\n", "")
+    ascii_name = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in ('"', "\\") else "_"
+        for ch in filename
+    ).strip() or "download"
     quoted = urllib.parse.quote(filename, safe="")
     return f"attachment; filename=\"{ascii_name}\"; filename*=utf-8''{quoted}"
 
@@ -9649,16 +9658,21 @@ def core_download_files(base_path: str, background_tasks: BackgroundTasks, path:
             raise HTTPException(status_code=404, detail="File or folder not found")
         except safe_files.UnsafePathError:
             raise HTTPException(status_code=403, detail="Access denied: Path traversal detected")
-        filename = os.path.basename(target)
-        size = os.fstat(fh.fileno()).st_size
-        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        try:
+            filename = os.path.basename(target)
+            size = os.fstat(fh.fileno()).st_size
+            media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            headers = {
+                "Content-Disposition": _download_disposition(filename),
+                "Content-Length": str(size),
+            }
+        except BaseException:
+            fh.close()
+            raise
         return StreamingResponse(
             _stream_open_file(fh),
             media_type=media_type,
-            headers={
-                "Content-Disposition": _download_disposition(filename),
-                "Content-Length": str(size),
-            },
+            headers=headers,
         )
 
     # Directory download as zip

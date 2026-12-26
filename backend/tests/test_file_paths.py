@@ -229,16 +229,49 @@ class DownloadTests(FilePathTestCase):
         self.assert_status(403, main.instance_download_files, "inst", BackgroundTasks(), "../inst2/secret.txt")
 
     def test_single_file_download_streams_content_and_headers(self):
-        async def get():
+        async def get(path):
             app = FastAPI()
             app.get("/instances/{instance_id}")(main.instance_download_files)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                return await client.get("/instances/inst", params={"path": "data/server.properties"})
-        res = asyncio.run(get())
+                return await client.get("/instances/inst", params={"path": path})
+        res = asyncio.run(get("data/server.properties"))
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.text, "motd=hi\n")
         self.assertIn("server.properties", res.headers.get("content-disposition", ""))
         self.assertEqual(res.headers.get("content-length"), str(len("motd=hi\n")))
+
+        # Non-Latin-1 Unicode filename must encode cleanly in Content-Disposition
+        uni_name = "日本語-世界.txt"
+        self.write(os.path.join(self.inst, "data", uni_name), "hello")
+        res_uni = asyncio.run(get(f"data/{uni_name}"))
+        self.assertEqual(res_uni.status_code, 200)
+        self.assertEqual(res_uni.text, "hello")
+        disp = res_uni.headers.get("content-disposition", "")
+        disp.encode("latin-1")
+        self.assertIn("filename*=utf-8''", disp)
+
+    def test_copy_overwrite_onto_self_does_not_delete_source(self):
+        # Copying a directory onto itself with overwrite must not delete it
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            source_paths=["data"], destination_dir=".", collision_strategy="overwrite"
+        ))
+        self.assertTrue(os.path.isfile(os.path.join(self.inst, "data", "server.properties")))
+        # Copying a file onto itself with overwrite must not delete it
+        main.instance_copy_files("inst", main.FileMoveCopyRequest(
+            source_paths=["data/server.properties"], destination_dir="data", collision_strategy="overwrite"
+        ))
+        self.assertEqual(self.read(os.path.join(self.inst, "data", "server.properties")), "motd=hi\n")
+
+    def test_copy_file_preserves_mtime_and_handles_missing_fchmod(self):
+        from backend import safe_files
+        src = os.path.join(self.inst, "data", "server.properties")
+        dst = os.path.join(self.inst, "data", "copied.properties")
+        os.utime(src, (1_000_000_000, 1_000_000_000))
+        real_hasattr = hasattr
+        with mock.patch("builtins.hasattr", side_effect=lambda obj, name: False if (obj is safe_files.os and name == "fchmod") else real_hasattr(obj, name)):
+            safe_files.copy_file(self.inst, src, dst)
+        self.assertEqual(self.read(dst), "motd=hi\n")
+        self.assertEqual(int(os.stat(dst).st_mtime), 1_000_000_000)
 
 
 class SwappedLinkRaceTests(FilePathTestCase):
