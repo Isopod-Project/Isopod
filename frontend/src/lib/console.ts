@@ -41,3 +41,65 @@ export function appendConsole(prev: string, chunk: string, maxLines = CONSOLE_MA
 export function isScrolledToBottom(el: { scrollHeight: number; scrollTop: number; clientHeight: number }) {
    return el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
 }
+
+// How a line starts when the game itself logged it, not a mod: vanilla, Fabric, Forge and NeoForge name the
+// thread (and the last two the logger), Paper and Bedrock only the level, Pumpkin uses no brackets
+const GAME = String.raw`^(\[[^\]]*\] \[Server thread/INFO\]( \[[^\]]*(Minecraft|Dedicated)Server/?\])?:|\[[\d:. -]+ INFO\]:?|[\d:]+ +INFO) +`;
+
+// Lines the Simplified console shows
+const SIMPLIFIED = [
+   /ERROR/, /FATAL/, /Exception/,
+   // The mod list: a count, then "- name version" lines
+   /Loading \d+ mods/, /^\s*- /, / -- /,
+   /Done \(/,
+   /issued (server )?command/i,
+   /joined the game/, /left the game/,
+   // Chat, in whatever format a team prefix or chat plugin gives it
+   new RegExp(`${GAME}.*> `), /^> /, /Async Chat Thread/,
+   /Starting minecraft server version/,
+   // Boot progress, so Simplified isn't blank while a server starts (#210)
+   /^\[init\]/, /RCON running on/, /Server started\./,
+   // The same from Pumpkin, and what `say` writes (#88)
+   /^[\d:]+ +INFO (Starting Pumpkin|Loading minecraft:|Server is now running|\[Server\])/, /\bpanicked at\b/,
+   /\[Server thread\/INFO\]( \[[^\]]*(Minecraft|Dedicated)Server\/?\])?: \[(?!Rcon: Stopping)/,
+   // `say` on Paper, where plugins start their lines with a [name] too
+   new RegExp(`${GAME}(\\[Not Secure\\] )?\\[(Server|Rcon|@)\\] `),
+   // Java refusing its launch options (#56)
+   /^Error\b/, /^(Unrecognized|Improperly specified|Conflicting|Invalid|Unexpected|Missing)\b.*\b(option|heap|size|value)/,
+];
+
+// Java gives the reason on the next line
+const JAVA_FAILED = /^Error occurred during initialization/;
+
+// Errors modded servers log all the time that need no action (#443). They match from the start
+// of the line, so chat that quotes one still shows.
+const LOG_PREFIX = String.raw`^(\[[^\]]*\] ?)+: `;
+const HARMLESS = [
+   "Tried to load invalid item: ",
+   "Failed to parse vibration listener for ",
+   "Couldn't load advancements: ",
+   String.raw`Object with ID \S+ specified in data map for registry `,
+   "Unable to fill loot container in ",
+   String.raw`Error \w+ registering dispenser behavior for item `,
+   String.raw`\S+ is not a registered slot type`,
+].map(message => new RegExp(LOG_PREFIX + message));
+// The same, but with an exception on the lines below
+const HARMLESS_WITH_EXCEPTION = [
+   new RegExp(`${LOG_PREFIX}Parsing error loading curio`),
+   /^\[[^\]]*\] \[iron431-patreon-service\/ERROR\]/,
+];
+
+// The exception under a logged error: its name, stack and causes
+const EXCEPTION_LINE = /^(\s+at |\s*\.\.\. \d+ more|\s*(Caused by|Suppressed): |[\w.$]+Exception\b)/;
+
+/** What the Simplified console keeps. Lines from the user's own commands always stay. */
+export function simplifyConsole<T extends { text: string; fromCommand: boolean }>(lines: T[]): T[] {
+   let underHarmless = false;
+   return lines.filter(({ text, fromCommand }, i) => {
+      if (fromCommand) return true;
+      if (underHarmless && EXCEPTION_LINE.test(text)) return false;
+      underHarmless = HARMLESS_WITH_EXCEPTION.some(p => p.test(text));
+      if (underHarmless || HARMLESS.some(p => p.test(text))) return false;
+      return (i > 0 && JAVA_FAILED.test(lines[i - 1].text)) || SIMPLIFIED.some(p => p.test(text));
+   });
+}
