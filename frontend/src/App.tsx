@@ -77,7 +77,7 @@ import { BEDROCK_GAMEMODES, BEDROCK_LEVEL_TYPES, BEDROCK_NO_BAN_NOTE, BEDROCK_OP
 import { lookupMessage, lookupPlayer, type LookupProblem, type Player } from "./lib/playerLookup";
 import { formatBytes, formatDuration, lastRan, playerAvatarUrl, showFallbackAvatar } from "./lib/utils";
 import { openModHomepage, resolveModHomepageUrl } from "./lib/modHomepage";
-import { appendConsole, commandsReadyIn, isScrolledToBottom } from "./lib/console";
+import { appendConsole, commandsReadyIn, isScrolledToBottom, simplifyConsole } from "./lib/console";
 import { decimal, locale, msg, type Msg, rich, t, tn, useLanguage } from "./lib/i18n";
 
 // Console view shows these editor tabs on the main page; the rest stay in the Edit window (#210)
@@ -4015,32 +4015,7 @@ export default function App() {
    const displayLogLines = useMemo(() => {
       if (!logs) return [];
       if (isVerbose) return logLines.map(l => l.text);
-      const allowedPatterns = [
-         /ERROR/, /FATAL/, /Exception/,
-         /Loading \d+ mods/, / - /, / \-- /,
-         /Done \(/,
-         /> /,
-         /issued (server )?command/i,
-         /joined the game/, /left the game/,
-         /\[Server thread\/INFO\]: </,
-         /Starting minecraft server version/,
-         // Boot progress, so Simplified isn't blank while a server starts (#210)
-         /^\[init\]/, /RCON running on/, /Server started\./,
-         // The same from Pumpkin, and what `say` writes (#88)
-         /^[\d:]+ +INFO (Starting Pumpkin|Loading minecraft:|Server is now running|\[Server\])/, /\bpanicked at\b/,
-         /\[Server thread\/INFO\]: \[(?!Rcon: Stopping)/,
-         // Java refusing its launch options (#56)
-         /^Error\b/, /^(Unrecognized|Improperly specified|Conflicting|Invalid|Unexpected|Missing)\b.*\b(option|heap|size|value)/
-      ];
-      // Java gives the reason on the next line
-      const JAVA_FAILED = /^Error occurred during initialization/;
-      return logLines
-         .filter(({ text, fromCommand }, i) => {
-            if (fromCommand || (i > 0 && JAVA_FAILED.test(logLines[i - 1].text))) return true;
-            if (text.includes('> ')) return true;
-            return allowedPatterns.some(p => p.test(text));
-         })
-         .map(l => l.text);
+      return simplifyConsole(logLines).map(l => l.text);
    }, [logLines, logs, isVerbose]);
 
    const matchingLineIndices = useMemo(() => {
