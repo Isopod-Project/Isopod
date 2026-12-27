@@ -22,6 +22,8 @@ test("Simplified hides harmless mod messages (#443)", () => {
       "[01:58:29] [Server thread/INFO] [potionsmaster/]: === Server Started - Registering Dynamic Recipes ===",
       "[02:00:35] [Server thread/INFO] [ne.bl.mo.ba.co.pr.ModProxyImpl/]: Mod proxy <unnamed> resolved as net.blay09.mods.balm.Foo@2ccc847d",
       AIR,
+      "[01:58:18] [main/INFO] [SomeMod/]: Migrating config v1 > v2",
+      "[12:00:00 INFO]: [SomePlugin] Enabling SomePlugin v1.0",
       "[02:13:53] [iron431-patreon-service/ERROR] [io.re.ir.IronsLib/]: Failed to handle Data response: java.net.http.HttpConnectTimeoutException: HTTP connect timed out",
       "[19:23:26] [Worker-Main-26/ERROR] [minecraft/Allay]: Failed to parse vibration listener for Allay: 'No key selector in MapLike[{}]'",
       "[19:24:25] [Server thread/ERROR] [no.mo.lo.co.ap.LootrAPI/]: Unable to fill loot container in minecraft:overworld at BlockPos{x=-440, y=72, z=1920} as the loot table 'ctov:village/mesa/smith' couldn't be resolved!",
@@ -46,6 +48,18 @@ test("Simplified keeps what matters", () => {
       "[12:00:00 INFO]: [VIP] Alex > hi",
       "[12:00:00] [Async Chat Thread - #0/INFO]: Alex: hi",
       "00:54:10  INFO <Alex> hi",
+      "[2026-10-28 12:01:00:000 INFO] <Alex> hi",
+      "[12:00:00] [Server thread/INFO]: <<VIP> Alex> hi",
+      "[12:00:00 INFO]: (Admin) <Alex> hi",
+      "[12:00:00 INFO]: [VIP] Alex> hi",
+      // Chat quoting a whole harmless line
+      `[02:00:29] [Server thread/INFO] [minecraft/MinecraftServer]: <Alex> ${AIR}`,
+      "[02:00:29] [Server thread/INFO]: <Alex> [Curios API/]: Parsing error loading curio slot a:b",
+      "[02:00:29] [Server thread/INFO]: <Alex> [iron431-patreon-service/ERROR] HTTP connect timed out",
+      `[12:00:00] [Async Chat Thread - #0/INFO]: Alex: ${AIR}`,
+      // What `say` writes
+      "[12:00:00 INFO]: [Not Secure] [Rcon] hello",
+      "[12:00:00] [Server thread/INFO] [minecraft/MinecraftServer]: [Not Secure] [Rcon] hello",
       "[12:00:00] [Server thread/ERROR]: Encountered an unexpected exception",
       "java.lang.NullPointerException: Ticking entity",
       "\tat foo.Exception.bar(Foo.java:1)",
@@ -56,6 +70,8 @@ test("Simplified keeps what matters", () => {
 test("A real failure right after a harmless line still shows", () => {
    const failures = ["Exception in thread \"main\" java.lang.IllegalStateException", "[12:00:00] [main/ERROR]: Failed to start the minecraft server", "java.lang.RuntimeException: boom"];
    assert.deepEqual(simplify([AIR, ...failures]), failures);
+   const crash = ["java.lang.NullPointerException: Ticking entity", "\tat foo.Exception.bar(Foo.java:1)", "Caused by: java.lang.IllegalStateException: corrupted chunk"];
+   assert.deepEqual(simplify([AIR, ...crash]), crash);
 });
 
 test("Command output stays, whatever it says", () => {
