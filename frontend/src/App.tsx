@@ -230,9 +230,6 @@ interface PendingSnapshot {
    reason: string;
 }
 
-
-const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
-
 const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
 
 /** The mods a sync couldn't download and why, one per line. Empty if there were none. */
@@ -4226,11 +4223,10 @@ export default function App() {
    return (
       <div
          className={`relative flex h-dvh bg-surface text-body font-sans selection:bg-accent-line/40 overflow-hidden${catMode ? " cat-mode" : ""}`}
-         style={catMode ? { backgroundImage: MEOW_BACKGROUND } : undefined}
       >
          <div className="flex-1 min-w-0 flex flex-col">
             {/* It adapts to its own width, since the side panel takes some of the window's */}
-            <header className={`@container ${catMode ? "bg-transparent" : "bg-bar"} border-b border-line-soft flex-shrink-0 shadow-sm z-10`}>
+            <header className="@container bg-bar border-b border-line-soft flex-shrink-0 shadow-sm z-10">
             <div className="min-h-[52px] flex flex-wrap items-center px-2 @min-[600px]:px-4 gap-x-1 @min-[960px]:gap-x-2 whitespace-nowrap">
                <div className="flex items-center gap-2 border-r border-line-strong pr-2 mr-1 @min-[600px]:pr-4 py-1">
                   <img src="/logo.png" className="w-8 h-8 rounded" alt={t("Isopod Logo")} />
@@ -4297,10 +4293,11 @@ export default function App() {
                   <button
                      onClick={() => setCatMode(prev => !prev)}
                      title={t("Meow")}
+                     aria-label={t("Meow")}
                      aria-pressed={catMode}
-                     className={`hover:bg-hover-strong p-1.5 rounded transition-colors ${catMode ? "bg-control-strong" : ""}`}
+                     className={`cat-button px-2 py-1.5 rounded transition motion-safe:active:scale-95 ${catMode ? "bg-warn/20 ring-1 ring-inset ring-warn/60 hover:ring-warn" : "hover:bg-hover-strong"}`}
                   >
-                     <Cat className="w-4 h-4 text-warn" />
+                     <Cat className={`w-5 h-5 text-warn transition-colors ${catMode ? "fill-warn/30" : "fill-transparent"}`} />
                   </button>
                   <button
                      title={t("Refresh")}
@@ -4455,7 +4452,7 @@ export default function App() {
             )}
          </div>
 
-         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 overflow-y-auto phone:absolute phone:inset-0 phone:w-full phone:z-40 ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
+         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 overflow-y-auto phone:absolute phone:inset-0 phone:w-full phone:z-40 ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} bg-surface border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
             {panelCovers && <CoveringLayer of={panelRef} onEscape={() => selectServer(null)} />}
             {selectedInstance ? (
                <>
