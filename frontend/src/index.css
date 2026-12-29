@@ -272,11 +272,9 @@ body {
     .tour-spotlight { transition: none; }
 }
 
-/* Cat mode (issue #134): a darker MEOW pattern that is visible on white */
-html[data-theme="light"] .cat-mode {
-    background-color: transparent;
-    background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(15,23,42,0.08)' transform='rotate(-20 130 65)'>MEOW</text></svg>") !important;
-}
+/* Cat mode: one pattern for both themes, in a neutral color that shows on dark and white (#134, #445) */
+.cat-mode { background-image: url("./assets/cat-pattern.svg"); }
+html[data-theme="light"] .cat-mode { background-color: transparent; }
 
 /* The cat tilts its head when pointed at, and hops when cat mode turns on (#445) */
 @keyframes cat-tilt {

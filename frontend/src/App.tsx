@@ -230,9 +230,6 @@ interface PendingSnapshot {
    reason: string;
 }
 
-
-const MEOW_BACKGROUND = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='130'><text x='10' y='90' font-family='sans-serif' font-size='44' font-weight='bold' fill='rgba(255,255,255,0.06)' transform='rotate(-20 130 65)'>MEOW</text></svg>")`;
-
 const isNamed = (player: Player | null, name: string) => player?.name.toLowerCase() === name.trim().toLowerCase();
 
 /** The mods a sync couldn't download and why, one per line. Empty if there were none. */
@@ -4226,7 +4223,6 @@ export default function App() {
    return (
       <div
          className={`relative flex h-dvh bg-surface text-body font-sans selection:bg-accent-line/40 overflow-hidden${catMode ? " cat-mode" : ""}`}
-         style={catMode ? { backgroundImage: MEOW_BACKGROUND } : undefined}
       >
          <div className="flex-1 min-w-0 flex flex-col">
             {/* It adapts to its own width, since the side panel takes some of the window's */}
