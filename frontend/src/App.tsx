@@ -4226,7 +4226,7 @@ export default function App() {
       >
          <div className="flex-1 min-w-0 flex flex-col">
             {/* It adapts to its own width, since the side panel takes some of the window's */}
-            <header className={`@container ${catMode ? "bg-transparent" : "bg-bar"} border-b border-line-soft flex-shrink-0 shadow-sm z-10`}>
+            <header className="@container bg-bar border-b border-line-soft flex-shrink-0 shadow-sm z-10">
             <div className="min-h-[52px] flex flex-wrap items-center px-2 @min-[600px]:px-4 gap-x-1 @min-[960px]:gap-x-2 whitespace-nowrap">
                <div className="flex items-center gap-2 border-r border-line-strong pr-2 mr-1 @min-[600px]:pr-4 py-1">
                   <img src="/logo.png" className="w-8 h-8 rounded" alt={t("Isopod Logo")} />
@@ -4452,7 +4452,7 @@ export default function App() {
             )}
          </div>
 
-         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 overflow-y-auto phone:absolute phone:inset-0 phone:w-full phone:z-40 ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} ${catMode ? "bg-transparent phone:bg-surface" : "bg-surface"} border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
+         <aside ref={panelRef} tabIndex={-1} className={`outline-none w-60 lg:w-[280px] flex-shrink-0 overflow-y-auto phone:absolute phone:inset-0 phone:w-full phone:z-40 ${!selectedInstance ? "max-lg:hidden phone:hidden" : consoleLayout ? "phone:hidden" : ""} bg-surface border-l border-line-soft flex flex-col shadow-[rgba(0,0,0,0.1)_-4px_0px_15px_-3px] z-20 not-phone:relative animate-in slide-in-from-right duration-300`}>
             {panelCovers && <CoveringLayer of={panelRef} onEscape={() => selectServer(null)} />}
             {selectedInstance ? (
                <>

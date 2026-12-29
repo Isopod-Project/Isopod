@@ -16,9 +16,10 @@ test("cat-mode pattern is visible in Light Mode", async ({ page, errors }) => {
   })
   expect(style.bg).toMatch(/rgba\(0, 0, 0, 0\)|transparent/)
   expect(style.image).toMatch(PATTERN)
-  for (const surface of ["header", "main", "aside"]) {
-    await expect(root.locator(surface).first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
-  }
+  // It's only behind the main area: the header and the side panel cover it
+  await expect(root.locator("main").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+  await expect(root.locator("header").first()).toHaveCSS("background-color", "rgb(241, 245, 249)")
+  await expect(root.locator("aside").first()).toHaveCSS("background-color", "rgb(255, 255, 255)")
   expect(errors.problems).toEqual([])
 })
 
@@ -30,6 +31,9 @@ test("cat mode keeps the dark theme background and shows the pattern", async ({ 
   await expect(root).toHaveClass(/cat-mode/)
   await expect(root).toHaveCSS("background-color", "rgb(36, 36, 36)")
   expect(await root.evaluate(el => getComputedStyle(el).backgroundImage)).toMatch(PATTERN)
+  await expect(root.locator("main").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+  await expect(root.locator("header").first()).toHaveCSS("background-color", "rgb(51, 51, 51)")
+  await expect(root.locator("aside").first()).toHaveCSS("background-color", "rgb(36, 36, 36)")
 })
 
 test("light mode without cat mode keeps solid surfaces", async ({ page }) => {

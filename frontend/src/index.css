@@ -272,8 +272,8 @@ body {
     .tour-spotlight { transition: none; }
 }
 
-/* Cat mode: one pattern for both themes, in a neutral color that shows on dark and white (#134, #445) */
-.cat-mode { background-image: url("./assets/cat-pattern.svg"); }
+/* Cat mode: one pattern behind the main area, for both themes, in a neutral color that shows on dark and white (#134, #445) */
+.cat-mode { background-image: url("./assets/cat-pattern.svg"); background-position: 0 52px; } /* Starts below the header */
 html[data-theme="light"] .cat-mode { background-color: transparent; }
 
 /* The cat tilts its head when pointed at, and hops when cat mode turns on (#445) */
