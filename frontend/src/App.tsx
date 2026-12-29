@@ -4297,10 +4297,11 @@ export default function App() {
                   <button
                      onClick={() => setCatMode(prev => !prev)}
                      title={t("Meow")}
+                     aria-label={t("Meow")}
                      aria-pressed={catMode}
-                     className={`hover:bg-hover-strong p-1.5 rounded transition-colors ${catMode ? "bg-control-strong" : ""}`}
+                     className={`cat-button px-2 py-1.5 rounded transition motion-safe:active:scale-95 ${catMode ? "bg-warn/20 ring-1 ring-inset ring-warn/60 hover:ring-warn" : "hover:bg-hover-strong"}`}
                   >
-                     <Cat className="w-4 h-4 text-warn" />
+                     <Cat className={`w-5 h-5 text-warn transition-colors ${catMode ? "fill-warn/30" : "fill-transparent"}`} />
                   </button>
                   <button
                      title={t("Refresh")}
